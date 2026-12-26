@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    Completion, PrivateName, Throw, Value, error,
+    Completion, JsString, PrivateName, Throw, Value, error,
     heap::{self, Header},
     instance::{Cyclic, Instance, Nullable},
     operations::disproved,
@@ -223,6 +223,13 @@ impl Binding {
     #[inline]
     pub fn set_number(&self, number: f64) {
         *self.0.value.borrow_mut() = Some(Held::Value(Value::number(number)));
+    }
+
+    /// Assigns a binding that only ever holds Strings, or `undefined` for now.
+    #[inline]
+    pub(crate) fn set_text(&self, text: Option<JsString>) {
+        let value = text.map_or(Value::Undefined, Value::String);
+        let _old = self.0.value.replace(Some(Held::Value(value)));
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.

@@ -1,21 +1,18 @@
 //! What the language does with strings, for operands that the compiler knows are Strings and
 //! Numbers. A position that a program leaves out is `None`.
 
-use std::{borrow::Cow, cmp::Ordering};
+use std::{borrow::Cow, cmp::Ordering, thread::LocalKey};
 
 use crate::{
     Completion, JsString, Value,
     builtins::string::{Substitution, get_substitution, lower_case, upper_case},
+    environment::Binding,
     error,
+    instance::Field,
     list::{ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
-    string::{StringBuilder, Units, latin1_unit},
+    string::{Piece, StringBuilder, Units, latin1_unit},
 };
-
-/// Longer strings aren't copied when something is added to them.
-const MOST_COPIED: usize = 128;
-/// The least room for a string that something is added to.
-const MIN_CAPACITY: usize = 32;
 
 /// One of the operands of a chain of `+`, or a part of a template.
 pub struct Part<'t>(Content<'t>);
@@ -105,60 +102,234 @@ impl<'t> Part<'t> {
     }
 
     #[inline]
-    fn units(&self) -> Units<'_> {
-        match &self.0 {
-            Content::Text(text) => text.units(),
+    fn piece(&self) -> Piece<'_> {
+        Piece::Units(match &self.0 {
+            Content::Text(text) => return Piece::Text(text),
             Content::Units(units) => *units,
             Content::Unit(unit) => Units::Utf16(unit),
             Content::Ascii(text) => Units::Latin1(text.as_bytes()),
             Content::Number(number) => Units::Latin1(number.as_bytes()),
-        }
+        })
     }
+}
+
+/// How many code units the parts have together, if a string can have so many.
+#[inline]
+fn length_of(parts: &[Part<'_>]) -> Completion<usize> {
+    let length = parts.iter().map(Part::len).sum();
+    check_length(length)?;
+    Ok(length)
 }
 
 /// The string-concatenation of all parts.
-pub fn concat(parts: &[Part<'_>]) -> Completion<JsString> {
-    let length = parts.iter().map(Part::len).sum();
-    check_length(length)?;
-    // Only a text at the start is worth keeping apart: loops add to it.
-    if let [Part(Content::Text(first)), rest @ ..] = parts
-        && first.len() > MOST_COPIED
-    {
-        return Ok(first.concat(&copied(rest, length - first.len())));
+///
+/// This is inlined, as the compiler then knows most lengths and what each part is.
+#[inline]
+pub fn concat<const N: usize>(parts: &[Part<'_>; N]) -> Completion<JsString> {
+    match JsString::of_short_pieces(&pieces(parts)) {
+        Some(text) => Ok(text),
+        None => concat_any(parts),
     }
-    Ok(copied(parts, length))
+}
+
+#[inline(never)]
+fn concat_any(parts: &[Part<'_>]) -> Completion<JsString> {
+    let length = length_of(parts)?;
+    // Often nothing is before or after a text.
+    if let [Part(Content::Text(text)), ..] | [.., Part(Content::Text(text))] = parts
+        && text.len() == length
+    {
+        return Ok(JsString::clone(text));
+    }
+    Ok(JsString::of_pieces(length, parts.iter().map(Part::piece)))
 }
 
 /// `text += parts`, where a program's variable holds `text`.
-pub fn append(text: &mut JsString, parts: &[Part<'_>]) -> Completion<()> {
-    let added = parts.iter().map(Part::len).sum();
-    let length = text.len() + added;
-    check_length(length)?;
-    if text.extend(added, parts.iter().map(Part::units)) {
+#[inline]
+pub fn append<const N: usize>(
+    text: &mut impl GrowingText,
+    parts: &[Part<'_>; N],
+) -> Completion<()> {
+    let text = text.growing();
+    if text.append_short(&pieces(parts)) {
         return Ok(());
     }
-    *text = if text.len() > MOST_COPIED {
-        text.concat(&copied(parts, added))
-    } else {
-        // Something that is added to once will likely be so again.
-        let mut out = StringBuilder::with_capacity((2 * length).max(MIN_CAPACITY));
-        out.push(text);
-        for part in parts {
-            out.push_units(part.units());
+    append_any(text, parts)
+}
+
+/// A String that only its owner changes, or `undefined`.
+pub trait GrowingText {
+    /// The String that it is once something is added to it.
+    fn growing(&mut self) -> &mut JsString;
+}
+
+impl GrowingText for JsString {
+    #[inline]
+    fn growing(&mut self) -> &mut JsString {
+        self
+    }
+}
+
+impl GrowingText for OptionalString {
+    #[inline]
+    fn growing(&mut self) -> &mut JsString {
+        if self.is_undefined() {
+            *self = JsString::from("undefined").into();
         }
-        out.into_growing()
-    };
+        self.known_text_mut()
+    }
+}
+
+/// Where a program keeps a String that several functions can change.
+pub trait TextPlace {
+    /// Lets go of what is there, for `put` to follow.
+    fn clear(&self);
+    /// Has `text` be there.
+    fn put(&self, text: JsString);
+}
+
+impl TextPlace for Field<OptionalString> {
+    #[inline]
+    fn clear(&self) {
+        self.set(OptionalString::UNDEFINED);
+    }
+
+    #[inline]
+    fn put(&self, text: JsString) {
+        self.set(text.into());
+    }
+}
+
+impl TextPlace for Binding {
+    #[inline]
+    fn clear(&self) {
+        self.set_text(None);
+    }
+
+    #[inline]
+    fn put(&self, text: JsString) {
+        self.set_text(Some(text));
+    }
+}
+
+impl<T: TextPlace> TextPlace for &T {
+    #[inline]
+    fn clear(&self) {
+        (*self).clear();
+    }
+
+    #[inline]
+    fn put(&self, text: JsString) {
+        (*self).put(text);
+    }
+}
+
+impl TextPlace for &'static LocalKey<Binding> {
+    #[inline]
+    fn clear(&self) {
+        self.with(TextPlace::clear);
+    }
+
+    #[inline]
+    fn put(&self, text: JsString) {
+        self.with(|binding| binding.put(text));
+    }
+}
+
+/// `place = text + parts`, where `text` is what was in `place` before the parts were evaluated.
+///
+/// If nothing else has the text, it grows in place, as `place` lets go of it first.
+#[inline]
+pub fn append_to<const N: usize>(
+    place: impl TextPlace,
+    text: JsString,
+    parts: &[Part<'_>; N],
+) -> Completion<()> {
+    let mut text = text;
+    // From here on, nothing fails.
+    check_length(text.len() + parts.iter().map(Part::len).sum::<usize>())?;
+    place.clear();
+    let added = append(&mut text, parts);
+    place.put(text);
+    added
+}
+
+/// The `length` of a concatenation.
+#[expect(clippy::cast_possible_truncation, reason = "strings aren't that long")]
+#[inline]
+pub fn concatenation_length<const N: usize>(parts: &[Part<'_>; N]) -> Completion<u32> {
+    Ok(length_of(parts)? as u32)
+}
+
+/// `concatenation === text`, where `text` can be `undefined`.
+#[inline]
+pub fn concatenation_is<const N: usize>(
+    parts: &[Part<'_>; N],
+    text: &impl AsText,
+) -> Completion<bool> {
+    let length = length_of(parts)?;
+    Ok(text
+        .as_text()
+        .is_some_and(|text| text.len() == length && has_parts(text, parts)))
+}
+
+/// `text === concatenation`, evaluated in that order.
+#[inline]
+pub fn is_concatenation<const N: usize>(
+    text: &impl AsText,
+    parts: &[Part<'_>; N],
+) -> Completion<bool> {
+    concatenation_is(parts, text)
+}
+
+/// A String, or what can be `undefined`.
+pub trait AsText {
+    /// The String.
+    fn as_text(&self) -> Option<&JsString>;
+}
+
+impl AsText for JsString {
+    #[inline]
+    fn as_text(&self) -> Option<&JsString> {
+        Some(self)
+    }
+}
+
+impl AsText for OptionalString {
+    #[inline]
+    fn as_text(&self) -> Option<&JsString> {
+        (!self.is_undefined()).then(|| self.known_text())
+    }
+}
+
+/// Whether `text` starts with the parts, which aren't longer.
+#[inline(never)]
+fn has_parts(text: &JsString, parts: &[Part<'_>]) -> bool {
+    let mut start = 0;
+    parts.iter().all(|part| {
+        let units = match part.piece() {
+            Piece::Text(text) => text.units(),
+            Piece::Units(units) => units,
+        };
+        let is_there = text.units().has_at(units, start);
+        start += units.len();
+        is_there
+    })
+}
+
+#[inline(never)]
+fn append_any(text: &mut JsString, parts: &[Part<'_>]) -> Completion<()> {
+    let added = parts.iter().map(Part::len).sum();
+    check_length(text.len() + added)?;
+    if added > 0 {
+        text.append(added, parts.iter().map(Part::piece));
+    }
     Ok(())
 }
 
-fn copied(parts: &[Part<'_>], length: usize) -> JsString {
-    // Often nothing is before the last one.
-    if let [.., Part(Content::Text(text))] = parts
-        && text.len() == length
-    {
-        return JsString::clone(text);
-    }
-    JsString::joining(length, parts.iter().map(Part::units))
+#[inline]
+fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
+    std::array::from_fn(|index| parts[index].piece())
 }
 
 /// `ToString` of what `+` adds to a String.

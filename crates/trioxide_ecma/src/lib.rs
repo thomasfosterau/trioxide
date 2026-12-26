@@ -164,8 +164,9 @@ pub use self::{
     table::{Collection, Table},
     tag::{Tag, name_tags},
     text::{
-        Characters, Part, append, concat, into_string, is_string, known_string, string_of, to_text,
-        unit_of,
+        AsText, Characters, GrowingText, Part, TextPlace, append, append_to, concat,
+        concatenation_is, concatenation_length, into_string, is_concatenation, is_string,
+        known_string, string_of, to_text, unit_of,
     },
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,

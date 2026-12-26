@@ -2,6 +2,11 @@
 //!
 //! What follows the header depends on the [`Kind`]. Only a string that nothing else has changes,
 //! except that the first use of a rope's code units puts them in memory of their own.
+//!
+//! Adding to a string doesn't copy it where possible. Its code units can have room after them, and
+//! the first string that is made by adding to it uses that room and shares its memory, as when
+//! `SpiderMonkey` flattens a rope. Otherwise the result is a rope: a node with the longer strings
+//! that it is made of, and the code units of the shorter ones.
 
 use std::{
     alloc::{self, Layout},
@@ -10,6 +15,8 @@ use std::{
     ptr::{self, NonNull},
     slice,
 };
+
+use smallvec::SmallVec;
 
 use super::{JsString, Units};
 
@@ -40,9 +47,9 @@ enum Kind {
     Whole,
     /// A [`Growth`], and the code units.
     Growing,
-    /// The [`Halves`].
+    /// A [`Node`], its [`Child`]ren, and the code units that aren't in one of them.
     Rope,
-    /// A [`Joined`], in the place of the halves.
+    /// A [`Node`] that has been left, and a [`Growth`] in the place of the first child.
     Joined,
     /// The string that has the code units, which isn't a part itself.
     Part,
@@ -56,21 +63,115 @@ enum Ascii {
     Yes,
 }
 
-/// How many bytes there is room for.
+/// The memory of code units that can have room after them.
 #[repr(C)]
-struct Growth(usize);
+#[derive(Clone, Copy)]
+struct Growth {
+    /// How many bytes there is room for.
+    capacity: u32,
+    /// How many are used, by this string or by one that shares its memory.
+    used: u32,
+}
 
-type Halves = [JsString; 2];
-
-/// How many bytes were allocated for the code units.
+/// What a rope is made of: each child follows some code units of the node's own, and the rest of
+/// those come last.
 #[repr(C)]
-struct Joined(usize);
+#[derive(Clone, Copy)]
+struct Node {
+    children: u32,
+    /// How many bytes its own code units take, which are as wide as the rope.
+    own: u32,
+}
+
+#[repr(C)]
+struct Child {
+    text: JsString,
+    /// How many bytes of the node's own code units are between the child before and this one.
+    before: u32,
+}
+
+/// Part of a string that is being made.
+#[derive(Clone, Copy)]
+pub(crate) enum Piece<'t> {
+    Text(&'t JsString),
+    Units(Units<'t>),
+}
+
+impl Piece<'_> {
+    #[inline]
+    fn len(self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Units(units) => units.len(),
+        }
+    }
+
+    #[inline]
+    fn is_wide(self) -> bool {
+        match self {
+            Self::Text(text) => text.is_wide(),
+            Self::Units(units) => units.is_wide(),
+        }
+    }
+
+    /// Its bytes, if it is short and all are at most U+00FF.
+    #[inline]
+    fn short_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Units(Units::Latin1(units)) => Some(units),
+            Self::Units(Units::Utf16(_)) => None,
+            Self::Text(text) => {
+                let header = text.header();
+                // SAFETY: the header is there. Only ropes have no units yet, and those are longer.
+                unsafe {
+                    let length = (*header).length as usize;
+                    if (*header).is_wide || length >= MIN_CHILD {
+                        return None;
+                    }
+                    Some(slice::from_raw_parts((*header).units, length))
+                }
+            }
+        }
+    }
+
+    /// Whether a rope keeps it rather than a copy.
+    #[inline]
+    fn child(&self) -> Option<&JsString> {
+        match self {
+            Self::Text(text) if text.len() >= MIN_CHILD => Some(text),
+            _ => None,
+        }
+    }
+}
 
 const START: usize = size_of::<Header>();
 const GROWING_START: usize = START + size_of::<Growth>();
+const CHILDREN_START: usize = START + size_of::<Node>();
 /// Substrings of at least so many bytes keep the string that they are part of, rather than a
 /// copy.
 const MIN_PART: usize = 128;
+/// Strings that are added to and have at least so many code units aren't copied.
+const MIN_CHILD: usize = 256;
+/// Up to so many bytes, the room for a string doubles.
+const MOST_DOUBLED: usize = 1 << 20;
+
+/// How much room to give code units of `size` bytes that will likely be added to.
+fn roomy(size: usize) -> usize {
+    (size + size.min(MOST_DOUBLED).max(size / 2)).max(FIRST_CAPACITY)
+}
+
+/// How long it is as headers have it.
+#[inline]
+fn short(size: usize) -> u32 {
+    u32::try_from(size).expect("strings aren't that long")
+}
+
+impl Node {
+    /// How many bytes its block has.
+    fn size(self) -> usize {
+        CHILDREN_START + self.children as usize * size_of::<Child>() + self.own as usize
+    }
+}
 
 /// The layout of a block with this many bytes.
 fn layout(size: usize) -> Layout {
@@ -113,7 +214,7 @@ impl Header {
     fn new(units: *const u8, length: usize, kind: Kind, is_wide: bool) -> Self {
         Self {
             units,
-            length: u32::try_from(length).expect("strings aren't that long"),
+            length: short(length),
             hash: 0,
             count: 1,
             kind,
@@ -192,7 +293,7 @@ impl JsString {
         // has the only one.
         unsafe {
             if (*header).units.is_null() {
-                join(header);
+                join(header, 0);
             }
             let (units, length) = ((*header).units, (*header).length as usize);
             if (*header).is_wide {
@@ -217,11 +318,7 @@ impl JsString {
             let units = block.add(START);
             let header = block.cast();
             header.write(Header::new(units.as_ptr(), length, Kind::Whole, is_wide));
-            let mut room = Room {
-                next: units.as_ptr(),
-                left: size,
-                is_wide,
-            };
+            let mut room = Room::new(units.as_ptr(), size, is_wide);
             // Dropped if a part is longer than it said.
             let text = Self::from_header(header);
             parts.for_each(|part| room.write(part));
@@ -245,16 +342,236 @@ impl JsString {
         }
     }
 
-    /// The rope of two strings.
-    pub(super) fn rope(left: Self, right: Self) -> Self {
-        let block = allocated(layout(START + size_of::<Halves>()));
-        let is_wide = left.is_wide() || right.is_wide();
-        let length = left.len() + right.len();
+    /// The string of pieces, if that is short and its code units are all at most U+00FF.
+    #[inline]
+    pub(crate) fn of_short_pieces<const N: usize>(pieces: &[Piece<'_>; N]) -> Option<Self> {
+        let mut length = 0;
+        for piece in pieces {
+            length += piece.short_bytes()?.len();
+        }
+        if length >= MIN_CHILD {
+            return None;
+        }
+        // Often nothing is before or after a text.
+        for piece in pieces {
+            if let Piece::Text(text) = piece
+                && text.len() == length
+            {
+                return Some(JsString::clone(text));
+            }
+        }
+        let block = allocated(layout(START + length));
+        // SAFETY: the block has room for a header and the bytes of all pieces.
+        unsafe {
+            let units = block.add(START).as_ptr();
+            let header = block.cast();
+            header.write(Header::new(units, length, Kind::Whole, false));
+            write_short(pieces, units);
+            Some(Self::from_header(header))
+        }
+    }
+
+    /// Adds pieces to this string, if nothing else has it, there is room, and the pieces are short.
+    #[inline]
+    pub(crate) fn append_short<const N: usize>(&mut self, pieces: &[Piece<'_>; N]) -> bool {
+        let mut added = 0;
+        for piece in pieces {
+            let Some(bytes) = piece.short_bytes() else {
+                return false;
+            };
+            added += bytes.len();
+        }
+        let header = self.header();
+        // SAFETY: the header is there, and nothing else reads it if there is one reference. No
+        // other string is in its memory then, which has room for the bytes of all pieces.
+        unsafe {
+            if (*header).count != 1 || (*header).kind != Kind::Growing || (*header).is_wide {
+                return false;
+            }
+            let growth = payload::<Growth>(header);
+            let start = (*header).length as usize;
+            let length = start + added;
+            if length > (*growth).capacity as usize {
+                return false;
+            }
+            write_short(pieces, (*header).units.cast_mut().add(start));
+            #[expect(clippy::cast_possible_truncation, reason = "the capacity isn't more")]
+            let length = length as u32;
+            (*growth).used = length;
+            (*header).length = length;
+            (*header).hash = 0;
+            (*header).ascii = Ascii::Unknown;
+        }
+        true
+    }
+
+    /// The string of pieces that have this many code units together.
+    pub(crate) fn of_pieces<'p>(
+        length: usize,
+        pieces: impl Iterator<Item = Piece<'p>> + Clone,
+    ) -> Self {
+        // Adding to a string is what loops do.
+        if let Some(Piece::Text(first)) = pieces.clone().next()
+            && first.len() >= MIN_CHILD
+            && let Some(text) = first.extended(length - first.len(), pieces.clone().skip(1))
+        {
+            return text;
+        }
+        let is_wide = pieces.clone().any(Piece::is_wide);
+        let kept = pieces.clone().filter(|piece| piece.child().is_some());
+        let (mut children, mut inside) = (0, 0);
+        for piece in kept {
+            children += 1;
+            inside += piece.len();
+        }
+        if children > 0 {
+            return Self::rope(length, length - inside, children, is_wide, pieces);
+        }
+        let size = length << u32::from(is_wide);
+        let block = allocated(layout(START + size));
+        // SAFETY: the block has room for a header and `size` bytes, which `write` checks.
+        unsafe {
+            let units = block.add(START).as_ptr();
+            let header = block.cast();
+            header.write(Header::new(units, length, Kind::Whole, is_wide));
+            let text = Self::from_header(header);
+            let mut room = Room::new(units, size, is_wide);
+            pieces.for_each(|piece| room.write_piece(piece));
+            assert!(room.left == 0, "the pieces are as long as they say");
+            text
+        }
+    }
+
+    /// The rope of pieces, of which so many are its children, and with so many code units of its
+    /// own.
+    fn rope<'p>(
+        length: usize,
+        own: usize,
+        children: usize,
+        is_wide: bool,
+        pieces: impl Iterator<Item = Piece<'p>>,
+    ) -> Self {
+        let own = own << u32::from(is_wide);
+        let node = Node {
+            children: short(children),
+            own: short(own),
+        };
+        let block = allocated(layout(node.size()));
+        // SAFETY: the block has room for the header, the node, so many children, and `own` bytes,
+        // which both are checked.
+        unsafe {
+            let mut child = block.add(CHILDREN_START).cast::<Child>();
+            let units = child.add(children).cast().as_ptr();
+            let mut room = Room::new(units, own, is_wide);
+            let mut written = own;
+            let mut left = children;
+            for piece in pieces {
+                let Some(text) = piece.child() else {
+                    room.write_piece(piece);
+                    continue;
+                };
+                assert!(left > 0, "there are as many children as were counted");
+                left -= 1;
+                child.write(Child {
+                    text: text.clone(),
+                    before: short(written - room.left),
+                });
+                written = room.left;
+                child = child.add(1);
+            }
+            assert!(
+                room.left == 0 && left == 0,
+                "the pieces are as long as they say"
+            );
+            block.add(START).cast().write(node);
+            let header = block.cast();
+            header.write(Header::new(ptr::null(), length, Kind::Rope, is_wide));
+            Self::from_header(header)
+        }
+    }
+
+    /// The memory that this string's code units are in, if they can have room after them, and
+    /// its header.
+    ///
+    /// # Safety
+    ///
+    /// The header is a string's.
+    #[inline]
+    unsafe fn growth(header: *mut Header) -> Option<(*mut Header, *mut Growth)> {
+        // SAFETY: this is what follows headers of these kinds. The string that a part shares is
+        // there as long as the part, and isn't a part.
+        unsafe {
+            match (*header).kind {
+                Kind::Growing => Some((header, payload(header))),
+                Kind::Joined => Some((header, payload::<Node>(header).add(1).cast())),
+                Kind::Part => Self::growth((*payload::<Self>(header)).header()),
+                Kind::Whole | Kind::Rope => None,
+            }
+        }
+    }
+
+    /// Where to add `size` bytes to the code units, if nothing else did so and there is room.
+    #[inline]
+    fn room_after(&self, size: usize) -> Option<(*mut Header, *mut Growth, Room)> {
+        let header = self.header();
+        // SAFETY: the header is there. Its memory has `capacity` bytes, of which `used` ones are
+        // written, and what is written after those is in no string yet.
+        unsafe {
+            let (owner, growth) = Self::growth(header)?;
+            let (own, Growth { capacity, used }) = ((*header).size(), *growth);
+            let end = (*header).units.add(own);
+            let is_last = end == (*owner).units.add(used as usize);
+            if !is_last || size > (capacity - used) as usize {
+                return None;
+            }
+            let room = Room::new(end.cast_mut(), size, (*header).is_wide);
+            Some((owner, growth, room))
+        }
+    }
+
+    /// The string of this and so many code units in pieces, if they can follow the ones of this
+    /// in memory.
+    fn extended<'p>(
+        &self,
+        added: usize,
+        mut pieces: impl Iterator<Item = Piece<'p>> + Clone,
+    ) -> Option<Self> {
+        if !self.is_wide() && pieces.clone().any(Piece::is_wide) {
+            return None;
+        }
+        let header = self.header();
+        let size = added << u32::from(self.is_wide());
+        // SAFETY: the header is there, and so is what its kind says. Only a rope is joined.
+        unsafe {
+            if (*header).units.is_null() {
+                // Something was added to a string, and now to the result: there will be more.
+                if (*children(header)).before > 0 {
+                    return None;
+                }
+                join(header, roomy((*header).size() + size));
+            }
+            let (owner, growth, mut room) = self.room_after(size)?;
+            pieces.by_ref().for_each(|piece| room.write_piece(piece));
+            assert!(room.left == 0, "the pieces are as long as they say");
+            (*growth).used += short(size);
+            let owner = ManuallyDrop::new(Self::from_header(NonNull::new_unchecked(owner)));
+            let (units, length) = ((*header).units, self.len() + added);
+            Some(Self::sharing(&owner, units, length, (*header).is_wide))
+        }
+    }
+
+    /// The string of code units that `owner` has in its memory, and which it keeps.
+    ///
+    /// # Safety
+    ///
+    /// So many are there, of the width of the owner, which isn't a part.
+    unsafe fn sharing(owner: &Self, units: *const u8, length: usize, is_wide: bool) -> Self {
+        let block = allocated(layout(START + size_of::<Self>()));
         // SAFETY: the block has room for both.
         unsafe {
             let header = block.cast();
-            header.write(Header::new(ptr::null(), length, Kind::Rope, is_wide));
-            block.add(START).cast().write([left, right]);
+            header.write(Header::new(units, length, Kind::Part, is_wide));
+            block.add(START).cast().write(owner.clone());
             Self::from_header(header)
         }
     }
@@ -274,23 +591,19 @@ impl JsString {
             }
             return part;
         }
-        // SAFETY: `units` has joined it. A part is followed by the string that has the units,
-        // which the new block then keeps. The block has room for both.
+        // SAFETY: `units` has joined it. A part is followed by the string that has the units.
         unsafe {
             let whole = if (*header).kind == Kind::Part {
-                (*payload::<Self>(header)).clone()
+                &*payload::<Self>(header)
             } else {
-                self.clone()
+                self
             };
-            let block = allocated(layout(START + size_of::<Self>()));
             let first = (*header).units.add(start << shift);
-            let mut own = Header::new(first, end - start, Kind::Part, shift != 0);
+            let part = Self::sharing(whole, first, end - start, shift != 0);
             if (*header).ascii == Ascii::Yes {
-                own.ascii = Ascii::Yes;
+                (*part.header()).ascii = Ascii::Yes;
             }
-            block.cast().write(own);
-            block.add(START).cast().write(whole);
-            Self::from_header(block.cast())
+            part
         }
     }
 
@@ -322,27 +635,82 @@ impl JsString {
         }
     }
 
-    /// Adds parts with this many code units together to this string in place, if nothing else has
-    /// it. Returns whether it did.
+    /// Adds pieces with this many code units together to this string.
     #[inline]
-    pub(crate) fn extend<'u>(
+    pub(crate) fn append<'p>(
         &mut self,
         added: usize,
-        parts: impl Iterator<Item = Units<'u>>,
+        pieces: impl Iterator<Item = Piece<'p>> + Clone,
+    ) {
+        if !self.append_in_place(added, pieces.clone()) {
+            self.append_anew(added, pieces);
+        }
+    }
+
+    /// [`Self::append`], if nothing else has this string and there is room.
+    #[inline]
+    fn append_in_place<'p>(
+        &mut self,
+        added: usize,
+        pieces: impl Iterator<Item = Piece<'p>> + Clone,
     ) -> bool {
         let header = self.header();
-        // SAFETY: the header is there. Nothing else has the string if there is one reference.
-        let can_grow = unsafe {
-            (*header).count == 1 && matches!((*header).kind, Kind::Whole | Kind::Growing)
-        };
-        if !can_grow {
-            return false;
+        // SAFETY: the header is there, and nothing else reads it if there is one reference. A
+        // string with memory of its own is then the only one in there.
+        unsafe {
+            if (*header).count != 1 || !(*header).is_wide && pieces.clone().any(Piece::is_wide) {
+                return false;
+            }
+            if let Some((owner, growth)) = Self::growth(header)
+                && owner == header
+            {
+                (*growth).used = short((*header).size());
+            }
+            let size = added << u32::from((*header).is_wide);
+            let Some((_, growth, mut room)) = self.room_after(size) else {
+                return false;
+            };
+            pieces.for_each(|piece| room.write_piece(piece));
+            assert!(room.left == 0, "the pieces are as long as they say");
+            (*growth).used += short(size);
+            (*header).length += short(added);
+            (*header).hash = 0;
+            if !(*header).is_wide {
+                (*header).ascii = Ascii::Unknown;
+            }
         }
-        let mut builder = StringBuilder::from_string(mem::replace(self, Self::empty()));
-        builder.reserve(added);
-        parts.for_each(|part| builder.push_units(part));
-        *self = builder.into_growing();
         true
+    }
+
+    /// [`Self::append`] where there isn't room, or something else has this string.
+    #[inline(never)]
+    fn append_anew<'p>(&mut self, added: usize, pieces: impl Iterator<Item = Piece<'p>> + Clone) {
+        let header = self.header();
+        // SAFETY: the header is there.
+        let (is_own, kind) = unsafe { ((*header).count == 1, (*header).kind) };
+        if self.len() >= MIN_CHILD && !(is_own && kind == Kind::Growing) {
+            let first = iter::once(Piece::Text(self));
+            #[expect(
+                clippy::map_identity,
+                reason = "it shortens their lifetime to that of `self`"
+            )]
+            let pieces = pieces.map(|piece| -> Piece<'_> { piece });
+            let text = Self::of_pieces(self.len() + added, first.chain(pieces));
+            *self = text;
+            return;
+        }
+        // Something that is added to once will likely be so again.
+        let mut builder = if is_own && kind == Kind::Growing {
+            StringBuilder::from_growing(mem::replace(self, Self::empty()))
+        } else {
+            let size = (self.len() + added) << u32::from(self.is_wide());
+            let mut builder = StringBuilder::with_capacity(roomy(size));
+            builder.push(self);
+            builder
+        };
+        builder.reserve(added);
+        pieces.for_each(|piece| builder.push_piece(piece));
+        *self = builder.into_growing();
     }
 
     /// The string of a block that starts with a header, whose count stands for it.
@@ -361,6 +729,29 @@ impl JsString {
         // SAFETY: nothing follows the header of a static text, and nothing writes to one.
         unsafe { Self::from_header(NonNull::from(header)) }
     }
+}
+
+/// Writes the bytes of short pieces.
+///
+/// # Safety
+///
+/// There is room for them, in no string yet, and [`Piece::short_bytes`] has given all.
+#[inline]
+unsafe fn write_short<const N: usize>(pieces: &[Piece<'_>; N], to: *mut u8) {
+    let mut to = to;
+    for piece in pieces {
+        let bytes = piece.short_bytes().unwrap_or_default();
+        // SAFETY: there is room.
+        unsafe {
+            copy(bytes, to);
+            to = to.add(bytes.len());
+        }
+    }
+}
+
+/// A rope's first child.
+fn children(header: *mut Header) -> *mut Child {
+    payload::<Node>(header).wrapping_add(1).cast()
 }
 
 /// What follows a header.
@@ -415,12 +806,13 @@ unsafe fn free(header: *mut Header) {
     unsafe {
         let size = match (*header).kind {
             Kind::Whole => START + (*header).size(),
-            Kind::Growing => GROWING_START + (*payload::<Growth>(header)).0,
+            Kind::Growing => GROWING_START + (*payload::<Growth>(header)).capacity as usize,
             Kind::Rope => return free_rope(header),
             Kind::Joined => {
+                let growth = children(header).cast::<Growth>().read();
                 let units = (*header).units.cast_mut();
-                alloc::dealloc(units, layout((*payload::<Joined>(header)).0));
-                START + size_of::<Halves>()
+                alloc::dealloc(units, layout(growth.capacity as usize));
+                (*payload::<Node>(header)).size()
             }
             Kind::Part => {
                 payload::<JsString>(header).drop_in_place();
@@ -438,68 +830,57 @@ unsafe fn free(header: *mut Header) {
 /// As for [`free`].
 #[inline(never)]
 unsafe fn free_rope(header: *mut Header) {
-    let mut pending: Vec<*mut Header> = Vec::new();
+    let mut pending: SmallVec<[*mut Header; 16]> = SmallVec::new();
     let mut next = Some(header);
     while let Some(header) = next {
-        next = None;
         // SAFETY: each header here is of a rope without references, which is left once.
-        let halves = unsafe {
-            let halves = payload::<Halves>(header).read();
-            alloc::dealloc(header.cast(), layout(START + size_of::<Halves>()));
-            halves
-        };
-        for half in halves {
-            let header = half.header();
-            // SAFETY: `half` is a reference, which counts until it is dropped.
-            let is_last_of_rope = unsafe { (*header).count == 1 && (*header).kind == Kind::Rope };
-            if !is_last_of_rope {
-                continue;
+        unsafe {
+            let node = payload::<Node>(header).read();
+            for index in 0..node.children as usize {
+                let text = children(header).add(index).read().text;
+                let child = text.header();
+                // The text is a reference, which counts until it is dropped.
+                if (*child).count == 1 && (*child).kind == Kind::Rope {
+                    mem::forget(text);
+                    pending.push(child);
+                }
             }
-            mem::forget(half);
-            pending.extend(next.replace(header));
+            alloc::dealloc(header.cast(), layout(node.size()));
         }
-        next = next.or_else(|| pending.pop());
+        next = pending.pop();
     }
 }
 
-/// Puts the code units of a rope in memory of their own.
+/// Puts the code units of a rope in memory of their own, which has at least `capacity` bytes.
 ///
 /// # Safety
 ///
 /// The header is that of a rope, which has a reference.
 #[cold]
 #[inline(never)]
-unsafe fn join(header: *mut Header) {
-    // SAFETY: nothing changes the ropes meanwhile, and each keeps its halves. The room is as
+unsafe fn join(header: *mut Header, capacity: usize) {
+    // SAFETY: nothing changes the ropes meanwhile, and each keeps its children. The room is as
     // large as their code units together.
     unsafe {
         let size = (*header).size();
-        // Nothing keeps two strings apart that are both empty.
-        let units = allocated(layout(size)).as_ptr();
-        let mut end = size;
-        let mut pending: Vec<*mut Header> = vec![header];
-        while let Some(part) = pending.pop() {
-            if (*part).units.is_null() {
-                let [left, right] = &*payload::<Halves>(part);
-                pending.extend([left.header(), right.header()]);
-                continue;
-            }
-            let part = ManuallyDrop::new(JsString::from_header(NonNull::new_unchecked(part)));
-            let length = part.len() << u32::from((*header).is_wide);
-            end -= length;
-            let mut room = Room {
-                next: units.add(end),
-                left: length,
-                is_wide: (*header).is_wide,
-            };
-            room.write(part.units());
-        }
-        let halves = payload::<Halves>(header).read();
-        payload::<Joined>(header).write(Joined(size));
+        let capacity = capacity.max(size);
+        let units = allocated(layout(capacity)).as_ptr();
+        let mut room = Room::new(units, size, (*header).is_wide);
+        room.write_rope(header);
+        assert!(room.left == 0, "the rope is as long as it says");
+        let node = payload::<Node>(header).read();
+        let first = children(header);
+        let left: SmallVec<[Child; 4]> = (0..node.children as usize)
+            .map(|index| first.add(index).read())
+            .collect();
+        first.cast::<Growth>().write(Growth {
+            capacity: short(capacity),
+            used: short(size),
+        });
         (*header).kind = Kind::Joined;
         (*header).units = units;
         // This can free many other strings, but none of them has this one.
-        drop(halves);
+        drop(left);
     }
 }
 
@@ -511,7 +892,103 @@ struct Room {
     is_wide: bool,
 }
 
+/// Where a rope is being read.
+struct Place {
+    rope: *mut Header,
+    /// The next child.
+    child: usize,
+    /// The next of the code units that the node has itself.
+    own: *const u8,
+}
+
 impl Room {
+    #[inline]
+    const fn new(next: *mut u8, left: usize, is_wide: bool) -> Self {
+        Self {
+            next,
+            left,
+            is_wide,
+        }
+    }
+
+    #[inline]
+    fn write_piece(&mut self, piece: Piece<'_>) {
+        match piece {
+            Piece::Units(units) => self.write(units),
+            Piece::Text(text) => {
+                let header = text.header();
+                // SAFETY: the header is there.
+                if unsafe { (*header).units.is_null() } {
+                    // SAFETY: only a rope has no units yet.
+                    unsafe { self.write_rope(header) };
+                } else {
+                    self.write(text.units());
+                }
+            }
+        }
+    }
+
+    /// Writes what a rope is made of, without joining it.
+    ///
+    /// # Safety
+    ///
+    /// The header is that of a rope that hasn't been joined, which has a reference.
+    #[inline(never)]
+    unsafe fn write_rope(&mut self, header: *mut Header) {
+        // SAFETY: a rope keeps its children, and has as many as it says, and then its own units.
+        let start = |rope| unsafe {
+            let count = (*payload::<Node>(rope)).children as usize;
+            Place {
+                rope,
+                child: 0,
+                own: children(rope).add(count).cast(),
+            }
+        };
+        let mut pending: SmallVec<[Place; 8]> = SmallVec::new();
+        let mut place = start(header);
+        loop {
+            let rope = place.rope;
+            // SAFETY: as above. The code units are as wide as the rope.
+            unsafe {
+                let node = payload::<Node>(rope).read();
+                let end = children(rope).add(node.children as usize);
+                let end = end.cast::<u8>().add(node.own as usize).cast_const();
+                let write_own = |room: &mut Self, place: &mut Place, size: usize| {
+                    if (*rope).is_wide {
+                        #[expect(clippy::cast_ptr_alignment, reason = "wide units are aligned")]
+                        let units = slice::from_raw_parts(place.own.cast::<u16>(), size / 2);
+                        room.write(Units::Utf16(units));
+                    } else {
+                        room.write(Units::Latin1(slice::from_raw_parts(place.own, size)));
+                    }
+                    place.own = place.own.add(size);
+                };
+                if place.child < node.children as usize {
+                    let child = &*children(rope).add(place.child);
+                    write_own(self, &mut place, child.before as usize);
+                    place.child += 1;
+                    let text = child.text.header();
+                    if !(*text).units.is_null() {
+                        self.write(child.text.units());
+                        continue;
+                    }
+                    let is_done = place.child == node.children as usize && place.own == end;
+                    let left = mem::replace(&mut place, start(text));
+                    if !is_done {
+                        pending.push(left);
+                    }
+                    continue;
+                }
+                let rest = end.offset_from_unsigned(place.own);
+                write_own(self, &mut place, rest);
+            }
+            let Some(next) = pending.pop() else {
+                return;
+            };
+            place = next;
+        }
+    }
+
     /// Writes code units, all at most U+00FF if there is only a byte for each.
     #[expect(clippy::cast_possible_truncation, reason = "the units fit")]
     #[inline]
@@ -521,10 +998,7 @@ impl Room {
         // SAFETY: there is, and what was allocated just now is apart from every string.
         unsafe {
             match units {
-                Units::Latin1(units) if !self.is_wide => {
-                    self.next
-                        .copy_from_nonoverlapping(units.as_ptr(), units.len());
-                }
+                Units::Latin1(units) if !self.is_wide => copy(units, self.next),
                 Units::Latin1(units) => {
                     #[expect(clippy::cast_ptr_alignment, reason = "wide units are aligned")]
                     let next = self.next.cast::<u16>();
@@ -545,6 +1019,55 @@ impl Room {
             self.next = self.next.add(size);
         }
         self.left -= size;
+    }
+}
+
+/// Copies bytes, without a call if there are few.
+///
+/// # Safety
+///
+/// There is room for them, apart from where they are.
+#[inline]
+unsafe fn copy(bytes: &[u8], to: *mut u8) {
+    let (from, size) = (bytes.as_ptr(), bytes.len());
+    // SAFETY: each of the two copies is inside, and they can overlap.
+    unsafe {
+        let both = |half: usize| {
+            let (last, to_last) = (from.add(size - half), to.add(size - half));
+            (last, to_last)
+        };
+        match size {
+            0 => {}
+            1 => to.write(*from),
+            2..4 => {
+                let (last, to_last) = both(2);
+                let (a, b) = (from.cast::<[u8; 2]>().read(), last.cast::<[u8; 2]>().read());
+                to.cast::<[u8; 2]>().write(a);
+                to_last.cast::<[u8; 2]>().write(b);
+            }
+            4..8 => {
+                let (last, to_last) = both(4);
+                let (a, b) = (from.cast::<[u8; 4]>().read(), last.cast::<[u8; 4]>().read());
+                to.cast::<[u8; 4]>().write(a);
+                to_last.cast::<[u8; 4]>().write(b);
+            }
+            8..=16 => {
+                let (last, to_last) = both(8);
+                let (a, b) = (from.cast::<[u8; 8]>().read(), last.cast::<[u8; 8]>().read());
+                to.cast::<[u8; 8]>().write(a);
+                to_last.cast::<[u8; 8]>().write(b);
+            }
+            17..=32 => {
+                let (last, to_last) = both(16);
+                let (a, b) = (
+                    from.cast::<[u8; 16]>().read(),
+                    last.cast::<[u8; 16]>().read(),
+                );
+                to.cast::<[u8; 16]>().write(a);
+                to_last.cast::<[u8; 16]>().write(b);
+            }
+            _ => to.copy_from_nonoverlapping(from, size),
+        }
     }
 }
 
@@ -587,29 +1110,23 @@ impl StringBuilder {
         }
     }
 
-    /// One that goes on with a string that nothing else has, and that isn't a rope or a part.
-    #[inline]
-    fn from_string(text: JsString) -> Self {
+    /// One that goes on with a growing string that nothing else has.
+    fn from_growing(text: JsString) -> Self {
         let text = ManuallyDrop::new(text);
         let header = text.header();
-        // SAFETY: the block is the builder's now, or is freed after its units were copied.
+        // SAFETY: the header is there. The block is the builder's now.
         unsafe {
-            let (length, is_wide) = ((*header).length as usize, (*header).is_wide);
-            if (*header).kind == Kind::Growing {
-                return Self {
-                    block: text.0.cast(),
-                    capacity: (*payload::<Growth>(header)).0,
-                    length,
-                    is_wide,
-                    is_truncated: false,
-                };
+            assert!(
+                (*header).kind == Kind::Growing && (*header).count == 1,
+                "nothing else has it"
+            );
+            Self {
+                block: text.0.cast(),
+                capacity: (*payload::<Growth>(header)).capacity as usize,
+                length: (*header).length as usize,
+                is_wide: (*header).is_wide,
+                is_truncated: false,
             }
-            // Something that grows once will likely do so again.
-            let mut out = Self::with_capacity((2 * (*header).size()).max(FIRST_CAPACITY));
-            out.is_wide = is_wide;
-            out.push_units(text.units());
-            free(header);
-            out
         }
     }
 
@@ -638,7 +1155,7 @@ impl StringBuilder {
     #[cold]
     #[inline(never)]
     fn grow(&mut self, size: usize) {
-        let capacity = size.max(2 * self.capacity).max(FIRST_CAPACITY);
+        let capacity = size.max(roomy(self.capacity));
         let new = layout(GROWING_START + capacity);
         self.block = if self.capacity == 0 {
             allocated(new)
@@ -679,7 +1196,30 @@ impl StringBuilder {
 
     /// Appends a string.
     pub fn push(&mut self, text: &JsString) {
-        self.push_units(text.units());
+        self.push_piece(Piece::Text(text));
+    }
+
+    /// Appends a piece.
+    fn push_piece(&mut self, piece: Piece<'_>) {
+        if piece.len() == 0 {
+            return;
+        }
+        if !self.is_wide && piece.is_wide() {
+            self.widen(piece.len());
+        }
+        self.reserve(piece.len());
+        let mut room = self.room();
+        room.write_piece(piece);
+        self.length += piece.len();
+    }
+
+    /// What is left of the room.
+    #[inline]
+    fn room(&self) -> Room {
+        let size = self.size();
+        // SAFETY: that is at most where the block ends.
+        let next = unsafe { self.start().add(size) };
+        Room::new(next, self.capacity - size, self.is_wide)
     }
 
     /// Appends code units.
@@ -692,12 +1232,7 @@ impl StringBuilder {
             self.widen(units.len());
         }
         self.reserve(units.len());
-        let mut room = Room {
-            // SAFETY: that is at most where the block ends.
-            next: unsafe { self.start().add(self.size()) },
-            left: self.capacity - self.size(),
-            is_wide: self.is_wide,
-        };
+        let mut room = self.room();
         room.write(units);
         self.length += units.len();
     }
@@ -789,7 +1324,10 @@ impl StringBuilder {
                 Kind::Growing,
                 this.is_wide,
             ));
-            payload::<Growth>(header.as_ptr()).write(Growth(this.capacity));
+            payload::<Growth>(header.as_ptr()).write(Growth {
+                capacity: short(this.capacity),
+                used: short(this.size()),
+            });
             JsString::from_header(header)
         }
     }

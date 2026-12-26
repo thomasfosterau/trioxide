@@ -4,10 +4,13 @@ use oxc_ast::ast::{
     CallExpression, ComputedMemberExpression, Expression, SimpleAssignmentTarget,
     StaticMemberExpression, TemplateLiteral,
 };
-use oxc_syntax::operator::BinaryOperator;
+use oxc_semantic::SymbolFlags;
+use oxc_syntax::{operator::BinaryOperator, symbol::SymbolId};
 
-use super::{Ex, Integer, Kind, Lowerer, Stored, Unit, expression::returned, quote, tag_of};
-use crate::analysis::{Type, Variable};
+use super::{
+    Ex, Integer, Kind, Lowerer, Stored, Unit, assign::Place, expression::returned, quote, tag_of,
+};
+use crate::analysis::{Capture, Storage, Type, Variable};
 
 impl Ex {
     /// A `js::JsString` that nothing else owns.
@@ -27,13 +30,40 @@ impl Ex {
         }
     }
 
+    /// The code for what this adds to the end of the String that `held` is the code of, if it
+    /// only does that.
+    pub(super) fn added_to(&self, held: &Self) -> Option<String> {
+        let (first, rest) = self.parts.as_ref()?.split_first()?;
+        (held.parts.is_none() && held.string_parts("to_text") == [first.as_str()])
+            .then(|| rest.join(", "))
+    }
+
     /// The code for what this adds to the end of the variable `name`, if it only does that.
-    pub(super) fn added_to(&self, name: &str) -> Option<String> {
+    pub(super) fn added_to_variable(&self, name: &str) -> Option<String> {
         let (first, rest) = self.parts.as_ref()?.split_first()?;
         let rest = rest.join(", ");
         let mut words = rest.split(|it: char| !it.is_alphanumeric() && it != '_');
-        (*first == format!("js::Part::text(&{name})") && !words.any(|word| word == name))
-            .then_some(rest)
+        let is_first = [
+            format!("js::Part::text(&{name})"),
+            format!("js::Part::optional(&{name})"),
+        ]
+        .contains(first);
+        (is_first && !words.any(|word| word == name)).then_some(rest)
+    }
+
+    /// Whether this concatenation is the same as `other`, or the other way around, without making
+    /// a String of it.
+    pub(super) fn concatenation_is(&self, other: &Self, is_first: bool) -> Option<String> {
+        let parts = self.parts.as_ref()?.join(", ");
+        if !matches!(other.ty, Type::String | Type::OptionalString) || other.text.is_some() {
+            return None;
+        }
+        let other = other.string_ref();
+        Some(if is_first {
+            format!("js::concatenation_is(&[{parts}], {other})?")
+        } else {
+            format!("js::is_concatenation({other}, &[{parts}])?")
+        })
     }
 
     /// A String as a `&js::JsString`.
@@ -171,6 +201,68 @@ fn single_unit(text: &str) -> Option<String> {
 }
 
 impl<'a> Lowerer<'_, 'a> {
+    /// Whether `one` or `other` adds to the String that the variable has.
+    pub(super) fn is_growing(
+        &self,
+        symbol: SymbolId,
+        one: &Expression<'a>,
+        other: &Expression<'a>,
+    ) -> bool {
+        let is_text = self
+            .variable(symbol)
+            .is_some_and(|it| matches!(it.ty, Type::String | Type::OptionalString));
+        let adds = |mut it: &Expression<'a>| loop {
+            it = match it.without_parentheses() {
+                Expression::BinaryExpression(sum) if sum.operator == BinaryOperator::Addition => {
+                    &sum.left
+                }
+                Expression::TemplateLiteral(template)
+                    if template
+                        .quasis
+                        .first()
+                        .is_some_and(|it| it.value.raw.is_empty()) =>
+                {
+                    match template.expressions.first() {
+                        Some(first) => first,
+                        None => return false,
+                    }
+                }
+                Expression::Identifier(id) => return self.symbol(id) == Some(symbol),
+                _ => return false,
+            }
+        };
+        is_text && (adds(one) || adds(other))
+    }
+
+    /// `place += …` as a statement, where a field or a variable that other functions have holds
+    /// a String. It can then grow in place.
+    pub(super) fn grow(&mut self, place: &Place, value: &Ex) -> Option<String> {
+        value.parts.as_ref()?;
+        let (held, cell) = match place {
+            Place::Field(object, field) => (field.get(object), field.text_cell(object)?),
+            Place::Variable(symbol) => {
+                let variable = self.variable(*symbol)?;
+                let is_binding = matches!(variable.storage, Storage::Shared | Storage::Static)
+                    && variable.ty == Type::String
+                    && !variable.is_checked;
+                let flags = self.module.scoping.symbol_flags(*symbol);
+                if !is_binding
+                    || flags.intersects(SymbolFlags::ConstVariable | SymbolFlags::Import)
+                    || flags.is_function()
+                {
+                    return None;
+                }
+                let name = self.name(Capture::Symbol(*symbol));
+                (self.read(*symbol), format!("&{name}"))
+            }
+            _ => return None,
+        };
+        let added = value.added_to(&held)?;
+        let held = held.string_owned();
+        // The program sees what the place held before the rest was evaluated.
+        Some(format!("js::append_to({cell}, {held}, &[{added}])?;"))
+    }
+
     /// `left + right`, where one is a String.
     pub(super) fn added(&self, left: &Ex, right: &Ex) -> Ex {
         let is_primitive = !matches!(left.ty.defined(), Type::Any | Type::Unknown);
@@ -320,6 +412,12 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let object = self.expression(&it.object);
+        if check.is_empty()
+            && let Some(parts) = &object.parts
+        {
+            let length = format!("js::concatenation_length(&[{}])?", parts.join(", "));
+            return Some(Ex::integer(Integer::Unsigned(length)));
+        }
         let around = self.view(&it.object).unwrap_or_else(|| object.place());
         let length = around.wrap(&format!("{}{check}.length()", around.place));
         Some(Ex::integer(Integer::Unsigned(length)))

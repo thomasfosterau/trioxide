@@ -306,6 +306,14 @@ impl FieldAccess {
         }
     }
 
+    /// The `js::Field` of `object` that this is, if it holds a String.
+    pub fn text_cell(&self, object: &str) -> Option<String> {
+        let is_plain = self.place == Place::Struct
+            && self.ty == Type::String
+            && !(self.is_tag || self.is_fixed || self.is_link || self.object.is_nullable);
+        is_plain.then(|| format!("&{object}.{}", self.name))
+    }
+
     /// Assigns the field of `object`, code that can be used twice, as a statement.
     pub fn set(&self, object: &str, value: &Ex) -> String {
         let code = value.represented_as(self.stored());

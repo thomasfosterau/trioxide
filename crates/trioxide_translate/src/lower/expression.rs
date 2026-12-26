@@ -1723,6 +1723,14 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(result) = self.optional_operator(operator, left, right) {
             return result;
         }
+        let is_test = operator.is_equality();
+        if is_test
+            && let Some(test) =
+                (left.concatenation_is(right, true)).or_else(|| right.concatenation_is(left, false))
+        {
+            let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+            return Ex::boolean(format!("{}{test}", if is_negated { "!" } else { "" }));
+        }
         let both_strings = left.ty == Type::String && right.ty == Type::String;
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
