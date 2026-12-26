@@ -19,7 +19,7 @@ use super::{
     Chain, Ex, Integer, Kind, Lender, Lowerer, Unit, argument_expressions,
     integers::compared,
     js_string, literal_to_uint32, quote,
-    structs::{self, FieldAccess, tag_as},
+    structs::{self, FieldAccess, numbers, tag_as},
 };
 use crate::analysis::{
     Capture, Direct, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied,
@@ -30,7 +30,7 @@ use crate::{
     members::namespace_member,
     module::constant_specifier,
     scripts::ScriptCall,
-    structs::{Form, InstanceType, StructId, array_test, print_console},
+    structs::{Claim, Form, InstanceType, StructId, array_test, print_console},
     with_statements::{ScopedName, with_object},
 };
 
@@ -59,6 +59,12 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
         let node = expression.node_id();
         let types = &self.module.analysis.structs.types;
+        if let Some((claim, ty)) = types.claim(node) {
+            let outer = types.open(Some(node));
+            let value = self.expression(expression);
+            self.module.analysis.structs.types.open(outer);
+            return self.claimed(&value, claim, *ty);
+        }
         if types.is_boxed(node) {
             if let Expression::Identifier(it) = expression
                 && let Some(symbol) = self.symbol(it)
@@ -594,6 +600,26 @@ impl<'a> Lowerer<'_, 'a> {
             }
             _ => value,
         }
+    }
+
+    /// The instance that a value stands for because code uses a private name of its class on it.
+    fn claimed(&self, value: &Ex, claim: &Claim, ty: InstanceType) -> Ex {
+        let (of, name) = (self.type_name(claim.of), self.private_name(claim.name));
+        let has_name = match &claim.classes {
+            Some(classes) => format!("|it| matches!(it.class, {})", numbers(classes)),
+            None => "|_| true".to_owned(),
+        };
+        let action = if claim.is_write { "write" } else { "read" };
+        let value = value.by_ref();
+        let function = if ty.is_nullable {
+            "nullable_with"
+        } else {
+            "instance_with"
+        };
+        Ex::instance(
+            format!("js::{function}::<{of}>({value}, &{name}, \"{action}\", {has_name})?"),
+            ty,
+        )
     }
 
     /// The field of an instance, whose object ends an optional chain if `?.` follows it.

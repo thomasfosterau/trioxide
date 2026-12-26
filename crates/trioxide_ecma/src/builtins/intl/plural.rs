@@ -5,13 +5,15 @@ use icu_locale::Locale;
 use super::{
     IntlSlots, Service, canonicalize_locale_list, data,
     decimal::{Amount, DigitOptions},
-    define_class, locale_matcher, lookup, prototypes, record, slots, string_option,
-    supported_locales_of,
+    define_class, locale_matcher, lookup,
+    number::{Formatter, Settings, Style},
+    number_format::amount,
+    prototypes, record, slots, string_option, supported_locales_of,
 };
 use crate::{
     Call, Completion, Object, Value,
     builtins::{Slots, create_from_constructor, incompatible_receiver},
-    create_array_from_list, error, to_number,
+    create_array_from_list, error,
 };
 
 const NAME: &str = "Intl.PluralRules";
@@ -21,8 +23,8 @@ const NAME: &str = "Intl.PluralRules";
 pub(crate) struct Rules {
     locale: String,
     kind: &'static str,
-    digits: DigitOptions,
-    plurals: Plurals,
+    /// Writes the numbers whose categories these are the rules for.
+    formatter: Formatter,
 }
 
 /// The plural categories of a language's numbers.
@@ -159,23 +161,14 @@ impl Plurals {
             .unwrap_or("other")
     }
 
-    /// The categories, in V8's order.
+    /// The categories, in ECMA-402's order.
     fn categories(&self) -> Vec<&'static str> {
-        let mut names: Vec<_> = self.rules.iter().map(|(category, _)| *category).collect();
-        names.sort_unstable();
-        names.push("other");
-        names
-    }
-}
-
-impl Rules {
-    fn category(&self, number: f64) -> &'static str {
-        let Amount::Finite(mut number) = Amount::from(number) else {
-            return "other";
-        };
-        let least = self.digits.round(&mut number);
-        let (whole, fraction) = self.digits.digits(&number, least);
-        self.plurals.select(&whole, &fraction, 0)
+        let has = |name: &str| self.rules.iter().any(|(category, _)| *category == name);
+        ["zero", "one", "two", "few", "many"]
+            .into_iter()
+            .filter(|name| has(name))
+            .chain(["other"])
+            .collect()
     }
 }
 
@@ -195,13 +188,25 @@ fn create(call: &Call<'_>) -> Completion<Rules> {
     locale_matcher(&options, NAME)?;
     let kind =
         string_option(&options, "type", &["cardinal", "ordinal"], NAME)?.unwrap_or("cardinal");
-    let digits = DigitOptions::read(&options, (0, 3), false, NAME)?;
+    let notations = ["standard", "compact", "scientific", "engineering"];
+    let notation = string_option(&options, "notation", &notations, NAME)?.unwrap_or("standard");
+    let compact_display =
+        string_option(&options, "compactDisplay", &["short", "long"], NAME)?.unwrap_or("short");
+    let digits = DigitOptions::read(&options, (0, 3), notation == "compact", NAME)?;
     let (locale, _) = lookup(&requested, Service::Plural);
+    let settings = Settings {
+        style: Style::Decimal,
+        digits,
+        grouping: Some("auto"),
+        notation,
+        compact_display,
+        sign_display: "auto",
+    };
     Ok(Rules {
         locale: locale.to_string(),
         kind,
-        digits,
-        plurals: Plurals::new(&locale, kind == "ordinal"),
+        formatter: Formatter::new(&locale, "latn", settings, false)
+            .with_plurals(Plurals::new(&locale, kind == "ordinal")),
     })
 }
 
@@ -212,7 +217,7 @@ pub(super) fn set_up(intl: &Object) {
             return create_from_constructor(call, NAME, &prototypes().plural, Slots::Ordinary)
                 .map(Value::from);
         }
-        let slots = Slots::Intl(Box::new(IntlSlots::Plural(create(call)?)));
+        let slots = Slots::Intl(Box::new(IntlSlots::Plural(Box::new(create(call)?))));
         Ok(create_from_constructor(call, NAME, &prototypes().plural, slots)?.into())
     });
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
@@ -221,22 +226,32 @@ pub(super) fn set_up(intl: &Object) {
     prototype.methods(&[
         ("resolvedOptions", 0, |call| {
             let own = this_rules(call, "Intl.PluralRules.prototype.resolvedOptions")?;
+            let settings = &own.formatter.settings;
             let mut properties = vec![
                 ("locale", own.locale.as_str().into()),
                 ("type", own.kind.into()),
+                ("notation", settings.notation.into()),
             ];
-            own.digits.describe(&mut properties);
-            let categories = own.plurals.categories().into_iter().map(Value::from);
+            if settings.notation == "compact" {
+                properties.push(("compactDisplay", settings.compact_display.into()));
+            }
+            settings.digits.describe(&mut properties);
+            let categories = own
+                .formatter
+                .plurals
+                .categories()
+                .into_iter()
+                .map(Value::from);
             properties.push((
                 "pluralCategories",
                 create_array_from_list(categories).into(),
             ));
-            own.digits.describe_rounding(&mut properties);
+            settings.digits.describe_rounding(&mut properties);
             Ok(record(&properties))
         }),
         ("select", 1, |call| {
             let own = this_rules(call, "Intl.PluralRules.prototype.select")?;
-            Ok(own.category(to_number(call.borrowed(0))?).into())
+            Ok(own.formatter.category(&amount(call.borrowed(0))?).into())
         }),
         ("selectRange", 2, |call| {
             let own = this_rules(call, "Intl.PluralRules.prototype.selectRange")?;
@@ -248,16 +263,17 @@ pub(super) fn set_up(intl: &Object) {
             };
             read(0, "startRange")?;
             read(1, "endRange")?;
-            let start = to_number(call.borrowed(0))?;
-            let end = to_number(call.borrowed(1))?;
-            for (value, name) in [(start, "startRange"), (end, "endRange")] {
-                if value.is_nan() {
+            let start = amount(call.borrowed(0))?;
+            let end = amount(call.borrowed(1))?;
+            for (value, name) in [(&start, "startRange"), (&end, "endRange")] {
+                if *value == Amount::NaN {
                     return Err(error::range_error(&format!("Invalid {name} : NaN")));
                 }
             }
+            let own = &own.formatter;
             Ok(own
                 .plurals
-                .range(own.category(start), own.category(end))
+                .range(own.category(&start), own.category(&end))
                 .into())
         }),
     ]);

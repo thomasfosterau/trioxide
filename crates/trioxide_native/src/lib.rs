@@ -19,6 +19,7 @@ pub mod numeric;
 mod parts;
 mod training;
 mod value;
+mod workers;
 pub mod workspace;
 
 use trioxide_analysis::Facts;
@@ -28,6 +29,7 @@ use trioxide_wasm::IslandSource;
 
 pub use build::{BuildOptions, build};
 pub use value::{escape, quote};
+pub use workers::write_worker;
 
 /// The program to compile.
 #[derive(Debug, Clone, Copy)]

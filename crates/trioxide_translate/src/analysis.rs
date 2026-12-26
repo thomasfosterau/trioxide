@@ -2961,6 +2961,7 @@ fn find_structs<'a>(
         changes,
         has_plain_classes: false,
         named_writes: FxHashSet::default(),
+        claims: structs::Uses::default(),
     })
 }
 
