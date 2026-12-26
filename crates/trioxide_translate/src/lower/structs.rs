@@ -44,6 +44,9 @@ pub(super) struct StructNames {
     pub new: String,
     /// The variable that says whether its only class is declared, if that is checked.
     declared: Option<String>,
+    /// The variable for what the objects that stand for its instances have in common, if it is of
+    /// one class.
+    objects: String,
     /// Those of the classes, if there are several.
     pub classes: Vec<ClassNames>,
     /// That of the enum with some of the fields.
@@ -70,6 +73,14 @@ pub(super) struct ClassNames {
     fields: String,
     /// The variable that says whether the class is declared, if that is checked.
     declared: Option<String>,
+    /// The variable for what the objects that stand for its instances have in common.
+    objects: String,
+}
+
+/// Chooses the name of that variable.
+fn objects_name(class: &str, items: &mut Names) -> String {
+    let snake = crate::names::snake_case(class);
+    items.unique(format!("{}_OBJECTS", snake.to_uppercase()))
 }
 
 /// Chooses the name of the variable that says whether a class is declared, if that is checked.
@@ -88,6 +99,7 @@ impl ClassNames {
             init: name("init"),
             fields: name("fields"),
             declared: declared_name(class, items),
+            objects: objects_name(&class.name, items),
         }
     }
 }
@@ -108,6 +120,9 @@ impl StructNames {
         let mut fields = Names::default();
         // The collector's.
         fields.unique("header".to_owned());
+        if structure.is_opened {
+            fields.unique("face".to_owned());
+        }
         if structure.is_family() {
             fields.unique("class".to_owned());
         }
@@ -155,6 +170,7 @@ impl StructNames {
                 [class] => declared_name(class, items),
                 _ => None,
             },
+            objects: objects_name(&structure.name, items),
             classes: Vec::new(),
         }
     }
@@ -1032,8 +1048,8 @@ impl<'a> Lowerer<'_, 'a> {
             String::new()
         };
         Some(match method {
-            ListMethod::IndexOf => Ex::number(format!("{list}.index_of(&{values})")).simple(),
-            ListMethod::Includes => Ex::boolean(format!("{list}.includes(&{values})")).simple(),
+            ListMethod::IndexOf => Ex::number(format!("{list}.index_of({values})")).simple(),
+            ListMethod::Includes => Ex::boolean(format!("{list}.includes({values})")).simple(),
             ListMethod::Fill => Ex::instance(format!("{list}.fill(&{values})"), list_type),
             ListMethod::Reverse => Ex::instance(format!("{list}.reverse()"), list_type),
             ListMethod::Sort => Ex::instance(format!("{list}.sort_as_text()?"), list_type),
@@ -1102,6 +1118,17 @@ impl<'a> Lowerer<'_, 'a> {
         let own = names.classes.get(class).map(|it| &it.declared);
         let name = own.unwrap_or(&names.declared).as_ref()?;
         Some(self.item(structure.classes.get(class)?.module, name))
+    }
+
+    /// The path of the variable for what the objects that stand for instances of one of a struct's
+    /// classes have in common.
+    pub(super) fn objects(&self, id: StructId, class: usize) -> String {
+        let (structure, names) = self.structure(id);
+        let own = names.classes.get(class).map(|it| &it.objects);
+        self.item(
+            structure.classes[class].module,
+            own.unwrap_or(&names.objects),
+        )
     }
 
     /// Declares the top-level variables that hold instances and functions use.
@@ -1301,6 +1328,11 @@ impl<'a> Lowerer<'_, 'a> {
         if structure.is_cyclic {
             fields.push_str("header: js::Header,");
             initial.push_str("header: js::Header::new(),");
+        }
+        if structure.is_opened {
+            fields.push_str("face: js::Face,");
+            initial.push_str("face: ::std::default::Default::default(),");
+            links.push_str("links.face(&self.face);");
         }
         if structure.is_family() {
             let _ = write!(fields, "{public}class: u32,");
@@ -1937,6 +1969,8 @@ impl<'a> Lowerer<'_, 'a> {
             start = format!("{{ let this = &this; {start} }}\n");
         }
         self.struct_methods(it, id, class);
+        self.faced_struct(id);
+        self.faced_class(it, id, 0);
         let (signature, arguments) = self.passed_on(class, false);
         if let Some(constructor) = &class.constructor {
             let _ = writeln!(
@@ -1968,12 +2002,14 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if number == 0 {
             self.items.push_str(&declaration);
+            self.faced_struct(id);
         }
         if !class.is_used {
             return;
         }
         let fields = self.instance_fields(it, id);
         self.struct_methods(it, id, class);
+        self.faced_class(it, id, number);
         let name = self.type_name(id);
         let names = &self.names.structs[id.0].classes[number];
         let (signature, arguments) = self.passed_on(class, structure.is_error_class(number));
@@ -2399,8 +2435,8 @@ impl<'a> Lowerer<'_, 'a> {
                 target.returns
             }
         });
-        let ty = match analysis.structs.types.get(&call) {
-            Some(ty) => Type::Instance(*ty),
+        let ty = match analysis.structs.own(call) {
+            Some(ty) => Type::Instance(ty),
             None => analysis.with_others(call, results.fold(Type::Unknown, Type::join)),
         };
         // An optional call only evaluates arguments if there is a method.
@@ -2453,7 +2489,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let _ = write!(code, "_ => {},", Ex::undefined().represented_as(ty));
             }
             None if may_lack_method => {
-                let _ = write!(code, "_ => return Err(js::type_error({error})),");
+                let _ = write!(code, "_ => Err(js::type_error({error}))?,");
             }
             None => code.push_str("_ => unreachable!(),"),
         }
@@ -2472,6 +2508,17 @@ impl<'a> Lowerer<'_, 'a> {
             Type::Instance(ty) => ty.is_nullable,
             ty => matches!(ty, Type::Mixed(_)),
         };
+        if let InstanceTest::Faced(of, classes) = test {
+            let name = self.type_name(*of);
+            let found = format!("js::instance_behind::<{name}>({})", left.by_ref());
+            return Some(Ex::boolean(match classes {
+                Some(classes) => format!(
+                    "{found}.is_some_and(|it| matches!(it.class, {}))",
+                    numbers(classes)
+                ),
+                None => format!("{found}.is_some()"),
+            }));
+        }
         let left = left.operand();
         Some(Ex::boolean(match (test, is_nullable) {
             (InstanceTest::Never, _) => format!("{{ let _ = {left}; false }}"),
@@ -2496,7 +2543,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             // Only `in` is for that.
-            (InstanceTest::Property(_) | InstanceTest::Defined(_), _) => return None,
+            (InstanceTest::Property(_) | InstanceTest::Defined(_) | InstanceTest::Faced(..), _) => {
+                return None;
+            }
         }))
     }
 
@@ -2539,6 +2588,7 @@ impl<'a> Lowerer<'_, 'a> {
             InstanceTest::Never | InstanceTest::Boxed(..) => {
                 format!("{{ let _ = {instance}; false }}")
             }
+            InstanceTest::Faced(..) => return None,
             InstanceTest::Always => format!("{{ let _ = {instance}; true }}"),
             InstanceTest::Classes(classes) => {
                 format!("matches!({instance}.class, {})", numbers(classes))

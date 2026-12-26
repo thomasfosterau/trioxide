@@ -13,11 +13,12 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     Attributes, Binding, Call, Completion, JsString, Literal, Property, PropertyKey, PropertyValue,
-    Symbol, Value,
+    Symbol, Throw, Value,
     array::{Array, Elements},
     builtins::{Slots, typed_array},
     class::{ClassElements, PrivateElement, PrivateName},
     error,
+    face::FacedInstance,
     heap::{self, Header},
     key,
     properties::{Properties, Shape, Slot},
@@ -56,9 +57,11 @@ impl Special {
             Slots::TypedArray(_) => Self::NUMERIC,
             Slots::Error(_) => Self::STACK,
             // Functions get their first properties when they are needed.
-            Slots::Function(_) | Slots::Boxed(_) | Slots::Proxy(_) | Slots::Namespace(_) => {
-                Self::ANY
-            }
+            Slots::Function(_)
+            | Slots::Boxed(_)
+            | Slots::Proxy(_)
+            | Slots::Namespace(_)
+            | Slots::Instance(_) => Self::ANY,
             _ => Self::NONE,
         }
     }
@@ -417,6 +420,43 @@ impl Object {
         }))
     }
 
+    /// The face of an instance: its properties are `fields`, whose values the instance has.
+    pub(crate) fn face(
+        prototype: Self,
+        slots: Slots,
+        shape: Option<&'static Shape>,
+        fields: &[PropertyKey],
+    ) -> Self {
+        let face = Self::with_slots(Some(prototype), slots);
+        let mut properties = face.0.properties.borrow_mut();
+        if let Some(shape) = shape {
+            *properties = Properties::with_values(shape, vec![Value::Undefined; fields.len()]);
+        } else {
+            for key in fields {
+                properties.insert(key, Property::data(Value::Undefined, Attributes::ALL));
+            }
+        }
+        drop(properties);
+        face
+    }
+
+    /// The field that a property of an instance's face stands for.
+    fn field(&self, key: &PropertyKey) -> Option<(&FacedInstance, usize)> {
+        let Slots::Instance(instance) = self.slots() else {
+            return None;
+        };
+        Some((instance, instance.position(key)?))
+    }
+
+    /// Has to be called when the object gets something that it can't lose, but that it would if it
+    /// were made again: it may only be the face of an instance.
+    #[inline]
+    pub(crate) fn will_matter(&self) {
+        if let Slots::Instance(instance) = self.slots() {
+            instance.hold(self);
+        }
+    }
+
     /// The shape, if the object shares its keys and has `count`.
     fn shape_with(&self, count: usize) -> Option<&'static Shape> {
         let shape = self.0.properties.borrow().shape()?;
@@ -542,6 +582,7 @@ impl Object {
     /// Stores a property without any checks.
     pub(crate) fn store(&self, key: &PropertyKey, property: Property) {
         self.will_hold_property(&property);
+        self.will_matter();
         if let (Some(array), PropertyKey::Index(index)) = (self.as_array(), key) {
             if let PropertyValue::Data(value) = &property.value
                 && property.attributes == Attributes::ALL
@@ -612,7 +653,7 @@ impl Object {
     /// Whether it is an object without internal slots, as programs see it.
     pub(crate) fn is_ordinary(&self) -> bool {
         match self.slots() {
-            Slots::Ordinary => true,
+            Slots::Ordinary | Slots::Instance(_) => true,
             Slots::Boxed(boxed) => !boxed.is_error(),
             _ => false,
         }
@@ -838,6 +879,7 @@ impl Object {
 
     pub(crate) fn set_weak_entry(&self, map: u64, value: Value) {
         self.will_hold(&value);
+        self.will_matter();
         self.rare_mut(|rare| rare.weak.insert(map, value));
     }
 
@@ -912,6 +954,7 @@ impl Object {
                 self.will_hold(set);
             }
         }
+        self.will_matter();
         self.rare_mut(
             |rare| match rare.private.iter_mut().find(|(own, _)| own == name) {
                 Some((_, own)) => *own = element,
@@ -1079,6 +1122,7 @@ impl Object {
             ancestor = next;
         }
         self.will_hold(&prototype.as_ref().into());
+        self.will_matter();
         self.changed();
         *self.0.prototype.borrow_mut() = prototype;
         Ok(true)
@@ -1099,6 +1143,7 @@ impl Object {
             return proxy::prevent_extensions(proxy);
         }
         self.materialize();
+        self.will_matter();
         if let Some(array) = self.as_array() {
             self.make_sparse(array);
         }
@@ -1159,6 +1204,15 @@ impl Object {
                     let own = self.0.properties.borrow().get(key);
                     return Ok(own.map(|own| Property {
                         value: PropertyValue::Data(binding.value()),
+                        ..own
+                    }));
+                }
+            }
+            Slots::Instance(instance) => {
+                if let Some(field) = instance.position(key) {
+                    let own = self.0.properties.borrow().get(key);
+                    return Ok(own.map(|own| Property {
+                        value: PropertyValue::Data(instance.read(field)),
                         ..own
                     }));
                 }
@@ -1236,6 +1290,38 @@ impl Object {
             _ => {}
         }
         let current = self.get_own_property(key)?;
+        if let Some((instance, field)) = self.field(key) {
+            let is_same = current
+                .as_ref()
+                .is_some_and(|it| it.attributes == Attributes::ALL);
+            let value = descriptor.value.clone();
+            let property = validate_descriptor(true, descriptor, current.as_ref());
+            let Some(Property {
+                value: kind,
+                attributes,
+            }) = property
+            else {
+                return Ok(false);
+            };
+            if matches!(kind, PropertyValue::Accessor(..)) {
+                return Err(unsupported_change(key, "become an accessor"));
+            }
+            if !attributes.writable && instance.is_assigned(field) {
+                return Err(unsupported_change(key, "become read-only"));
+            }
+            if let Some(value) = value {
+                instance.write(field, value)?;
+            }
+            if !is_same || attributes != Attributes::ALL {
+                self.store(key, Property::data(Value::Undefined, attributes));
+            }
+            return Ok(true);
+        }
+        if let Slots::Instance(instance) = self.slots()
+            && instance.has_method(key)
+        {
+            return Err(unsupported_change(key, "replace a method"));
+        }
         let parameter = self.parameter(key).map(|it| (it, descriptor.value.clone()));
         match validate_descriptor(self.0.extensible.get(), descriptor, current.as_ref()) {
             Some(property) => {
@@ -1436,31 +1522,65 @@ impl Object {
     /// [`Properties`] or none.
     #[inline]
     fn is_plain(&self, site: &Site) -> bool {
-        self.0.special.get().0 & site.special.0 == 0 || self.becomes_plain(&site.key)
+        self.0.special.get().0 & site.special.0 == 0 || self.becomes_plain(site)
     }
 
     #[cold]
-    fn becomes_plain(&self, key: &PropertyKey) -> bool {
+    fn becomes_plain(&self, site: &Site) -> bool {
         let is_final = match self.slots() {
             Slots::Function(function) => {
                 function.materialize(self);
                 true
             }
             Slots::Error(has_stack) => {
-                self.look(has_stack, key);
+                self.look(has_stack, &site.key);
                 true
             }
             Slots::Boxed(boxed) => {
                 let is_final = boxed.materialize(self);
-                boxed.look(self, key);
+                boxed.look(self, &site.key);
                 is_final && !boxed.is_error()
             }
+            Slots::Instance(_) => return self.field_at(site).is_none(),
             _ => return false,
         };
         if is_final {
             self.0.special.set(Special::NONE);
         }
         true
+    }
+
+    /// The field that the property which `site` finds stands for, if this is the face of an
+    /// instance, and whether it can be assigned.
+    #[inline]
+    fn field_at(&self, site: &Site) -> Option<(&FacedInstance, usize, bool)> {
+        let Slots::Instance(instance) = self.slots() else {
+            return None;
+        };
+        // SAFETY: looking for a property changes none.
+        let properties = unsafe { self.properties() };
+        let found = site.find(properties.layout(), || self.chain());
+        let (position, is_writable) = match found {
+            Some(Place::Own {
+                position,
+                is_writable,
+            }) => (position, is_writable),
+            Some(_) => return None,
+            None => Self::find_field(site, properties)?,
+        };
+        Some((instance, instance.field_at(position)?, is_writable))
+    }
+
+    #[cold]
+    fn find_field(site: &Site, properties: &Properties) -> Option<(usize, bool)> {
+        let position = properties.position(&site.key)?;
+        let is_writable = properties.is_writable(position);
+        let place = Place::Own {
+            position,
+            is_writable,
+        };
+        site.note(properties.layout(), place);
+        Some((position, is_writable))
     }
 
     /// The object's properties, to read one of plain values.
@@ -1563,6 +1683,9 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
+        if let Some((instance, field, _)) = self.field_at(site) {
+            return Some(Ok(instance.read(field)));
+        }
         if let Some(value) = self.peek_method(site) {
             return Some(Ok(value.clone()));
         }
@@ -1921,7 +2044,13 @@ impl Object {
         value: Value,
         receiver: &Value,
     ) -> Result<Completion<()>, Value> {
-        if !self.is_plain(site) || self.has_to_note(site) {
+        if !self.is_plain(site) {
+            if let Some((instance, field, true)) = self.field_at(site) {
+                return Ok(instance.write(field, value));
+            }
+            return Err(value);
+        }
+        if self.has_to_note(site) {
             return Err(value);
         }
         let place = {
@@ -1951,6 +2080,7 @@ impl Object {
             }
             Place::Added { shape, .. } if self.0.extensible.get() => {
                 self.will_hold(&value);
+                self.will_matter();
                 self.changed();
                 self.0.properties.borrow_mut().add(shape, value);
                 self.extended(&site.key);
@@ -2083,6 +2213,18 @@ impl Object {
                         Err(new) => value = new,
                     }
                 }
+                (Slots::Instance(instance), _) => {
+                    if let Some(field) = instance.position(key) {
+                        let properties = self.0.properties.borrow();
+                        let position = properties.position(key);
+                        if !position.is_some_and(|it| properties.is_writable(it)) {
+                            return Ok(false);
+                        }
+                        drop(properties);
+                        instance.write(field, value)?;
+                        return Ok(true);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2177,6 +2319,9 @@ impl Object {
             && typed_array::numeric_index(key).is_some();
         if is_element || !property.attributes.configurable {
             return Ok(false);
+        }
+        if self.field(key).is_some() {
+            return Err(unsupported_change(key, "be deleted"));
         }
         self.unmap(key);
         self.changed();
@@ -2304,6 +2449,15 @@ fn string_own_property(text: &JsString, key: &PropertyKey) -> Option<Property> {
         )),
         _ => None,
     }
+}
+
+/// The error for a change to the face of an instance that its struct can't have.
+#[cold]
+fn unsupported_change(key: &PropertyKey, change: &str) -> Throw {
+    let name = key.to_js_string();
+    error::type_error(&format!(
+        "Property '{name}' cannot {change}, as its class is compiled to a struct"
+    ))
 }
 
 /// `ModuleNamespaceCreate`, with each export's name and binding.

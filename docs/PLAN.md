@@ -979,12 +979,24 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   those of closures and the top level included, in parameters and results of functions that are
   called directly, and in fields of other such classes, and the program may only read and assign
   their declared fields, call their methods, and compare them. Any other use, one that isn't
-  recognised included, keeps the class's objects. So does a class that has other computed
-  members or decorators, or whose private fields could be read before they exist. Private names need no checks at run time then:
+  recognised included, needs objects. A class that has other computed
+  members or decorators, or whose private fields could be read before they exist, only has those. Private names need no checks at run time then:
   only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to
   other structs where all that is assigned to them is. The collector looks only at classes that
   can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
+- Instances of a class can also go where any value can be, as in `Object.keys(point)` or a parameter
+  that is `any` (`trioxide_translate::structs::opened`). The value is an object that stands for the
+  instance (`trioxide_ecma::face`): its properties are the public fields, which it reads and
+  writes in the struct, and its prototype has the methods. An instance has one such object at a
+  time. It is freed with its last use and made again when it is needed, unless it has something
+  that would be lost, such as an added property. All other code uses the struct. Public methods can then
+  be called with any arguments, and public fields can be assigned wherever the program assigns a
+  property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
+  field's type, deleting a field or replacing a method through such an object throws. A
+  class and those that extend it share a struct, and have this together or not at all. Classes
+  with a public field that only some instances have, or that extend a built-in don't have this yet, nor do object literals: they are objects as a whole then. Classes whose instances are thrown are put in
+  objects as `structs/boxing.rs` describes, if that suffices.
 - A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
   field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
   vector of a list that nothing adds to or removes from. What is in such a field is borrowed for as long as the

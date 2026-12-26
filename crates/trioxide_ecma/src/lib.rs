@@ -34,6 +34,7 @@ mod decorators;
 mod disposable;
 mod environment;
 mod error;
+mod face;
 mod function;
 mod heap;
 mod hooks;
@@ -127,6 +128,7 @@ pub use self::{
     disposable::Disposables,
     environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
     error::{range_error, reference_error, syntax_error, type_error},
+    face::{Face, Faced, FacedClass, face, fitting, handed, instance_behind, known_instance},
     function::{
         Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,
         function_create, make_method, native_closure, native_function, shared_closure, with_values,
@@ -174,7 +176,7 @@ pub use self::{
         InstanceSite, Site, get_length, get_number_at, get_numbers_length, get_v_at,
         has_property_at, put_number_at, put_value_at,
     },
-    string::{JsString, StaticText, StringBuilder, Units, case_text},
+    string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
     text::{

@@ -129,6 +129,12 @@ pub(crate) fn is_whitespace(unit: u16) -> bool {
 
 /// `TrimString`.
 pub(crate) fn trim_string(text: &JsString, start: bool, end: bool) -> JsString {
+    let (from, to) = trimmed(text, start, end);
+    text.substring(from, to)
+}
+
+/// Where what `TrimString` leaves starts and ends.
+pub(crate) fn trimmed(text: &JsString, start: bool, end: bool) -> (usize, usize) {
     fn range<U: Copy + Into<u16>>(units: &[U], start: bool, end: bool) -> (usize, usize) {
         let is_other = |unit: &U| !is_whitespace((*unit).into());
         let from = if start {
@@ -146,11 +152,10 @@ pub(crate) fn trim_string(text: &JsString, start: bool, end: bool) -> JsString {
         };
         (from, to)
     }
-    let (from, to) = match text.units() {
+    match text.units() {
         Units::Latin1(units) => range(units, start, end),
         Units::Utf16(units) => range(units, start, end),
-    };
-    text.substring(from, to)
+    }
 }
 
 /// The Number of `digits` or `digits.digits`, perhaps after a `-`, if that is quick to tell.

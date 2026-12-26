@@ -39,7 +39,7 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 "iterable_of"
             };
-            Ex::value(format!("js::{make}({})?", value.owned()))
+            Ex::value(format!("js::{make}({})?", value.handed().owned()))
         };
         match instance {
             // What goes through it says what is wrong with others.

@@ -35,6 +35,16 @@ use crate::{
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
     pub(super) fn expression(&mut self, expression: &Expression<'a>) -> Ex {
+        if let Some(value) = self.faced(expression) {
+            return value;
+        }
+        let outer = self.own.take();
+        let value = self.plain_expression(expression);
+        self.own = outer;
+        value
+    }
+
+    fn plain_expression(&mut self, expression: &Expression<'a>) -> Ex {
         let ty = self.type_of(expression);
         if let Type::BigInt(width) = ty
             && let Some(value) = self.constant_bigint(expression)
@@ -44,7 +54,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.evaluated(expression).known(ty)
     }
 
-    fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
+    pub(super) fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
         let node = expression.node_id();
         let types = &self.module.analysis.structs.types;
         if types.is_boxed(node) {
@@ -706,6 +716,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if matches!(it.object, Expression::Super(_)) {
                     return self.super_callee(&format!("js::key!({})", quote(&it.property.name)));
                 }
+                if let Some(callee) = self.called_field(&it.object, &it.property.name) {
+                    return callee;
+                }
                 let object = self.object_of(&it.object, it.optional).owned();
                 let site = super::site(&it.property.name);
                 format!("js::Callee::member({object}, {site})?")
@@ -720,6 +733,10 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::Callee::element({object}, {property})?")
             }
             Expression::PrivateFieldExpression(it) => {
+                let field = self.module.analysis.private_field(&it.field);
+                if let Some(callee) = self.called_field(&it.object, &field) {
+                    return callee;
+                }
                 let object = self.object_of(&it.object, it.optional).owned();
                 let name = self.private_name(it.field.node_id.get());
                 let base = self.temporary("object");
@@ -877,6 +894,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some((number, radix)) = self.module.analysis.to_radix(&self.module.scoping, it) {
             let number = self.expression(number).to_number();
+            if radix == 10 {
+                return Ex::number_text(&number);
+            }
             return Ex::string(format!("js::number_to_radix({number}, {radix})"));
         }
         if let Some(call) = self.bigint_call(it) {
@@ -1422,8 +1442,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
-        if let Some(ty) = self.module.analysis.structs.types.get(&it.node_id.get()) {
-            let ty = *ty;
+        if let Some(ty) = self.module.analysis.structs.own(it.node_id.get()) {
             if let Some(list) = self.new_list(it) {
                 return list;
             }

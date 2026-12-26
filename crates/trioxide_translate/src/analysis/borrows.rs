@@ -284,13 +284,21 @@ impl Program {
             }
         }
         let none = Places::none(count);
+        // Code that doesn't know them can assign their public fields.
+        let mut opened = none.clone();
+        for (first, structure) in first.iter().zip(structs.iter()) {
+            let classes = structure.classes.iter().filter(|_| structure.is_opened);
+            for field in classes.flat_map(|it| it.properties.iter().flatten()) {
+                opened.add(first + field);
+            }
+        }
         Self {
             first,
             constructors,
             changes: vec![none.clone(); functions.len()],
             functions,
-            unknown: none.clone(),
-            all: none,
+            unknown: opened.clone(),
+            all: opened,
         }
     }
 
@@ -391,7 +399,7 @@ impl Program {
         let structs = &analysis.structs;
         let made = structs.made.get(&node).copied().and_then(|class| {
             // What is thrown is put in an object.
-            let of = structs.types.of_instance(node)?.of;
+            let of = structs.own(node)?.of;
             Some((of, class))
         });
         let made = made.or_else(|| structs.super_calls.get(&node).copied());

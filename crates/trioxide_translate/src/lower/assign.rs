@@ -160,6 +160,14 @@ impl<'a> Lowerer<'_, 'a> {
                 self.units.insert(symbol, unit.or_empty);
                 writeln!(out, "let {name} = {};", unit.code)
             }
+            Storage::Local
+                if self.is_looked_at(symbol, variable)
+                    && value.ty == Type::String
+                    && let Some(code) = self.stacked(&name, value) =>
+            {
+                self.borrowed.insert(symbol);
+                writeln!(out, "{code}")
+            }
             Storage::Local if self.can_borrow(symbol, variable, value) => {
                 self.borrowed.insert(symbol);
                 writeln!(out, "let {name} = {};", value.code)
@@ -252,7 +260,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether nothing assigns a variable, and no other Rust function uses it.
-    fn is_private(&self, symbol: SymbolId) -> bool {
+    pub(super) fn is_private(&self, symbol: SymbolId) -> bool {
         let what = Capture::Symbol(symbol);
         let mut frames = self.module.analysis.frames.iter();
         !self.module.scoping.symbol_is_mutated(symbol)
@@ -738,10 +746,10 @@ impl<'a> Lowerer<'_, 'a> {
             ty,
             ..Ex::value(code)
         };
-        let known = self.module.analysis.structs.types.get(&it.node_id.get());
+        let known = self.module.analysis.structs.own(it.node_id.get());
         match known {
             Some(known) if mixed.is_some() && is_used => {
-                let ty = Type::Instance(*known);
+                let ty = Type::Instance(known);
                 let known = whole.found(ty).owned();
                 Ex {
                     ty,
@@ -766,8 +774,8 @@ impl<'a> Lowerer<'_, 'a> {
             is_nullable: true,
             ..holds
         };
-        let whole = self.module.analysis.structs.types.get(&it.node_id.get());
-        let whole = whole.map_or(Type::Any, |ty| Type::Instance(*ty));
+        let whole = self.module.analysis.structs.own(it.node_id.get());
+        let whole = whole.map_or(Type::Any, Type::Instance);
         let current = self.get(place, Type::Any);
         let name = self.temporary("current");
         let _ = write!(code, "let {name} = {};", current.as_instance(nullable));

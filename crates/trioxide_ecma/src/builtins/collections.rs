@@ -720,7 +720,10 @@ fn set_up_weak(realm: &Intrinsics) {
             return Err(error::type_error("Constructor WeakRef requires 'new'"));
         }
         let target = match key(call, "as WeakRef target") {
-            Ok(Value::Object(object)) => WeakTarget::Object(object.downgrade()),
+            Ok(Value::Object(object)) => {
+                object.will_matter();
+                WeakTarget::Object(object.downgrade())
+            }
             Ok(Value::Symbol(symbol)) => WeakTarget::Symbol(symbol),
             _ => {
                 return Err(error::type_error("WeakRef: target must be an object"));

@@ -52,7 +52,7 @@ impl<'a> Lowerer<'_, 'a> {
             } else if value.stored.is_some() {
                 looking.place.clone()
             } else {
-                value.string_ref()
+                value.looked_ref()
             }
         };
         let number = |code: String| Ex::number(code).simple();
@@ -62,9 +62,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             GlobalFunction::Number => number(value.to_number()),
             GlobalFunction::String if ty == Type::String => value,
-            GlobalFunction::String if ty == Type::Number => {
-                Ex::string(format!("js::number_to_string({})", value.code))
-            }
+            GlobalFunction::String if ty == Type::Number => Ex::number_text(&value.code),
             GlobalFunction::String => Ex::string(format!("js::string_of({})?", value.by_ref())),
             GlobalFunction::Boolean => Ex::boolean(value.condition()),
             GlobalFunction::ParseFloat => {
@@ -139,7 +137,7 @@ impl<'a> Lowerer<'_, 'a> {
         let is_remembered = analysis.changes.last_match;
         let text = self.expression(text);
         let text = match ty {
-            Type::String => text.string_ref(),
+            Type::String => text.looked_ref(),
             _ => format!("&js::to_string({})?", text.by_ref()),
         };
         let (source, flags) = (quote(&pattern.source), quote(&pattern.flags));

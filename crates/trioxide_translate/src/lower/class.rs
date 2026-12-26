@@ -200,7 +200,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let id = function.node_id.get();
                 self.direct_function(function, direct, Type::Any);
                 self.direct_new_function(id, direct);
-                let code = self.direct_object_code(id, direct);
+                let code = self.direct_object_code(id, direct, "call.this");
                 format!("{}, [], |call| {code}", length(&function.params))
             }
             Some(function) => {

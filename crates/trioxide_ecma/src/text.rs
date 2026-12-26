@@ -12,8 +12,8 @@ use crate::{
     error,
     instance::Field,
     list::{ListKey, OptionalNumber, OptionalString},
-    operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
-    string::{Piece, StringBuilder, Units, latin1_unit},
+    operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string, trimmed},
+    string::{Piece, StackText, StringBuilder, Units, latin1_unit},
 };
 
 /// One of the operands of a chain of `+`, or a part of a template.
@@ -70,6 +70,33 @@ impl<'t> Part<'t> {
         Self(Content::Units(text.units().range(start, end)))
     }
 
+    /// `text.trim()`.
+    #[inline]
+    pub fn trim(text: &'t JsString) -> Self {
+        Self::trimmed(text, true, true)
+    }
+
+    /// `text.trimStart()`.
+    #[inline]
+    pub fn trim_start(text: &'t JsString) -> Self {
+        Self::trimmed(text, true, false)
+    }
+
+    /// `text.trimEnd()`.
+    #[inline]
+    pub fn trim_end(text: &'t JsString) -> Self {
+        Self::trimmed(text, false, true)
+    }
+
+    #[inline]
+    fn trimmed(text: &'t JsString, is_start: bool, is_end: bool) -> Self {
+        let (start, end) = trimmed(text, is_start, is_end);
+        if end - start == text.len() {
+            return Self(Content::Text(text));
+        }
+        Self(Content::Units(text.units().range(start, end)))
+    }
+
     /// `ToString` of a String or `undefined`.
     #[inline]
     pub fn optional(text: &'t OptionalString) -> Self {
@@ -116,6 +143,63 @@ impl<'t> Part<'t> {
             Content::Ascii(text) => Units::Latin1(text.as_bytes()),
             Content::Number(number) => Units::Latin1(number.as_bytes()),
         })
+    }
+}
+
+impl StackText {
+    /// `text.slice(start, end)`.
+    #[inline]
+    pub fn slice<'p>(
+        &'p mut self,
+        text: &'p JsString,
+        start: Option<f64>,
+        end: Option<f64>,
+    ) -> &'p JsString {
+        let (start, end) = sliced(text, start, end);
+        self.part(text, start, end)
+    }
+
+    /// `text.substring(start, end)`.
+    #[inline]
+    pub fn between<'p>(
+        &'p mut self,
+        text: &'p JsString,
+        start: Option<f64>,
+        end: Option<f64>,
+    ) -> &'p JsString {
+        let (start, end) = between(text, start, end);
+        self.part(text, start, end)
+    }
+
+    /// `text.trim()`.
+    #[inline]
+    pub fn trim<'p>(&'p mut self, text: &'p JsString) -> &'p JsString {
+        let (start, end) = trimmed(text, true, true);
+        self.part(text, start, end)
+    }
+
+    /// `text.trimStart()`.
+    #[inline]
+    pub fn trim_start<'p>(&'p mut self, text: &'p JsString) -> &'p JsString {
+        let (start, end) = trimmed(text, true, false);
+        self.part(text, start, end)
+    }
+
+    /// `text.trimEnd()`.
+    #[inline]
+    pub fn trim_end<'p>(&'p mut self, text: &'p JsString) -> &'p JsString {
+        let (start, end) = trimmed(text, false, true);
+        self.part(text, start, end)
+    }
+
+    /// [`concat`].
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
+    pub fn concat<const N: usize>(&mut self, parts: &[Part<'_>; N]) -> Completion<&JsString> {
+        self.short_or(&pieces(parts), || concat(parts))
     }
 }
 
@@ -901,7 +985,7 @@ impl Units<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Part, concat};
+    use super::{Part, StackText, concat};
     use crate::JsString;
 
     #[test]
@@ -918,6 +1002,35 @@ mod tests {
         assert!(text.char_code_at(f64::INFINITY).is_nan());
         assert_eq!(text.char_code_at(-0.9).to_bits(), 97_f64.to_bits());
         assert_eq!(text.element(1.5), super::OptionalString::UNDEFINED);
+    }
+
+    #[test]
+    fn what_keeps_a_stacked_string_copies_it() {
+        let long = JsString::from("0123456789".repeat(50).as_str());
+        let wide = JsString::from("ab\u{416}cd");
+        let mut kept = Vec::new();
+        for start in [0.0, 100.0, 495.0] {
+            let (mut one, mut other, mut short) =
+                (StackText::new(), StackText::new(), StackText::new());
+            let part = one.slice(&long, Some(start), None);
+            let inside = other.slice(part, Some(2.0), Some(300.0));
+            kept.extend([part.clone(), inside.clone(), inside.slice(Some(1.0), None)]);
+            let made = short
+                .concat(&[Part::number(start), Part::ascii("-"), Part::text(&wide)])
+                .expect("it is short");
+            let end = one.slice(made, Some(-2.0), None);
+            kept.extend([made.clone(), end.clone(), end.concat(made)]);
+            let narrow = other.slice(&wide, Some(0.0), Some(2.0));
+            assert_eq!((narrow, end), (&"ab".into(), &"cd".into()));
+            // Its place is used again.
+            kept.push(other.trim(&" x ".into()).clone());
+        }
+        drop(long);
+        let lengths: Vec<_> = kept.iter().map(JsString::len).collect();
+        assert_eq!(lengths[..7], [500, 298, 297, 7, 2, 9, 1]);
+        assert_eq!(lengths[14..], [5, 3, 2, 9, 2, 11, 1]);
+        assert_eq!(kept[8].to_string(), "2345678901".repeat(30)[..298]);
+        assert_eq!(kept[19].to_string(), "cd495-ab\u{416}cd");
     }
 
     #[test]

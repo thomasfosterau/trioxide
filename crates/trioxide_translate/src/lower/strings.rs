@@ -8,9 +8,10 @@ use oxc_semantic::SymbolFlags;
 use oxc_syntax::{node::NodeId, operator::BinaryOperator, symbol::SymbolId};
 
 use super::{
-    Ex, Integer, Kind, Lowerer, Stored, Unit, assign::Place, expression::returned, quote, tag_of,
+    Cut, Ex, Integer, Kind, Lowerer, Stored, Unit, assign::Place, expression::returned, quote,
+    tag_of,
 };
-use crate::analysis::{Capture, Storage, Type, Variable};
+use crate::analysis::{Capture, Storage, Type};
 
 impl Ex {
     /// A `js::JsString` that nothing else owns.
@@ -27,6 +28,14 @@ impl Ex {
         Self {
             parts: Some(parts),
             ..Self::string(code)
+        }
+    }
+
+    /// `ToString` of a Number.
+    pub(super) fn number_text(number: &str) -> Self {
+        Self {
+            parts: Some(vec![format!("js::Part::number({number})")]),
+            ..Self::string(format!("js::number_to_string({number})"))
         }
     }
 
@@ -72,7 +81,7 @@ impl Ex {
         if !matches!(other.ty, Type::String | Type::OptionalString) || other.text.is_some() {
             return None;
         }
-        let other = other.string_ref();
+        let other = other.looked_ref();
         Some(if is_first {
             format!("js::concatenation_is(&[{parts}], {other})?")
         } else {
@@ -88,6 +97,27 @@ impl Ex {
         }
     }
 
+    /// A String as a `&js::JsString` for something that only looks at it, which lasts until the end
+    /// of the Rust statement.
+    pub(super) fn looked_ref(&self) -> String {
+        self.looked_at().unwrap_or_else(|| self.string_ref())
+    }
+
+    /// The same for one that would be allocated otherwise.
+    pub(super) fn looked_at(&self) -> Option<String> {
+        if self.ty != Type::String || self.kind != Kind::Owned || self.unit.is_some() {
+            return None;
+        }
+        if let Some(cut) = &self.cut {
+            let (method, text, arguments) = (cut.method, &cut.looked_at, &cut.arguments);
+            return Some(format!(
+                "js::StackText::new().{method}({text}, {arguments})"
+            ));
+        }
+        let parts = self.parts.as_ref()?.join(", ");
+        Some(format!("js::StackText::new().concat(&[{parts}])?"))
+    }
+
     /// A String as an owned `js::JsString`.
     pub(super) fn string_owned(&self) -> String {
         match self.kind {
@@ -100,7 +130,10 @@ impl Ex {
     pub(super) fn string_place(&self) -> String {
         match self.kind {
             Kind::Reference => format!("*{}", self.operand()),
-            _ => self.operand(),
+            _ => match self.looked_at() {
+                Some(text) => format!("*{text}"),
+                None => self.operand(),
+            },
         }
     }
 
@@ -411,14 +444,18 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
-    /// Whether this is a variable whose value never changes, which is in a Rust variable.
+    /// Whether this is a variable whose value never changes, so that a reference to it is valid
+    /// as long as what is in scope now.
     fn is_unchanged(&self, it: &Expression<'a>) -> bool {
         let Expression::Identifier(id) = it.without_parentheses() else {
             return false;
         };
         self.symbol(id).is_some_and(|symbol| {
-            !self.module.scoping.symbol_is_mutated(symbol)
-                && self.variable(symbol).is_some_and(Variable::is_held)
+            let Some(variable) = self.variable(symbol) else {
+                return false;
+            };
+            let is_held = variable.is_held() && !self.module.scoping.symbol_is_mutated(symbol);
+            is_held || !variable.is_checked && self.is_lasting_binding(self.module, symbol)
         })
     }
 
@@ -523,7 +560,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return "::std::option::Option::None".to_owned();
                 };
                 let code = match value.ty {
-                    Type::String => value.string_ref(),
+                    Type::String => value.looked_ref(),
                     _ => value.to_number(),
                 };
                 if index < method.required.len() {
@@ -570,17 +607,33 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(unit_as(Type::String, unit, true));
         }
         let code = format!("{text}.{}({}){check}", method.rust, arguments.join(", "));
-        let is_part =
-            matches!(method.rust, "slice" | "between") && !is_optional && self.is_unchanged(object);
+        let is_cut = !is_optional
+            && matches!(
+                method.rust,
+                "slice" | "between" | "trim" | "trim_start" | "trim_end"
+            );
+        let is_unchanged = is_cut && self.is_unchanged(object);
+        let cut = is_cut.then(|| {
+            // Not a String that is made where this is, as of a `js::Tag`.
+            let is_lasting = is_unchanged && operands[0].kind != Kind::Owned;
+            Box::new(Cut {
+                text: if is_lasting {
+                    operands[0].string_ref()
+                } else {
+                    operands[0].string_owned()
+                },
+                looked_at: operands[0].looked_ref(),
+                is_lasting,
+                method: method.rust,
+                arguments: arguments.join(", "),
+            })
+        });
         Some(Ex {
-            parts: is_part.then(|| {
-                vec![format!(
-                    "js::Part::{}({}, {})",
-                    method.rust,
-                    operands[0].string_ref(),
-                    arguments.join(", ")
-                )]
+            parts: cut.as_ref().filter(|_| is_unchanged).map(|it| {
+                let (method, text) = (it.method, operands[0].string_ref());
+                vec![format!("js::Part::{method}({text}, {})", it.arguments)]
             }),
+            cut,
             ..returned(method.returns(&types), around.wrap(&code))
         })
     }
