@@ -36,6 +36,8 @@ pub struct Changes {
     pub console: bool,
     /// Whether a module can change a global function or its properties.
     pub globals: bool,
+    /// Whether a module can change the functions of `BigInt`.
+    pub bigints: bool,
     /// The same of `RegExp.prototype` as of the prototypes above.
     pub patterns: bool,
     /// Whether a module can read `RegExp.$1` and the like.
@@ -62,6 +64,7 @@ impl Changes {
             json: false,
             console: false,
             globals: false,
+            bigints: false,
             pattern: false,
             pattern_property: false,
             holders: FxHashSet::default(),
@@ -79,6 +82,7 @@ impl Changes {
             json: finder.found || finder.json,
             console: finder.found || finder.console,
             globals: finder.found || finder.globals,
+            bigints: finder.found || finder.globals || finder.bigints,
             patterns: finder.found || finder.pattern,
             last_match: finder.found || finder.pattern || finder.pattern_property,
         }
@@ -93,6 +97,7 @@ impl Changes {
             json: self.json || other.json,
             console: self.console || other.console,
             globals: self.globals || other.globals,
+            bigints: self.bigints || other.bigints,
             patterns: self.patterns || other.patterns,
             last_match: self.last_match || other.last_match,
         }
@@ -119,6 +124,8 @@ struct Finder<'s, 'n> {
     console: bool,
     /// Whether it assigns a global, or does more with `Number` than to call it or its functions.
     globals: bool,
+    /// Whether it does more with `BigInt` than to call it or its functions.
+    bigints: bool,
     /// Whether it does more with `RegExp` than to make one, to test for one, or to read its
     /// properties.
     pattern: bool,
@@ -378,6 +385,8 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             self.pattern_property = true;
         } else if self.is_named(&it.object, "Number") {
             self.globals |= name == "prototype";
+        } else if self.is_named(&it.object, "BigInt") {
+            // Nothing here depends on what BigInts inherit.
         } else if self.global(&it.object).is_some() {
             self.found |= name == "prototype";
         } else if self.is_string(&it.object) {
@@ -399,6 +408,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
         if self.global(&it.callee).is_none()
             && !self.is_string(&it.callee)
             && !self.is_named(&it.callee, "Number")
+            && !self.is_named(&it.callee, "BigInt")
             && !self.is_named(&it.callee, "RegExp")
         {
             self.visit_expression(&it.callee);
@@ -428,6 +438,8 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             }
             _ => false,
         };
+        self.bigints |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if self.is_named(&it.object, "BigInt"));
         // `Array.from = …`.
         self.found |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.global(&it.object).is_some());
@@ -464,6 +476,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             self.json |= it.name == "JSON";
             self.console |= it.name == "console";
             self.globals |= it.name == "Number";
+            self.bigints |= it.name == "BigInt";
             self.pattern |= it.name == "RegExp";
         }
         self.escaped.extend(self.symbol(it));

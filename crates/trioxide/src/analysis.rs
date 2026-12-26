@@ -95,6 +95,7 @@ pub(crate) fn analyse_graph(
         tsconfig: setup.tsconfig.as_deref(),
         modules: &sources,
         check: setup.check,
+        check_js: false,
     });
     if setup.check {
         for module in modules {

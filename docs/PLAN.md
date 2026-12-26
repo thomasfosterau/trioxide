@@ -1085,6 +1085,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   follows sums itself, and code whose result can get that large rounds it as a Number would be.
   `-0` is no integer, so what could be `-0` stays an `f64`, and so does what comes from outside,
   such as `JSON.parse`.
+- A `BigInt` below 2^62 needs no memory of its own (`trioxide_ecma`'s `bigint.rs`). One in such a
+  place whose range is known is a plain `i64`, `u64` or `i128`, whichever is the smallest that
+  holds the range (`trioxide_translate`'s `bigints.rs`). As sums have no end, the range of what
+  is only added to is what 2^53 additions can reach, which no program has the time for. What
+  `BigInt.asUintN(64, …)`, `asIntN` or a mask keeps only needs the lowest bits of its operands,
+  so that is calculated with wrapping operators on `u64`s, however large the `BigInt`s would get.
+  Those with no such range, such as a factorial, can be of any size.
 - A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
   `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
@@ -1226,6 +1233,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables that the program tests for other values (`typeof`, `null`, `??`, and `!`, `&&` and `||`
   for Numbers and Strings) or converts, what a `catch` caught or an `as` asserts, timers, which the types of
   browsers say are Numbers, and everything without `strictNullChecks`.
+- A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
+  which leads to the original files. The bundle stays what is compiled. A variable gets the type
+  that the map's place for its name has in the original file, if a trusted variable is declared
+  there and has the same name, or one like `name$1`. JavaScript files need types in comments
+  (`@param {string}`); those in which TypeScript finds a value of another type than declared, or a
+  `null`, aren't trusted, as nothing says that their authors use strict types. Files that a
+  framework compiles (`.svelte.ts`) aren't used.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

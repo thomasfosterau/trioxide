@@ -490,6 +490,11 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return value;
         }
+        if let Some(all) = self.bigint_place_range(place)
+            && let Some(value) = self.bigint_compound(operator, &it.right, all, &left, &right)
+        {
+            return value;
+        }
         self.binary_operator(operator, &left, &right)
     }
 
@@ -662,6 +667,7 @@ impl<'a> Lowerer<'_, 'a> {
         let place = self.place(it.node_id.get(), &it.argument, &[], true, &mut code);
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
+            && variable.ty == Type::Number
             && let (Storage::Local, Some(all)) = (variable.storage, variable.range)
         {
             return self.update_whole(it, symbol, all, is_used);
@@ -686,6 +692,9 @@ impl<'a> Lowerer<'_, 'a> {
             && current.is_whole()
         {
             return self.update_whole_place(it, &place, &current, all, is_used, code);
+        }
+        if let Some(all) = self.bigint_place_range(&place) {
+            return self.update_bigint(it, &place, &current, all, is_used, code);
         }
         if current.ty == Type::Number {
             return self.update_number(&place, &current, it, is_used, code);

@@ -29,6 +29,7 @@ mod error;
 mod islands;
 mod json_types;
 mod options;
+mod originals;
 mod output;
 mod pipeline;
 mod project;

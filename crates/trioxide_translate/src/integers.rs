@@ -20,36 +20,37 @@ use oxc_syntax::{
 };
 
 /// Up to here every integer is a Number of its own.
-pub const EXACT: i64 = 1 << 53;
+pub const EXACT: i128 = 1 << 53;
 
 /// The largest values followed. It is a Number, and the sum of two of them still fits.
-pub const LARGEST: i64 = (1 << 62) - (1 << 9);
+pub const LARGEST: i128 = (1 << 62) - (1 << 9);
 
-/// What an integer can be, both ends included. It is never `-0`, which no integer in Rust is.
+/// What an integer can be, both ends included. A Number is never `-0`, which no integer in Rust
+/// is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Range {
-    pub min: i64,
-    pub max: i64,
+    pub min: i128,
+    pub max: i128,
 }
 
 impl Range {
     /// Of code that never runs, or that nothing is known about yet.
     pub const EMPTY: Self = Self {
-        min: i64::MAX,
-        max: i64::MIN,
+        min: i128::MAX,
+        max: i128::MIN,
     };
     const I32: Self = Self {
-        min: i32::MIN as i64,
-        max: i32::MAX as i64,
+        min: i32::MIN as i128,
+        max: i32::MAX as i128,
     };
     /// Of a code unit of a string.
     const UNIT: Self = Self {
         min: 0,
-        max: u16::MAX as i64,
+        max: u16::MAX as i128,
     };
     pub const U32: Self = Self {
         min: 0,
-        max: u32::MAX as i64,
+        max: u32::MAX as i128,
     };
 
     /// The integers between two Numbers, unless there are too many to tell apart.
@@ -61,8 +62,8 @@ impl Range {
         #[expect(clippy::cast_precision_loss, reason = "a power of two")]
         let exact = EXACT as f64;
         (min >= -exact && max <= exact).then(|| Self {
-            min: min.ceil() as i64,
-            max: max.floor() as i64,
+            min: min.ceil() as i128,
+            max: max.floor() as i128,
         })
     }
 
@@ -127,9 +128,12 @@ impl Range {
                     left.max.checked_mul(right.min)?,
                     left.max.checked_mul(right.max)?,
                 ];
-                Some(ends.iter().fold(Self::EMPTY, |range, &end| {
+                let range = ends.iter().fold(Self::EMPTY, |range, &end| {
                     range.join(Self { min: end, max: end })
-                }))
+                });
+                // It is calculated as an `i64`.
+                let fits = i64::try_from(range.min).is_ok() && i64::try_from(range.max).is_ok();
+                fits.then_some(range)
             }
             // `-1 % 1` is `-0`.
             BinaryOperator::Remainder if left.min >= 0 && right.min > 0 => Some(Self {
@@ -151,8 +155,8 @@ impl Range {
             return Some(self);
         }
         let range = Self {
-            min: self.min as f64 as i64,
-            max: self.max as f64 as i64,
+            min: self.min as f64 as i128,
+            max: self.max as f64 as i128,
         };
         (range.min >= -LARGEST && range.max <= LARGEST).then_some(range)
     }
@@ -232,6 +236,28 @@ impl Analysis {
         is_inside.then_some(Range::UNIT)
     }
 
+    /// The variable, field or call whose value an expression is.
+    pub fn source(&self, scoping: &Scoping, expression: &Expression<'_>) -> Option<Source> {
+        match expression {
+            Expression::Identifier(it) => {
+                let symbol = scoping.get_reference(it.reference_id.get()?).symbol_id()?;
+                self.variables.get(&symbol)?;
+                Some(Source::Variable(symbol))
+            }
+            Expression::StaticMemberExpression(it) => {
+                self.member_source(it.node_id.get(), &it.object, &it.property.name)
+            }
+            Expression::PrivateFieldExpression(it) => {
+                let name = self.private_field(&it.field);
+                self.member_source(it.node_id.get(), &it.object, &name)
+            }
+            Expression::CallExpression(it) if self.calls_directly(it.node_id.get()) => {
+                Some(Source::Call(it.node_id.get()))
+            }
+            _ => None,
+        }
+    }
+
     /// What reading a property of an instance gives. `node` is the member expression.
     fn member_source(&self, node: NodeId, object: &Expression<'_>, name: &str) -> Option<Source> {
         if self.calls_directly(node) {
@@ -261,13 +287,15 @@ impl Analysis {
         let of = |it: &Expression<'_>| self.range_in(scoping, it, ranges);
         let known = |it: &Expression<'_>| self.known.range(it.node_id());
         let or_proven = |it: &Expression<'_>| of(it).or_else(|| known(it));
+        // A BigInt isn't a Number.
+        let source = |source| ranges(source).filter(|_| !self.is_bigint_source(source));
         let range = match expression {
             Expression::NumericLiteral(it) => Range::literal(it.value)?,
             Expression::ParenthesizedExpression(it) => return of(&it.expression),
             Expression::Identifier(it) => {
                 let symbol = scoping.get_reference(it.reference_id.get()?).symbol_id()?;
                 self.variables.get(&symbol)?;
-                ranges(Source::Variable(symbol))?
+                source(Source::Variable(symbol))?
             }
             Expression::StaticMemberExpression(it) if it.property.name == "length" => {
                 let is_length = self.list(&it.object).is_some()
@@ -275,15 +303,15 @@ impl Analysis {
                 if is_length {
                     Range::U32
                 } else {
-                    ranges(self.member_source(it.node_id.get(), &it.object, "length")?)?
+                    source(self.member_source(it.node_id.get(), &it.object, "length")?)?
                 }
             }
             Expression::StaticMemberExpression(it) => {
-                ranges(self.member_source(it.node_id.get(), &it.object, &it.property.name)?)?
+                source(self.member_source(it.node_id.get(), &it.object, &it.property.name)?)?
             }
             Expression::PrivateFieldExpression(it) => {
                 let name = self.private_field(&it.field);
-                ranges(self.member_source(it.node_id.get(), &it.object, &name)?)?
+                source(self.member_source(it.node_id.get(), &it.object, &name)?)?
             }
             Expression::UnaryExpression(it) => match it.operator {
                 UnaryOperator::BitwiseNot if self.is_number(scoping, &it.argument) => Range::I32,
@@ -305,6 +333,12 @@ impl Analysis {
             {
                 Range::I32
             }
+            Expression::CallExpression(it)
+                if let Some(value) = self.number_of_bigint(scoping, it) =>
+            {
+                let range = self.bigint_range_in(scoping, value, ranges)?;
+                range.is_exact().then_some(range)?
+            }
             Expression::CallExpression(it) if let Some(read) = self.view_read(scoping, it) => {
                 read.range?
             }
@@ -312,7 +346,7 @@ impl Analysis {
                 self.code_range(scoping, it, ranges)?
             }
             Expression::CallExpression(it) if self.calls_directly(it.node_id.get()) => {
-                ranges(Source::Call(it.node_id.get()))?
+                source(Source::Call(it.node_id.get()))?
             }
             Expression::CallExpression(it) => {
                 let division = self.whole_division(scoping, it)?;
