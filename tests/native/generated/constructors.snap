@@ -139,7 +139,7 @@ pub fn evaluate() -> js::Completion<()> {
             0,
             [],
             |call| {
-                let this = js::Binding::uninitialized();
+                let this = js::OwnThis::new();
                 js::evaluate_super_call(
                     &call.function.into(),
                     &[js::Value::number(1.0), js::Value::number(2.0)],

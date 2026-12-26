@@ -1,0 +1,81 @@
+---
+source: crates/trioxide_translate/src/older_fields.rs
+expression: "restored(\"esbuild\")"
+---
+class Meter {
+	#total = 0;
+	#seen;
+	b = this.#total + 1;
+	handle? = () => this.b;
+	unset;
+	constructor() {
+		this.#total = 5;
+		Meter.#made++;
+	}
+	static made() {
+		return this.#made;
+	}
+	same(o) {
+		return #total in o && #double in o;
+	}
+	run(o) {
+		var _a;
+		this.#inc(1).#inc(2);
+		o.#double = 8;
+		this.#total += 2;
+		return this.#double + Meter.#hid(1);
+	}
+	get #double() {
+		return this.#total * 2;
+	}
+	set #double(v) {
+		this.#total = v / 2;
+	}
+	#inc(by) {
+		this.#total = this.#total + by;
+		return this;
+	}
+	static #hid(x) {
+		return x;
+	}
+	static #made = 0;
+	static size = 3;
+}
+// These stay as they are: the map is used in other ways, and the property isn't like a field's.
+var _cache;
+class Plain {
+	constructor(entries) {
+		_cache.set(this, new Map());
+		Object.defineProperty(this, "hidden", {
+			value: 1,
+			writable: true
+		});
+		this.entries = entries;
+		__publicField(this, "last", "later");
+	}
+	read(name) {
+		this.hidden++;
+		return this.entries[name];
+	}
+	cached(name) {
+		const cache = _cache.get(this);
+		const known = cache.has(name);
+		cache.set(name, this.read(name));
+		return `${known} ${this.hidden}`;
+	}
+}
+_cache = new WeakMap();
+// Here the fields aren't in one place.
+class Either extends Plain {
+	constructor(first) {
+		if (first) {
+			super(1);
+			__publicField(this, "order", ["first"]);
+		} else {
+			super(2);
+			__publicField(this, "order", ["second"]);
+		}
+		this.last = this.order[0];
+	}
+}
+export { Either, Meter, Plain };

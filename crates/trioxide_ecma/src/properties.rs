@@ -510,6 +510,18 @@ impl Properties {
         self.position(key).map(|position| &self.slots[position])
     }
 
+    /// The getter and setter of a property that has them.
+    pub(crate) fn accessor_mut(&mut self, key: &PropertyKey) -> Option<&mut (Value, Value)> {
+        let position = self.position(key)?;
+        match &mut self.slots[position] {
+            Slot::Accessor(accessor) => {
+                *self.keys.changed() = true;
+                Some(accessor)
+            }
+            Slot::Data(_) => None,
+        }
+    }
+
     /// The value at a position of the layout, if it is that of a writable data property.
     #[inline]
     pub(crate) fn writable_at(&mut self, position: usize) -> Option<&mut Value> {

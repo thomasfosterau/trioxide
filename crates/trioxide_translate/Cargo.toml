@@ -33,3 +33,5 @@ syn.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+insta.workspace = true
+oxc_codegen.workspace = true

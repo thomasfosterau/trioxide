@@ -3,10 +3,11 @@
 use std::rc::Rc;
 
 use crate::{
-    Attributes, Binding, Call, ClassDecoration, Code, Completion, ElementInitializers, Faced,
+    Attributes, Call, Capturing, ClassDecoration, Code, Completion, ElementInitializers, Faced,
     FunctionKind, Instance, JsString, Nullable, Object, Property, PropertyDescriptor, PropertyKey,
     PropertyValue, Symbol, Throw, Value,
     builtins::Slots,
+    environment::{DerivedThis, OwnThis},
     error,
     function::function_create_here,
     instance_behind, key, make_method,
@@ -311,23 +312,11 @@ impl Trace for PrivateElement {
 
 /// The start of `ClassDefinitionEvaluation`: a class's constructor and prototype objects.
 /// `superclass` is what `extends` evaluated to.
-pub fn class_create<const N: usize>(
+pub fn class_create(
     name: &PropertyKey,
     superclass: Option<Value>,
     length: u32,
-    captures: [&Binding; N],
-    code: Code,
-) -> Completion<(Object, Object)> {
-    let captures = captures.into_iter().cloned().collect();
-    class_create_with(name, superclass, length, captures, code)
-}
-
-/// [`class_create`] with any number of bindings.
-pub(crate) fn class_create_with(
-    name: &PropertyKey,
-    superclass: Option<Value>,
-    length: u32,
-    captures: Box<[Binding]>,
+    captures: impl Capturing,
     code: Code,
 ) -> Completion<(Object, Object)> {
     let intrinsics = intrinsics();
@@ -802,7 +791,7 @@ pub fn evaluate_super_call(
     constructor: &Value,
     arguments: &[Value],
     new_target: &Value,
-    this: &Binding,
+    this: &impl DerivedThis,
 ) -> Completion {
     let result = this.bind_this(super_call(constructor, arguments, new_target)?)?;
     if let (Value::Object(object), Value::Object(constructor)) = (&result, constructor) {
@@ -822,7 +811,7 @@ pub fn default_derived_constructor(call: &Call<'_>) -> Completion {
         &call.function.into(),
         call.arguments,
         &call.new_target(),
-        &Binding::uninitialized(),
+        &OwnThis::new(),
     )
 }
 
