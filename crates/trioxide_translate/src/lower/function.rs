@@ -966,7 +966,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.items,
             "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}\n"
         );
-        Some(self.create(frame, function_kind(it, false), &key, &it.params, &name))
+        // A variable of a block can have the same name where it is created.
+        let mut variables = self.module.analysis.frames[PROGRAM.0].names.values();
+        let code = if variables.any(|variable| *variable == name) {
+            format!("self::{name}")
+        } else {
+            name
+        };
+        Some(self.create(frame, function_kind(it, false), &key, &it.params, &code))
     }
 }
 

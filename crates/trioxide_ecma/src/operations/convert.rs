@@ -296,6 +296,12 @@ pub(crate) fn to_index(value: &Value) -> Completion<usize> {
     }
 }
 
+/// `ToIndex`, which throws `outside` for a number that is no index.
+pub(crate) fn index_or(value: &Value, outside: impl FnOnce() -> crate::Throw) -> Completion<usize> {
+    let integer = to_integer_or_infinity(value)?;
+    to_index(&integer.into()).map_err(|_| outside())
+}
+
 /// A relative index argument (as in `slice(-1)`), clamped to `0..=length`.
 pub(crate) fn relative_index(value: &Value, length: usize, default: usize) -> Completion<usize> {
     if value.is_undefined() {

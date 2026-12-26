@@ -21,10 +21,10 @@ use crate::{
         shared_memory::SharedBlock,
         typed_array::{Element, TypedArray},
     },
-    error, host, promise,
+    error, host, index_or, promise,
     realm::Intrinsics,
     thread::{self, Inbox, inbox, lock},
-    to_bigint, to_index, to_int32, to_integer_or_infinity, to_number,
+    to_bigint, to_int32, to_integer_or_infinity, to_number,
     value::length_to_number,
 };
 
@@ -103,7 +103,7 @@ fn place<'v>(call: &'v Call<'_>, waitable: bool) -> Completion<Place<'v>> {
     })?;
     let length = checked_length(array)?;
     let outside = || error::range_error("Invalid atomic access index");
-    let index = to_index(call.borrowed(1)).map_err(|_| outside())?;
+    let index = index_or(call.borrowed(1), outside)?;
     if index >= length {
         return Err(outside());
     }
@@ -111,9 +111,11 @@ fn place<'v>(call: &'v Call<'_>, waitable: bool) -> Completion<Place<'v>> {
 }
 
 fn checked_length(array: &TypedArray) -> Completion<usize> {
-    array.length().ok_or_else(|| {
-        error::type_error("Cannot perform an atomic operation on a detached ArrayBuffer")
-    })
+    array.length().ok_or_else(detached)
+}
+
+fn detached() -> crate::Throw {
+    error::type_error("Cannot perform an atomic operation on a detached ArrayBuffer")
 }
 
 impl Place<'_> {
@@ -126,9 +128,18 @@ impl Place<'_> {
         })
     }
 
-    /// The element. Converting an operand may have detached or shrunk the buffer.
+    /// `RevalidateAtomicAccess`: converting an operand may have detached or shrunk the buffer.
+    fn revalidate(&self) -> Completion<()> {
+        if self.index < checked_length(self.array)? {
+            return Ok(());
+        }
+        // V8 throws the same as for a detached buffer.
+        Err(detached())
+    }
+
+    /// The element.
     fn load(&self) -> Completion {
-        checked_length(self.array)?;
+        self.revalidate()?;
         let Some((block, position)) = self.array.shared(self.index) else {
             return Ok(self.array.get(self.index).unwrap_or_default());
         };
@@ -145,7 +156,7 @@ impl Place<'_> {
 
     /// Replaces the element, unless `update` returns `None`, and returns what it was.
     fn update(&self, update: impl Fn(u64) -> Option<u64>) -> Completion {
-        checked_length(self.array)?;
+        self.revalidate()?;
         let element = self.array.element;
         if let Some((block, position)) = self.array.shared(self.index) {
             let old = block.modify(position, element.size(), |old| {
