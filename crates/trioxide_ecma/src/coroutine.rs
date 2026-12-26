@@ -104,7 +104,10 @@ impl Coroutine {
 
     /// Awaits a call of an async function that nothing else sees the promise of. Its body then
     /// runs as part of this one. What it returns can't be a promise.
-    pub async fn call<T>(&self, body: impl Future<Output = Completion<T>>) -> Completion<T> {
+    pub async fn call<T>(
+        &self,
+        body: Pin<&mut impl Future<Output = Completion<T>>>,
+    ) -> Completion<T> {
         let (result, context) = run_called(body).await;
         context::restore(context);
         self.turn().await;
@@ -112,7 +115,7 @@ impl Coroutine {
     }
 
     /// The same for one that can return anything.
-    pub async fn call_any(&self, body: impl Future<Output = Completion>) -> Completion {
+    pub async fn call_any(&self, body: Pin<&mut impl Future<Output = Completion>>) -> Completion {
         let (result, context) = run_called(body).await;
         if let Ok(value @ Value::Object(_)) = result {
             // It could be a promise, or something else with a method `then`.
@@ -259,8 +262,9 @@ impl Drop for Nested {
 
 /// Runs the body of a function, and returns the async context in which its caller goes on: the one
 /// at the end of what it ran at once.
-async fn run_called<T>(body: impl Future<Output = Completion<T>>) -> (Completion<T>, Value) {
-    let mut body = pin!(body);
+async fn run_called<T>(
+    mut body: Pin<&mut impl Future<Output = Completion<T>>>,
+) -> (Completion<T>, Value) {
     let mut caller = None;
     poll_fn(|cx| {
         let polled = match Nested::enter() {
