@@ -425,6 +425,20 @@ impl RegExp {
                 }
             }
         }
+        if self.program.is_none()
+            && let Some((matcher, units)) = self.matcher(text)
+        {
+            let mut next = start;
+            while next <= units.len()
+                && let Some((from, to)) = matcher(units, next, false, &mut [])
+            {
+                next = to + usize::from(from == to);
+                if !take(Found::Simple(from..to)) {
+                    return;
+                }
+            }
+            return;
+        }
         if let Some((matcher, units)) = self.matcher(text) {
             let mut next = start;
             while next <= units.len()
