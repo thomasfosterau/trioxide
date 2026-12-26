@@ -620,7 +620,19 @@ pub(crate) fn function_to_string(function: &Object) -> JsString {
             return source.into();
         }
     }
-    format!("function {}() {{ [native code] }}", function_name(function)).into()
+    let name = function_name(function);
+    let name = if is_native_name(&name) { &name } else { "" };
+    format!("function {name}() {{ [native code] }}").into()
+}
+
+/// Whether `NativeFunction` allows a name: `get size` and `[Symbol.iterator]`, but not `#field`.
+fn is_native_name(name: &str) -> bool {
+    let accessed = ["get ", "set "].iter().find_map(|it| name.strip_prefix(it));
+    let name = accessed.unwrap_or(name);
+    let symbol = name.strip_prefix("[Symbol.");
+    let name = symbol.and_then(|it| it.strip_suffix(']')).unwrap_or(name);
+    let is_part = |it: char| it.is_alphanumeric() || matches!(it, '_' | '$');
+    name.chars().all(is_part) && !name.starts_with(|it: char| it.is_numeric())
 }
 
 /// `%ThrowTypeError%`'s internal slots.

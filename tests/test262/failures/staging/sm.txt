@@ -16,13 +16,9 @@ Error/AggregateError.js | wrong
 Function/Function-prototype.js | wrong
 Function/arguments-iterator.js | wrong
 Function/arguments-parameter-shadowing.js | wrong
-Function/builtin-no-construct.js | wrong
-Function/builtin-no-prototype.js | wrong
-Function/configurable-length-builtins.js | wrong
 Function/function-bind.js | wrong
 Function/function-caller-restrictions.js | wrong
 Function/function-caller.js | wrong
-Function/function-constructor-toString-arguments-before-parsing-params.js | wrong
 Function/function-toString-builtin-name.js | wrong
 Function/function-toString-builtin.js | wrong
 Function/throw-type-error.js | wrong
@@ -120,7 +116,6 @@ class/fields-static-class-name-binding.js | wrong
 class/methodOverwrites.js | wrong
 class/newTargetArrow.js sloppy | wrong
 class/newTargetCCW.js | wrong
-class/newTargetDefaults.js | wrong
 class/newTargetDirectInvoke.js | wrong
 class/newTargetEval.js sloppy | wrong
 class/parenExprToString.js | wrong
@@ -188,8 +183,6 @@ object/propertyIsEnumerable.js | wrong
 object/setPrototypeOf-cross-realm-cycle.js | wrong
 regress/regress-1507322-deep-weakmap.js | crash
 regress/regress-428366.js | wrong
-regress/regress-541455.js | wrong
-regress/regress-559438.js | wrong
 regress/regress-569306.js | wrong
 regress/regress-577648-1.js | wrong
 regress/regress-577648-2.js | wrong
