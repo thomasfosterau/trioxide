@@ -6,14 +6,17 @@
 
 use std::fmt::Write as _;
 
-use oxc_ast::ast::AwaitExpression;
+use oxc_ast::{
+    AstKind,
+    ast::{AwaitExpression, CallExpression, Expression},
+};
 use oxc_syntax::node::NodeId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Ex, Lowerer, expression::returned};
 use crate::{
-    analysis::{Direct, FunctionPlace, Type, home},
-    module::Graph,
+    analysis::{Analysis, Direct, FunctionPlace, Type, home},
+    module::{Graph, Module},
     structs::StructId,
 };
 
@@ -22,6 +25,12 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.module.analysis.awaited_call(it) {
             self.awaited.insert(call.node_id.get());
             return self.call(call);
+        }
+        if let Some((call, kind)) = called_kind(&self.module.analysis, &it.argument)
+            && self.names.async_kinds.contains(&kind)
+            && let Some(called) = self.call_of_kind(call, "Some(coroutine.handle())")
+        {
+            return Ex::value(format!("coroutine.call_value({called}).await?"));
         }
         let value = self.expression(&it.argument);
         match value.ty {
@@ -125,6 +134,56 @@ impl<'a> Lowerer<'_, 'a> {
             result.handed().owned()
         );
     }
+}
+
+/// The call of a function without an object that an expression is, and the function's kind.
+pub(super) fn called_kind<'e, 'a>(
+    analysis: &Analysis,
+    it: &'e Expression<'a>,
+) -> Option<(&'e CallExpression<'a>, StructId)> {
+    let Expression::CallExpression(call) = it.get_inner_expression() else {
+        return None;
+    };
+    let (kind, _) = analysis.called_value(call)?;
+    (!call.optional).then_some((call, kind.of))
+}
+
+/// The kinds of functions without objects whose calls can be awaited without a promise: some of
+/// their functions are async, or only return what such a call gives, as `() => next()` does.
+pub(super) fn async_kinds(graph: &Graph<'_>) -> FxHashSet<StructId> {
+    let mut kinds = FxHashSet::default();
+    let mut passing = Vec::new();
+    let mut on_stack = FxHashSet::default();
+    for module in &graph.0 {
+        let analysis = &module.analysis;
+        for (id, function) in analysis.direct.iter().filter(|(_, it)| it.is_value()) {
+            let Some(ty) = analysis.structs.types.get(id) else {
+                continue;
+            };
+            if function.is_async() {
+                kinds.insert(ty.of);
+            } else if let Some(called) = passed_on(module, *id) {
+                passing.push((ty.of, called));
+            }
+        }
+        // Those on the stack are closures, which return what they return.
+        let parameters = analysis.on_stack.parameters.iter();
+        on_stack.extend(parameters.filter_map(|it| analysis.variables[it].ty.structure()));
+    }
+    while let Some(at) = passing.iter().position(|(_, it)| kinds.contains(it)) {
+        kinds.insert(passing.swap_remove(at).0);
+    }
+    kinds.retain(|it| !on_stack.contains(it));
+    kinds
+}
+
+/// The kind of the function whose call is all that an arrow function returns.
+pub(super) fn passed_on(module: &Module<'_>, function: NodeId) -> Option<StructId> {
+    let AstKind::ArrowFunctionExpression(it) = module.nodes.kind(function) else {
+        return None;
+    };
+    let value = it.body.as_expression().filter(|_| !it.r#async)?;
+    Some(called_kind(&module.analysis, value)?.1)
 }
 
 /// The async functions of the program that can await a call of themselves, directly or through

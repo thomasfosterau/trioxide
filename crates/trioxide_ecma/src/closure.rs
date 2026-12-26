@@ -203,6 +203,44 @@ impl Captures {
         let instances = (&*self.instances).try_into().ok();
         instances.expect("compiled code knows what it captured")
     }
+
+    /// All of them, for the body of an async function, which can outlive the function.
+    #[inline]
+    pub fn owned<const N: usize, const M: usize, const K: usize>(&self) -> OwnCaptures<N, M, K> {
+        OwnCaptures {
+            bindings: self.captures().clone(),
+            values: self.values().clone(),
+            instances: self.instances().clone(),
+        }
+    }
+}
+
+/// [`Captures`] that the body of an async function has for itself.
+#[derive(Debug)]
+pub struct OwnCaptures<const N: usize, const M: usize, const K: usize> {
+    bindings: [Binding; N],
+    values: [Value; M],
+    instances: [Kept; K],
+}
+
+impl<const N: usize, const M: usize, const K: usize> OwnCaptures<N, M, K> {
+    /// [`Captures::captures`].
+    #[inline]
+    pub fn captures(&self) -> &[Binding; N] {
+        &self.bindings
+    }
+
+    /// [`Captures::values`].
+    #[inline]
+    pub fn values(&self) -> &[Value; M] {
+        &self.values
+    }
+
+    /// [`Captures::instances`].
+    #[inline]
+    pub fn instances(&self) -> &[Kept; K] {
+        &self.instances
+    }
 }
 
 impl Links<'_, '_> {

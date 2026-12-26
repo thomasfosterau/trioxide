@@ -44,6 +44,7 @@ use crate::{
     module::{Graph, Links, Module, Variable},
     named_callbacks,
     reads::Reads,
+    structs::is_inherited,
 };
 
 /// The start of the specifiers that modules import static members of others by.
@@ -119,6 +120,9 @@ struct ClassInfo {
     assigned: FxHashSet<String>,
     /// The fields that other modules read.
     shared: FxHashSet<String>,
+    /// The fields that the class only gets when code assigns them, as TypeScript leaves out
+    /// declarations without a value for older targets. They are `undefined` until then.
+    late: Vec<String>,
     /// The fields that hold functions without a name, as [assigning](Initial) one gives it none.
     unnamed: FxHashSet<String>,
     /// Whether it has a static block.
@@ -364,6 +368,7 @@ impl Statics {
                 escaped.insert(*class);
             }
         }
+        add_late(graph, links, &mut classes, &initial);
         let mut modules = FxHashSet::default();
         let mut assigned = Vec::new();
         let mut shared = Vec::new();
@@ -371,26 +376,11 @@ impl Statics {
         let mut has_constructors = false;
         let mut has_descriptors = false;
         for (place, module) in graph.0.iter().enumerate() {
-            let mut finder = Finder {
-                graph,
-                assigned: Vec::new(),
-                shared: Vec::new(),
-                module,
-                links: &links[place],
-                place,
-                classes: &classes,
-                initial: &initial,
-                this: None,
-                within: None,
-                constructs: None,
-                escaped: &mut escaped,
-                values: &mut values,
-                changed: &mut changed,
-                has_uses: false,
-                mentions_constructor: false,
-                mentions_descriptors: false,
-            };
+            let mut finder = Finder::new(graph, links, place, &classes, &initial);
             finder.visit_program(module.program);
+            escaped.extend(finder.escaped);
+            values.extend(finder.values);
+            changed.extend(finder.changed);
             has_descriptors |= finder.mentions_descriptors;
             has_constructors |= finder.mentions_constructor && !module.is_library;
             if finder.has_uses {
@@ -547,6 +537,58 @@ fn reader(variable: &str) -> String {
     format!("{variable}.value")
 }
 
+/// Gives classes the fields that [only assignments](ClassInfo::late) make, unless the program could
+/// see one before that, by its name in a class that extends it.
+fn add_late(
+    graph: &Graph<'_>,
+    links: &[Links],
+    classes: &mut FxHashMap<Variable, ClassInfo>,
+    initial: &FxHashMap<(usize, NodeId), (Variable, String)>,
+) {
+    let mut missing = FxHashSet::default();
+    let mut foreign = FxHashSet::default();
+    for (place, module) in graph.0.iter().enumerate() {
+        if !module.is_library {
+            let mut finder = Finder::new(graph, links, place, classes, initial);
+            finder.visit_program(module.program);
+            let found = finder.missing.into_iter();
+            // Another module can't assign the variable that a field becomes.
+            let (own, other): (Vec<_>, Vec<_>) = found.partition(|(class, _)| class.0 == place);
+            missing.extend(own);
+            foreign.extend(other);
+        }
+    }
+    let mut late: Vec<(Variable, String)> = missing
+        .iter()
+        .filter(|it| !foreign.contains(it))
+        .filter(|(class, name)| {
+            let mut line =
+                std::iter::successors(classes[class].parent, |it| classes.get(it)?.parent)
+                    .take(classes.len());
+            let is_own = matches!(
+                &**name,
+                "name"
+                    | "length"
+                    | "prototype"
+                    | "arguments"
+                    | "caller"
+                    | "call"
+                    | "apply"
+                    | "bind"
+            );
+            !is_own && !is_inherited(name) && !line.any(|it| missing.contains(&(it, name.clone())))
+        })
+        .cloned()
+        .collect();
+    late.sort_unstable();
+    for (class, name) in late {
+        if let Some(info) = classes.get_mut(&class) {
+            info.members.insert(name.clone(), Member::Field);
+            info.late.push(name);
+        }
+    }
+}
+
 fn owner(
     classes: &FxHashMap<Variable, ClassInfo>,
     class: Variable,
@@ -662,17 +704,50 @@ struct Finder<'f, 'a> {
     within: Option<Variable>,
     /// The class whose constructor this is in.
     constructs: Option<Variable>,
-    escaped: &'f mut FxHashSet<Variable>,
+    escaped: FxHashSet<Variable>,
     /// Those that are used as values.
-    values: &'f mut FxHashSet<Variable>,
+    values: FxHashSet<Variable>,
     /// The names of the properties that the program changes on values that it doesn't know.
-    changed: &'f mut FxHashSet<String>,
+    changed: FxHashSet<String>,
+    /// The members that this assigns without the class having them.
+    missing: Vec<(Variable, String)>,
     /// Whether this uses members.
     has_uses: bool,
     /// Whether the module could get a class from its instances.
     mentions_constructor: bool,
     /// Whether it could look at how properties are defined, which is another way for shown members.
     mentions_descriptors: bool,
+}
+
+impl<'f, 'a> Finder<'f, 'a> {
+    fn new(
+        graph: &'f Graph<'a>,
+        links: &'f [Links],
+        place: usize,
+        classes: &'f FxHashMap<Variable, ClassInfo>,
+        initial: &'f FxHashMap<(usize, NodeId), (Variable, String)>,
+    ) -> Self {
+        Self {
+            graph,
+            assigned: Vec::new(),
+            shared: Vec::new(),
+            module: &graph.0[place],
+            links: &links[place],
+            place,
+            classes,
+            initial,
+            this: None,
+            within: None,
+            constructs: None,
+            escaped: FxHashSet::default(),
+            values: FxHashSet::default(),
+            changed: FxHashSet::default(),
+            missing: Vec::new(),
+            has_uses: false,
+            mentions_constructor: false,
+            mentions_descriptors: false,
+        }
+    }
 }
 
 impl Finder<'_, '_> {
@@ -708,6 +783,9 @@ impl Finder<'_, '_> {
                 self.escaped.insert(class);
             } else {
                 self.values.insert(class);
+                if is_assigned {
+                    self.missing.push((class, name.to_owned()));
+                }
             }
             return;
         };
@@ -843,6 +921,7 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
         if it.operator == UnaryOperator::Delete
             && let Expression::StaticMemberExpression(member) = &it.argument
         {
+            self.escaped.extend(self.class_of(&member.object));
             self.note_changed(member);
         }
         walk::walk_unary_expression(self, it);
@@ -1051,6 +1130,13 @@ impl<'a> Mover<'_, 'a> {
         else {
             return [before, after];
         };
+        for name in &info.late {
+            let variable = variable(self.graph, own, info, name);
+            before.push(self.field(info, name, &variable, SPAN, None));
+            if info.shared.contains(name) && info.has_reader(name) {
+                after.push(self.reader(&variable));
+            }
+        }
         let mut rest = Vec::new();
         // What comes first and does nothing might as well be first of all: nothing sees that it
         // isn't `undefined` earlier, and methods come after it.

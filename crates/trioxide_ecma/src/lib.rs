@@ -129,13 +129,13 @@ pub use self::{
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
         set_literal_prototype, show_static, super_base, super_constructor, template_object,
     },
-    closure::{Captures, Kept},
+    closure::{Captures, Kept, OwnCaptures},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct},
     coroutine::{
-        Coroutine, async_function_run, async_function_start, async_generator,
+        Called, Coroutine, async_function_run, async_function_start, async_generator,
         async_generator_start, generator, generator_start,
     },
     decorators::{

@@ -21,6 +21,13 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+struct Function {
+    captures: js::Captures,
+    code: fn(
+        &js::Captures,
+        ::std::option::Option<&js::Coroutine>,
+    ) -> js::Completion<js::Called>,
+}
 async fn count_direct(
     coroutine: &js::Coroutine,
     limit: i64,
@@ -105,61 +112,62 @@ fn delayed_direct_start(argument_0: &js::Value) -> js::Completion {
 pub fn instantiate() {}
 /// Runs the module.
 pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
-    let collect = js::Value::Object(
-        js::function_create(
-            js::FunctionKind::Async,
-            &js::key!("collect"),
-            0,
-            [],
-            |call| {
-                let call = call.to_owned();
-                js::async_function_start(move |coroutine| async move {
-                    let call = call.borrow();
-                    let all = js::Value::Object(js::create_array_from_list([]));
-                    {
-                        let mut iterator = js::get_async_iterator(
-                            &self::delayed_direct_start(
-                                &self::count_direct_start(3_i64)?,
-                            )?,
-                            "delayed(...)",
-                        )?;
-                        while let Some(value_2) = {
-                            let result = coroutine
-                                .await_value(iterator.start_next()?)
-                                .await?;
-                            iterator.complete_next(&result)?
-                        } {
-                            match iterator
-                                .close_after_async(
-                                    &coroutine,
-                                    async {
-                                        let value = js::OptionalNumber::declared(&value_2)?;
-                                        js::Push::of(&all, js::site!("push"))?
-                                            .call(value.value(), "all.push")?;
-                                        Ok::<(), js::Abrupt>(())
+    let collect = js::Instance::new(Function {
+        captures: js::Captures::new([], [], []),
+        code: |call, caller| {
+            let _depth = js::Depth::enter()?;
+            Ok(
+                js::Called::suspends(
+                    caller,
+                    move |coroutine| async move {
+                        let all = js::Value::Object(js::create_array_from_list([]));
+                        {
+                            let mut iterator = js::get_async_iterator(
+                                &self::delayed_direct_start(
+                                    &self::count_direct_start(3_i64)?,
+                                )?,
+                                "delayed(...)",
+                            )?;
+                            while let Some(value_2) = {
+                                let result = coroutine
+                                    .await_value(iterator.start_next()?)
+                                    .await?;
+                                iterator.complete_next(&result)?
+                            } {
+                                match iterator
+                                    .close_after_async(
+                                        &coroutine,
+                                        async {
+                                            let value = js::OptionalNumber::declared(&value_2)?;
+                                            js::Push::of(&all, js::site!("push"))?
+                                                .call(value.value(), "all.push")?;
+                                            Ok::<(), js::Abrupt>(())
+                                        }
+                                            .await,
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => {}
+                                    Err(js::Abrupt::Throw(error)) => {
+                                        return Err(js::Throw::new(error).into());
                                     }
-                                        .await,
-                                )
-                                .await
-                            {
-                                Ok(()) => {}
-                                Err(js::Abrupt::Throw(error)) => {
-                                    return Err(js::Throw::new(error).into());
+                                    Err(_) => unreachable!(),
                                 }
-                                Err(_) => unreachable!(),
                             }
                         }
-                    }
-                    return Ok(all.clone());
-                })
-            },
-        ),
-    );
+                        return Ok(all.clone());
+                    },
+                ),
+            )
+        },
+    });
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
                 coroutine
-                    .await_value(js::call_function(&collect, &[], "collect")?)
+                    .call_value({
+                        (collect.code)(&collect.captures, Some(coroutine.handle()))?
+                    })
                     .await?,
             ],
             "console.log",

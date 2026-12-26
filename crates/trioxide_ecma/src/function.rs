@@ -885,8 +885,12 @@ fn compiled_function(kind: FunctionKind, FunctionSlots(function): FunctionSlots)
 
 /// The object of a function that code which knows it calls without one.
 pub(crate) fn function_behind(behind: FunctionBehind, name: PropertyKey, length: u32) -> Object {
+    let prototype = match behind.kind {
+        FunctionKind::Async => &intrinsics().async_function_prototype,
+        _ => &intrinsics().function_prototype,
+    };
+    let prototype = prototype.clone();
     let function = Function::new(Behaviour::Faced(behind), name, length);
-    let prototype = intrinsics().function_prototype.clone();
     Object::with_slots(Some(prototype), Slots::Function(Box::new(function)))
 }
 
