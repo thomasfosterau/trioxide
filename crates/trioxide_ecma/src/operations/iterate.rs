@@ -202,8 +202,23 @@ impl Iterator {
         call(&self.next, &self.iterator, arguments)
     }
 
+    /// `[[NextMethod]]`.
+    pub(crate) fn next_method(&self) -> &Value {
+        &self.next
+    }
+
     /// `IteratorStepValue`: the next value, or `None` when it is done.
+    #[inline]
     pub fn step_value(&mut self) -> Completion<Option<Value>> {
+        self.advance::<true>()
+    }
+
+    /// `IteratorStep`: whether there is a next value, which isn't read.
+    pub(crate) fn step(&mut self) -> Completion<bool> {
+        Ok(self.advance::<false>()?.is_some())
+    }
+
+    fn advance<const READS: bool>(&mut self) -> Completion<Option<Value>> {
         if let Steps::Array(array, index) = &mut self.steps {
             let elements = array.as_array().expect("checked when it was made");
             if *index >= elements.length() {
@@ -246,7 +261,11 @@ impl Iterator {
             if to_boolean(&get_v_at(&result, site!("done"))?) {
                 return Ok(None);
             }
-            get_v_at(&result, site!("value")).map(Some)
+            if READS {
+                get_v_at(&result, site!("value")).map(Some)
+            } else {
+                Ok(Some(Value::Undefined))
+            }
         };
         let value = step();
         self.done = !matches!(value, Ok(Some(_)));
