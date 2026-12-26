@@ -175,6 +175,37 @@ fn states_of_streams() {
     }
 }
 
+/// The same for what web streams, requests and responses keep for themselves.
+#[test]
+fn states_of_web_streams() {
+    let dir = repo().join("tests/native/fixtures/node/fetch-states");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for (class, expected) in [
+        (
+            "ReadableRecord",
+            ["is_disturbed: ::std::cell::Cell<bool>", "reader: js::Link<"],
+        ),
+        (
+            "ControllerRecord",
+            ["is_pulling: ::std::cell::Cell<bool>", "queue: js::Link<"],
+        ),
+        (
+            "ResponseState",
+            ["status: ::std::cell::Cell<f64>", "body: js::Link<"],
+        ),
+        (
+            "RequestState",
+            ["keepalive: ::std::cell::Cell<bool>", "method: js::Field<"],
+        ),
+    ] {
+        let (_, fields) = text.split_once(&format!("struct {class} {{")).unwrap();
+        let (fields, _) = fields.split_once('}').unwrap();
+        for field in expected {
+            assert!(fields.contains(field), "{class}:{fields}");
+        }
+    }
+}
+
 /// Collections that hold objects of literals among any values know their own types, and the literals
 /// stay structs. No output shows that either.
 #[test]

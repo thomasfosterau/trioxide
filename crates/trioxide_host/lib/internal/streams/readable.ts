@@ -372,7 +372,7 @@ export function pipe(source, destination, preventClose, preventAbort, preventCan
     if (stream.state === 'errored') action(stream.storedError);
     else closed.then(undefined, action);
   };
-  watchError(source, reader.closed.promise, (error) => {
+  watchError(source, reader.closed, (error) => {
     shutDown(true, error, preventAbort ? undefined : () => abortStream(destination, error));
   });
   watchError(destination, writer.closed.promise, (error) => {
@@ -380,7 +380,7 @@ export function pipe(source, destination, preventClose, preventAbort, preventCan
   });
   const onClose = () => shutDown(false, undefined, preventClose ? undefined : () => closeWriter(writer));
   if (source.state === 'closed') onClose();
-  else reader.closed.promise.then(onClose, () => {});
+  else reader.closed.then(onClose, () => {});
 
   if (isClosing(destination) || destination.state === 'closed') {
     const error = invalidState('Destination WritableStream is closed');
@@ -457,7 +457,7 @@ export function tee(stream, clonesForSecond) {
     };
     branches.push(isByteStream ? createReadableBytes(pull, cancel) : createReadable(pull, cancel));
   }
-  reader.closed.promise.then(undefined, (error) => {
+  reader.closed.then(undefined, (error) => {
     for (const { controller } of branches) controllerError(controller, error);
     if (!isCanceled[0] || !isCanceled[1]) canceled.resolve();
   });
@@ -486,7 +486,7 @@ export function closeStream(stream: ReadableRecord) {
   stream.closing?.resolve();
   const reader: ReaderRecord | undefined = stream.reader;
   if (reader === undefined) return;
-  reader.closed.resolve();
+  reader.close();
   if (!reader.isBYOB) for (const request of reader.requests.splice(0)) request.close();
 }
 
@@ -497,8 +497,7 @@ export function errorStream(stream: ReadableRecord, error) {
   stream.closing?.reject(error);
   const reader: ReaderRecord | undefined = stream.reader;
   if (reader === undefined) return;
-  setHandled(reader.closed.promise);
-  reader.closed.reject(error);
+  reader.fail(error);
   for (const request of reader.requests.splice(0)) request.error(error);
 }
 
@@ -517,13 +516,10 @@ let readerOf;
 let byobReaderOf;
 
 function initialize(object, stream: ReadableRecord, isBYOB) {
-  const reader = new ReaderRecord(object, stream, isBYOB);
+  const reader: ReaderRecord = new ReaderRecord(object, stream, isBYOB);
   stream.reader = reader;
-  if (stream.state === 'closed') reader.closed.resolve();
-  if (stream.state === 'errored') {
-    setHandled(reader.closed.promise);
-    reader.closed.reject(stream.storedError);
-  }
+  if (stream.state === 'closed') reader.close();
+  if (stream.state === 'errored') reader.fail(stream.storedError);
   return reader;
 }
 
@@ -531,9 +527,7 @@ function initialize(object, stream: ReadableRecord, isBYOB) {
 export function release(reader: ReaderRecord) {
   const stream: ReadableRecord = reader.stream;
   const error = invalidState('Reader released');
-  if (stream.state !== 'readable') reader.closed = Promise.withResolvers();
-  setHandled(reader.closed.promise);
-  reader.closed.reject(error);
+  reader.release(error);
   stream.controller.release();
   stream.reader = undefined;
   reader.stream = undefined;
@@ -567,7 +561,7 @@ function showReader(name, reader, depth, options, inspect) {
   return showAs(name, {
     stream: reader.stream?.object,
     [reader.isBYOB ? 'readIntoRequests' : 'readRequests']: reader.requests.length,
-    close: reader.closed.promise,
+    close: reader.closed,
   }, depth, options, inspect);
 }
 
@@ -603,7 +597,7 @@ export class ReadableStreamDefaultReader {
   get closed() {
     const reader = readerOf(this);
     if (reader === undefined) return Promise.reject(invalidThis('ReadableStreamDefaultReader'));
-    return reader.closed.promise;
+    return reader.closed;
   }
 
   cancel(reason = undefined) {
@@ -677,7 +671,7 @@ export class ReadableStreamBYOBReader {
   get closed() {
     const reader = byobReaderOf(this);
     if (reader === undefined) return Promise.reject(invalidThis('ReadableStreamBYOBReader'));
-    return reader.closed.promise;
+    return reader.closed;
   }
 
   cancel(reason = undefined) {

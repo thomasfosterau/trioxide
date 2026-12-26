@@ -63,10 +63,17 @@ export class HeaderList {
   }
 }
 
+/** What a `Headers` keeps for itself. */
+export class HeadersState {
+  constructor(list, guard) {
+    this.list = list;
+    this.guard = String(guard);
+  }
+}
+
 let headersOf;
 
 export class Headers {
-  /** `{ list, guard }` */
   #own;
 
   static {
@@ -76,13 +83,14 @@ export class Headers {
     };
   }
 
-  constructor(init = undefined, own = undefined) {
+  constructor(init = undefined, state = undefined) {
     if (init === INTERNAL) {
-      this.#own = own;
+      this.#own = state;
       return;
     }
-    this.#own = { list: new HeaderList(), guard: 'none' };
-    if (init !== undefined) fill(this.#own, toHeadersInit(init, 'Headers contructor', 'init'));
+    const own: HeadersState = new HeadersState(new HeaderList(), 'none');
+    this.#own = own;
+    if (init !== undefined) fill(own, toHeadersInit(init, 'Headers contructor', 'init'));
   }
 
   append(name, value) {
@@ -140,7 +148,7 @@ export { headersOf };
 
 /** The public object of a header list. */
 export function createHeaders(list, guard) {
-  return new Headers(INTERNAL, { list, guard });
+  return new Headers(INTERNAL, new HeadersState(list, guard));
 }
 
 function checkedName(length, value, prefix) {
@@ -156,11 +164,11 @@ function checkHeader(name, value, prefix) {
   if (has_line_end(value)) throw failure(prefix, `"${value}" is an invalid header value.`);
 }
 
-function checkGuard({ guard }) {
-  if (guard === 'immutable') throw new TypeError('immutable');
+function checkGuard(headers: HeadersState) {
+  if (headers.guard === 'immutable') throw new TypeError('immutable');
 }
 
-function append(headers, name, value) {
+function append(headers: HeadersState, name, value) {
   const own = normalize_header_value(value);
   checkHeader(name, own, 'Headers.append');
   checkGuard(headers);
@@ -168,7 +176,7 @@ function append(headers, name, value) {
 }
 
 /** Appends what `toHeadersInit` returned. */
-export function fill(headers, init) {
+export function fill(headers: HeadersState, init) {
   if (typeof init[0] === 'string') {
     checkGuard(headers);
     const invalid = append_pairs(headers.list, init);

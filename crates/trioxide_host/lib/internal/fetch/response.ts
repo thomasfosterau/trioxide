@@ -35,11 +35,25 @@ function toResponseInit(init) {
   return { headers, status, statusText, extension: extend(init, status) };
 }
 
+/** "A response". */
+export class ResponseState {
+  type = 'default';
+  status = 200;
+  statusText = '';
+  headers = new HeaderList();
+  urls = [];
+  body = null;
+  /** Why there is none, if its type is `error`. */
+  error = undefined;
+  webSocket = undefined;
+  cf = undefined;
+  encodeBody = undefined;
+}
+
 let stateOf;
 let publicHeadersOf;
 
 export class Response {
-  /** The response of the standard: `createState`. */
   #state;
   #headers;
 
@@ -52,7 +66,7 @@ export class Response {
   }
 
   static error() {
-    return createResponse(createState({ type: 'error', status: 0 }), 'immutable');
+    return createResponse(emptyState('error'), 'immutable');
   }
 
   static json(data, init = {}) {
@@ -61,7 +75,7 @@ export class Response {
     const text = JSON.stringify(data);
     if (text === undefined) throw new TypeError('Value is not JSON serializable');
     const { body } = extractBody(text);
-    const response = createResponse(createState(), 'response');
+    const response = createResponse(new ResponseState(), 'response');
     initialize(response, options, body, 'application/json');
     return response;
   }
@@ -72,7 +86,8 @@ export class Response {
     const code = toUnsignedShort(status);
     const location = parseUrl(text);
     if (!REDIRECTS.includes(code)) throw new RangeError(`Invalid status code ${code}`);
-    const state = createState({ status: code });
+    const state: ResponseState = new ResponseState();
+    state.status = Number(code);
     state.headers.append('location', location.href);
     return createResponse(state, 'immutable');
   }
@@ -86,8 +101,9 @@ export class Response {
     }
     const content = body === null ? null : toBodyInit(body);
     const options = toResponseInit(init);
-    this.#state = createState();
-    this.#headers = createHeaders(this.#state.headers, 'response');
+    const state: ResponseState = new ResponseState();
+    this.#state = state;
+    this.#headers = createHeaders(state.headers, 'response');
     if (content === null) {
       initialize(this, options, null, null);
     } else {
@@ -137,11 +153,21 @@ export class Response {
   }
 
   clone() {
-    const state = stateOf(this);
+    const state: ResponseState = stateOf(this);
     if (isUnusable(state.body)) throw failure('Response.clone', 'Body has already been consumed.');
     const body = state.body === null ? null : cloneBody(state.body);
-    const headers = new HeaderList(state.headers);
-    return createResponse({ ...state, headers, urls: [...state.urls], body }, headersOf(this.#headers).guard);
+    const copy: ResponseState = new ResponseState();
+    copy.type = state.type;
+    copy.status = state.status;
+    copy.statusText = state.statusText;
+    copy.headers = new HeaderList(state.headers);
+    copy.urls = [...state.urls];
+    copy.body = body;
+    copy.error = state.error;
+    copy.webSocket = state.webSocket;
+    copy.cf = state.cf;
+    copy.encodeBody = state.encodeBody;
+    return createResponse(copy, headersOf(this.#headers).guard);
   }
 
   [custom](depth, options, inspect) {
@@ -158,10 +184,22 @@ defineInterface(Response, [
 defineClone(Response, null);
 for (const name of ['json', 'redirect', 'error']) Object.defineProperty(Response, name, { enumerable: true });
 
-export function createState({
-  type = 'default', status = 200, statusText = '', headers = new HeaderList(), urls = [], body = null,
-} = {}) {
-  return { type, status, statusText, headers, urls, body };
+export function createState(status, statusText, headers, urls, body) {
+  const state: ResponseState = new ResponseState();
+  state.status = Number(status);
+  state.statusText = String(statusText);
+  state.headers = headers;
+  state.urls = urls;
+  state.body = body;
+  return state;
+}
+
+/** The state of a response of a type that shows nothing. */
+export function emptyState(type: string) {
+  const state: ResponseState = new ResponseState();
+  state.type = type;
+  state.status = 0;
+  return state;
 }
 
 /** The public object of a response. */
@@ -183,14 +221,18 @@ function withoutHash({ href, hash }) {
 
 function initialize(response, init, body, type) {
   const { status, statusText, headers, extension } = init;
-  const state = stateOf(response);
-  Object.assign(state, extension);
+  const state: ResponseState = stateOf(response);
+  if (extension !== undefined) {
+    state.cf = extension.cf;
+    state.encodeBody = extension.encodeBody;
+    state.webSocket = extension.webSocket;
+  }
   if (!(state.webSocket && status === 101) && (status < 200 || status > 599)) {
     throw new RangeError('init["status"] must be in the range of 200 to 599, inclusive.');
   }
   if (statusText !== '' && !/^[\t\u0020-\u007e\u0080-\u00ff]*$/.test(statusText)) throw new TypeError('Invalid statusText');
-  state.status = status;
-  state.statusText = statusText;
+  state.status = Number(status);
+  state.statusText = String(statusText);
   if (headers !== undefined) fill(headersOf(publicHeadersOf(response)), headers);
   if (body === null) return;
   if (NULL_BODY.includes(status)) {

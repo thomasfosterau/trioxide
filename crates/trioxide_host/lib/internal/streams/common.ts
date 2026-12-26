@@ -148,12 +148,44 @@ export class ReadableRecord {
 
 /** What a reader of either kind keeps for itself. */
 export class ReaderRecord {
+  outcome = 'open';
+  reason = undefined;
+  closing = undefined;
+
   constructor(object, stream, isBYOB) {
     this.object = object;
     this.stream = stream;
-    this.closed = Promise.withResolvers();
     this.requests = [];
     this.isBYOB = Boolean(isBYOB);
+  }
+
+  /** The promise that settles once the stream closes or fails. Few ask for it. */
+  get closed() {
+    if (this.closing === undefined) {
+      this.closing = Promise.withResolvers();
+      if (this.outcome === 'closed') this.closing.resolve();
+      else if (this.outcome === 'failed') this.fail(this.reason);
+    }
+    return this.closing.promise;
+  }
+
+  close() {
+    this.outcome = 'closed';
+    this.closing?.resolve();
+  }
+
+  fail(error) {
+    this.outcome = 'failed';
+    this.reason = error;
+    if (this.closing === undefined) return;
+    setHandled(this.closing.promise);
+    this.closing.reject(error);
+  }
+
+  /** Fails, whatever happened before. */
+  release(error) {
+    if (this.outcome !== 'open') this.closing = undefined;
+    this.fail(error);
   }
 }
 

@@ -1400,7 +1400,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   module declares variables to be of its classes, code that assigns properties of objects of any
   kind, in there or elsewhere, doesn't make the fields of those classes any value. What a response
   keeps for itself is in an instance of such a class (`OutgoingState`), as the response itself has
-  a prototype that programs change.
+  a prototype that programs change. So are the internal slots of web streams and the states of
+  requests, responses and headers in the Fetch Standard. The promise of a reader (`closed`) and the signal of
+  a request that follows no other are only made once a program asks for them.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared
