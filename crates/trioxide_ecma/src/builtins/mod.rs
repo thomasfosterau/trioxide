@@ -109,7 +109,8 @@ pub(crate) enum Slots {
     String(JsString),
     Symbol(Symbol),
     TextDecoder(Box<web::TextDecoder>),
-    TypedArray(typed_array::TypedArray),
+    /// Which has many fields, and every object has room for the largest of these.
+    TypedArray(Box<typed_array::TypedArray>),
     WeakMap(collections::WeakTable),
     WeakRef(collections::WeakTarget),
     WeakSet(collections::WeakTable),
