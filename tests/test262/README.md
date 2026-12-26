@@ -51,6 +51,8 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
 - trioxide has modules and `CommonJS` files but no scripts. A test in strict code becomes a module if
   that means the same, and otherwise the test is put in a function, as a `CommonJS` file is. Tests of
   what only scripts do, such as `var` making a property of the global object, fail.
+- A test passes once its code has run to the end, or has called `$DONE` if it is `async`. A promise
+  that is rejected without a handler ends a program in Node, but Test262 doesn't mind.
 - `$262` has `global` and `detachArrayBuffer`. Its other functions throw: they need `eval`,
   several realms or threads.
 - Where the harness makes functions from strings for tests of something else, that is replaced

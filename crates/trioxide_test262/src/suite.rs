@@ -319,7 +319,10 @@ fn ending(ended: &Ended, metadata: &Metadata) -> Result<(), Failure> {
             None => Err(Kind::Wrong.because(format!("no {error}"))),
         };
     }
-    if !status.success() {
+    let has_told = |what: &str| ended.stdout.lines().any(|line| line == what);
+    // What is left is a promise that was rejected, which only some hosts end a program for.
+    let is_complete = has_told(program::FINISHED) || has_told("Test262:AsyncTestComplete");
+    if !status.success() && !is_complete {
         let error = uncaught.unwrap_or(&ended.stderr);
         // The suite's own error isn't an `Error`, so it is shown as an object.
         let message = error.split_once("Test262Error {").map(|(_, it)| it.trim());
