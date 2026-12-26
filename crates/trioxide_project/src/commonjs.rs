@@ -4,15 +4,18 @@
 //! wraps it in, and only registers it, so that `require` decides when it runs. `a.js` itself,
 //! which is what ES modules import, runs it and exports `module.exports`, and the names that Node
 //! finds in the source.
+//!
+//! The file that a program starts with runs at once, so if its code means the same there, it is at
+//! the top of `a.js`: what is known of a module's functions and classes isn't of a function's.
 
 use std::{fmt::Write as _, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Expression,
-    Function, IdentifierReference, NewTarget, ObjectExpression, ObjectMethodKind,
-    ObjectPropertyKind, Program, PropertyKey, ReturnStatement, Statement, ThisExpression,
-    VariableDeclarator,
+    Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingPattern,
+    CallExpression, Class, ClassElement, Expression, Function, IdentifierReference, NewTarget,
+    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, Program, PropertyKey, ReturnStatement,
+    Statement, ThisExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -102,6 +105,65 @@ pub(crate) struct Found {
     pub reexports: Vec<String>,
     /// Whether its code isn't strict.
     pub is_sloppy: bool,
+    /// Where the code says `this` for its exports, if it can be at the top of an ES module.
+    pub at_top: Option<Vec<u32>>,
+}
+
+/// What stands for `this` at the top of an entry. It is as long, so that nothing moves.
+const TOP_THIS: &str = "$ths";
+
+/// Looks for what only means something in the function that Node wraps a file in.
+struct Top {
+    /// Where `this` is.
+    this: Vec<u32>,
+    /// How many arrow functions are around, which have what they return for themselves.
+    arrows: u32,
+    needs_function: bool,
+}
+
+impl<'a> Visit<'a> for Top {
+    fn visit_this_expression(&mut self, it: &ThisExpression) {
+        self.this.push(it.span.start);
+    }
+    fn visit_return_statement(&mut self, _: &ReturnStatement<'a>) {
+        self.needs_function |= self.arrows == 0;
+    }
+    fn visit_new_target(&mut self, _: &NewTarget) {
+        self.needs_function = true;
+    }
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.needs_function |= it.name == "arguments";
+    }
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.arrows += 1;
+        walk::walk_arrow_function_expression(self, it);
+        self.arrows -= 1;
+    }
+    fn visit_class(&mut self, it: &Class<'a>) {
+        self.visit_decorators(&it.decorators);
+        if let Some(heritage) = &it.heritage {
+            self.visit_class_heritage(heritage);
+        }
+        for element in &it.body.body {
+            // Its fields and static blocks have a `this` of their own.
+            match element {
+                ClassElement::MethodDefinition(it) => {
+                    self.visit_decorators(&it.decorators);
+                    self.visit_property_key(&it.key);
+                }
+                ClassElement::PropertyDefinition(it) => {
+                    self.visit_decorators(&it.decorators);
+                    self.visit_property_key(&it.key);
+                }
+                ClassElement::AccessorProperty(it) => {
+                    self.visit_decorators(&it.decorators);
+                    self.visit_property_key(&it.key);
+                }
+                ClassElement::StaticBlock(_) | ClassElement::TSIndexSignature(_) => {}
+            }
+        }
+    }
 }
 
 fn is_required(program: &Program<'_>) -> bool {
@@ -160,7 +222,8 @@ pub(crate) fn find(
     let is_used = PARAMETERS
         .iter()
         .chain(&["arguments"])
-        .any(|name| unresolved.contains_key(*name));
+        .any(|name| unresolved.contains_key(*name))
+        || has_parameter(semantic.scoping(), true);
     // What compilers make of TypeScript is strict.
     let is_sloppy = !source_type.is_typescript()
         && !parsed
@@ -177,10 +240,49 @@ pub(crate) fn find(
     }
     let require = unresolved.get("require");
     let require = require.into_iter().flatten().copied().collect();
+    let at_top = (is_entry && !is_sloppy)
+        .then(|| top_this(source, source_type, &parsed.program, semantic.scoping()))
+        .flatten();
     Some(Found {
         is_sloppy,
+        at_top,
         ..scan(&parsed.program, require, true)
     })
+}
+
+/// Whether the code declares a name that the wrapper has too, or a `var`, which keeps its value.
+fn has_parameter(scoping: &Scoping, is_var: bool) -> bool {
+    let own = scoping.get_bindings(scoping.root_scope_id());
+    own.iter().any(|(name, symbol)| {
+        PARAMETERS.iter().any(|parameter| name == parameter)
+            && (!is_var
+                || scoping
+                    .symbol_flags(*symbol)
+                    .is_function_scoped_declaration())
+    })
+}
+
+/// Where strict code says `this` for its exports, if it means the same at the top of an ES module
+/// that has what the wrapper gives as variables.
+fn top_this(
+    source: &str,
+    source_type: SourceType,
+    program: &Program<'_>,
+    scoping: &Scoping,
+) -> Option<Vec<u32>> {
+    if OWN_NAMES.iter().any(|name| source.contains(name))
+        || has_parameter(scoping, false)
+        || !is_module_code(source, source_type)
+    {
+        return None;
+    }
+    let mut top = Top {
+        this: Vec::new(),
+        arrows: 0,
+        needs_function: false,
+    };
+    top.visit_program(program);
+    (!top.needs_function).then_some(top.this)
 }
 
 /// Whether a file without anything of `CommonJS` obviously needs sloppy mode: it is no strict code,
@@ -190,10 +292,15 @@ fn needs_sloppy(source: &str, source_type: SourceType, scoping: &Scoping) -> boo
     if unresolved.any(|id| scoping.get_reference(*id).is_write()) {
         return true;
     }
+    !is_module_code(source, source_type)
+}
+
+/// Whether the code of a file is allowed in an ES module.
+fn is_module_code(source: &str, source_type: SourceType) -> bool {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type.with_module(true)).parse();
     let semantic = SemanticBuilder::new().with_check_syntax_error(true);
-    !parsed.diagnostics.is_empty() || !semantic.build(&parsed.program).diagnostics.is_empty()
+    parsed.diagnostics.is_empty() && semantic.build(&parsed.program).diagnostics.is_empty()
 }
 
 /// What an ES module requires with functions that `createRequire` made for it, or takes from
@@ -584,6 +691,18 @@ pub(crate) fn links(required: &[(String, Required)]) -> (String, String) {
 /// What the translation to Rust knows the specifiers of `require` by.
 pub(crate) const REQUIRE: &str = "require:";
 const RUNTIME: &str = "global:internal/commonjs";
+/// What an entry's module calls what the runtime made for it.
+const ENTRY: &str = "$entry";
+/// What the names start with that an entry's module has besides its code's.
+const OWN_NAMES: [&str; 7] = [
+    TOP_THIS,
+    ENTRY,
+    "$enter",
+    "$pick",
+    "$exports",
+    "$name",
+    "$commonjs",
+];
 
 /// The module that registers the file. Nothing comes before the code but on its first line.
 /// Returns how long that is, too.
@@ -609,22 +728,61 @@ pub(crate) fn wrap(
 
 /// The ES module that stands for the file.
 pub(crate) fn facade(wrapped: &str, names: &[String], is_entry: bool) -> String {
-    let mut out = format!(
-        "import{{evaluate}}from\"{RUNTIME}\";import{{$module}}from{};\nconst \
-         $exports=evaluate($module,{is_entry});\nexport default $exports;\n",
+    let pick = if names.is_empty() {
+        ""
+    } else {
+        ",pick as $pick"
+    };
+    let start = format!(
+        "import{{evaluate{pick}}}from\"{RUNTIME}\";import{{$module}}from{};\nconst \
+         $exports=evaluate($module,{is_entry});\n",
         quote(wrapped)
     );
-    if !names.is_empty() {
-        out.insert_str(0, &format!("import{{pick}}from\"{RUNTIME}\";"));
+    export(start, names)
+}
+
+/// The ES module that stands for the file that a program starts with, if its code can be at the
+/// top of it. Returns how much comes before the code, too.
+pub(crate) fn entry(
+    source: &str,
+    this: &[u32],
+    required: &[(String, Required)],
+    names: &[String],
+) -> (String, u32) {
+    let (imports, links) = links(required);
+    let pick = if names.is_empty() {
+        ""
+    } else {
+        ",pick as $pick"
+    };
+    let start = format!(
+        "import{{enter as $enter{pick}}}from\"{RUNTIME}\";{imports}\
+         const {ENTRY}=$enter(import.meta.filename,{links}),{TOP_THIS}={ENTRY}.exports;\
+         let{{{}}}={ENTRY};",
+        PARAMETERS.join(",")
+    );
+    let length = u32::try_from(start.len()).expect("a program is smaller than 4 GB");
+    let mut code = source.to_owned();
+    for &at in this {
+        let at = at as usize;
+        code.replace_range(at..at + TOP_THIS.len(), TOP_THIS);
     }
+    let code = without_hashbang(&code);
+    let end = format!("{start}{code}\nconst $exports={ENTRY}.finish();\n");
+    (export(end, names), length)
+}
+
+/// Adds the exports of `$exports` to a module.
+fn export(mut module: String, names: &[String]) -> String {
+    module.push_str("export default $exports;\n");
     for (index, name) in names.iter().enumerate() {
         let name = quote(name);
         let _ = writeln!(
-            out,
-            "const $name{index}=pick($exports,{name});export{{$name{index} as {name}}};"
+            module,
+            "const $name{index}=$pick($exports,{name});export{{$name{index} as {name}}};"
         );
     }
-    out
+    module
 }
 
 /// An ES module that requires without being `CommonJS`, with what it does.

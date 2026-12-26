@@ -63,7 +63,25 @@ class Asked {
   }
 }
 
+// Its fields call its methods and give it to functions while it is made.
+class Prepared {
+  declare late?: number;
+  first = this.prepare(2);
+  second = doubled(1, this);
+  prepare(by: number): number {
+    this.late = 5 * by;
+    return by;
+  }
+}
+
+function doubled(plus: number, of: Prepared): number {
+  return (of.late ?? 0) * 2 + plus;
+}
+
 export function main(): void {
+  const prepared = new Prepared();
+  console.log(prepared.first, prepared.second, prepared.late);
+
   const query = new Query("a");
   console.log(query.remove());
   query.schedule();
