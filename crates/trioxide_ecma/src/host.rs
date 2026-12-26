@@ -1021,11 +1021,17 @@ fn set_up_process(realm: &Intrinsics) {
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
+        // Cloudflare Workers say that they run on Linux.
+        "" => "linux",
         os => os,
     };
     process.define("platform", platform.into(), all);
     process.methods(&[
         ("cwd", 0, |_| {
+            if cfg!(target_family = "wasm") {
+                // Where Cloudflare Workers have the program's modules.
+                return Ok("/bundle".into());
+            }
             let directory = std::env::current_dir().unwrap_or_default();
             Ok(directory.to_string_lossy().into_owned().into())
         }),

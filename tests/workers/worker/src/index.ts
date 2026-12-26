@@ -2,6 +2,7 @@ import { bindings, consume, history } from "./bindings.js";
 import { bodies } from "./bodies.js";
 import { cryptography } from "./cryptography.js";
 import type { Env, Message, Route } from "./environment.js";
+import { node } from "./node.js";
 import { requests } from "./requests.js";
 import { runtime } from "./runtime.js";
 import { streams } from "./streams.js";
@@ -10,6 +11,7 @@ const routes: Record<string, Route> = {
   ...bindings,
   ...bodies,
   ...cryptography,
+  ...node,
   ...requests,
   ...runtime,
   ...streams,
