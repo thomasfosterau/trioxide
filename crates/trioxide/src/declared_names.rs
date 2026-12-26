@@ -6,11 +6,12 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier, BinaryExpression,
-    BindingIdentifier, BindingProperty, CallExpression, Class, ClassBody, ClassElement, Expression,
-    ForOfStatement, ForStatementLeft, FormalParameter, IdentifierReference, LogicalExpression,
-    ObjectProperty, PrivateIdentifier, Program, PropertyKey, TSAccessibility,
-    TSNamespaceDeclaration, TSTypePredicateName, UnaryExpression, VariableDeclarator,
+    Argument, AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier,
+    BinaryExpression, BindingIdentifier, BindingProperty, CallExpression, Class, ClassBody,
+    ClassElement, Expression, ForOfStatement, ForStatementLeft, FormalParameter,
+    IdentifierReference, LogicalExpression, NewExpression, ObjectProperty, PrivateIdentifier,
+    Program, PropertyKey, TSAccessibility, TSNamespaceDeclaration, TSTypePredicateName,
+    UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -29,21 +30,29 @@ use trioxide_types::{ClassId, Type, TypeOracle};
 use crate::originals::Originals;
 
 /// The classes whose instances nothing else can stand in for, by their names: those with private
-/// members. None if the program makes proxies, which can.
+/// members. None if the program makes proxies that could.
 pub(crate) struct Classes(FxHashMap<ClassId, String>);
 
 impl Classes {
-    pub(crate) fn of(modules: &[Module]) -> Self {
+    pub(crate) fn of(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Self {
         let mut finder = ClassFinder::default();
         for module in modules {
             let allocator = Allocator::default();
             let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
             // This gives the nodes their numbers.
-            let _semantic = SemanticBuilder::new().build(&parsed.program).semantic;
+            let _semantic = SemanticBuilder::new()
+                .with_build_nodes(true)
+                .build(&parsed.program);
             finder.module = Some(module.id);
             finder.visit_program(&parsed.program);
         }
-        if finder.has_proxies {
+        let mut targets = finder.targets.into_iter();
+        if finder.has_proxies
+            || targets.any(|(module, target)| {
+                let ty = oracle.type_at(module, target);
+                ty.is_none_or(|ty| can_be_instance(&ty))
+            })
+        {
             finder.found.clear();
         }
         let counts = finder.counts;
@@ -76,7 +85,19 @@ struct ClassFinder {
     found: FxHashMap<ClassId, String>,
     /// How many classes have each name.
     counts: FxHashMap<String, usize>,
+    /// What it makes proxies for.
+    targets: Vec<(ModuleId, Span)>,
+    /// Whether it uses `Proxy` in another way.
     has_proxies: bool,
+}
+
+/// Whether something of this type could be an instance of a class.
+fn can_be_instance(ty: &Type) -> bool {
+    match ty {
+        Type::Unknown | Type::Instance(_) => true,
+        Type::Union(members) => members.iter().any(can_be_instance),
+        _ => false,
+    }
 }
 
 impl<'a> Visit<'a> for ClassFinder {
@@ -90,6 +111,18 @@ impl<'a> Visit<'a> for ClassFinder {
             }
         }
         walk::walk_class(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        if it.callee.is_specific_id("Proxy")
+            && let Some(module) = self.module
+            && let Some(target) = it.arguments.first().and_then(Argument::as_expression)
+        {
+            self.targets.push((module, target.span()));
+            self.visit_arguments(&it.arguments);
+        } else {
+            walk::walk_new_expression(self, it);
+        }
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
@@ -271,7 +304,7 @@ struct Finder<'s> {
     places: Vec<(u32, SymbolId)>,
     /// Those that name a property too.
     shorthands: FxHashSet<u32>,
-    /// The variables that the program checks the type of itself, or only guesses.
+    /// The variables that the program checks the type of itself, or whose type it only guesses.
     doubted: FxHashSet<SymbolId>,
     /// Those that it compares with `null`.
     compared: FxHashSet<SymbolId>,
@@ -411,6 +444,8 @@ impl<'a> Visit<'a> for Finder<'_> {
                     && !it.r#static
                 {
                     self.fields[index].declared = Some(key.span);
+                    let is_guessed = it.value.as_ref().is_some_and(|it| self.is_guessed(it));
+                    self.fields[index].is_doubted |= is_guessed;
                 }
             }
         }

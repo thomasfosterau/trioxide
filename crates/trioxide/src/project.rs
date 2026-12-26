@@ -493,8 +493,9 @@ impl Project {
         let mut has_any = false;
         for index in 0..2 {
             // The first step changes where they are.
-            let classes = (index == 1).then(|| declared_names::Classes::of(self.graph.modules()));
             let oracle = &mut *self.oracle;
+            let modules = self.graph.modules();
+            let classes = (index == 1).then(|| declared_names::Classes::of(oracle, modules));
             let modules = self.graph.modules().iter();
             let described: Vec<_> = modules
                 .filter_map(|it| {

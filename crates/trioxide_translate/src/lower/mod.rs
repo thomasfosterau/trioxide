@@ -1868,6 +1868,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// How V8 names a callee in "… is not a function".
     fn describe(&self, expression: &Expression<'a>) -> String {
+        // Before a name, and before what is in brackets.
+        let (dot, chain) = match expression.as_member_expression() {
+            Some(it) if it.optional() => ("?.", "?."),
+            _ => (".", ""),
+        };
         match expression {
             Expression::Identifier(id) if patterns::is_source(&id.name) => self
                 .symbol(id)
@@ -1896,27 +1901,31 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     && !written.starts_with(['"', '\'', '`'])
                     && self.text(it.span).ends_with(']');
                 if is_variable {
-                    format!("{object}[{written}]")
+                    format!("{object}{chain}[{written}]")
                 } else {
-                    format!("{object}.{}", it.property.name)
+                    format!("{object}{dot}{}", it.property.name)
                 }
             }
             Expression::PrivateFieldExpression(it) => {
                 format!(
-                    "{}.#{}",
+                    "{}{chain}[#{}]",
                     self.describe(&it.object),
-                    function_name(&it.field.name)
+                    untyped_name(function_name(&it.field.name))
                 )
             }
             Expression::ComputedMemberExpression(it) => {
                 let property = match &it.expression {
                     Expression::StringLiteral(text) => {
-                        return format!("{}.{}", self.describe(&it.object), text.value.display());
+                        return format!(
+                            "{}{dot}{}",
+                            self.describe(&it.object),
+                            text.value.display()
+                        );
                     }
                     Expression::NumericLiteral(_) => self.text(it.expression.span()).to_owned(),
                     property => self.describe(property),
                 };
-                format!("{}[{property}]", self.describe(&it.object))
+                format!("{}{chain}[{property}]", self.describe(&it.object))
             }
             Expression::CallExpression(it) => format!("{}(...)", self.describe(&it.callee)),
             _ => "(intermediate value)".to_owned(),

@@ -1321,6 +1321,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables that the program tests for other values (`typeof`, `null`, `??`, and `!`, `&&` and `||`
   for Numbers and Strings) or converts, what a `catch` caught or an `as` asserts, timers, which the types of
   browsers say are Numbers, and everything without `strictNullChecks`.
+- The same goes for variables and `#private` fields that are declared to hold instances of a class
+  (`#cache$trioxide_k_Cache`). If a value there comes from code that isn't typed, as in
+  `options.cache || new Cache()`, it is the instance behind the object, `null` or `undefined`, and
+  anything else throws a `TypeError`. That needs a class with private members, as TypeScript lets
+  any object with the same members stand in for others, a name that no other class of the program
+  has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared
