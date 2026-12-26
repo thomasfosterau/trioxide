@@ -16,6 +16,7 @@
 mod analysis;
 mod bigints;
 mod block_functions;
+mod block_variables;
 mod bound_methods;
 mod bounds;
 mod class_variables;
@@ -63,7 +64,7 @@ use crate::{
     statics::Statics,
 };
 pub use crate::{
-    declared::typed_name,
+    declared::{letter_of, typed_name},
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
 };
 

@@ -1,0 +1,159 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod older_code;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        older_code::instantiate();
+        older_code::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- older_code.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct Function {
+    captures: js::Captures,
+    code: fn(&js::Captures) -> js::Completion<js::Value>,
+}
+fn change_direct(scope: &js::Binding) -> js::Completion {
+    scope.slot(0).initialize(scope.slot(1).value());
+    scope.slot(2).initialize(scope.slot(3).value());
+    scope.slot(4).initialize(scope.slot(5).value());
+    scope.slot(6).initialize(scope.slot(7).value());
+    Ok(js::Value::Undefined)
+}
+fn scoped_direct(all: &js::Value) -> js::Completion<js::Instance<Function>> {
+    let _depth = js::Depth::enter()?;
+    let scope = js::Binding::scope(4, 9);
+    scope.slot(0).initialize(js::get_v_at(all, js::site!("a"))?);
+    scope.slot(1).initialize(js::get_v_at(all, js::site!("b"))?);
+    scope.slot(2).initialize(js::get_v_at(all, js::site!("c"))?);
+    scope.slot(3).initialize(js::get_v_at(all, js::site!("d"))?);
+    scope.slot(4).initialize(js::get_v_at(all, js::site!("e"))?);
+    scope.slot(5).initialize(js::get_v_at(all, js::site!("f"))?);
+    scope.slot(6).initialize(js::get_v_at(all, js::site!("g"))?);
+    scope.slot(7).initialize(js::get_v_at(all, js::site!("h"))?);
+    return Ok(
+        js::Instance::new(Function {
+            captures: js::Captures::new([&scope], []),
+            code: |call| {
+                let _depth = js::Depth::enter()?;
+                let [scope] = call.captures();
+                self::change_direct(&scope)?;
+                scope
+                    .slot(1)
+                    .initialize({
+                        let assigned = {
+                            let assigned = {
+                                let assigned = scope.slot(0).value();
+                                scope.slot(7).initialize(assigned.clone());
+                                assigned
+                            };
+                            scope.slot(5).initialize(assigned.clone());
+                            assigned
+                        };
+                        scope.slot(3).initialize(assigned.clone());
+                        assigned
+                    });
+                return Ok(
+                    js::Value::Object(
+                        js::create_array_from_list([
+                            scope.slot(0).value(),
+                            scope.slot(1).value(),
+                            scope.slot(2).value(),
+                            scope.slot(3).value(),
+                            scope.slot(4).value(),
+                            scope.slot(5).value(),
+                            scope.slot(6).value(),
+                            scope.slot(7).value(),
+                        ]),
+                    ),
+                );
+            },
+        }),
+    );
+}
+fn first_direct(list: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    {
+        let mut i = js::OptionalNumber::from(0.0);
+        while js::is_less_than(
+            &js::Value::number(i.number()),
+            &js::get_v_at(list, js::site!("length"))?,
+        )? {
+            {
+                let item = js::get_element(list, &js::Value::number(i.number()))?;
+                if js::to_boolean(&item) {
+                    return Ok(item.clone());
+                }
+            }
+            i = js::OptionalNumber::from(i.number() + 1.0);
+        }
+    }
+    Ok(js::Value::Undefined)
+}
+fn kind_direct(name: &js::Value) -> js::Completion<js::OptionalNumber> {
+    let _depth = js::Depth::enter()?;
+    {
+        let discriminant = name;
+        let case: usize = match js::case_text(discriminant).as_deref() {
+            Some(b"a") => 0,
+            Some(b"b") => 1,
+            Some(b"c") => 2,
+            Some(b"d") => 3,
+            _ => 5,
+        };
+        if case == 0 || case == 1 {
+            return Ok(js::OptionalNumber::from(1.0));
+        } else if case == 2 {
+            return Ok(js::OptionalNumber::from(2.0));
+        } else if case == 3 {
+            return Ok(js::OptionalNumber::from(3.0));
+        } else {
+            return Ok(js::OptionalNumber::from(0.0));
+        }
+    }
+    Ok(js::OptionalNumber::UNDEFINED)
+}
+fn forward(call: &js::Call<'_>) -> js::Completion {
+    let target = call.argument(0);
+    return Ok({
+        let left = js::argument_at(
+            call.arguments,
+            1.0,
+            || js::create_unmapped_arguments_object(call.arguments),
+        )?;
+        if !js::to_boolean(&left) {
+            {
+                let function = target.clone();
+                let method = js::Method::member(&function, js::site!("apply"))?;
+                let this_value = call.this.clone();
+                method
+                    .apply(
+                        &this_value,
+                        call.arguments,
+                        || js::create_unmapped_arguments_object(call.arguments),
+                        "target.apply",
+                    )?
+            }
+        } else {
+            left
+        }
+    });
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}
