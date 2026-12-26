@@ -30,7 +30,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression whose value is an instance, but goes where any value can be.
     pub(super) fn faced(&mut self, expression: &Expression<'a>) -> Option<Ex> {
         let id = expression.node_id();
-        if !self.module.analysis.structs.faced.contains_key(&id) {
+        let structs = &self.module.analysis.structs;
+        // What a private name needs an instance of another class to be gets the object.
+        if !structs.faced.contains_key(&id) || structs.types.claim(id).is_some() {
             return None;
         }
         let outer = self.own.replace(id);
@@ -165,7 +167,7 @@ impl<'a> Lowerer<'_, 'a> {
         );
         let (name, path) = (self.type_name(id), self.objects(id, number));
         let variable = path.rsplit("::").next().unwrap_or(&path).to_owned();
-        let methods = self.faced_methods(it, &name, &class_name);
+        let methods = self.faced_methods(it, (id, number), &name, &class_name);
         let construct = self.constructing(id, number);
         let structure = &self.module.analysis.structs.all[id.0];
         let mut late = String::new();
@@ -233,8 +235,36 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Defines the methods and accessors of the prototype.
-    fn faced_methods(&mut self, it: &Class<'a>, name: &str, class_name: &str) -> String {
+    /// They throw for a `this` that isn't an instance of their class, but of another one that shares
+    /// the struct, as that can lack fields.
+    fn faced_methods(
+        &mut self,
+        it: &Class<'a>,
+        (id, number): (StructId, usize),
+        name: &str,
+        class_name: &str,
+    ) -> String {
         let mut out = String::new();
+        let classes = &self.module.analysis.structs.all[id.0].classes;
+        let above =
+            |class| std::iter::successors(Some(class), |class: &usize| classes[*class].parent);
+        let mut below = Vec::new();
+        for (class, it) in classes.iter().enumerate() {
+            if it.is_constructed && above(class).any(|it| it == number) {
+                below.push(class);
+            }
+        }
+        let is_all = classes.iter().filter(|it| it.is_constructed).count() == below.len();
+        let is_own = if is_all {
+            "|_| true".to_owned()
+        } else if below.is_empty() {
+            "|_| false".to_owned()
+        } else {
+            format!(
+                "|it| matches!(it.class, {})",
+                super::structs::numbers(&below)
+            )
+        };
         for element in &it.body.body {
             let ClassElement::MethodDefinition(method) = element else {
                 continue;
@@ -262,7 +292,8 @@ impl<'a> Lowerer<'_, 'a> {
                 _ => (ObjectMethodKind::Method, "define_method"),
             };
             let own = super::function::function_kind(&method.value, true);
-            let this = format!("&js::known_instance::<{name}>(&call.this, {class_name})?");
+            let this =
+                format!("&js::known_instance::<{name}>(&call.this, {class_name}, {is_own})?");
             let code = self.direct_object_code(function, direct, &this);
             let object = self.create(
                 self.module.analysis.frame_of[&function],

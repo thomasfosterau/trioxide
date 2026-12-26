@@ -457,6 +457,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             if *shared == Capture::This
                 && let Some(ty) = self.receiver_of(self.frame)
             {
+                if frame.is_derived_constructor {
+                    // Functions among the arguments of `super(…)` can hold it already.
+                    out.push_str("let own_this = this; let this = js::Binding::uninitialized();\n");
+                    continue;
+                }
                 let holding = self.holding(ty.of, "holding");
                 let value = format!("js::Nullable::of({value})");
                 let _ = writeln!(out, "let {name} = js::Binding::{holding}({value});");
@@ -1210,7 +1215,9 @@ pub(super) fn length(params: &FormalParameters<'_>) -> usize {
         .items
         .iter()
         .take_while(|item| {
-            item.initializer.is_none() && !crate::patterns::had_default(&item.pattern)
+            item.initializer.is_none()
+                && !crate::patterns::had_default(&item.pattern)
+                && !crate::forwards::is_forwarded(&item.pattern)
         })
         .count()
 }

@@ -296,6 +296,9 @@ impl<'a> Lowerer<'a> {
                 ),
             );
         }
+        if matches!(binding, Some(Binding::Global { .. })) && !self.context.module {
+            self.share(span, format!("`{}` changes after the start", target.name));
+        }
         let _ = match &binding {
             // Evaluated first: it may await, and a closure can't.
             Some(Binding::Global { name, .. }) => writeln!(

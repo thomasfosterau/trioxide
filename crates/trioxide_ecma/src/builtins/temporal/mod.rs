@@ -49,7 +49,7 @@ pub(crate) enum TemporalSlots {
 
 impl TemporalSlots {
     /// The calendar, if the class has one.
-    fn calendar(&self) -> Option<&Calendar> {
+    pub(crate) fn calendar(&self) -> Option<&Calendar> {
         match self {
             Self::Duration(_) | Self::Instant(_) | Self::PlainTime(_) => None,
             Self::PlainDate(it) => Some(it.calendar()),
