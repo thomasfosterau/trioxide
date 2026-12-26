@@ -119,9 +119,15 @@ impl Resolver<'_, '_> {
     /// The place of the module that `it` reads an export of, and its name there. If this
     /// `is_called`, only if that is a function which can't tell what it is called on.
     fn export(&self, it: &StaticMemberExpression<'_>, is_called: bool) -> Option<(usize, String)> {
-        let is_cyclic = |place: usize| self.links[place].is_cyclic;
-        let (home, symbol) = namespace_member(self.graph, self.place, is_cyclic, it)?;
+        let (home, symbol) = namespace_member(self.graph, self.place, |_| false, it)?;
         let module = &self.graph.0[home];
+        // Function declarations have their values before any module runs.
+        let is_sure = [self.place, home]
+            .iter()
+            .all(|it| !self.links[*it].is_cyclic);
+        if !is_sure && !module.scoping.symbol_flags(symbol).is_function() {
+            return None;
+        }
         if is_called && !ignores_this(module, (home, symbol)) {
             return None;
         }

@@ -35,6 +35,7 @@ use crate::{
     called_values, catch_variables, class_variables, commonjs, comparisons, declared,
     default_exports, keys, methods,
     names::Names,
+    namespaces::{Namespaces, given_specifiers},
     older_fields, parameter_scopes, patterns, scripts,
     statics::is_hidden_export,
     tail_calls, with_statements,
@@ -432,12 +433,15 @@ impl Parsed<'_> {
         }
         for node in self.nodes.iter() {
             let (specifiers, span) = match node.kind() {
-                AstKind::ImportExpression(it) => match constant_specifier(&it.source) {
-                    Some(specifier) => (vec![requested_by(it, &specifier)], it.span),
-                    None => (self.paths(it.phase), it.span),
-                },
+                AstKind::ImportExpression(it) => {
+                    let specifiers = constant_specifier(&it.source)
+                        .map(|specifier| vec![requested_by(it, &specifier)]);
+                    (specifiers.unwrap_or_else(|| self.requests_of(it)), it.span)
+                }
                 AstKind::IdentifierReference(it)
-                    if matches!(it.name.as_str(), "eval" | "Function" | "ShadowRealm") =>
+                    if matches!(it.name.as_str(), "eval" | "ShadowRealm")
+                        || it.name == "Function"
+                            && crate::features::can_make_functions(&self.nodes, node) =>
                 {
                     (self.paths(None), it.span)
                 }
@@ -450,6 +454,15 @@ impl Parsed<'_> {
                 }
             }
         }
+    }
+
+    /// What an `import()` without a constant specifier may request.
+    fn requests_of(&self, it: &ImportExpression<'_>) -> Vec<String> {
+        let mut paths = self.paths(it.phase);
+        if let Some(given) = given_specifiers(&self.scoping, &self.nodes, it) {
+            paths.retain(|path| given.contains(&path.strip_prefix(DEFER).unwrap_or(path)));
+        }
+        paths
     }
 
     /// What an `import()` may request whose specifier is only known at run time: any of the
@@ -697,27 +710,24 @@ impl<'a> Graph<'a> {
                 ..Links::default()
             })
             .collect();
-        let mut objects: FxHashSet<ModuleId> = FxHashSet::default();
+        let Namespaces { used, deferred } = self.namespaces();
+        let mut objects: FxHashSet<ModuleId> = used.union(&deferred).copied().collect();
         for (place, module) in self.0.iter().enumerate() {
             // Programs get those of Node's modules that they can import, also by a name at run time.
             if module.is_library && !crate::library::is_internal_path(module.path) {
                 objects.insert(module.id);
             }
-            let dynamic = module.dynamic.iter();
-            let exports = module.exports.iter().filter_map(|(_, entry)| match entry {
-                ExportEntry::Namespace(specifier) | ExportEntry::DeferredNamespace(specifier) => {
-                    Some(specifier)
-                }
-                _ => None,
-            });
-            let specifiers = dynamic.chain(exports);
-            objects.extend(specifiers.filter_map(|it| module.requests.get(it)));
             for (local, (specifier, name)) in &module.imports {
                 let Some(&target) = module.requests.get(specifier) else {
                     continue;
                 };
                 let ImportName::Named(name) = name else {
-                    objects.insert(target);
+                    if let Some(read) = self.members_read(place, *local) {
+                        for (id, symbol) in read {
+                            links[places[&id]].exported.insert(symbol);
+                            links[places[&id]].opaque.insert(symbol);
+                        }
+                    }
                     continue;
                 };
                 let resolved = self.resolve_export(target, name);

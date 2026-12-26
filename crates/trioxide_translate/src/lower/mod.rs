@@ -52,7 +52,8 @@ use crate::{
         Capture, Elements, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable,
     },
     declared::untyped_name,
-    module::{DEFER, ExportEntry, Graph, ImportName, Module, Resolved},
+    module::{ExportEntry, Graph, ImportName, Module, Resolved},
+    namespaces::Namespaces,
     patterns,
     statics::{function_name, is_member},
     with_statements::ScopedName,
@@ -891,6 +892,8 @@ struct Lowerer<'g, 'a> {
     /// Where the module is in the graph.
     place: usize,
     cyclic: &'g FxHashSet<ModuleId>,
+    /// The namespace objects that the program uses.
+    namespaces: &'g Namespaces,
     /// Whether the program uses `import()`.
     is_dynamic: bool,
     /// Whether there are globals only the library can use.
@@ -1069,6 +1072,7 @@ pub fn program(
     if !missing.is_empty() {
         let _ = writeln!(main, "js::hide_globals(&{missing:?});");
     }
+    let namespaces = graph.namespaces();
     let is_dynamic = threads.is_some()
         || !processes.is_empty()
         || graph.0.iter().any(Module::has_dynamic_import)
@@ -1157,6 +1161,7 @@ pub fn program(
             module,
             place,
             cyclic,
+            namespaces: &namespaces,
             is_dynamic,
             has_hidden_globals: !missing.is_empty(),
             frame: PROGRAM,
@@ -2060,27 +2065,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// The functions that make the module's namespace objects, if some module uses them.
     fn namespace(&mut self) -> String {
         let id = self.module.id;
-        let is_used = |is_deferred: bool| {
-            self.graph.0.iter().any(|module| {
-                let requests = |specifier: &String| {
-                    specifier.starts_with(DEFER) == is_deferred
-                        && module.requests.get(specifier) == Some(&id)
-                };
-                let mut imports = module.imports.values();
-                let mut exports = module.exports.iter();
-                module.dynamic.iter().any(requests)
-                    || imports.any(|(specifier, name)| {
-                        matches!(name, ImportName::Namespace | ImportName::DeferredNamespace)
-                            && requests(specifier)
-                    })
-                    || exports.any(|(_, entry)| match entry {
-                        ExportEntry::Namespace(specifier)
-                        | ExportEntry::DeferredNamespace(specifier) => requests(specifier),
-                        _ => false,
-                    })
-            })
-        };
-        let (is_used, is_deferred) = (is_used(false), is_used(true));
+        let is_used = self.namespaces.used.contains(&id);
+        let is_deferred = self.namespaces.deferred.contains(&id);
         if !is_used && !is_deferred {
             return String::new();
         }
