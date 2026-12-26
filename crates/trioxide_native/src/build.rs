@@ -128,10 +128,6 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/intl/dates/mod.rs"),
     ),
     (
-        "builtins/intl/dates/moon.rs",
-        include_str!("../../trioxide_ecma/src/builtins/intl/dates/moon.rs"),
-    ),
-    (
         "builtins/intl/dates/pattern.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/dates/pattern.rs"),
     ),
@@ -150,6 +146,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "builtins/intl/display_names.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/display_names.rs"),
+    ),
+    (
+        "builtins/intl/duration.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/duration.rs"),
     ),
     (
         "builtins/intl/list.rs",
@@ -186,6 +186,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "builtins/intl/segmenter.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/segmenter.rs"),
+    ),
+    (
+        "builtins/intl/tag.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/tag.rs"),
     ),
     (
         "builtins/iterator.rs",
