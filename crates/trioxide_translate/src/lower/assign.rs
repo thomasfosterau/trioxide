@@ -25,7 +25,8 @@ use super::{
     structs::{self, Accessor, ElementAccess, FieldAccess},
 };
 use crate::{
-    analysis::{Capture, Storage, Type, Variable},
+    analysis::{Capture, Elements, Storage, Type, Variable},
+    bigints::Width,
     statics::is_member,
     structs::{InstanceType, element_name},
 };
@@ -103,15 +104,23 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.name(Capture::Symbol(symbol));
         match variable.storage {
             Storage::Local
-                if variable.ty == Type::String
-                    && let Some(added) = value.added_to(&name) =>
+                if matches!(variable.ty, Type::String | Type::OptionalString)
+                    && let Some(added) = value.added_to_variable(&name) =>
             {
                 format!("js::append(&mut {name}, &[{added}])?;")
+            }
+            Storage::Local
+                if matches!(variable.ty, Type::String | Type::OptionalString)
+                    && let Some((before, after)) = value.added_around_variable(&name) =>
+            {
+                format!("js::surround(&mut {name}, &[{before}], &[{after}])?;")
             }
             Storage::Constant | Storage::Local | Storage::Fixed => {
                 format!("{name} = {};", value.represented_as(variable.stored()))
             }
-            Storage::Cell => format!("{name}.set({});", value.represented_as(variable.stored())),
+            Storage::Cell | Storage::StaticCell => {
+                format!("{name}.set({});", value.represented_as(variable.stored()))
+            }
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 self.write_instance(&name, variable.storage, ty, value)
             }
@@ -221,6 +230,10 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Storage::Static if let Type::Mixed(_) = variable.ty => {
                 writeln!(out, "{}", write_mixed(&name, value))
+            }
+            Storage::StaticCell => {
+                let value = value.represented_as(variable.stored());
+                writeln!(out, "{name}.set({value});")
             }
             Storage::Shared | Storage::Static => {
                 writeln!(out, "{}", initialize(&name, variable.ty, value))
@@ -456,6 +469,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `PutValue`, as a statement.
     pub(super) fn put(&mut self, place: &Place, value: &Ex) -> String {
+        if let Some(code) = self.grow(place, value) {
+            return code;
+        }
         if let Place::Field(object, field) = place {
             return field.set(object, value);
         }
@@ -484,9 +500,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Place::Element(object, index, Some(items))
                 if let Some(element) = items.elements.representation()
-                    && value.ty.defined() == Type::Number =>
+                    && let Some(value) = item_value(items.elements, value) =>
             {
-                let (index, value) = (index.index(), value.index());
+                let index = index.index();
                 let holder = super::holder_of(object);
                 match &items.view {
                     Some(view) => format!("{view}.put({holder}, {index}, {value})?;"),
@@ -554,6 +570,20 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = writeln!(out, "{name} {symbol_text} {};", right.code);
             return;
         }
+        // `text = test ? text + … : …`, which can then add to it in place.
+        if let Place::Variable(symbol) = place
+            && it.operator == AssignmentOperator::Assign
+            && let Expression::ConditionalExpression(value) = it.right.without_parentheses()
+            && self.is_growing(symbol, &value.consequent, &value.alternate)
+        {
+            let test = self.condition(&value.test);
+            let consequent = self.expression(&value.consequent);
+            let consequent = self.put(&place, &consequent);
+            let alternate = self.expression(&value.alternate);
+            let alternate = self.put(&place, &alternate);
+            let _ = writeln!(out, "if {test} {{ {consequent} }} else {{ {alternate} }}");
+            return;
+        }
         let value = self.assigned_value(it, target, &place);
         let put = self.put(&place, &value);
         let _ = if code.is_empty() && !put.starts_with("let ") {
@@ -587,7 +617,14 @@ impl<'a> Lowerer<'_, 'a> {
             return value;
         }
         if let Some(all) = self.bigint_place_range(place)
-            && let Some(value) = self.bigint_compound(operator, &it.right, all, &left, &right)
+            && let Some(value) = self.bigint_compound(
+                operator,
+                &it.right,
+                all,
+                &left,
+                &right,
+                !matches!(place, Place::Element(..)),
+            )
         {
             return value;
         }
@@ -1205,4 +1242,15 @@ fn compound_operator(operator: AssignmentOperator) -> Option<&'static str> {
         AssignmentOperator::Remainder => "%=",
         _ => return None,
     })
+}
+
+/// A value that an element of a typed array is set to, if it has the type of one.
+fn item_value(elements: Elements, value: &Ex) -> Option<String> {
+    match value.ty.defined() {
+        Type::BigInt(width) if elements.are_bigints() && width != Width::Unknown => {
+            Some(value.in_width(Width::Wide))
+        }
+        Type::Number if !elements.are_bigints() => Some(value.index()),
+        _ => None,
+    }
 }

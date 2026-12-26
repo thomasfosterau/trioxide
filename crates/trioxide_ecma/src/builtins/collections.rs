@@ -100,6 +100,24 @@ impl Drop for Cursor {
     }
 }
 
+/// `new Map(map).set(key, value)` for a `Map` or `undefined`, and nothing for another value.
+pub fn map_with(map: &Value, key: Value, value: Value) -> Option<Object> {
+    let entries = match map {
+        Value::Undefined => Vec::new(),
+        map => match map.as_object()?.slots() {
+            Slots::Map(table) => table.entries(),
+            _ => return None,
+        },
+    };
+    let table = Table::default();
+    for (key, value) in entries {
+        table.set(key, value);
+    }
+    table.set(key, value);
+    let prototype = intrinsics().map_prototype.clone();
+    Some(Object::with_slots(Some(prototype), Slots::Map(table)))
+}
+
 fn this_map<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Table> {
     match call.this.as_object().map(Object::slots) {
         Some(Slots::Map(table)) => Ok(table),

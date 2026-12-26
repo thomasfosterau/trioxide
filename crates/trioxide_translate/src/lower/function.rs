@@ -579,7 +579,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let _ = match (variable.storage, variable.ty) {
                 // One for instances is empty until its first declaration, which runs before
                 // anything uses it.
-                (Storage::Constant | Storage::Cell | Storage::Fixed, _)
+                (Storage::Constant | Storage::Cell | Storage::StaticCell | Storage::Fixed, _)
                 | (Storage::Static, Type::Instance(_) | Type::Mixed(_)) => Ok(()),
                 (Storage::Shared, _) if self.is_slot(symbol) => Ok(()),
                 (Storage::Static, _) => {

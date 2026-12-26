@@ -28,7 +28,7 @@ fn run_direct(count: i64) -> js::Completion<f64> {
         let mut index = 0_i64;
         while index < count {
             {
-                let shape = if ((index % 2_i64) != 0) {
+                let shape = if (((index as u64 % 2_i64 as u64) as i64) != 0) {
                     self::square_new_2(index, 2_i64)?
                 } else {
                     self::tile_new(index, 3_i64)?

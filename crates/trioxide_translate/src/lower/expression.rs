@@ -97,7 +97,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let flags = quote(&it.regex.flags.to_string());
                 Ex::value(format!("js::regexp!({source}, {flags})?"))
             }
-            Expression::TemplateLiteral(it) => self.template(it),
+            Expression::TemplateLiteral(it) => {
+                let value = self.template(it);
+                self.consuming(it.node_id.get(), value)
+            }
             Expression::TaggedTemplateExpression(it) => self.tagged_template(it),
             Expression::Identifier(it) => match self.symbol(it) {
                 Some(symbol) => {
@@ -136,7 +139,10 @@ impl<'a> Lowerer<'_, 'a> {
                 self.block_value(code, last)
             }
             Expression::UnaryExpression(it) => self.unary(it),
-            Expression::BinaryExpression(it) => self.binary(it),
+            Expression::BinaryExpression(it) => {
+                let value = self.binary(it);
+                self.consuming(it.node_id.get(), value)
+            }
             Expression::LogicalExpression(it) => self.logical(it, self.type_of(expression)),
             Expression::ConditionalExpression(it) => {
                 let test = self.condition(&it.test);
@@ -2016,6 +2022,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(result) = self.optional_operator(operator, left, right) {
             return result;
+        }
+        let is_test = operator.is_equality();
+        if is_test
+            && let Some(test) =
+                (left.concatenation_is(right, true)).or_else(|| right.concatenation_is(left, false))
+        {
+            let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+            return Ex::boolean(format!("{}{test}", if is_negated { "!" } else { "" }));
         }
         let both_strings = left.ty == Type::String && right.ty == Type::String;
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;

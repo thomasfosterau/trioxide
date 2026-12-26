@@ -1,0 +1,151 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod bigints;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        bigints::instantiate();
+        bigints::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- bigints.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+::std::thread_local! {
+    static CALLS : ::std::cell::Cell < i64 > = const { ::std::cell::Cell::new(0) };
+}
+::std::thread_local! {
+    static STATE : ::std::cell::Cell < u64 > = const { ::std::cell::Cell::new(0) };
+}
+fn next_direct() -> js::Completion<i64> {
+    CALLS.set(js::rounded_integer(CALLS.get() + 1));
+    STATE
+        .set(
+            STATE
+                .get()
+                .wrapping_mul(6364136223846793005_u64)
+                .wrapping_add(1442695040888963407_u64),
+        );
+    return Ok(((STATE.get() >> 33) as i64));
+}
+fn sum_direct(times: i64) -> js::Completion<i64> {
+    let _depth = js::Depth::enter()?;
+    let mut total = 0_i64;
+    {
+        let mut i = 0_i64;
+        while i < times {
+            {
+                total = ((total + self::next_direct()?) & 4294967295_i64);
+            }
+            i += 1;
+        }
+    }
+    return Ok(total);
+}
+fn fold_direct(words: &js::Value) -> js::Completion<i64> {
+    let _depth = js::Depth::enter()?;
+    let mut folded = 0_i64;
+    {
+        let mut elements = js::TypedView::<u64>::of(words, js::site!("length"));
+        {
+            let mut i = 0_i64;
+            while elements.is_longer(words, i)? {
+                {
+                    {
+                        let index = i;
+                        elements
+                            .put(
+                                words,
+                                index,
+                                (((elements.get(words, index)?.operand()? as u64)
+                                    ^ (folded as u64)) as i128),
+                            )?;
+                    }
+                    folded = (((elements.get(words, i)?.operand()? as u64) % 1000003_u64)
+                        as i64);
+                }
+                i += 1;
+            }
+        }
+    }
+    return Ok(folded);
+}
+fn adler_direct(data: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let mut a = 1_i64;
+    let mut b = 0_i64;
+    {
+        let mut elements = js::TypedView::<u8>::of(data, js::site!("length"));
+        {
+            let mut i = 0_i64;
+            while elements.is_longer(data, i)? {
+                {
+                    a = (((a + elements.get(data, i)?.present()?) as u32
+                        % 65521_i64 as u32) as i64);
+                    b = (((b + a) as u32 % 65521_i64 as u32) as i64);
+                }
+                i += 1;
+            }
+        }
+    }
+    return Ok((((b * 65536_i64) + a) as f64));
+}
+fn main_direct() -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::from(js::BigInt::from(self::sum_direct(3_i64)?)),
+                js::Value::number((CALLS.get() as f64)),
+                js::Value::from(
+                    js::BigInt::from(
+                        self::fold_direct(
+                            &js::Method::member(
+                                    &js::global_at(js::site!("BigUint64Array"))?,
+                                    js::site!("of"),
+                                )?
+                                .call(
+                                    &[
+                                        js::Value::from(js::BigInt::from(5_i64)),
+                                        js::Value::from(js::BigInt::from(7_i64)),
+                                    ],
+                                    "BigUint64Array.of",
+                                )?,
+                        )?,
+                    ),
+                ),
+                js::Value::number(
+                    self::adler_direct(
+                        &js::Method::member(
+                                &js::global_at(js::site!("Uint8Array"))?,
+                                js::site!("of"),
+                            )?
+                            .call(
+                                &[js::Value::number(1.0), js::Value::number(2.0)],
+                                "Uint8Array.of",
+                            )?,
+                    )?,
+                ),
+            ],
+            "console.log",
+        )?;
+    Ok(js::Value::Undefined)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    STATE.set(1_u64);
+    CALLS.set(0_i64);
+    Ok(())
+}

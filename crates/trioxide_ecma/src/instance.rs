@@ -332,6 +332,15 @@ impl<T: Default + Clone> Field<T> {
     pub fn set(&self, value: T) {
         self.0.set(value);
     }
+
+    /// Has `update` change its value, which must not run code of the program.
+    #[inline]
+    pub(crate) fn update<R>(&self, update: impl FnOnce(&mut T) -> R) -> R {
+        let mut value = self.0.take();
+        let result = update(&mut value);
+        self.0.set(value);
+        result
+    }
 }
 
 /// A field for an instance that can lead back to the one the field is in.
@@ -571,10 +580,10 @@ impl<T> MixedVariable<T> {
 #[macro_export]
 macro_rules! mixed_environment {
     ($($name:ident: $of:ty),* $(,)?) => {
-        ::std::thread_local! {
-            $(static $name: $crate::MixedVariable<$of> =
-                const { $crate::MixedVariable::new() };)*
-        }
+        $(::std::thread_local! {
+            static $name: $crate::MixedVariable<$of> =
+                const { $crate::MixedVariable::new() };
+        })*
     };
 }
 
@@ -582,10 +591,11 @@ macro_rules! mixed_environment {
 #[macro_export]
 macro_rules! instance_environment {
     ($($name:ident: $of:ty),* $(,)?) => {
-        ::std::thread_local! {
-            $(pub static $name: $crate::InstanceVariable<$of> =
-                const { $crate::InstanceVariable::new() };)*
-        }
+        // Each on its own, as `thread_local!` recurses for every other it declares.
+        $(::std::thread_local! {
+            pub static $name: $crate::InstanceVariable<$of> =
+                const { $crate::InstanceVariable::new() };
+        })*
     };
 }
 

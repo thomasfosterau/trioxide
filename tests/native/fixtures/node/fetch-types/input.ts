@@ -51,6 +51,11 @@ async function headers(): Promise<void> {
   own.append('Cookie', 'q');
   console.log(own, [...own], own.get('A'), own.get('none'), own.has('B'), own.getSetCookie(), own.get('set-cookie'));
   own.set('b', 'new');
+  own.set('c', ' \t spaced\r\n');
+  own.set('d', 'caf\xe9');
+  own.set('E', 5 as unknown as string);
+  own.append('e', null as unknown as string);
+  console.log([...own], own.get('b'), own.has('E'));
   own.delete('SET-cookie');
   console.log([...own.keys()].join(), [...own.values()].join(), own.getSetCookie());
   own.forEach((value, key, all) => console.log(key, value, all === own));
@@ -88,6 +93,9 @@ async function headers(): Promise<void> {
   await attempt('null', () => new Headers(null as unknown as HeadersInit));
   await attempt('numbers', () => new Headers([1] as unknown as HeadersInit));
   await attempt('no value', () => (own.append as (name: string) => void)('a'));
+  await attempt('bad name', () => own.get('a b'));
+  await attempt('has bad name', () => own.has(''));
+  await attempt('immutable', () => Response.error().headers.set('a', 'b'));
   await attempt('no name', () => (own.get as () => string)());
   await attempt('symbol', () => own.get(Symbol('s') as unknown as string));
   await attempt('this', () => Headers.prototype.get.call({} as Headers, 'a'));
