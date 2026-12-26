@@ -56,22 +56,17 @@ impl<'a> Lowerer<'_, 'a> {
         if function.is_generator() || !self.awaited.contains(&call) {
             return Ex::value(format!("{path}_start({arguments})?"));
         }
-        // The caller's state has it once. Passed by value, each function on the way to the one that
-        // polls it would have room for it too.
-        let body = format!("{path}(&coroutine, {arguments})");
-        let body = if self.names.recursive.contains(&place) {
-            format!("::std::boxed::Box::pin({body}).as_mut()")
-        } else {
-            format!("::std::pin::pin!({body})")
-        };
+        let mut body = format!("{path}(&coroutine, {arguments})");
+        if self.names.recursive.contains(&place) {
+            body = format!("::std::boxed::Box::pin({body})");
+        }
         let method = match function.returns {
             Type::Any => "call_any",
             _ => "call",
         };
         returned(
             function.result(),
-            // The block ends what the body borrows, which the result may replace.
-            format!("{{ coroutine.{method}({body}).await? }}"),
+            format!("coroutine.{method}({body}).await?"),
         )
     }
 
