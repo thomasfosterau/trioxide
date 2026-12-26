@@ -87,6 +87,8 @@ struct Ex {
     /// Code for the value as a `js::Path`, which is where it is stored if it can be. It has to be
     /// used before any other code of the program runs.
     path: Option<String>,
+    /// Whether it is the array of what an argument like `...values` passes.
+    is_spread: bool,
 }
 
 /// What holds something that a reference points into.
@@ -209,6 +211,7 @@ impl Ex {
             tag: None,
             borrows: None,
             path: None,
+            is_spread: false,
         }
     }
 
@@ -1298,6 +1301,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 tag: None,
                 borrows: None,
                 path: None,
+                is_spread: false,
             },
             Storage::Cell | Storage::StaticCell => Ex {
                 ty: variable.ty,
@@ -1541,10 +1545,30 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// Lowers operands that are evaluated in order before they are used together.
     fn operands(&mut self, expressions: &[&Expression<'a>]) -> Vec<Ex> {
-        let mut operands: Vec<Ex> = expressions
-            .iter()
-            .map(|expression| self.expression(expression))
-            .collect();
+        let operands = expressions.iter();
+        let operands = operands.map(|it| self.expression(it)).collect();
+        self.kept(operands, expressions)
+    }
+
+    /// The same for the arguments of a direct call.
+    fn passed_operands(&mut self, arguments: &[Argument<'a>]) -> Vec<Ex> {
+        let operands = arguments.iter().map(|it| match it {
+            Argument::SpreadElement(it) => {
+                let iterable = self.iterable(&it.argument, false).by_ref();
+                let name = quote(&self.describe(&it.argument));
+                Ex {
+                    is_spread: true,
+                    ..Ex::value(format!("js::spread_argument({iterable}, {name})?"))
+                }
+            }
+            it => self.expression(it.to_expression()),
+        });
+        let operands = operands.collect();
+        self.kept(operands, &argument_expressions(arguments))
+    }
+
+    /// Copies the values of variables that evaluating later operands could change.
+    fn kept(&self, mut operands: Vec<Ex>, expressions: &[&Expression<'a>]) -> Vec<Ex> {
         for index in 0..operands.len() {
             self.keep(&mut operands[index], &expressions[index + 1..]);
         }
@@ -1976,4 +2000,13 @@ fn literal_to_uint32(value: f64) -> u32 {
     } else {
         0
     }
+}
+
+/// The expressions of arguments, of those that are spread too.
+fn argument_expressions<'e, 'a>(arguments: &'e [Argument<'a>]) -> Vec<&'e Expression<'a>> {
+    let expressions = arguments.iter().map(|it| match it {
+        Argument::SpreadElement(it) => &it.argument,
+        it => it.to_expression(),
+    });
+    expressions.collect()
 }

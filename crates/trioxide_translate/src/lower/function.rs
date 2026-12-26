@@ -783,6 +783,26 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.passed_to(self.place, function, index, argument)
     }
 
+    /// Code for all arguments of a direct call of a function in the module at `place`.
+    pub(super) fn all_passed(
+        &self,
+        place: usize,
+        function: &Direct,
+        operands: &[Ex],
+    ) -> Vec<String> {
+        (0..function.count())
+            .map(|index| {
+                let argument = if function.rest() == Some(index) {
+                    let rest = operands.get(index..).unwrap_or_default();
+                    rest_array(rest, &self.temporary("rest"))
+                } else {
+                    operands.get(index).cloned().unwrap_or_else(Ex::undefined)
+                };
+                self.passed_to(place, function, index, &argument)
+            })
+            .collect()
+    }
+
     /// Code for an argument of a direct call of a function in the module at `place`.
     pub(super) fn passed_to(
         &self,
@@ -1012,8 +1032,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.push(this.to_owned());
         }
         for index in 0..function.count() {
-            let argument = Ex::reference(format!("call.borrowed({index})"));
-            arguments.push(self.passed(function, index, &argument));
+            arguments.push(self.passed(function, index, &called_argument(function, index)));
         }
         let arguments = arguments.join(", ");
         if function.is_coroutine() {
@@ -1121,4 +1140,46 @@ pub(super) fn direct_names(
         }
     }
     (direct, new)
+}
+
+/// What the code of a function's object passes to the function that direct calls call.
+pub(super) fn called_argument(function: &Direct, index: usize) -> Ex {
+    if function.rest() == Some(index) {
+        Ex::value(format!("call.rest({index})"))
+    } else {
+        Ex::reference(format!("call.borrowed({index})"))
+    }
+}
+
+/// The array for a rest parameter. `list` is a name for a temporary.
+fn rest_array(operands: &[Ex], list: &str) -> Ex {
+    if let [operand] = operands
+        && operand.is_spread
+    {
+        return operand.clone();
+    }
+    let values = operands.iter().map(|it| it.clone().handed().owned());
+    if !operands.iter().any(|it| it.is_spread) {
+        let values: Vec<_> = values.collect();
+        let values = values.join(", ");
+        return Ex::value(format!(
+            "js::Value::Object(js::create_array_from_list([{values}]))"
+        ));
+    }
+    let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
+    for (operand, value) in operands.iter().zip(values) {
+        let _ = if operand.is_spread {
+            write!(
+                code,
+                "{list}.extend(js::create_list_from_array_like(&{value})?);"
+            )
+        } else {
+            write!(code, "{list}.push({value});")
+        };
+    }
+    let _ = write!(
+        code,
+        "js::Value::Object(js::create_array_from_list({list})) }}"
+    );
+    Ex::value(code)
 }

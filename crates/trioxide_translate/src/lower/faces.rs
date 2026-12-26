@@ -8,7 +8,7 @@ use oxc_ast::ast::{
 
 use oxc_syntax::node::NodeId;
 
-use super::{Ex, Lowerer, expression::accessor_name, quote};
+use super::{Ex, Lowerer, expression::accessor_name, function::called_argument, quote};
 use crate::{
     analysis::Type,
     structs::{StructId, symbol_key},
@@ -187,7 +187,7 @@ impl<'a> Lowerer<'_, 'a> {
         let mut arguments = String::new();
         if let Some((place, direct)) = runs {
             for index in 0..direct.count() {
-                let argument = Ex::reference(format!("call.borrowed({index})"));
+                let argument = called_argument(direct, index);
                 let _ = write!(
                     arguments,
                     "{},",

@@ -1469,17 +1469,13 @@ impl<'a> Candidate<'a> {
             };
             // `this` doesn't exist yet there.
             let mut exposes = Exposes::new(&[], private_id);
-            let mut has_spread = false;
             for statement in &statements[..index] {
                 exposes.visit_statement(statement);
             }
             for argument in arguments {
-                match argument.as_expression() {
-                    Some(argument) => exposes.visit_expression(argument),
-                    None => has_spread = true,
-                }
+                exposes.visit_argument(argument);
             }
-            if exposes.found || has_spread {
+            if exposes.found {
                 return false;
             }
             statements = &statements[index + 1..];
@@ -4304,7 +4300,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut targets: Vec<Target<'a>> = Vec::new();
         let mut is_method = false;
         let count = arguments.len();
-        let has_spread = arguments.iter().any(|it| it.as_expression().is_none());
         for member in families.below(class) {
             let Some((owner, function)) = families.method(candidates, member, property.key) else {
                 // A field could be called too, and lacking a private method is another error.
@@ -4323,10 +4318,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             // One can have fewer parameters than what it overrides.
             let passed = match self.direct(self.place(owner, function)) {
-                Some(it) if !is_alone => it.count().min(count),
+                Some(it) if !is_alone && it.rest().is_none() => it.count().min(count),
                 _ => count,
             };
-            if !self.can_pass(owner, function, &arguments[..passed]) || has_spread {
+            if !self.can_pass(owner, function, &arguments[..passed]) {
                 return None;
             }
             match targets.iter_mut().find(|target| target.owner == owner) {
@@ -4385,9 +4380,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Whether a method or constructor of a candidate can be passed these arguments directly.
     fn can_pass(&self, class: usize, function: &Function<'a>, arguments: &[Argument<'a>]) -> bool {
-        let direct = self.direct(self.place(class, function));
-        direct.is_some_and(|it| arguments.len() <= it.count())
-            && arguments.iter().all(|it| it.as_expression().is_some())
+        let Some(direct) = self.direct(self.place(class, function)) else {
+            return false;
+        };
+        // Only a rest parameter can take what is spread, as it isn't known how much that is.
+        let count = direct.rest().unwrap_or(arguments.len());
+        let mut others = arguments.iter().take(count);
+        direct.takes(arguments.len()) && others.all(|it| it.as_expression().is_some())
     }
 
     fn direct(&self, (module, function): FunctionPlace) -> Option<&'c Direct> {
@@ -6237,10 +6236,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.note_called(target);
             self.pass_arguments(place, arguments);
             let count = self.direct(place).map_or(0, Direct::count);
-            for argument in arguments.iter().skip(count) {
+            let has_rest = self.direct(place).is_some_and(|it| it.rest().is_some());
+            let others = if has_rest { arguments.len() } else { count };
+            for argument in arguments.iter().skip(others) {
                 is_dispatched = true;
-                if let Some(argument) = argument.as_expression() {
-                    self.walk(argument);
+                match argument {
+                    Argument::SpreadElement(it) => self.visit_spread_element(it),
+                    it => self.walk(it.to_expression()),
                 }
             }
             self.note_call(call, place);
@@ -6422,9 +6424,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn pass_arguments(&mut self, function: FunctionPlace, arguments: &[Argument<'a>]) {
-        let parameters = self.direct(function).map_or(&[][..], Direct::parameters);
+        let direct = self.direct(function);
+        let parameters = direct.map_or(&[][..], Direct::parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             let slot = Slot::Variable((function.0, *parameter));
+            if direct.is_some_and(|it| it.rest() == Some(index)) {
+                // These go into an ordinary array.
+                for argument in arguments.iter().skip(index) {
+                    self.visit_argument(argument);
+                }
+                self.join(slot, Ty::OTHER);
+                continue;
+            }
             match arguments.get(index).and_then(|it| it.as_expression()) {
                 Some(argument) => self.flow(argument, slot),
                 None => self.join(slot, Ty::UNDEFINED),
