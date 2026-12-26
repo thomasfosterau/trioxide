@@ -315,6 +315,7 @@ impl<'a> Lowerer<'_, 'a> {
                     init,
                     &format!("js::key!({})", quote(function_name(&id.name))),
                 ),
+                BindingPattern::ArrayPattern(_) => self.iterable(init, false),
                 _ => self.expression(init),
             };
             if it.kind.is_using()
@@ -593,7 +594,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
-        let iterable = self.expression(&it.right).by_ref();
+        let iterable = self.iterable(&it.right, it.r#await).by_ref();
         let name = quote(&self.describe(&it.right));
         let iterator = self.unique("iterator");
         let suspends = self.module.analysis.suspending.contains(&it.node_id.get());

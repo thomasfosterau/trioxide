@@ -357,6 +357,8 @@ pub struct Direct {
     /// Whether it is a value without an object, which calls find in variables, fields and so on.
     is_value: bool,
     is_async: bool,
+    /// What it returns is always the generator, whose code comes later.
+    is_generator: bool,
 }
 
 /// A function of the module at this place in the [`Graph`].
@@ -1300,14 +1302,17 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     continue;
                 };
                 let name = match &method.key {
-                    oxc_ast::ast::PropertyKey::StaticIdentifier(name) => Some(&name.name),
+                    oxc_ast::ast::PropertyKey::StaticIdentifier(name) => Some(name.name.as_str()),
                     oxc_ast::ast::PropertyKey::PrivateIdentifier(name) => {
                         self.only_for_structs.push(method.value.node_id.get());
-                        Some(&name.name)
+                        Some(name.name.as_str())
                     }
-                    _ => None,
+                    key => {
+                        self.only_for_structs.push(method.value.node_id.get());
+                        structs::symbol_key(key, self.scoping).map(|(name, _)| name)
+                    }
                 };
-                if method.kind.is_get() || method.kind.is_set() {
+                if method.kind.is_get() || method.kind.is_set() || method.value.generator {
                     self.only_for_structs.push(method.value.node_id.get());
                 }
                 if !method.kind.is_constructor()
@@ -1465,22 +1470,22 @@ fn accessor_storage(node: NodeId) -> String {
 impl<'a> Collector<'_, 'a> {
     /// Notes a function that could be called directly, if nothing in it needs its object.
     fn may_be_direct(&mut self, it: &Function<'a>, name: String, symbol: Option<SymbolId>) {
-        if it.generator {
-            return;
-        }
         let (Some(parameters), Some(body)) = (plain_parameters(&it.params), &it.body) else {
             return;
         };
         let frame = self.frame_of[&it.node_id.get()];
         let mut return_statements = std::mem::take(&mut self.frames[frame.0].returns);
         return_statements.sort_unstable();
-        let can_complete = !always_leaves(&body.statements);
+        let can_complete = !it.generator && !always_leaves(&body.statements);
         let direct = Direct {
             name,
             symbol,
             parameters,
             needs_object: symbol.is_none(),
-            returns: if can_complete {
+            returns: if it.generator {
+                return_statements.clear();
+                Type::Any
+            } else if can_complete {
                 Type::Undefined
             } else {
                 Type::Unknown
@@ -1493,6 +1498,7 @@ impl<'a> Collector<'_, 'a> {
             callback: None,
             is_value: false,
             is_async: it.r#async,
+            is_generator: it.generator,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
@@ -1562,6 +1568,7 @@ impl<'a> Collector<'_, 'a> {
             callback: None,
             is_value: false,
             is_async: false,
+            is_generator: false,
         };
         Some((frame, direct))
     }
@@ -1898,14 +1905,17 @@ impl<'s, 'a> Draft<'s, 'a> {
     }
 
     /// Has those functions inside others that need an object not be called directly, and returns
-    /// them.
+    /// them. Generator functions never have both, as those have a `prototype` of their own.
     fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> Vec<NodeId> {
         let frame_of = &self.collector.frame_of;
         let frames = &self.collector.frames;
         let dropped: Vec<NodeId> = self
             .direct
             .iter()
-            .filter(|(id, it)| frames[frame_of[*id].0].is_called && needs_object(it))
+            .filter(|(id, it)| {
+                let is_function = it.is_generator && it.symbol.is_some();
+                (is_function || frames[frame_of[*id].0].is_called) && needs_object(it)
+            })
             .map(|(id, _)| *id)
             .collect();
         for function in &dropped {
@@ -2841,12 +2851,31 @@ impl Direct {
 
     /// Whether it is an async function. What it returns is then what its promise is for.
     pub fn is_async(&self) -> bool {
-        self.is_async
+        self.is_async && !self.is_generator
+    }
+
+    pub fn is_generator(&self) -> bool {
+        self.is_generator
+    }
+
+    /// Whether it is an async generator.
+    pub fn is_async_generator(&self) -> bool {
+        self.is_async && self.is_generator
+    }
+
+    /// Whether its code can suspend, and another function starts it.
+    pub fn is_coroutine(&self) -> bool {
+        self.is_async || self.is_generator
     }
 
     /// The class of a method.
     pub fn class_name(&self) -> &str {
         self.name.split(' ').next().unwrap_or_default()
+    }
+
+    /// The symbol that names a method, as errors show it.
+    pub fn symbol_name(&self) -> &'static str {
+        structs::symbol_name(self.name.ends_with("[Symbol.asyncIterator]"))
     }
 
     /// The variables of its parameters.
@@ -2957,7 +2986,7 @@ fn update_results(analyses: &mut [Analysis], place: usize) -> bool {
     for it in calls.values_mut().chain(targets) {
         let function = &analyses[it.module].direct[&it.function];
         let returns = function.returns;
-        it.is_async = function.is_async;
+        it.is_async = function.is_async();
         has_changed |= it.returns != returns;
         it.returns = returns;
     }
@@ -3515,7 +3544,7 @@ impl Analysis {
             return Some((function.returns, function.is_async));
         }
         let function = self.direct.get(self.direct_calls.get(&call)?)?;
-        Some((function.returns, function.is_async))
+        Some((function.returns, function.is_async()))
     }
 
     fn type_of_syntax(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {

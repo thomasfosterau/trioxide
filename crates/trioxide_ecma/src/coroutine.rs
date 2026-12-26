@@ -389,6 +389,15 @@ where
     Ok(Object::with_slots(Some(prototype), Slots::Generator(Suspended::new(body))).into())
 }
 
+/// A generator object for a call of a generator function that has no object.
+pub fn generator<F>(body: impl FnOnce(Coroutine) -> F) -> Completion
+where
+    F: Future<Output = StatementCompletion<Value>> + 'static,
+{
+    let prototype = intrinsics().generator_prototype.clone();
+    Ok(Object::with_slots(Some(prototype), Slots::Generator(Suspended::new(body))).into())
+}
+
 /// `GeneratorResume` and `GeneratorResumeAbrupt`.
 pub(crate) fn generator_resume(
     generator: &Value,
@@ -449,7 +458,23 @@ where
         call.function,
         &intrinsics().async_generator_prototype,
     )?;
-    Ok(Object::with_slots(
+    Ok(new_async_generator(prototype, body))
+}
+
+/// An async generator object for a call of a function that has no object.
+pub fn async_generator<F>(body: impl FnOnce(Coroutine) -> F) -> Completion
+where
+    F: Future<Output = StatementCompletion<Value>> + 'static,
+{
+    let prototype = intrinsics().async_generator_prototype.clone();
+    Ok(new_async_generator(prototype, body))
+}
+
+fn new_async_generator<F>(prototype: Object, body: impl FnOnce(Coroutine) -> F) -> Value
+where
+    F: Future<Output = StatementCompletion<Value>> + 'static,
+{
+    Object::with_slots(
         Some(prototype),
         Slots::AsyncGenerator(Box::new(AsyncGenerator {
             body: Suspended::new(body),
@@ -457,10 +482,10 @@ where
             executing: Cell::new(false),
         })),
     )
-    .into())
+    .into()
 }
 
-fn async_generator(object: &Object) -> &AsyncGenerator {
+fn slots_of(object: &Object) -> &AsyncGenerator {
     match object.slots() {
         Slots::AsyncGenerator(generator) => generator,
         _ => unreachable!("only called with async generators"),
@@ -476,7 +501,7 @@ pub(crate) fn async_generator_enqueue(
     let result = capability.promise.clone();
     match generator.as_object() {
         Some(object) if matches!(object.slots(), Slots::AsyncGenerator(_)) => {
-            let slots = async_generator(object);
+            let slots = slots_of(object);
             object.add_candidate();
             slots.queue.borrow_mut().push_back((with, capability));
             if !slots.executing.get() {
@@ -496,7 +521,7 @@ pub(crate) fn async_generator_enqueue(
 
 /// Serves requests until the generator is busy or none are left.
 fn async_generator_drain(object: &Object) {
-    let generator = async_generator(object);
+    let generator = slots_of(object);
     loop {
         let Some((with, _)) = generator.queue.borrow().front().cloned() else {
             return;
@@ -512,7 +537,7 @@ fn async_generator_drain(object: &Object) {
                     generator.executing.set(true);
                     let object = object.clone();
                     when_settled(&value, None, move |outcome| {
-                        let generator = async_generator(&object);
+                        let generator = slots_of(&object);
                         generator.executing.set(false);
                         async_generator_complete(generator, outcome.map(|value| (value, true)));
                         async_generator_drain(&object);
@@ -535,7 +560,7 @@ fn async_generator_drain(object: &Object) {
 
 /// Runs the body until it yields, awaits or completes.
 fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
-    let generator = async_generator(object);
+    let generator = slots_of(object);
     generator.executing.set(true);
     match generator.body.resume(with) {
         Step::Completed(result) => {
@@ -551,7 +576,7 @@ fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
             let object = object.clone();
             when_settled(&value, None, move |outcome| {
                 async_generator_step(&object, outcome.map_err(Into::into));
-                if !async_generator(&object).executing.get() {
+                if !slots_of(&object).executing.get() {
                     async_generator_drain(&object);
                 }
             });

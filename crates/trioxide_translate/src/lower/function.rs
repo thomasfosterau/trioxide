@@ -763,7 +763,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let frame = analysis.frame_of[&id];
         let body = Body {
             returns: function.result(),
-            is_async: function.is_async(),
+            is_async: function.is_async() || function.is_async_generator(),
+            is_generator: function.is_generator(),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             ..Body::PLAIN
@@ -839,14 +840,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         } else {
             ""
         };
-        if function.is_async() {
+        if function.is_coroutine() {
             let signature = signature.join(", ");
+            // One that is told to return completes with that.
+            let completion = if function.is_generator() {
+                "js::StatementCompletion<js::Value>".to_owned()
+            } else {
+                format!("js::Completion{returns}")
+            };
             let _ = write!(
                 self.items,
-                "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> js::Completion{returns} {{ {code} }}\n",
+                "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> {completion} {{ {code} }}\n",
             );
             let suspends = code.contains("coroutine");
-            self.starting_function(&name, public, &types, function.result(), suspends);
+            self.starting_function(&name, public, &types, function, suspends);
             return;
         }
         let depth = if is_leaf(&code) {
@@ -891,7 +898,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.push(self.passed(function, index, &argument));
         }
         let arguments = arguments.join(", ");
-        if function.is_async() {
+        if function.is_coroutine() {
             return format!("js::Depth::replace(|| self::{name}_start({arguments}))");
         }
         let call = format!("js::Depth::replace(|| self::{name}({arguments}))");
@@ -979,7 +986,7 @@ pub(super) fn direct_names(
     let (mut direct, mut new) = (FxHashMap::default(), FxHashMap::default());
     for (id, function) in functions {
         let name = names.variable(&format!("{}_direct", function.name));
-        if function.is_async() {
+        if function.is_coroutine() {
             names.variable(&format!("{name}_start"));
         }
         direct.insert(*id, name);

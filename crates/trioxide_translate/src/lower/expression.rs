@@ -902,7 +902,7 @@ impl<'a> Lowerer<'_, 'a> {
         if let [argument] = arguments
             && let Some(expression) = argument.as_expression()
         {
-            let value = self.expression(expression);
+            let value = self.iterable(expression, false);
             return if value.boxed.is_none()
                 && value.ty == Type::Any
                 && matches!(value.kind, Kind::Variable(_) | Kind::Reference)
@@ -928,6 +928,10 @@ impl<'a> Lowerer<'_, 'a> {
             // V8 finds private methods by a property called like the class.
             Expression::PrivateFieldExpression(member) => {
                 Some((&member.object, member.optional, function.class_name()))
+            }
+            // Only the methods of structs that a symbol names are called directly.
+            Expression::ComputedMemberExpression(member) => {
+                Some((&member.object, member.optional, function.symbol_name()))
             }
             _ => None,
         };
@@ -1171,7 +1175,7 @@ impl<'a> Lowerer<'_, 'a> {
         for element in &it.elements {
             let _ = match element {
                 ArrayExpressionElement::SpreadElement(spread) => {
-                    let iterable = self.expression(&spread.argument).by_ref();
+                    let iterable = self.iterable(&spread.argument, false).by_ref();
                     let name = quote(&self.describe(&spread.argument));
                     let values = format!("js::iterable_to_list({iterable}, {name})?");
                     if has_hole {
@@ -1334,11 +1338,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             UnaryOperator::UnaryPlus => {
-                let value = self.expression(&it.argument);
+                let value = self.primitive(&it.argument);
                 Ex::number(value.to_number())
             }
             UnaryOperator::UnaryNegation => {
-                let value = self.expression(&it.argument).defined();
+                let value = self.primitive(&it.argument).defined();
                 match value.ty {
                     Type::Number => {
                         let mut negated = Ex::number(format!("-{}", value.operand()));
@@ -1355,7 +1359,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             UnaryOperator::BitwiseNot => {
-                let value = self.expression(&it.argument).defined();
+                let value = self.primitive(&it.argument).defined();
                 match value.ty {
                     Type::Number => Ex::integer(Integer::Signed(format!("!{}", value.to_int32()))),
                     _ => Ex::value(format!("js::bitwise_not({})?", value.by_ref())),
@@ -1472,6 +1476,9 @@ impl<'a> Lowerer<'_, 'a> {
             return result;
         }
         if let Some(result) = self.type_test(it) {
+            return result;
+        }
+        if let Some(result) = self.binary_with_instances(it) {
             return result;
         }
         let operands = self.operands(&[&it.left, &it.right]);
@@ -1830,6 +1837,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn yield_expression(&mut self, it: &YieldExpression<'a>) -> Ex {
         let value = match &it.argument {
+            Some(argument) if it.delegate => self.iterable(argument, self.body.is_async).owned(),
             Some(argument) => self.expression(argument).owned(),
             None => "js::Value::Undefined".to_owned(),
         };

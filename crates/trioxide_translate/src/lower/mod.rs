@@ -10,6 +10,7 @@ mod expression;
 mod function;
 mod globals;
 mod integers;
+mod iterables;
 mod json;
 mod records;
 mod statement;
@@ -1256,7 +1257,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let values: Vec<String> = arguments
                 .iter()
                 .filter_map(Argument::as_expression)
-                .map(|argument| self.expression(argument).owned())
+                .map(|argument| self.iterable(argument, false).owned())
                 .collect();
             return format!("[{}]", values.join(", "));
         }
@@ -1265,7 +1266,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         for argument in arguments {
             let _ = match argument {
                 Argument::SpreadElement(spread) => {
-                    let iterable = self.expression(&spread.argument).by_ref();
+                    let iterable = self.iterable(&spread.argument, false).by_ref();
                     let name = quote(&self.describe(&spread.argument));
                     write!(
                         code,
@@ -1273,7 +1274,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     )
                 }
                 argument => {
-                    let value = self.expression(argument.to_expression()).owned();
+                    let value = self.iterable(argument.to_expression(), false).owned();
                     write!(code, "{list}.push({value});")
                 }
             };

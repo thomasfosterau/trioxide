@@ -1417,6 +1417,10 @@ impl<'a> Lowerer<'_, 'a> {
         let Some(taken) = taken_apart(pattern) else {
             return false;
         };
+        let is_array = matches!(pattern, BindingPattern::ArrayPattern(_));
+        if is_array && !matches!(self.structure(ty.of).0.form, Form::List | Form::Tuple) {
+            return false;
+        }
         let value = self.expression(object);
         let source = self.unique("source");
         let _ = writeln!(
@@ -1424,7 +1428,7 @@ impl<'a> Lowerer<'_, 'a> {
             "let {source} = {};",
             value.represented_as(Type::Instance(ty))
         );
-        if matches!(pattern, BindingPattern::ArrayPattern(_)) {
+        if is_array {
             if ty.is_nullable {
                 // V8 names what isn't iterable only if that is simple.
                 let name = self.describe(object);
@@ -1892,6 +1896,19 @@ impl<'a> Lowerer<'_, 'a> {
                     &error,
                 )
             }
+            Expression::ComputedMemberExpression(member) => {
+                let targets = self.module.analysis.dispatches.get(&call)?;
+                let (_, target) = targets.first()?;
+                let function = &self.graph.0[target.module].analysis.direct[&target.function];
+                self.dispatched(
+                    call,
+                    &member.object,
+                    member.optional,
+                    function.symbol_name(),
+                    &expressions,
+                    &error,
+                )
+            }
             _ => None,
         }
     }
@@ -2022,7 +2039,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Calls the method of the class of `instance`, which is a reference to that, with the values
     /// of the arguments. The rest is as for [`dispatched`](Self::dispatched).
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         call: NodeId,
         of: StructId,

@@ -4,9 +4,9 @@ use rustc_hash::FxHashSet;
 
 use super::{call, get_v, to_boolean};
 use crate::{
-    Abrupt, Completion, Object, PropertyKey, StatementCompletion, Throw, Value, builtins::Slots,
-    error, get_v_at, literal, object_literal, operations::get_method_at, realm::intrinsics, site,
-    site::symbol_site,
+    Abrupt, Attributes, Completion, Object, PropertyKey, StatementCompletion, Symbol, Throw, Value,
+    builtins::Slots, error, function::native_closure, get_v_at, literal, object_literal,
+    operations::get_method_at, realm::intrinsics, site, site::symbol_site,
 };
 
 /// An Iterator Record.
@@ -88,6 +88,34 @@ pub(crate) fn get_iterator_from_method(value: &Value, method: &Value) -> Complet
         ));
     }
     get_iterator_direct(iterator)
+}
+
+/// Something that only has what a `[Symbol.iterator]()` that was already called gave, for
+/// what goes through it right away.
+pub fn iterable_of(iterator: Value) -> Completion {
+    if !matches!(iterator, Value::Object(_)) {
+        return Err(error::type_error(
+            "Result of the Symbol.iterator method is not an object",
+        ));
+    }
+    Ok(with_iterator(Symbol::iterator(), iterator))
+}
+
+/// The same for a `[Symbol.asyncIterator]()`.
+pub fn async_iterable_of(iterator: Value) -> Completion {
+    if !matches!(iterator, Value::Object(_)) {
+        return Err(error::type_error(
+            "Result of the Symbol.asyncIterator method is not an object",
+        ));
+    }
+    Ok(with_iterator(Symbol::async_iterator(), iterator))
+}
+
+fn with_iterator(symbol: Symbol, iterator: Value) -> Value {
+    let object = Object::with_slots(None, Slots::Ordinary);
+    let method = native_closure("", move |_| Ok(iterator.clone()));
+    object.define(symbol, method, Attributes::HIDDEN);
+    object.into()
 }
 
 /// `GetIteratorDirect`.

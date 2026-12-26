@@ -27,6 +27,7 @@ mod awaiting;
 mod dictionaries;
 mod families;
 mod functions;
+mod iterables;
 
 use std::{
     cell::{Cell, RefCell},
@@ -41,9 +42,9 @@ use oxc_ast::ast::{
     ExpressionStatement, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function,
     IdentifierReference, IfStatement, LogicalExpression, NewExpression, ObjectExpression,
     ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, Super, TaggedTemplateExpression,
-    ThisExpression, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
-    VariableDeclarator, WhileStatement,
+    SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression, Super,
+    TaggedTemplateExpression, TemplateLiteral, ThisExpression, TryStatement, UnaryExpression,
+    UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -66,6 +67,7 @@ pub use self::{
     },
     families::Families,
     functions::parameter_field,
+    iterables::{implied_call, symbol_key, symbol_name},
 };
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
@@ -1086,7 +1088,7 @@ impl<'a> Candidate<'a> {
                         Some(imported.unwrap_or((place, symbol)))
                     }
                 };
-                Self::new(place, class, extends, private_id)
+                Self::new(place, class, extends, private_id, scoping)
             })
             .filter(|it| {
                 !opaque.contains(&it.symbol)
@@ -1119,6 +1121,7 @@ impl<'a> Candidate<'a> {
         class: &'a Class<'a>,
         extends: Option<Variable>,
         private_id: PrivateIds<'_>,
+        scoping: &Scoping,
     ) -> Option<Self> {
         let symbol = class.id.as_ref()?.symbol_id.get()?;
         let mut candidate = Self {
@@ -1139,7 +1142,10 @@ impl<'a> Candidate<'a> {
                     candidate.constructor = Some(&it.value);
                 }
                 ClassElement::MethodDefinition(it) if it.kind.is_method() && !it.r#static => {
-                    let (key, _) = static_key(&it.key, private_id)?;
+                    let key = static_key(&it.key, private_id).map(|(key, _)| key);
+                    let key = key.or_else(|| {
+                        symbol_key(&it.key, scoping).map(|(_, name)| Key::Public(name))
+                    })?;
                     candidate.methods.push((key, &it.value));
                 }
                 ClassElement::MethodDefinition(it) if !it.r#static => {
@@ -1886,6 +1892,7 @@ struct Walker<'w, 'c, 'a> {
     results: Results,
     /// Around code whose `return`s don't leave the Rust function they are in.
     is_guarded: bool,
+    is_async_generator: bool,
     /// The types of expressions, by their module and node.
     types: FxHashMap<(usize, NodeId), Ty>,
     /// The calls in each module.
@@ -1965,6 +1972,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             function: None,
             results: Results::Value,
             is_guarded: false,
+            is_async_generator: false,
             types: FxHashMap::default(),
             calls: Vec::new(),
             callbacks: Vec::new(),
@@ -2576,8 +2584,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let outer = std::mem::replace(&mut self.function, known.map(|_| id));
         let results = std::mem::replace(&mut self.results, Results::Value);
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);
+        let was_async = std::mem::replace(&mut self.is_async_generator, function.r#async);
         if known.is_some_and(|it| it.can_complete) {
             self.join(Slot::Result(place), Ty::UNDEFINED);
+        }
+        if known.is_some_and(Direct::is_generator) {
+            self.join(Slot::Result(place), Ty::OTHER);
+            // What it returns is for whatever goes through the generator.
+            self.is_guarded = true;
         }
         self.visit_formal_parameters(&function.params);
         if let Some(body) = &function.body {
@@ -2585,6 +2599,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.function = outer;
         self.results = results;
+        self.is_async_generator = was_async;
         self.is_guarded = was_guarded;
     }
 
@@ -3278,7 +3293,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match it {
             Expression::StaticMemberExpression(it) => Some(Self::public(it)),
             Expression::PrivateFieldExpression(it) => self.private(it),
-            Expression::ComputedMemberExpression(it) => self.tuple_element(it),
+            Expression::ComputedMemberExpression(it) => {
+                let symbol = || {
+                    let name = iterables::symbol(&it.expression, self.here().scoping)?.1;
+                    Some(Property {
+                        object: &it.object,
+                        key: Key::Public(name),
+                    })
+                };
+                self.tuple_element(it).or_else(symbol)
+            }
             _ => None,
         }
     }
@@ -3824,6 +3848,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.ty_of_results(property, it.optional, &targets)
             });
         }
+        if let Some(ty) = self.ty_of_global_call(it) {
+            return ty;
+        }
         match self.list_call(it) {
             Some((
                 _,
@@ -4123,7 +4150,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.uses_receiver(&it.argument);
                 self.visit_expression(&it.argument);
             }
-            _ => walk::walk_unary_expression(self, it),
+            // The others calculate.
+            _ => self.visit_primitive(&it.argument, false),
         }
     }
 
@@ -4291,11 +4319,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Something this knows nothing of, or that isn't what `to` can get items of.
     fn walk_unknown(&mut self, from: &Expression<'a>, to: usize) {
+        self.visit_iterable(from, false);
         if self.is_checking {
-            self.visit_expression(from);
             self.drop_class(Some(to));
-        } else {
-            self.walk(from);
         }
     }
 
@@ -4729,6 +4755,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         } else if let Some(kind) = self.called_kind(it) {
             self.walk_function_call(it, kind);
+        } else if self.walk_iterating_call(it) || self.walk_text_call(it) {
+            // Those go through their arguments.
         } else {
             if let Some((object, name)) = self.own_test(it) {
                 self.note_name(object, name);
@@ -5019,6 +5047,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let Some(class) = self.constructed(it) else {
             match self.new_collection(it) {
                 Some((kind, form)) => self.walk_new_collection(it, kind, form),
+                None if self.walk_iterating_new(it) => {}
                 None => self.walk_new_list(it, false),
             }
             return;
@@ -5322,7 +5351,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if kind.is_some() {
             self.walk(object);
         } else {
-            self.visit_expression(object);
+            self.visit_iterable(object, false);
         }
         for it in taken {
             let variable = (self.module, it.symbol);
@@ -5388,12 +5417,54 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         }
     }
 
+    /// One in an array or a list of arguments, which goes through the value.
+    fn visit_spread_element(&mut self, it: &SpreadElement<'a>) {
+        self.visit_iterable(&it.argument, false);
+    }
+
+    fn visit_object_property_kind(&mut self, it: &ObjectPropertyKind<'a>) {
+        match it {
+            ObjectPropertyKind::SpreadProperty(it) => self.visit_expression(&it.argument),
+            it => walk::walk_object_property_kind(self, it),
+        }
+    }
+
+    fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
+        match &it.argument {
+            Some(argument) if it.delegate => {
+                // In an async generator that prefers async iterators.
+                self.visit_iterable(argument, self.is_async_generator);
+            }
+            Some(argument) => self.visit_expression(argument),
+            None => {}
+        }
+    }
+
     /// Exporting a variable doesn't use its value.
     fn visit_export_specifier(&mut self, _: &ExportSpecifier<'a>) {}
 
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
         self.uses_receiver(&it.tag);
-        walk::walk_tagged_template_expression(self, it);
+        self.visit_expression(&it.tag);
+        for value in &it.quasi.expressions {
+            self.visit_expression(value);
+        }
+    }
+
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        for value in &it.expressions {
+            self.visit_primitive(value, true);
+        }
+    }
+
+    fn visit_binary_expression(&mut self, it: &BinaryExpression<'a>) {
+        let operator = it.operator;
+        if operator.is_arithmetic() || operator.is_bitwise() || operator.is_compare() {
+            self.visit_primitive(&it.left, false);
+            self.visit_primitive(&it.right, false);
+        } else {
+            walk::walk_binary_expression(self, it);
+        }
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
@@ -5476,7 +5547,14 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             {
                 self.join(Slot::Variable((self.module, symbol)), Ty::UNDEFINED);
             }
-            walk::walk_variable_declarator(self, it);
+            self.visit_binding_pattern(&it.id);
+            match &it.init {
+                Some(init) if matches!(it.id, BindingPattern::ArrayPattern(_)) => {
+                    self.visit_iterable(init, false);
+                }
+                Some(init) => self.visit_expression(init),
+                None => {}
+            }
         }
     }
 
@@ -5587,7 +5665,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
                 self.drop_class(self.slot(Slot::Variable(symbol)).class);
             }
         }
-        self.guarded(|this| walk::walk_for_of_statement(this, it));
+        self.guarded(|this| {
+            this.visit_for_statement_left(&it.left);
+            this.visit_iterable(&it.right, it.r#await);
+            this.visit_statement(&it.body);
+        });
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {

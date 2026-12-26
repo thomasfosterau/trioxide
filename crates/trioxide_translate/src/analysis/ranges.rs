@@ -164,7 +164,7 @@ impl Ranges<'_, '_, '_> {
                 if function.returns != Type::Number
                     || function.is_callback()
                     || function.is_value()
-                    || function.is_async()
+                    || function.is_coroutine()
                 {
                     continue;
                 }

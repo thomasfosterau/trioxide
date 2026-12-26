@@ -973,7 +973,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   those of closures and the top level included, in parameters and results of functions that are
   called directly, and in fields of other such classes, and the program may only read and assign
   their declared fields, call their methods, and compare them. Any other use, one that isn't
-  recognised included, keeps the class's objects. So does a class that has computed
+  recognised included, keeps the class's objects. So does a class that has other computed
   members or decorators, or whose private fields could be read before they exist. Private names need no checks at run time then:
   only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to
   other structs where all that is assigned to them is. The collector looks only at classes that
@@ -990,6 +990,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   bundlers write it) becomes the declaration of that class (`trioxide_translate::class_variables`),
   unless the class has another name. What was a `var` still gives `undefined` before it runs, and
   such a class has objects if anything could see that.
+- A generator method of such a class is an `async` function that a call puts into a generator
+  object. A class can have `[Symbol.iterator]()` and `[Symbol.asyncIterator]()` too
+  (`structs/iterables.rs` and `lower/iterables.rs`). `for`-`of`, `...`, `yield*`, destructuring,
+  `new Map`, `new Set`, `Array.from`, `Object.fromEntries` and `Promise.all` call them directly,
+  and go through what they return as JavaScript does.
+- What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
+  `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
+  the class has that and it returns a String, Number or Boolean.
 - A class and those that extend it are one struct (`trioxide_translate::structs::families`). It
   has the fields of all of them, and a number that says which class an instance is of, so a
   variable for instances of the parent can hold those of its children as they are. A call of a

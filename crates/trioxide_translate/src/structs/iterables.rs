@@ -1,0 +1,235 @@
+//! Calls that the source only implies: what goes through an instance of a class with a
+//! `[Symbol.iterator]()` calls that method, and what makes text of one calls its `toString()`.
+
+use oxc_ast::ast::{Argument, CallExpression, Expression, NewExpression, PropertyKey};
+use oxc_ast_visit::Visit as _;
+use oxc_semantic::Scoping;
+use oxc_syntax::node::NodeId;
+
+use super::{Key, Property, Slot, Target, Ty, Walker};
+use crate::analysis::Direct;
+
+/// The method that `for`-`of` and the like call.
+const ITERATOR: &str = "Symbol(Symbol.iterator)";
+const ASYNC_ITERATOR: &str = "Symbol(Symbol.asyncIterator)";
+
+/// The well-known symbol that `Symbol.name` is, as the source and as errors show it.
+pub fn symbol(it: &Expression<'_>, scoping: &Scoping) -> Option<(&'static str, &'static str)> {
+    let Expression::StaticMemberExpression(member) = it else {
+        return None;
+    };
+    let Expression::Identifier(object) = &member.object else {
+        return None;
+    };
+    let reference = scoping.get_reference(object.reference_id.get()?);
+    if object.name != "Symbol" || reference.symbol_id().is_some() {
+        return None;
+    }
+    match member.property.name.as_str() {
+        "iterator" => Some(("[Symbol.iterator]", ITERATOR)),
+        "asyncIterator" => Some(("[Symbol.asyncIterator]", ASYNC_ITERATOR)),
+        _ => None,
+    }
+}
+
+/// The same for the key of a class's element.
+pub fn symbol_key(
+    key: &PropertyKey<'_>,
+    scoping: &Scoping,
+) -> Option<(&'static str, &'static str)> {
+    symbol(key.as_expression()?, scoping)
+}
+
+/// As what errors show the method that goes through a value.
+pub fn symbol_name(is_async: bool) -> &'static str {
+    if is_async { ASYNC_ITERATOR } else { ITERATOR }
+}
+
+/// What stands for the call of a method that using the value of `expression` implies. No node of
+/// the source has it.
+pub fn implied_call(expression: &Expression<'_>) -> NodeId {
+    NodeId::from_usize(u32::MAX as usize - 1 - expression.node_id().index())
+}
+
+/// Whether `name(iterable)` or `object.name(iterable)` only goes through its first argument.
+fn takes_iterable(object: Option<&str>, name: &str) -> bool {
+    match object {
+        None => matches!(name, "Map" | "Set"),
+        Some("Array") => name == "from",
+        Some("Object") => name == "fromEntries",
+        Some("Promise") => matches!(name, "all" | "allSettled" | "any" | "race"),
+        _ => false,
+    }
+}
+
+impl<'a> Walker<'_, '_, 'a> {
+    /// The methods of candidates that going through the value of `it` can call.
+    fn iterator_methods<'e>(
+        &self,
+        it: &'e Expression<'a>,
+        is_async: bool,
+    ) -> Option<(Property<'e, 'a>, Vec<Target<'a>>)> {
+        let name = symbol_name(is_async);
+        let property = Property {
+            object: it,
+            key: Key::Public(name),
+        };
+        let targets = self.targets(property, &[])?;
+        let has_parameters = targets.iter().any(|target| {
+            let direct = self.direct(self.place(target.owner, target.function));
+            direct.map_or(0, Direct::count) > 0
+        });
+        (!has_parameters).then_some((property, targets))
+    }
+
+    /// Goes through an expression whose value something iterates over, and nothing else.
+    pub(super) fn visit_iterable(&mut self, it: &Expression<'a>, is_async: bool) {
+        let Some((property, targets)) = self.iterator_methods(it, is_async) else {
+            self.visit_expression(it);
+            return;
+        };
+        self.walk_method_call((implied_call(it), false), property, &[], &targets);
+        if self.is_checking {
+            // The iterator is used as an object.
+            for target in &targets {
+                let result = Slot::Result(self.place(target.owner, target.function));
+                self.drop_class(self.slot(result).class);
+            }
+        }
+    }
+
+    /// The methods of candidates that converting the value of `it` to a primitive one can call.
+    /// `is_text` is whether that prefers `toString()`.
+    fn primitive_methods<'e>(
+        &self,
+        it: &'e Expression<'a>,
+        is_text: bool,
+    ) -> Option<(Property<'e, 'a>, Vec<Target<'a>>)> {
+        let class = self.ty(it).only()?;
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        candidates.get(class)?;
+        let has = |name| {
+            let mut below = families.below(class);
+            below.any(|class| {
+                let mut line = families.line(class);
+                let key = Key::Public(name);
+                line.any(|it| {
+                    let it = &candidates[it];
+                    it.has_code(key) || it.field(key).is_some()
+                })
+            })
+        };
+        let name = if !is_text && has("valueOf") {
+            "valueOf"
+        } else {
+            "toString"
+        };
+        let property = Property {
+            object: it,
+            key: Key::Public(name),
+        };
+        let targets = self.targets(property, &[])?;
+        let is_known = self.lacking(property, false).is_none()
+            && targets.iter().all(|target| {
+                let direct = self.direct(self.place(target.owner, target.function));
+                direct.map_or(0, Direct::count) == 0
+            });
+        is_known.then_some((property, targets))
+    }
+
+    /// Goes through an expression whose value something converts to a primitive one, and nothing
+    /// else.
+    pub(super) fn visit_primitive(&mut self, it: &Expression<'a>, is_text: bool) {
+        let Some((property, targets)) = self.primitive_methods(it, is_text) else {
+            self.visit_expression(it);
+            return;
+        };
+        self.walk_method_call((implied_call(it), false), property, &[], &targets);
+        if self.is_checking {
+            for target in &targets {
+                let result = self.slot(Slot::Result(self.place(target.owner, target.function)));
+                // Nothing if it always throws.
+                if result != Ty::default() && result.primitive().is_none() {
+                    // If it is an object, that isn't what the conversion gives.
+                    self.drop_class(self.ty(it).class);
+                    self.drop_class(result.class);
+                }
+            }
+        }
+    }
+
+    /// The type of `String(value)` and the like.
+    pub(super) fn ty_of_global_call(&self, it: &CallExpression<'a>) -> Option<Ty> {
+        let Expression::Identifier(callee) = &it.callee else {
+            return None;
+        };
+        if self.context.changes.globals || it.optional || self.symbol(callee).is_some() {
+            return None;
+        }
+        match callee.name.as_str() {
+            "String" => Some(Ty::STRING),
+            "Number" | "parseFloat" | "parseInt" => Some(Ty::NUMBER),
+            "isNaN" | "isFinite" => Some(Ty::BOOLEAN),
+            _ => None,
+        }
+    }
+
+    /// Goes through `String(value)` or `Number(value)`. Returns whether it is one.
+    pub(super) fn walk_text_call(&mut self, it: &CallExpression<'a>) -> bool {
+        let (Expression::Identifier(callee), [argument]) = (&it.callee, &it.arguments[..]) else {
+            return false;
+        };
+        let is_known = !self.context.changes.globals
+            && !it.optional
+            && matches!(callee.name.as_str(), "String" | "Number")
+            && self.symbol(callee).is_none();
+        let Some(argument) = argument.as_expression().filter(|_| is_known) else {
+            return false;
+        };
+        self.visit_primitive(argument, callee.name == "String");
+        true
+    }
+
+    /// The same for the first argument of a global function that only iterates over that.
+    fn visit_iterable_argument(&mut self, arguments: &[Argument<'a>]) {
+        for (index, argument) in arguments.iter().enumerate() {
+            match argument.as_expression() {
+                Some(argument) if index == 0 => self.visit_iterable(argument, false),
+                _ => self.visit_argument(argument),
+            }
+        }
+    }
+
+    /// Goes through a call of such a function. Returns whether it is one.
+    pub(super) fn walk_iterating_call(&mut self, it: &CallExpression<'a>) -> bool {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return false;
+        };
+        let Expression::Identifier(object) = &member.object else {
+            return false;
+        };
+        let is_known = !self.context.changes.globals
+            && self.symbol(object).is_none()
+            && takes_iterable(Some(&object.name), &member.property.name);
+        if is_known {
+            self.visit_iterable_argument(&it.arguments);
+        }
+        is_known
+    }
+
+    /// The same for `new Map(iterable)` and `new Set(iterable)`.
+    pub(super) fn walk_iterating_new(&mut self, it: &NewExpression<'a>) -> bool {
+        let Expression::Identifier(callee) = &it.callee else {
+            return false;
+        };
+        let changes = self.context.changes;
+        let is_known = !changes.globals
+            && !changes.collections
+            && self.symbol(callee).is_none()
+            && takes_iterable(None, &callee.name);
+        if is_known {
+            self.visit_iterable_argument(&it.arguments);
+        }
+        is_known
+    }
+}
