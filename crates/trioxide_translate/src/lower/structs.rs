@@ -970,6 +970,13 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return Some(Ex::number("argument_count".to_owned()).simple());
         }
+        if it.property.name == "length"
+            && let Some(slice) = self.slice(&it.object)
+        {
+            return Some(Ex::integer(Integer::Unsigned(format!(
+                "({slice}.len() as u32)"
+            ))));
+        }
         if let Some(element) = self.module.analysis.string_length(it) {
             let (object, access) = self.element_access(element)?;
             let element = access.get(&object.operand());
@@ -1206,13 +1213,7 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         all.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         all.iter().fold(String::new(), |mut out, (name, ty)| {
-            let initial = match ty {
-                Type::Number => "f64::NAN",
-                Type::Integer | Type::BigInt(_) => "0",
-                Type::Boolean => "false",
-                Type::Tag => "js::Tag::UNDEFINED",
-                ty => undefined(*ty),
-            };
+            let initial = super::blank(*ty);
             let ty = self.representation(*ty);
             let _ = write!(
                 out,
@@ -2474,6 +2475,7 @@ impl<'a> Lowerer<'_, 'a> {
             operands.push(Ex {
                 ty: operand.ty,
                 is_spread: operand.is_spread,
+                is_slice: operand.is_slice,
                 ..Ex::value(argument)
             });
         }

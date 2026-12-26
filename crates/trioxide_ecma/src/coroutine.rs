@@ -11,7 +11,7 @@ use std::{
     future::{Future, poll_fn},
     pin::{Pin, pin},
     rc::Rc,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, Waker, ready},
 };
 
 use crate::{
@@ -75,8 +75,18 @@ impl Future for Suspend {
 
 impl Coroutine {
     async fn suspend(&self, with: Suspension) -> StatementCompletion<Value> {
-        *self.0.suspended_with.borrow_mut() = Some(with);
+        self.will_suspend(with);
         Suspend(false).await;
+        self.resumed()
+    }
+
+    /// Says why the body is about to suspend.
+    fn will_suspend(&self, with: Suspension) {
+        *self.0.suspended_with.borrow_mut() = Some(with);
+    }
+
+    /// What the body was resumed with.
+    fn resumed(&self) -> StatementCompletion<Value> {
         self.0
             .resumed_with
             .borrow_mut()
@@ -104,26 +114,27 @@ impl Coroutine {
 
     /// Awaits a call of an async function that nothing else sees the promise of. Its body then
     /// runs as part of this one. What it returns can't be a promise.
-    pub async fn call<T>(&self, body: impl Future<Output = Completion<T>>) -> Completion<T> {
-        let (result, context) = run_called(body).await;
-        context::restore(context);
-        self.turn().await;
-        result
+    pub fn call<T, F>(&self, body: F) -> impl Future<Output = Completion<T>>
+    where
+        F: Future<Output = Completion<T>>,
+    {
+        Called {
+            caller: self,
+            body: Running::new(body),
+            result: None,
+        }
     }
 
     /// The same for one that can return anything.
-    pub async fn call_any(&self, body: impl Future<Output = Completion>) -> Completion {
-        let (result, context) = run_called(body).await;
-        if let Ok(value @ Value::Object(_)) = result {
-            // It could be a promise, or something else with a method `then`.
-            let promise = promise::new_promise();
-            promise::resolve_promise(&promise, value);
-            context::restore(context);
-            return self.await_value(promise.into()).await;
+    pub fn call_any<F>(&self, body: F) -> impl Future<Output = Completion>
+    where
+        F: Future<Output = Completion>,
+    {
+        CalledAny {
+            caller: self,
+            body: Running::new(body),
+            then: None,
         }
-        context::restore(context);
-        self.turn().await;
-        result
     }
 
     /// `Yield` in a generator. A `return` completion is what `generator.return()` resumes with.
@@ -257,20 +268,127 @@ impl Drop for Nested {
     }
 }
 
-/// Runs the body of a function, and returns the async context in which its caller goes on: the one
-/// at the end of what it ran at once.
-async fn run_called<T>(body: impl Future<Output = Completion<T>>) -> (Completion<T>, Value) {
-    let mut body = pin!(body);
-    let mut caller = None;
-    poll_fn(|cx| {
+/// The body of an async function that runs as part of its caller's.
+///
+/// This and what uses it aren't `async fn`s, as those have room for a future that they are given
+/// twice: as a parameter and where they await it. A call in a call in a call would take many times
+/// the space of the innermost, all of which is copied when it starts.
+struct Running<F> {
+    body: F,
+    /// The async context in which the caller goes on: the one at the end of what the body ran at
+    /// once.
+    context: Option<Value>,
+}
+
+impl<F> Running<F> {
+    fn new(body: F) -> Self {
+        Self {
+            body,
+            context: None,
+        }
+    }
+
+    fn poll<T>(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<(Completion<T>, Value)>
+    where
+        F: Future<Output = Completion<T>>,
+    {
+        // SAFETY: nothing moves the body, which stays pinned with this.
+        let (body, context) = unsafe {
+            let this = self.get_unchecked_mut();
+            (Pin::new_unchecked(&mut this.body), &mut this.context)
+        };
         let polled = match Nested::enter() {
-            Ok(_depth) => body.as_mut().poll(cx),
+            Ok(_depth) => body.poll(cx),
             Err(throw) => Poll::Ready(Err(throw)),
         };
-        let caller = caller.get_or_insert_with(context::async_context);
-        polled.map(|result| (result, std::mem::take(caller)))
-    })
-    .await
+        let context = context.get_or_insert_with(context::async_context);
+        polled.map(|result| (result, std::mem::take(context)))
+    }
+}
+
+/// [`Coroutine::call`].
+struct Called<'c, T, F> {
+    caller: &'c Coroutine,
+    body: Running<F>,
+    /// Once the body has ended.
+    result: Option<Completion<T>>,
+}
+
+impl<T, F: Future<Output = Completion<T>>> Future for Called<'_, T, F> {
+    type Output = Completion<T>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Completion<T>> {
+        // SAFETY: nothing moves the body, which stays pinned with this.
+        let (caller, body, result) = unsafe {
+            let this = self.get_unchecked_mut();
+            (
+                this.caller,
+                Pin::new_unchecked(&mut this.body),
+                &mut this.result,
+            )
+        };
+        if let Some(result) = result.take() {
+            let _ = caller.resumed();
+            return Poll::Ready(result);
+        }
+        let (ended, context) = ready!(body.poll(cx));
+        context::restore(context);
+        *result = Some(ended);
+        caller.will_suspend(Suspension::Turn);
+        Poll::Pending
+    }
+}
+
+/// [`Coroutine::call_any`].
+struct CalledAny<'c, F> {
+    caller: &'c Coroutine,
+    body: Running<F>,
+    /// Once the body has ended.
+    then: Option<Then>,
+}
+
+/// What a [`CalledAny`] does when it goes on.
+enum Then {
+    Return(Completion),
+    /// Returns what it awaited.
+    ReturnAwaited,
+}
+
+impl<F: Future<Output = Completion>> Future for CalledAny<'_, F> {
+    type Output = Completion;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Completion> {
+        // SAFETY: nothing moves the body, which stays pinned with this.
+        let (caller, body, then) = unsafe {
+            let this = self.get_unchecked_mut();
+            (
+                this.caller,
+                Pin::new_unchecked(&mut this.body),
+                &mut this.then,
+            )
+        };
+        if let Some(then) = then.take() {
+            let awaited = caller.resumed();
+            return Poll::Ready(match then {
+                Then::Return(result) => result,
+                Then::ReturnAwaited => function_result(awaited),
+            });
+        }
+        let (ended, context) = ready!(body.poll(cx));
+        if let Ok(value @ Value::Object(_)) = ended {
+            // It could be a promise, or something else with a method `then`.
+            let promise = promise::new_promise();
+            promise::resolve_promise(&promise, value);
+            context::restore(context);
+            *then = Some(Then::ReturnAwaited);
+            caller.will_suspend(Suspension::Await(promise.into()));
+        } else {
+            context::restore(context);
+            *then = Some(Then::Return(ended));
+            caller.will_suspend(Suspension::Turn);
+        }
+        Poll::Pending
+    }
 }
 
 /// A body that runs in a realm other than the thread's first.
@@ -312,12 +430,16 @@ impl Suspended {
         F: Future<Output = StatementCompletion<Value>> + 'static,
     {
         let channel = Coroutine::default();
-        let body = body(channel.clone());
         let realm = intrinsics();
         let body: Body = if realm.is_first() {
-            Box::pin(body)
+            // Made where it stays, as `Box::pin` would copy it there, with the room for all that
+            // it needs later.
+            let mut place = Box::<F>::new_uninit();
+            place.write(body(channel.clone()));
+            // SAFETY: it was just written.
+            Box::into_pin(unsafe { place.assume_init() })
         } else {
-            in_realm(realm, body)
+            in_realm(realm, body(channel.clone()))
         };
         Self {
             body: RefCell::new(Some(body)),
@@ -676,4 +798,27 @@ fn async_generator_complete(generator: &AsyncGenerator, result: Completion<(Valu
         Ok((value, done)) => capability.resolve(create_iter_result_object(value, done)),
         Err(throw) => capability.reject(throw.into_value()),
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Coroutine;
+    use crate::{Completion, Value};
+
+    async fn body(coroutine: &Coroutine) -> Completion {
+        let large = [0.0; 100];
+        coroutine.turn().await;
+        Ok(Value::from(large.iter().sum::<f64>()))
+    }
+
+    #[test]
+    fn calls_in_calls_take_the_space_of_one_body() {
+        let coroutine = &Coroutine::default();
+        let outer = async || {
+            let middle = async || coroutine.call_any(coroutine.call(body(coroutine))).await;
+            coroutine.call(coroutine.call_any(middle())).await
+        };
+        let (one, all) = (size_of_val(&body(coroutine)), size_of_val(&outer()));
+        assert!(all < one + 600, "{all} bytes instead of {one}");
+    }
 }

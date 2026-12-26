@@ -58,6 +58,11 @@ impl Call<'_> {
         crate::create_array_from_list(self.arguments.iter().skip(index).cloned()).into()
     }
 
+    /// The same for one that needs no array.
+    pub fn rest_slice(&self, index: usize) -> &[Value] {
+        self.arguments.get(index..).unwrap_or_default()
+    }
+
     /// The bindings the function captured, in the order it was created with.
     pub fn captures<const N: usize>(&self) -> &[Binding; N] {
         match self.function.slots() {
@@ -137,6 +142,32 @@ impl<const N: usize> Deref for Lent<'_, N> {
     fn deref(&self) -> &[Value] {
         // SAFETY: `ManuallyDrop<Value>` has the layout of `Value`.
         unsafe { std::slice::from_raw_parts(self.values.as_ptr().cast(), N) }
+    }
+}
+
+/// A String as a value, without counting another reference to it.
+#[derive(Debug)]
+pub struct LentText<'v>(ManuallyDrop<Value>, PhantomData<&'v JsString>);
+
+/// Lends a String for as long as it stays where it is.
+#[inline]
+pub fn lent(text: &JsString) -> LentText<'_> {
+    // SAFETY: as in `Lent::new`.
+    let text = unsafe { std::ptr::read(text) };
+    LentText(ManuallyDrop::new(Value::String(text)), PhantomData)
+}
+
+impl LentText<'_> {
+    /// `undefined`, which is what else an optional String can be.
+    pub(crate) const UNDEFINED: Self = Self(ManuallyDrop::new(Value::Undefined), PhantomData);
+}
+
+impl Deref for LentText<'_> {
+    type Target = Value;
+
+    #[inline]
+    fn deref(&self) -> &Value {
+        &self.0
     }
 }
 

@@ -39,7 +39,8 @@ pub use analysis::{FactRefresher, analysis_inputs, jsx_factories};
 pub use error::{Error, Result};
 pub use options::{
     CONFIG_FILE_NAMES, CostModel, CustomEnvironment, DevOptions, Environment, EnvironmentPreset,
-    GlueMode, Mode, Options, Override, OverrideTarget, WasmOptions, World,
+    EveryCore, GlueMode, Mode, Options, Override, OverrideTarget, ServerThreads, WasmOptions,
+    World,
 };
 pub use output::{BuildOutput, Invalidation, ModuleOutput, SourceMap};
 pub use project::{Project, strip_types};

@@ -53,12 +53,14 @@ mod module;
 mod name;
 mod object;
 mod operations;
+mod parallel;
 mod path;
 mod promise;
 mod properties;
 mod proxy;
 mod realm;
 mod record;
+mod replicas;
 mod site;
 mod string;
 mod table;
@@ -100,8 +102,8 @@ pub use self::{
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
-            ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes, view_number,
-            with_bytes, with_bytes_mut,
+            ViewBytes, ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes,
+            view_number, with_bytes, with_bytes_mut,
         },
         typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
     },
@@ -134,8 +136,9 @@ pub use self::{
         instance_behind, known_instance,
     },
     function::{
-        Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,
-        function_create, make_method, native_closure, native_function, shared_closure, with_values,
+        Call, Code, Depth, FunctionKind, Lent, LentText, OwnedCall, derived_constructor_result,
+        function_create, lent, make_method, native_closure, native_function, shared_closure,
+        with_values,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
@@ -174,11 +177,15 @@ pub use self::{
         Object, PropertyDescriptor, create_unmapped_arguments_object, module_namespace_create,
     },
     operations::*,
+    parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     path::Path,
     realm::{Realm, define_library_global, hide_globals, host_global},
+    replicas::{
+        allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
+    },
     site::{
-        InstanceSite, Site, get_length, get_number_at, get_numbers_length, get_v_at,
-        has_property_at, put_number_at, put_value_at,
+        InstanceSite, Run, Site, get_length, get_number_at, get_numbers_length, get_v_at,
+        has_property_at, put_number_at, put_value_at, put_values_at,
     },
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},

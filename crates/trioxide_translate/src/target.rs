@@ -28,7 +28,14 @@ const WORKERS: &[(&str, &str)] = &[
     ("scheduler", "global:internal/workers/globals"),
 ];
 
-/// The modules that every program for Workers has.
+/// The modules of `trioxide_host` that need an operating system, and the library's own modules
+/// that a Worker has instead.
+const WORKERS_MODULES: &[(&str, &str)] = &[
+    ("native:os", "internal/workers/os"),
+    ("native:process", "internal/workers/process"),
+];
+
+/// The module that every program for Workers has.
 const WORKERS_ENTRY: &str = "global:internal/workers/entry";
 
 impl Target {
@@ -36,7 +43,7 @@ impl Target {
     pub fn environment(self) -> Environment {
         Environment::Preset(match self {
             Self::Native => EnvironmentPreset::Node,
-            Self::Workers => EnvironmentPreset::Web,
+            Self::Workers => EnvironmentPreset::Workers,
         })
     }
 
@@ -46,6 +53,22 @@ impl Target {
             Self::Native => &[],
             Self::Workers => WORKERS,
         }
+    }
+
+    /// Whether a part of the library makes sense there that programs only get if they name it.
+    pub(crate) fn has(self, part: &str) -> bool {
+        // These are about the system's processes.
+        self == Self::Native || !part.starts_with("internal/process/")
+    }
+
+    /// The module of the library that takes the place of what `specifier` stands for elsewhere.
+    pub(crate) fn module(self, specifier: &str) -> Option<&'static str> {
+        let modules = match self {
+            Self::Native => return None,
+            Self::Workers => WORKERS_MODULES,
+        };
+        let mut modules = modules.iter();
+        modules.find_map(|(name, instead)| (*name == specifier).then_some(*instead))
     }
 
     /// The source of a module to start instead of the program's entry, which it imports by

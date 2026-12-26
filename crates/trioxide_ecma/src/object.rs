@@ -24,7 +24,7 @@ use crate::{
     properties::{Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
-    site::{Chain, InstanceSite, Place, Site},
+    site::{Chain, InstanceSite, Place, Run, Site},
     trace::{Reference, Trace, Tracer},
     value::{Number, length_to_number},
 };
@@ -435,7 +435,13 @@ impl Object {
 
     /// `OrdinaryObjectCreate`.
     pub fn create(prototype: Option<Self>) -> Self {
-        Self::with_slots(prototype, Slots::Ordinary)
+        Self(Rc::new(Data {
+            header: Header::new(),
+            prototype: Prototype::new(prototype),
+            properties: RefCell::new(Properties::new()),
+            rare: OnceCell::new(),
+            slots: Slots::Ordinary,
+        }))
     }
 
     /// An object literal's object: ordinary, inheriting from `%Object.prototype%`.
@@ -545,8 +551,72 @@ impl Object {
     #[inline]
     pub(crate) fn will_hold(&self, value: &Value) {
         if self.0.header.is_older_than(value) {
-            self.add_candidate();
+            self.will_hold_newer(value);
         }
+    }
+
+    #[inline(never)]
+    fn will_hold_newer(&self, value: &Value) {
+        if self.0.header.is_noted() {
+            return;
+        }
+        if let Value::Object(value) = value {
+            let birth = self.0.header.before();
+            if value.is_from_before(birth) {
+                value.0.header.predate(birth);
+                return;
+            }
+        }
+        self.add_candidate();
+    }
+
+    /// Whether the object could have been created with the number `birth`: whether all it refers to
+    /// is older than that, as far as this is quick to tell.
+    fn is_from_before(&self, birth: u64) -> bool {
+        /// The most properties or elements that this looks at.
+        const FEW: usize = 8;
+
+        if birth == 0 || self.0.rare.get().is_some() {
+            return false;
+        }
+        if self.0.header.is_noted() {
+            // A collection finds the cycles that the object is in anyway.
+            return true;
+        }
+        let is_older = |object: Option<&Self>| object.is_none_or(|it| !it.0.header.is_since(birth));
+        // SAFETY: this only looks at the object.
+        if !is_older(unsafe { self.prototype() }) {
+            return false;
+        }
+        let elements = match self.slots() {
+            Slots::Ordinary => None,
+            // Not if it is being changed, as in `list.push(list)`.
+            Slots::Array(array) => match array.elements.try_borrow() {
+                Ok(elements) => Some(elements),
+                Err(_) => return false,
+            },
+            _ => return false,
+        };
+        let are_elements_older = match elements.as_deref() {
+            Some(Elements::Dense(all)) => {
+                all.len() <= FEW
+                    && all
+                        .iter()
+                        .flatten()
+                        .all(|value| is_older(value.as_object()))
+            }
+            Some(Elements::Sparse(_)) => false,
+            None => true,
+        };
+        let Ok(properties) = self.0.properties.try_borrow() else {
+            return false;
+        };
+        are_elements_older
+            && properties.len() <= FEW
+            && (0..properties.len()).all(|position| match properties.slot_at(position) {
+                Some(Slot::Data(value)) => is_older(value.as_object()),
+                _ => false,
+            })
     }
 
     fn will_hold_property(&self, property: &Property) {
@@ -979,6 +1049,20 @@ impl Object {
         }
         match rare.private.iter().find(|(own, _)| own == name)? {
             (_, PrivateElement::Field(value)) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    /// The same where it is stored. Nothing may run while the reference is used that could change it.
+    #[inline]
+    pub(crate) fn peek_private_field(&self, name: &PrivateName) -> Option<&Value> {
+        // SAFETY: callers keep to what this asks.
+        let rare = unsafe { self.0.rare.get()?.try_borrow_unguarded() }.ok()?;
+        if let Some(value) = rare.class.as_ref().and_then(|it| it.field(name)) {
+            return Some(value);
+        }
+        match rare.private.iter().find(|(own, _)| own == name)? {
+            (_, PrivateElement::Field(value)) => Some(value),
             _ => None,
         }
     }
@@ -1947,7 +2031,8 @@ impl Object {
     /// Looks for a property that isn't the object's own.
     fn find_inherited(&self, site: &Site) -> Option<Place> {
         let mut found = None;
-        let mut next = self.0.prototype.get();
+        // SAFETY: this only looks at the objects in the chain, and changes none.
+        let mut next = unsafe { self.prototype() };
         while let Some(object) = next {
             if !object.is_plain(site) {
                 return None;
@@ -1957,8 +2042,8 @@ impl Object {
                 found = Some((Rc::as_ptr(&object.0), position));
                 break;
             }
-            let further = object.0.prototype.get();
-            next = further;
+            // SAFETY: as above.
+            next = unsafe { object.prototype() };
         }
         let chain = self.chain();
         Some(match found {
@@ -2200,6 +2285,34 @@ impl Object {
             }
             _ => Err(value),
         }
+    }
+
+    /// Adds the properties that the assignments of `run` do, or gives the values back if they do
+    /// anything else, or the object has to know of each.
+    #[inline(never)]
+    pub(crate) fn add_all<const N: usize>(
+        &self,
+        run: &Run<N>,
+        values: [Value; N],
+    ) -> Result<(), [Value; N]> {
+        let is_plain = self.0.header.special.get() == Special::NONE
+            && !matches!(
+                self.slots(),
+                Slots::Boxed(_) | Slots::Error(_) | Slots::Instance(_)
+            );
+        if !is_plain {
+            return Err(values);
+        }
+        let layout = self.0.properties.borrow().layout();
+        let Some(shape) = run.find(layout, || self.chain()) else {
+            return Err(values);
+        };
+        for value in &values {
+            self.will_hold(value);
+        }
+        self.changed();
+        self.0.properties.borrow_mut().add_all(shape, values);
+        Ok(())
     }
 
     /// Looks for where an assignment goes, and notes it.

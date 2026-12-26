@@ -7,7 +7,8 @@ use crate::{
     builtins::Slots,
     call, create_array_from_list, create_data_property_or_throw, define_property_or_throw, error,
     function::get_prototype_from_constructor,
-    get_iterator, get_v, is_array, key,
+    get_iterator, get_v, key,
+    operations::{is_array_object, object_for},
     proxy::{from_property_descriptor, to_property_descriptor},
     realm::{Intrinsics, intrinsics},
     same_value, set, set_integrity_level,
@@ -175,7 +176,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("hasOwnProperty", 1, |call| {
             let key = to_property_key(call.borrowed(0))?;
-            Ok(to_object(call.this)?.has_own(&key)?.into())
+            Ok(object_for(call.this)?.has_own(&key)?.into())
         }),
         ("__lookupGetter__", 1, |call| lookup_accessor(call, true)),
         ("__lookupSetter__", 1, |call| lookup_accessor(call, false)),
@@ -326,13 +327,17 @@ pub(super) fn keys(value: &Value) -> Completion {
 
 /// The Strings in the array that `Object.keys` gives.
 pub fn object_names(value: &Value) -> Completion<Vec<JsString>> {
-    let object = to_object(value)?;
-    let text = |value: &Value| crate::known_string(value).clone();
+    let object = object_for(value)?;
+    let text = |key: PropertyKey| crate::into_string(key.into_value());
     if let Some(names) = object.plain_names() {
-        return Ok(names.iter().flatten().map(text).collect());
+        return Ok(names
+            .into_iter()
+            .flatten()
+            .map(crate::into_string)
+            .collect());
     }
     if let Some(indices) = object.plain_indices() {
-        return Ok(indices.iter().map(|it| text(&it.to_value())).collect());
+        return Ok(indices.into_iter().map(text).collect());
     }
     let mut names = Vec::new();
     for key in object.own_property_keys()? {
@@ -341,7 +346,7 @@ pub fn object_names(value: &Value) -> Completion<Vec<JsString>> {
                 .get_own_property(&key)?
                 .is_some_and(|property| property.attributes.enumerable)
         {
-            names.push(text(&key.to_value()));
+            names.push(text(key));
         }
     }
     Ok(names)
@@ -352,7 +357,7 @@ pub(super) fn own_enumerable(
     value: &Value,
     entry: impl Fn(&PropertyKey, Value) -> Value,
 ) -> Completion {
-    let object = to_object(value)?;
+    let object = object_for(value)?;
     if let Some(entries) = object.plain_entries() {
         let entries = entries.into_iter().map(|(key, value)| entry(&key, value));
         return Ok(create_array_from_list(entries).into());
@@ -364,7 +369,7 @@ pub(super) fn own_enumerable(
                 .get_own_property(&key)?
                 .is_some_and(|property| property.attributes.enumerable)
         {
-            let value = object.get(&key, &(&object).into())?;
+            let value = object.get(&key, &(&*object).into())?;
             entries.push(entry(&key, value));
         }
     }
@@ -372,11 +377,11 @@ pub(super) fn own_enumerable(
 }
 
 pub(super) fn own_keys(value: &Value, symbols: bool) -> Completion {
-    let keys = to_object(value)?.own_property_keys()?;
+    let keys = object_for(value)?.own_property_keys()?;
     Ok(create_array_from_list(
-        keys.iter()
+        keys.into_iter()
             .filter(|key| key.is_symbol() == symbols)
-            .map(PropertyKey::to_value),
+            .map(PropertyKey::into_value),
     )
     .into())
 }
@@ -478,9 +483,9 @@ pub(super) fn to_string_method(this: &Value) -> Completion {
     let object = match this {
         Value::Undefined => return Ok(crate::string!("[object Undefined]")),
         Value::Null => return Ok(crate::string!("[object Null]")),
-        _ => to_object(this)?,
+        _ => object_for(this)?,
     };
-    let builtin = if is_array(&(&object).into())? {
+    let builtin = if is_array_object(&object)? {
         crate::string!("[object Array]")
     } else if object.is_callable() {
         crate::string!("[object Function]")

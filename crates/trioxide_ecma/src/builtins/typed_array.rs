@@ -2003,10 +2003,92 @@ pub fn view_bytes<const N: usize>(value: &Value, index: impl ListKey) -> Option<
         .then_some(bytes)
 }
 
+/// Where the bytes of a `DataView` are, for a loop that runs no code but its own.
+///
+/// The compiler only makes one of these where, until the loop ends, nothing can detach or resize a
+/// buffer, and what holds the view keeps it.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewBytes {
+    first: *const u8,
+    /// How many bytes there are, or 0 if that isn't known.
+    count: usize,
+    is_known: bool,
+}
+
+impl ViewBytes {
+    /// Looks at what the program declares to be a `DataView`.
+    pub fn of(value: &Value) -> Self {
+        let found = if let Value::Object(object) = value
+            && let Slots::DataView(view) = object.slots()
+            && !buffer(&view.buffer).is_shared()
+            && object.has_only_inherited(&intrinsics().data_view_prototype)
+        {
+            view.byte_length().map(|count| (view, count))
+        } else {
+            None
+        };
+        let Some((view, count)) = found else {
+            return Self {
+                first: ptr::null(),
+                count: 0,
+                is_known: false,
+            };
+        };
+        let first = buffer(&view.buffer).first.get();
+        Self {
+            // SAFETY: the view is inside the buffer, as it has a length.
+            first: unsafe { first.add(view.offset) },
+            count,
+            is_known: true,
+        }
+    }
+
+    /// Whether it is such a view, of memory that isn't shared, whose methods are the language's.
+    #[inline]
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        self.is_known
+    }
+
+    /// Makes all of this look at the view again each time, because using something else that isn't
+    /// known can run code.
+    #[inline]
+    pub fn forget(&mut self) {
+        self.count = 0;
+        self.is_known = false;
+    }
+
+    /// The bytes at `index`, if they are known to be there.
+    #[expect(
+        clippy::inline_always,
+        reason = "loops are only fast if this check is part of them"
+    )]
+    #[inline(always)]
+    pub fn read<const N: usize>(&self, index: impl ListKey) -> Option<[u8; N]> {
+        let index = index.place()?;
+        if self.count.checked_sub(index)? < N {
+            return None;
+        }
+        // SAFETY: there are `N` bytes from there on, and any are such an array.
+        Some(unsafe { self.first.add(index).cast::<[u8; N]>().read() })
+    }
+}
+
 /// `value.getInt32(index, is_little_endian)` or another method that reads a Rust number, whose
 /// type and the method's names follow.
 #[macro_export]
 macro_rules! view_read {
+    ($bytes:ident of $value:expr, $index:expr, $is_little_endian:expr, $number:ident, $($method:tt)*) => {
+        match ($index, $is_little_endian) {
+            (index, is_little_endian) => match $bytes.read(index) {
+                Some(bytes) if is_little_endian => Ok($number::from_le_bytes(bytes).into()),
+                Some(bytes) => Ok($number::from_be_bytes(bytes).into()),
+                None => {
+                    $crate::view_read!($value, index, is_little_endian, $number, $($method)*)
+                }
+            },
+        }
+    };
     ($value:expr, $index:expr, $is_little_endian:expr, $number:ident, $read:ident, $method:literal, $code:literal) => {
         match ($value, $index, $is_little_endian) {
             (value, index, is_little_endian) => match $crate::view_bytes(value, index) {
