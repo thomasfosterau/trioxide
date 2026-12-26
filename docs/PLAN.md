@@ -1033,6 +1033,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
   program uses the class for nothing but `new`, `extends`, `instanceof` and those members, and
   mentions `constructor` as a property only to compare it or read its `name`.
+  `static { this.count = 0; }` and `C.count = 0;` right after the class, which TypeScript makes of
+  static fields for targets before ES2022, count as such members.
   `C.count` is then a variable called `C.count`, which no other can be, and `this` in static code
   is `C`. Other modules import the functions, and read a field through a function that returns it.
   Fields are `undefined` before the class gives them a value, not in a dead zone: a variable
@@ -1066,8 +1068,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
   then uses the name again instead of a temporary.
-- A class can be a struct if no code uses it before its declaration has run. A function written above
-  it that calls nothing until then doesn't count: neither do tables of functions, static members
+- Code that runs before a class's declaration can use a class that is a struct: `new`, `instanceof`,
+  `extends` and calls of its static methods then check a flag of the class, and throw as they do
+  in JavaScript. There is no flag if nothing can be that early. A function written above the class
+  that calls nothing until then doesn't count: neither do tables of functions, static members
   that are functions, or what TypeScript makes of a namespace of functions (`is_quiet` in
   `analysis.rs`).
 - `Object.assign(target, source)` as a statement assigns fields if both are structs and every property of
@@ -1083,9 +1087,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   all modules that import from each other at once. Namespace objects (`import * as`, `import()`)
   keep the objects of what they give access to. In an import cycle, imported functions and
   classes are still called directly, but the class's own dead zone is checked where a module of
-  the cycle could use it before it is declared. The same goes for functions that are written
-  above a class: `new`, `instanceof`, `extends` and calls of its static methods check a flag of
-  the class. A constant that holds an instance can be exported,
+  the cycle could use it before it is declared. A constant that holds an instance can be exported,
   and `export default x` of a constant exports the constant itself
   (`trioxide_translate::default_exports`).
 - An array of such instances, of Numbers, or of any other values is a list, a struct around a
