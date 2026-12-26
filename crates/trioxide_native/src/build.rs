@@ -340,6 +340,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/typed_element.rs"),
     ),
     (
+        "builtins/common.rs",
+        include_str!("../../trioxide_ecma/src/builtins/common.rs"),
+    ),
+    (
         "builtins/visit.rs",
         include_str!("../../trioxide_ecma/src/builtins/visit.rs"),
     ),

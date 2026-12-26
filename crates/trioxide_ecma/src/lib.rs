@@ -99,6 +99,7 @@ pub use self::{
     },
     builtins::{
         collections::map_with,
+        common::CommonMethod,
         direct::{
             has_own_property, object_create, object_entries, object_has_own, object_keys,
             object_names, object_own_names, object_own_symbols, object_prototype,
