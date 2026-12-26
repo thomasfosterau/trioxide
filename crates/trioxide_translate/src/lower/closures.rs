@@ -177,6 +177,7 @@ impl<'a> Lowerer<'_, 'a> {
             let argument = match (parameter, argument.ty) {
                 (ty, _) if ty.is_copied() => argument.represented_as(*ty),
                 (Type::Instance(to), Type::Instance(from)) if *to == from => argument.by_ref(),
+                (Type::Mixed(to), Type::Mixed(from)) if *to == from => argument.by_ref(),
                 (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                     argument.string_ref()
                 }

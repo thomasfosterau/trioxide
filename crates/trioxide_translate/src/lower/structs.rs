@@ -224,7 +224,7 @@ impl FieldAccess {
             Type::String => Ex::string(format!("{code}.known_string()")),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
             Type::Instance(ty) => Ex::instance(code, ty),
-            _ => Ex::value(code),
+            ty => Ex::of(ty, code),
         }
     }
 
@@ -301,10 +301,10 @@ impl FieldAccess {
     /// Assigns the field of `object`, code that can be used twice, as a statement.
     pub fn set(&self, object: &str, value: &Ex) -> String {
         let code = value.represented_as(self.stored());
-        let link = if matches!(self.ty, Type::Instance(_)) {
-            "link"
-        } else {
-            "link_value"
+        let link = match self.ty {
+            Type::Instance(_) => "link",
+            Type::Mixed(_) => "link_mixed",
+            _ => "link_value",
         };
         let assign = |receiver: &str, value: &str| {
             if self.is_link {
@@ -346,6 +346,7 @@ impl FieldAccess {
             _ if self.is_fixed => return None,
             _ if self.is_copied() => "::std::cell::Cell::new",
             Type::Instance(_) if self.is_link => "js::Link::new",
+            Type::Mixed(_) if self.is_link => "js::MixedLink::new",
             _ if self.is_link => "js::ValueLink::new",
             _ => "js::Field::new",
         })
@@ -470,10 +471,10 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let public = public(list);
             let (name, elements, new) = (&names.name, &names.fields[0], &names.new);
-            let (is_newer, trace) = if matches!(element, Type::Instance(_)) {
-                ("is_newer", "elements")
-            } else {
-                ("is_newer_value", "values")
+            let (is_newer, trace) = match element {
+                Type::Instance(_) => ("is_newer", "elements"),
+                Type::Mixed(_) => ("is_newer_mixed", "mixed_elements"),
+                _ => ("is_newer_value", "values"),
             };
             let element = self.representation(stored_element(element));
             let is_cyclic = list.is_cyclic;
@@ -1022,20 +1023,26 @@ impl<'a> Lowerer<'_, 'a> {
                 self.variable(**symbol)
                     .is_some_and(|variable| variable.storage == Storage::Static)
             })
-            .map(|(symbol, ty)| {
+            .filter_map(|(symbol, ty)| {
                 let name = self.name(Capture::Symbol(*symbol));
-                (name, self.type_name(ty.of))
+                let is_mixed = matches!(ty, Type::Mixed(_));
+                Some((is_mixed, name, self.type_name(ty.structure()?)))
             })
             .collect();
         if all.is_empty() {
             return String::new();
         }
         all.sort_unstable();
-        let mut out = "\njs::instance_environment! {".to_owned();
-        for (name, of) in all {
-            let _ = write!(out, "{name}: {of},");
+        let mut out = String::new();
+        for (is_mixed, environment) in [(false, "instance"), (true, "mixed")] {
+            let mut own = String::new();
+            for (_, name, of) in all.iter().filter(|it| it.0 == is_mixed) {
+                let _ = write!(own, "{name}: {of},");
+            }
+            if !own.is_empty() {
+                let _ = writeln!(out, "\njs::{environment}_environment! {{{own}}}");
+            }
         }
-        out.push_str("}\n");
         out
     }
 
@@ -1119,6 +1126,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 format!("js::{wrapper}<{}>", self.type_name(ty.of))
             }
+            Type::Mixed(of) => format!("js::Mixed<{}>", self.type_name(of)),
             Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
             Type::Any | Type::Unknown | Type::Undefined => "js::Value".to_owned(),
         }
@@ -1179,6 +1187,10 @@ impl<'a> Lowerer<'_, 'a> {
                 Type::Instance(ty) if field.is_link => {
                     let _ = write!(links, "links.link(&self.{rust});");
                     format!("js::Link<{}>", self.type_name(ty.of))
+                }
+                Type::Mixed(of) if field.is_link => {
+                    let _ = write!(links, "links.mixed_link(&self.{rust});");
+                    format!("js::MixedLink<{}>", self.type_name(of))
                 }
                 _ if field.is_link => {
                     let _ = write!(links, "links.value(&self.{rust});");
@@ -1271,6 +1283,7 @@ impl<'a> Lowerer<'_, 'a> {
                     Type::Instance(_) | Type::OptionalString => {
                         format!("const {{ &<{ty}>::UNDEFINED }}")
                     }
+                    Type::Mixed(_) => format!("const {{ &<{ty}>::Undefined }}"),
                     _ => "&js::Value::Undefined".to_owned(),
                 };
                 let _ = write!(arms, "_ => {nothing}, ");
@@ -2123,7 +2136,10 @@ impl<'a> Lowerer<'_, 'a> {
             return self.name_test(it, test);
         }
         let left = self.expression(&it.left);
-        let is_nullable = matches!(left.ty, Type::Instance(ty) if ty.is_nullable);
+        let is_nullable = match left.ty {
+            Type::Instance(ty) => ty.is_nullable,
+            ty => matches!(ty, Type::Mixed(_)),
+        };
         let left = left.operand();
         Some(Ex::boolean(match (test, is_nullable) {
             (InstanceTest::Never, _) => format!("{{ let _ = {left}; false }}"),
@@ -2165,7 +2181,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::ParenthesizedExpression(it) => self.has_instance_operand(&it.expression),
             Expression::LogicalExpression(it) if it.operator != LogicalOperator::Coalesce => {
                 [&it.left, &it.right].into_iter().any(|operand| {
-                    matches!(self.type_of(operand), Type::Instance(_))
+                    self.type_of(operand).structure().is_some()
                         || self.has_instance_operand(operand)
                 })
             }
@@ -2199,6 +2215,12 @@ impl<'a> Lowerer<'_, 'a> {
         it: &LogicalExpression<'a>,
         whole: Type,
     ) -> Option<Ex> {
+        if let Type::Mixed(of) = self.type_of(&it.left) {
+            return Some(self.logical_mixed(it, of, whole));
+        }
+        if let Type::Mixed(of) = whole {
+            return Some(self.logical_mixed(it, of, whole));
+        }
         let Type::Instance(left_ty) = self.type_of(&it.left) else {
             return None;
         };
@@ -2237,9 +2259,93 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
+    /// `&&`, `||` and `??` where the left operand or the result can be an instance of `of` or a
+    /// primitive value.
+    fn logical_mixed(&mut self, it: &LogicalExpression<'a>, of: StructId, whole: Type) -> Ex {
+        let left = self.expression(&it.left);
+        let left = left.represented_as(Type::Mixed(of));
+        let right = self.expression(&it.right);
+        // Without instances only a falsy left operand is part of it.
+        let ty = match whole {
+            Type::Mixed(_) | Type::Instance(_) => whole,
+            _ => Type::Any,
+        };
+        let right = right.represented_as(ty);
+        let name = self.temporary("left");
+        let own = match ty {
+            Type::Mixed(_) => name.clone(),
+            Type::Instance(ty) if ty.is_nullable => format!("{name}.nullable().clone()"),
+            Type::Instance(_) => format!("{name}.known_ref().clone()"),
+            _ => format!("{name}.value()"),
+        };
+        let name = &name;
+        let (test, yes, no) = match it.operator {
+            LogicalOperator::And => ("is_true", right, own),
+            LogicalOperator::Or => ("is_true", own, right),
+            LogicalOperator::Coalesce => ("is_nullish", right, own),
+        };
+        let mixed = self.representation(Type::Mixed(of));
+        returned(
+            ty,
+            format!(
+                "{{ let {name}: {mixed} = {left}; if {name}.{test}() {{ {yes} }} else {{ {no} }} }}"
+            ),
+        )
+    }
+
+    /// `===` and the like where an operand can be an instance of `of` or a primitive value.
+    fn compare_mixed(&mut self, it: &BinaryExpression<'a>, of: StructId) -> Option<Ex> {
+        let is_strict = match it.operator {
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => true,
+            BinaryOperator::Equality | BinaryOperator::Inequality => false,
+            _ => return None,
+        };
+        let not = match it.operator {
+            BinaryOperator::StrictInequality | BinaryOperator::Inequality => "!",
+            _ => "",
+        };
+        let operands = self.operands(&[&it.left, &it.right]);
+        for (value, other) in [(0, 1), (1, 0)] {
+            let (value, other) = (&operands[value], &operands[other]);
+            let test = match (&*other.code, is_strict) {
+                ("js::Value::Undefined", true) => "is_undefined",
+                ("js::Value::Null", true) => "is_null",
+                ("js::Value::Undefined" | "js::Value::Null", false) => "is_nullish",
+                _ => continue,
+            };
+            if matches!(value.ty, Type::Mixed(_)) {
+                return Some(Ex::boolean(format!("{not}{}.{test}()", value.operand())));
+            }
+        }
+        let ty = Type::Mixed(of);
+        let reference = |operand: &Ex| {
+            if operand.ty == ty {
+                operand.by_ref()
+            } else {
+                format!("&{}", operand.represented_as(ty))
+            }
+        };
+        let (left, right) = (reference(&operands[0]), reference(&operands[1]));
+        let mixed = self.representation(ty);
+        Some(Ex::boolean(if is_strict {
+            let operator = if not.is_empty() { "==" } else { "!=" };
+            format!("(({left}) as &{mixed} {operator} ({right}))")
+        } else {
+            // One is `null` or `undefined`.
+            format!("{not}({left}).is_equally_nullish({right})")
+        }))
+    }
+
     /// `===` and the like between instances, or of one with `null` or `undefined`.
     pub(super) fn compare_instances(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
         let types = [self.type_of(&it.left), self.type_of(&it.right)];
+        let mixed = types.iter().find_map(|ty| match ty {
+            Type::Mixed(of) => Some(*of),
+            _ => None,
+        });
+        if let Some(of) = mixed {
+            return self.compare_mixed(it, of);
+        }
         let of = types.iter().find_map(|ty| match ty {
             Type::Instance(ty) => Some(ty.of),
             _ => None,
@@ -2333,6 +2439,65 @@ pub(super) fn receiver(object: &Ex, name: &str) -> String {
 }
 
 impl Ex {
+    /// As an owned `js::Mixed`.
+    pub(super) fn as_mixed(&self) -> String {
+        match (self.ty, &*self.code) {
+            (Type::Mixed(_), _) => self.owned(),
+            (_, "js::Value::Undefined") => "js::Mixed::Undefined".to_owned(),
+            (_, "js::Value::Null") => "js::Mixed::Null".to_owned(),
+            (Type::Instance(ty), _) if !ty.is_nullable => {
+                format!("js::Mixed::Object({})", self.owned())
+            }
+            (Type::Number | Type::Boolean, _) => format!("js::Mixed::from({})", self.code),
+            (Type::String, _) => format!("js::Mixed::Text({})", self.string_owned()),
+            _ => format!("js::Mixed::from({})", self.owned()),
+        }
+    }
+
+    /// The value of a variable, in which the program found one of type `ty`.
+    pub(super) fn found(self, ty: Type) -> Self {
+        let place = self.operand();
+        match (self.ty, ty) {
+            (own, ty) if own == ty => self,
+            (Type::Instance(_) | Type::Mixed(_), Type::Instance(to)) if !to.is_nullable => Self {
+                ty,
+                borrows: match self.kind {
+                    Kind::Variable(symbol) => symbol,
+                    _ => None,
+                },
+                ..Self::reference(format!("{place}.known_ref()"))
+            },
+            (Type::Mixed(_), Type::Instance(_)) => Self {
+                ty,
+                ..Self::reference(format!("{place}.nullable()"))
+            },
+            (Type::Mixed(_), Type::String) => Self {
+                ty,
+                ..Self::reference(format!("{place}.known_text()"))
+            },
+            (Type::Mixed(_), Type::Number) => {
+                Self::number(format!("{place}.known_number()")).simple()
+            }
+            (Type::Mixed(_), Type::Boolean) => {
+                Self::boolean(format!("{place}.known_boolean()")).simple()
+            }
+            (Type::Mixed(_), Type::Any) => Self::value(format!("{place}.value()")),
+            _ => self,
+        }
+    }
+
+    /// An owned value of a type without a form of its own here.
+    pub(super) fn of(ty: Type, code: String) -> Self {
+        Self {
+            ty: if matches!(ty, Type::Mixed(_)) {
+                ty
+            } else {
+                Type::Any
+            },
+            ..Self::value(code)
+        }
+    }
+
     /// An owned instance.
     pub(super) fn instance(code: impl Into<String>, ty: InstanceType) -> Self {
         Self {

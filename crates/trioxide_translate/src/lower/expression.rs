@@ -10,7 +10,10 @@ use oxc_ast::ast::{
     YieldExpression,
 };
 use oxc_span::GetSpan as _;
-use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
+use oxc_syntax::{
+    node::NodeId,
+    operator::{BinaryOperator, LogicalOperator, UnaryOperator},
+};
 
 use super::{
     Chain, Ex, Integer, Kind, Lowerer, Unit,
@@ -23,7 +26,7 @@ use crate::analysis::{
 };
 use crate::{
     module::constant_specifier,
-    structs::{InstanceType, print_console},
+    structs::{Form, InstanceType, array_test, print_console},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -63,7 +66,10 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::TemplateLiteral(it) => self.template(it),
             Expression::TaggedTemplateExpression(it) => self.tagged_template(it),
             Expression::Identifier(it) => match self.symbol(it) {
-                Some(symbol) => self.read(symbol),
+                Some(symbol) => {
+                    let value = self.read(symbol);
+                    self.narrowed(value, it.node_id.get())
+                }
                 None => self.read_global(&it.name),
             },
             Expression::ThisExpression(_) => self.this(),
@@ -172,7 +178,8 @@ impl<'a> Lowerer<'_, 'a> {
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
-                    return self.field_of(&it.object, it.optional, field);
+                    let value = self.field_of(&it.object, it.optional, field);
+                    return self.narrowed(value, node);
                 }
                 if let Some(value) = self.named_entry(it) {
                     return value;
@@ -230,6 +237,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::NewExpression(it) => self.new_expression(it),
             Expression::ChainExpression(it) => match self.type_of(expression) {
                 ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::UNDEFINED"),
+                ty @ Type::Mixed(_) => self.chain(it, ty, "js::Mixed::Undefined"),
                 ty if ty.is_optional() => self.chain(it, ty, super::undefined(ty)),
                 _ => self.chain(it, Type::Any, "js::Value::Undefined"),
             },
@@ -478,6 +486,16 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// What the expression with this node reads, as the type that the program found out it has.
+    pub(super) fn narrowed(&self, value: Ex, node: NodeId) -> Ex {
+        let structs = &self.module.analysis.structs;
+        let instance = structs.types.get(&node).map(|ty| Type::Instance(*ty));
+        match instance.or_else(|| structs.mixed.get(&node).copied()) {
+            Some(ty) if value.ty.structure().is_some() => value.found(ty),
+            _ => value,
+        }
+    }
+
     /// The field of an instance, whose object ends an optional chain if `?.` follows it.
     fn field_of(&mut self, object: &Expression<'a>, is_optional: bool, field: FieldAccess) -> Ex {
         let object = self.object_of(object, is_optional);
@@ -686,6 +704,9 @@ impl<'a> Lowerer<'_, 'a> {
             && self.symbol(id).is_none()
         {
             return self.unsupported(it.span, "eval can't be compiled ahead of time");
+        }
+        if let Some(test) = self.array_test(it) {
+            return test;
         }
         if let Some(call) = self.dispatched_call(it) {
             return call;
@@ -1083,7 +1104,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// Code for what `new` or `super(…)` passes to the constructor it calls directly, if any.
     pub(super) fn constructor_arguments(
         &mut self,
-        call: oxc_syntax::node::NodeId,
+        call: NodeId,
         expressions: &[&Expression<'a>],
     ) -> Vec<String> {
         let operands = self.operands(expressions);
@@ -1368,6 +1389,9 @@ impl<'a> Lowerer<'_, 'a> {
                 )),
                 (value, _) => {
                     let value = value.unwrap_or_else(Ex::undefined);
+                    if let Some(name) = self.type_name_of(&value) {
+                        return Ex::value(format!("js::Value::from({name})"));
+                    }
                     Ex::value(format!("js::typeof_operator({})", value.by_ref()))
                 }
             },
@@ -1500,7 +1524,64 @@ impl<'a> Lowerer<'_, 'a> {
         let value = self.typeof_operand(&of.argument)?;
         let name = quote(name.value.as_str()?);
         let not = if is_negated { "!" } else { "" };
+        if let Some(own) = self.type_name_of(&value) {
+            let test = match (value.ty, &*name) {
+                (Type::Mixed(_), "\"string\"") => "is_text",
+                (Type::Mixed(_), "\"number\"") => "is_number",
+                (Type::Mixed(_), "\"boolean\"") => "is_boolean",
+                (Type::Mixed(_), "\"undefined\"") => "is_undefined",
+                _ => {
+                    let operator = if is_negated { "!=" } else { "==" };
+                    return Some(Ex::boolean(format!("({own} {operator} {name})")));
+                }
+            };
+            return Some(Ex::boolean(format!("{not}{}.{test}()", value.operand())).simple());
+        }
         Some(Ex::boolean(format!("{not}js::is_type({}, {name})", value.by_ref())).simple())
+    }
+
+    /// Code for what `typeof` of an instance, or of what can be one, is, as a `&str`.
+    fn type_name_of(&self, value: &Ex) -> Option<String> {
+        Some(match value.ty {
+            Type::Mixed(_) => format!("{}.type_of()", value.operand()),
+            Type::Instance(ty) => {
+                let name = match self.structure(ty.of).0.form {
+                    Form::Function => "\"function\"",
+                    _ => "\"object\"",
+                };
+                if ty.is_nullable {
+                    let value = value.operand();
+                    format!("(if {value}.is_undefined() {{ \"undefined\" }} else {{ {name} }})")
+                } else if value.is_pure || value.kind != Kind::Owned {
+                    name.to_owned()
+                } else {
+                    format!("{{ let _ = {}; {name} }}", value.code)
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// `Array.isArray` of an instance, or of what can be one.
+    fn array_test(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let value = array_test(it)?;
+        let of = self.type_of(value).structure()?;
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        if !matches!(&member.object, Expression::Identifier(id) if self.symbol(id).is_none()) {
+            return None;
+        }
+        let is_array = matches!(self.structure(of).0.form, Form::List | Form::Tuple);
+        let value = self.expression(value);
+        let code = match value.ty {
+            Type::Instance(ty) if !ty.is_nullable => {
+                format!("{{ let _ = {}; {is_array} }}", value.by_ref())
+            }
+            _ if is_array => format!("{}.is_object()", value.operand()),
+            _ => format!("{{ let _ = {}; false }}", value.by_ref()),
+        };
+        Some(Ex::boolean(code))
     }
 
     /// The operand of a `typeof`, unless that is a global, which may not exist.
@@ -2000,6 +2081,6 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
         }
         Type::String => Ex::string(code),
         Type::Instance(ty) => Ex::instance(code, ty),
-        _ => Ex::value(code),
+        ty => Ex::of(ty, code),
     }
 }

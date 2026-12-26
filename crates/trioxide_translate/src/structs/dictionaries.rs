@@ -163,17 +163,20 @@ impl Literals<'_> {
         }
     }
 
-    /// Has the array literals that turned out not to be tuples be lists again.
-    pub(super) fn turn_back(&mut self, dropped: &mut [bool]) {
+    /// Has the array literals that turned out not to be tuples be lists again, and returns whether
+    /// there are any.
+    pub(super) fn turn_back(&mut self, dropped: &[bool]) -> bool {
         let turned = std::mem::take(&mut self.turned);
+        let count = turned.len();
         for literal in turned {
-            if std::mem::take(&mut dropped[literal]) {
+            if dropped[literal] {
                 self.forms[literal] = Form::List;
                 self.records[literal] = None;
             } else {
                 self.turned.push(literal);
             }
         }
+        self.turned.len() < count
     }
 }
 
