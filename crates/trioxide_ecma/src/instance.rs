@@ -52,6 +52,7 @@ impl<T> Instance<T> {
     }
 
     /// How many references to it there are.
+    #[cfg(test)]
     pub(crate) fn strong_count(&self) -> usize {
         // SAFETY: it is from `Rc::into_raw`, and the count stays with `self`.
         Rc::strong_count(&ManuallyDrop::new(unsafe { Rc::from_raw(self.0.as_ptr()) }))
@@ -636,14 +637,14 @@ impl<'t> Links<'_, 't> {
     /// Reports an instance that a table refers to.
     pub fn instance<T: Cyclic>(&mut self, value: &Nullable<T>) {
         if let (Tracer::Visit(visit), Some(instance)) = (&mut *self.0, value.object()) {
-            visit(Reference::Instance(instance));
+            visit(Reference::instance(instance));
         }
     }
 
     /// Reports a union that a table refers to.
     pub fn mixed<T: Cyclic>(&mut self, value: &Mixed<T>) {
         if let (Tracer::Visit(visit), Mixed::Object(instance)) = (&mut *self.0, value) {
-            visit(Reference::Instance(instance));
+            visit(Reference::instance(instance));
         }
     }
 
@@ -680,12 +681,13 @@ impl<'t> Links<'_, 't> {
 
     /// Reports what a field refers to, or clears it.
     pub fn link<T: Cyclic>(&mut self, link: &Link<T>) {
-        let value = link.0.take();
         if let Tracer::Visit(visit) = &mut *self.0 {
-            if let Some(instance) = value.object() {
-                visit(Reference::Instance(instance));
+            // SAFETY: visiting changes no fields.
+            if let Some(instance) = unsafe { &*link.0.as_ptr() }.object() {
+                visit(Reference::instance(instance));
             }
-            link.0.set(value);
+        } else {
+            drop(link.0.take());
         }
     }
 
@@ -694,7 +696,7 @@ impl<'t> Links<'_, 't> {
         if let Tracer::Visit(visit) = &mut *self.0 {
             for value in elements.borrow().values() {
                 if let Some(instance) = value.object() {
-                    visit(Reference::Instance(instance));
+                    visit(Reference::instance(instance));
                 }
             }
         } else {
@@ -733,7 +735,7 @@ impl<T: Cyclic> Instance<T> {
         // Dropped once the field has its new value.
         let _old = field(self).0.replace(value);
         if is_newer {
-            heap::add_candidate(Reference::Instance(self));
+            heap::add_candidate(Reference::instance(self));
         }
     }
 
@@ -743,7 +745,7 @@ impl<T: Cyclic> Instance<T> {
         let is_newer = is_newer_mixed(&**self, &value);
         let _old = field(self).0.replace(value);
         if is_newer {
-            heap::add_candidate(Reference::Instance(self));
+            heap::add_candidate(Reference::instance(self));
         }
     }
 
@@ -753,7 +755,7 @@ impl<T: Cyclic> Instance<T> {
         let is_newer = self.header().is_older_than(&value);
         let _old = field(self).0.replace(value);
         if is_newer {
-            heap::add_candidate(Reference::Instance(self));
+            heap::add_candidate(Reference::instance(self));
         }
     }
 }
@@ -761,17 +763,21 @@ impl<T: Cyclic> Instance<T> {
 /// A counted reference to a [`Cyclic`] instance of any class.
 pub(crate) trait Counted {
     fn header(&self) -> &Header;
-    fn strong_count(&self) -> usize;
     fn share(&self) -> Rc<dyn Cyclic>;
+
+    /// [`share`](Self::share) that isn't counted, and the count.
+    fn uncounted(&self) -> (ManuallyDrop<Rc<dyn Cyclic>>, usize) {
+        let instance = self.share();
+        let count = Rc::strong_count(&instance) - 1;
+        // SAFETY: nothing drops the copy, so the count stays right.
+        let copy = ManuallyDrop::new(unsafe { std::ptr::read(&raw const instance) });
+        (copy, count)
+    }
 }
 
 impl<T: Cyclic> Counted for Instance<T> {
     fn header(&self) -> &Header {
         (**self).header()
-    }
-
-    fn strong_count(&self) -> usize {
-        Self::strong_count(self)
     }
 
     fn share(&self) -> Rc<dyn Cyclic> {
@@ -782,10 +788,6 @@ impl<T: Cyclic> Counted for Instance<T> {
 impl Counted for Rc<dyn Cyclic> {
     fn header(&self) -> &Header {
         (**self).header()
-    }
-
-    fn strong_count(&self) -> usize {
-        Self::strong_count(self)
     }
 
     fn share(&self) -> Rc<dyn Cyclic> {

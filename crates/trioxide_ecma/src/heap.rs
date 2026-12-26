@@ -24,6 +24,7 @@ use std::{
     cell::{Cell, RefCell},
     mem::ManuallyDrop,
     ops::Deref,
+    ptr::NonNull,
     rc::Rc,
 };
 
@@ -191,30 +192,60 @@ enum Node {
 }
 
 /// A node without counting a reference to it, for one that is known to be there still.
-struct Uncounted(ManuallyDrop<Node>);
+struct Uncounted {
+    node: ManuallyDrop<Node>,
+    header: NonNull<Header>,
+}
 
 impl From<Reference<'_>> for Node {
     fn from(reference: Reference<'_>) -> Self {
         match reference {
             Reference::Object(object) => Self::Object(object.clone()),
             Reference::Binding(binding) => Self::Binding(binding.clone()),
-            Reference::Instance(instance) => Self::Instance(instance.share()),
+            Reference::Instance(instance, _) => Self::Instance(instance.share()),
         }
     }
 }
 
-impl From<Reference<'_>> for Uncounted {
+impl Uncounted {
+    /// The node and how many references to it are counted.
     #[inline]
-    fn from(reference: Reference<'_>) -> Self {
+    fn of(reference: Reference<'_>) -> (Self, usize) {
         // SAFETY: nothing drops the copies, so the counts stay right.
-        Self(ManuallyDrop::new(match reference {
-            Reference::Object(object) => Node::Object(unsafe { std::ptr::read(object) }),
-            Reference::Binding(binding) => Node::Binding(unsafe { std::ptr::read(binding) }),
-            Reference::Instance(instance) => {
-                let instance = instance.share();
-                Node::Instance(unsafe { std::ptr::read(&raw const instance) })
+        let (node, count) = match reference {
+            Reference::Object(object) => (
+                Node::Object(unsafe { std::ptr::read(object) }),
+                object.strong_count(),
+            ),
+            Reference::Binding(binding) => (
+                Node::Binding(unsafe { std::ptr::read(binding) }),
+                binding.strong_count(),
+            ),
+            Reference::Instance(instance, _) => {
+                let (instance, count) = instance.uncounted();
+                (Node::Instance(ManuallyDrop::into_inner(instance)), count)
             }
-        }))
+        };
+        let node = Self {
+            node: ManuallyDrop::new(node),
+            header: NonNull::from(reference.header()),
+        };
+        (node, count)
+    }
+
+    #[inline]
+    fn header(&self) -> &Header {
+        // SAFETY: the node is there still, and its header is in it.
+        unsafe { self.header.as_ref() }
+    }
+
+    #[inline]
+    fn copy(&self) -> Self {
+        Self {
+            // SAFETY: as in `of`.
+            node: unsafe { std::ptr::read(&raw const self.node) },
+            header: self.header,
+        }
     }
 }
 
@@ -224,27 +255,27 @@ impl Reference<'_> {
         match self {
             Self::Object(object) => object.header(),
             Self::Binding(binding) => binding.header(),
-            Self::Instance(instance) => instance.header(),
-        }
-    }
-
-    #[inline]
-    fn strong_count(&self) -> usize {
-        match self {
-            Self::Object(object) => object.strong_count(),
-            Self::Binding(binding) => binding.strong_count(),
-            Self::Instance(instance) => instance.strong_count(),
+            Self::Instance(_, header) => header,
         }
     }
 }
 
 impl Node {
     #[inline]
+    fn strong_count(&self) -> usize {
+        match self {
+            Self::Object(object) => object.strong_count(),
+            Self::Binding(binding) => binding.strong_count(),
+            Self::Instance(instance) => Rc::strong_count(instance),
+        }
+    }
+
+    #[inline]
     fn reference(&self) -> Reference<'_> {
         match self {
             Self::Object(object) => Reference::Object(object),
             Self::Binding(binding) => Reference::Binding(binding),
-            Self::Instance(instance) => Reference::Instance(instance),
+            Self::Instance(instance) => Reference::instance(instance),
         }
     }
 
@@ -257,20 +288,12 @@ impl Node {
     }
 }
 
-impl Uncounted {
-    #[inline]
-    fn copy(&self) -> Self {
-        // SAFETY: as in `from`.
-        Self(unsafe { std::ptr::read(&raw const self.0) })
-    }
-}
-
 impl Deref for Uncounted {
     type Target = Node;
 
     #[inline]
     fn deref(&self) -> &Node {
-        &self.0
+        &self.node
     }
 }
 
@@ -382,7 +405,7 @@ fn add_new_candidate(node: Reference<'_>) {
         header.candidate.set(true);
         let is_old = header.old.get();
         let mut list = if is_old { &heap.old } else { &heap.young }.borrow_mut();
-        list.push(node.into());
+        list.push(Uncounted::of(node).0);
         header.place.set(place(list.len()));
         !is_old && list.len() >= heap.young_limit.get()
     });
@@ -407,7 +430,7 @@ fn remove_candidate(header: &Header) {
         let place = header.place.get();
         list.swap_remove(place as usize - 1);
         if let Some(moved) = list.get(place as usize - 1) {
-            moved.reference().header().place.set(place);
+            moved.header().place.set(place);
         }
     });
 }
@@ -495,6 +518,46 @@ struct Member {
     leads_on: bool,
 }
 
+/// The nodes that a collection looks at. Nothing is freed until all that is live is known, so
+/// nothing needs counting till then.
+struct Members {
+    all: Vec<Member>,
+    full: bool,
+}
+
+impl Members {
+    fn push(&mut self, node: Uncounted, count: usize) {
+        self.all.push(Member {
+            node,
+            unexplained: count,
+            is_live: false,
+            leads_on: false,
+        });
+        let place = place(self.all.len());
+        self.all[place as usize - 1].node.header().place.set(place);
+    }
+
+    /// Accounts for one reference to a node, which it makes a member. Returns whether the collection
+    /// looks at the node.
+    #[inline]
+    fn explain(&mut self, reference: Reference<'_>) -> bool {
+        let header = reference.header();
+        if header.is_outside(self.full) {
+            return false;
+        }
+        let place = header.place.get();
+        if let Some(member) = self.all.get_mut((place as usize).wrapping_sub(1)) {
+            debug_assert!(member.unexplained > 0, "each reference is reported once");
+            // One too many would keep the node.
+            member.unexplained = member.unexplained.wrapping_sub(1);
+        } else {
+            let (node, count) = Uncounted::of(reference);
+            self.push(node, count - 1);
+        }
+        true
+    }
+}
+
 /// Frees every cycle that nothing refers to any more. This happens without asking, too.
 pub fn collect_garbage() {
     collect(true);
@@ -502,26 +565,6 @@ pub fn collect_garbage() {
 
 /// Frees the cycles among the young candidates, or among all if `full`.
 pub(crate) fn collect(full: bool) {
-    /// The index of a node among the members, which it becomes one of. `None` if the collection
-    /// leaves it out.
-    #[inline]
-    fn add(members: &mut Vec<Member>, reference: Reference<'_>, full: bool) -> Option<usize> {
-        let header = reference.header();
-        if header.is_outside(full) {
-            return None;
-        }
-        if header.place.get() == 0 {
-            members.push(Member {
-                unexplained: reference.strong_count(),
-                node: reference.into(),
-                is_live: false,
-                leads_on: false,
-            });
-            header.place.set(place(members.len()));
-        }
-        Some(header.place.get() as usize - 1)
-    }
-
     let candidates = HEAP.with(|heap| {
         let mut candidates = heap.young.take();
         if full {
@@ -529,37 +572,32 @@ pub(crate) fn collect(full: bool) {
         }
         candidates
     });
-    for candidate in &candidates {
-        candidate.reference().header().place.set(0);
-    }
-    // Nothing is freed until all that is live is known, so nothing needs counting till then.
-    let mut members = Vec::with_capacity(candidates.len() * 2);
+    let mut members = Members {
+        all: Vec::with_capacity(candidates.len() * 2),
+        full,
+    };
     for candidate in candidates {
-        let reference = candidate.reference();
-        if reference.strong_count() == 0 {
+        let count = candidate.strong_count();
+        if count == 0 {
             // It is being freed.
-            reference.header().candidate.set(false);
+            candidate.header().place.set(0);
+            candidate.header().candidate.set(false);
             continue;
         }
-        add(&mut members, reference, full);
+        members.push(candidate, count);
     }
 
     let mut next = 0;
-    while next < members.len() {
-        let node = members[next].node.copy();
+    while next < members.all.len() {
+        let node = members.all[next].node.copy();
         let mut leads_on = false;
         node.trace_contents(&mut Tracer::Visit(&mut |reference| {
-            if let Some(index) = add(&mut members, reference, full) {
-                leads_on = true;
-                let unexplained = &mut members[index].unexplained;
-                *unexplained = unexplained
-                    .checked_sub(1)
-                    .expect("each reference is reported once");
-            }
+            leads_on |= members.explain(reference);
         }));
-        members[next].leads_on = leads_on;
+        members.all[next].leads_on = leads_on;
         next += 1;
     }
+    let mut members = members.all;
 
     // Those that are live and lead on.
     let mut reached: Vec<usize> = Vec::new();
@@ -574,10 +612,11 @@ pub(crate) fn collect(full: bool) {
     while let Some(index) = reached.pop() {
         let node = members[index].node.copy();
         node.trace_contents(&mut Tracer::Visit(&mut |reference| {
-            if reference.header().is_outside(full) {
+            let header = reference.header();
+            if header.is_outside(full) {
                 return;
             }
-            let index = reference.header().place.get() as usize - 1;
+            let index = header.place.get() as usize - 1;
             let member = &mut members[index];
             if !member.is_live {
                 member.is_live = true;
@@ -593,8 +632,7 @@ pub(crate) fn collect(full: bool) {
         let mut old = heap.old.borrow_mut();
         let (mut young, mut young_live, mut live) = (0, 0, 0);
         for member in &members {
-            let reference = member.node.reference();
-            let header = reference.header();
+            let header = member.node.header();
             live += usize::from(member.is_live);
             if !header.old.get() {
                 young += 1;
@@ -603,7 +641,7 @@ pub(crate) fn collect(full: bool) {
             header.place.set(0);
             if !member.is_live {
                 header.candidate.set(false);
-                garbage.push(reference.into());
+                garbage.push(Node::clone(&member.node));
                 continue;
             }
             header.old.set(true);
@@ -645,9 +683,8 @@ pub(crate) fn tear_down(roots: &[&Object]) {
     let candidates = HEAP.with(|heap| {
         let (young, old) = (heap.young.borrow(), heap.old.borrow());
         let candidates = young.iter().chain(old.iter());
-        let candidates = candidates.map(|it| it.reference());
         let candidates = candidates.filter(|it| it.strong_count() > 0);
-        candidates.map(Node::from).collect::<Vec<_>>()
+        candidates.map(|it| Node::clone(it)).collect::<Vec<_>>()
     });
     for candidate in &candidates {
         add(&mut nodes, &mut seen, candidate.reference());

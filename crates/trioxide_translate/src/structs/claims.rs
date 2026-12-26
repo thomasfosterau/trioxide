@@ -5,13 +5,25 @@
 //! there is an error.
 //!
 //! The same goes for what `new` makes of a value that can only be one of certain classes.
+//!
+//! The same goes for other uses of a variable that never changes: those that only run after such a
+//! use, and those before one that nothing can keep from running.
+
+use std::mem;
 
 use oxc_ast::ast::{
-    AssignmentExpression, AssignmentTarget, Expression, NewExpression, PrivateFieldExpression,
+    ArrowFunctionExpression, AssignmentExpression, AssignmentPattern, AssignmentTarget,
+    AssignmentTargetWithDefault, AwaitExpression, CallExpression, ChainExpression, Class,
+    ConditionalExpression, DoWhileStatement, Expression, ForInStatement, ForOfStatement,
+    ForStatement, FormalParameter, Function, IdentifierReference, IfStatement, LabeledStatement,
+    LogicalExpression, NewExpression, PrivateFieldExpression, PropertyDefinition, ReturnStatement,
+    StaticBlock, SwitchStatement, TaggedTemplateExpression, ThrowStatement, TryStatement,
+    WhileStatement, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_syntax::{node::NodeId, operator::AssignmentOperator};
-use rustc_hash::FxHashMap;
+use oxc_semantic::Scoping;
+use oxc_syntax::{node::NodeId, operator::AssignmentOperator, scope::ScopeFlags, symbol::SymbolId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Candidate, Key, ModuleContext, StructId, Ty, Walker};
 
@@ -67,8 +79,12 @@ impl Uses {
             let mut finder = Finder {
                 module: place,
                 private_id: &*module.private_id,
+                scoping: module.scoping,
                 owners: &owners,
                 found: &mut all.0,
+                proven: Vec::new(),
+                pending: Vec::new(),
+                parameters: FxHashSet::default(),
             };
             finder.visit_program(module.program);
         }
@@ -82,9 +98,54 @@ struct Finder<'f> {
     /// The candidates that declare each private name.
     owners: &'f FxHashMap<usize, usize>,
     found: &'f mut FxHashMap<(usize, NodeId), Use>,
+    scoping: &'f Scoping,
+    /// The variables that are known to have an instance where this is.
+    proven: Vec<(SymbolId, Use)>,
+    /// The uses of variables that nothing but expressions without calls has followed.
+    pending: Vec<(SymbolId, NodeId)>,
+    parameters: FxHashSet<SymbolId>,
 }
 
 impl Finder<'_> {
+    /// Goes through something that may not run, or only partly.
+    fn branch(&mut self, visit: impl FnOnce(&mut Self)) {
+        self.pending.clear();
+        let count = self.proven.len();
+        visit(self);
+        self.proven.truncate(count);
+        self.pending.clear();
+    }
+
+    /// The variable, if it has one value from when it can be read.
+    fn constant(&self, it: &IdentifierReference<'_>) -> Option<SymbolId> {
+        let reference = self.scoping.get_reference(it.reference_id.get()?);
+        let symbol = reference.symbol_id()?;
+        let is_constant = self.scoping.symbol_flags(symbol).is_block_scoped()
+            || self.parameters.contains(&symbol)
+                && self.scoping.symbol_redeclarations(symbol).is_empty();
+        (is_constant && !self.scoping.symbol_is_mutated(symbol)).then_some(symbol)
+    }
+
+    /// Notes that the object of a private name was an instance.
+    fn prove(&mut self, it: &PrivateFieldExpression<'_>) {
+        let Expression::Identifier(object) = &it.object else {
+            return;
+        };
+        let Some(symbol) = self.constant(object) else {
+            return;
+        };
+        let used = self.found.get(&(self.module, object.node_id.get()));
+        let Some(used) = used.copied().filter(|it| !it.is_optional) else {
+            return;
+        };
+        for (_, node) in self.pending.extract_if(.., |it| it.0 == symbol) {
+            self.found.entry((self.module, node)).or_insert(used);
+        }
+        if !self.proven.iter().any(|it| it.0 == symbol) {
+            self.proven.push((symbol, used));
+        }
+    }
+
     fn add(&mut self, it: &PrivateFieldExpression<'_>, is_write: bool) {
         let is_known = matches!(
             it.object,
@@ -109,17 +170,215 @@ impl Finder<'_> {
 
 impl<'a> Visit<'a> for Finder<'_> {
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
-        if it.operator == AssignmentOperator::Assign
-            && let AssignmentTarget::PrivateFieldExpression(it) = &it.left
-        {
-            self.add(it, true);
+        match &it.left {
+            AssignmentTarget::PrivateFieldExpression(left)
+                if it.operator == AssignmentOperator::Assign =>
+            {
+                self.add(left, true);
+                self.visit_expression(&left.object);
+                self.visit_expression(&it.right);
+                self.prove(left);
+            }
+            AssignmentTarget::ArrayAssignmentTarget(_)
+            | AssignmentTarget::ObjectAssignmentTarget(_) => {
+                self.visit_expression(&it.right);
+                self.branch(|this| this.visit_assignment_target(&it.left));
+            }
+            _ if it.operator.is_logical() => {
+                self.visit_assignment_target(&it.left);
+                self.branch(|this| this.visit_expression(&it.right));
+            }
+            _ => walk::walk_assignment_expression(self, it),
         }
-        walk::walk_assignment_expression(self, it);
     }
 
     fn visit_private_field_expression(&mut self, it: &PrivateFieldExpression<'a>) {
         self.add(it, false);
         walk::walk_private_field_expression(self, it);
+        self.prove(it);
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        let Some(symbol) = self.constant(it) else {
+            return;
+        };
+        let node = it.node_id.get();
+        match self.proven.iter().find(|it| it.0 == symbol) {
+            Some((_, used)) => {
+                self.found.entry((self.module, node)).or_insert(*used);
+            }
+            None => self.pending.push((symbol, node)),
+        }
+    }
+
+    // What can throw, or let other code run.
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        // An instance is no function, which only the call says.
+        if !matches!(it.callee, Expression::Identifier(_)) {
+            self.visit_expression(&it.callee);
+        }
+        self.visit_arguments(&it.arguments);
+        self.pending.clear();
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        if !matches!(it.callee, Expression::Identifier(_)) {
+            self.visit_expression(&it.callee);
+        }
+        self.visit_arguments(&it.arguments);
+        self.pending.clear();
+    }
+
+    fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
+        if !matches!(it.tag, Expression::Identifier(_)) {
+            self.visit_expression(&it.tag);
+        }
+        self.visit_template_literal(&it.quasi);
+        self.pending.clear();
+    }
+
+    fn visit_await_expression(&mut self, it: &AwaitExpression<'a>) {
+        walk::walk_await_expression(self, it);
+        self.pending.clear();
+    }
+
+    fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
+        walk::walk_yield_expression(self, it);
+        self.pending.clear();
+    }
+
+    fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
+        walk::walk_return_statement(self, it);
+        self.pending.clear();
+    }
+
+    fn visit_throw_statement(&mut self, it: &ThrowStatement<'a>) {
+        walk::walk_throw_statement(self, it);
+        self.pending.clear();
+    }
+
+    // What only runs partly, or at another time.
+
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        self.visit_expression(&it.test);
+        self.branch(|this| this.visit_statement(&it.consequent));
+        if let Some(alternate) = &it.alternate {
+            self.branch(|this| this.visit_statement(alternate));
+        }
+    }
+
+    fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
+        self.visit_expression(&it.test);
+        self.branch(|this| this.visit_expression(&it.consequent));
+        self.branch(|this| this.visit_expression(&it.alternate));
+    }
+
+    fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
+        self.visit_expression(&it.left);
+        self.branch(|this| this.visit_expression(&it.right));
+    }
+
+    fn visit_chain_expression(&mut self, it: &ChainExpression<'a>) {
+        self.branch(|this| walk::walk_chain_expression(this, it));
+    }
+
+    fn visit_assignment_pattern(&mut self, it: &AssignmentPattern<'a>) {
+        self.branch(|this| walk::walk_assignment_pattern(this, it));
+    }
+
+    fn visit_assignment_target_with_default(&mut self, it: &AssignmentTargetWithDefault<'a>) {
+        self.branch(|this| walk::walk_assignment_target_with_default(this, it));
+    }
+
+    fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
+        let names = it.pattern.get_binding_identifiers();
+        let symbols = names.iter().filter_map(|it| it.symbol_id.get());
+        self.parameters.extend(symbols);
+        self.branch(|this| walk::walk_formal_parameter(this, it));
+    }
+
+    fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
+        self.branch(|this| {
+            if let Some(init) = &it.init {
+                this.visit_for_statement_init(init);
+            }
+            if let Some(test) = &it.test {
+                this.visit_expression(test);
+            }
+            this.branch(|this| this.visit_statement(&it.body));
+            if let Some(update) = &it.update {
+                this.branch(|this| this.visit_expression(update));
+            }
+        });
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        self.visit_expression(&it.right);
+        self.branch(|this| this.visit_for_statement_left(&it.left));
+        self.branch(|this| this.visit_statement(&it.body));
+    }
+
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.visit_expression(&it.right);
+        self.branch(|this| this.visit_for_statement_left(&it.left));
+        self.branch(|this| this.visit_statement(&it.body));
+    }
+
+    fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
+        self.visit_expression(&it.test);
+        self.branch(|this| this.visit_statement(&it.body));
+    }
+
+    fn visit_do_while_statement(&mut self, it: &DoWhileStatement<'a>) {
+        self.branch(|this| this.visit_statement(&it.body));
+        self.branch(|this| this.visit_expression(&it.test));
+    }
+
+    fn visit_labeled_statement(&mut self, it: &LabeledStatement<'a>) {
+        self.branch(|this| walk::walk_labeled_statement(this, it));
+    }
+
+    fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
+        self.visit_expression(&it.discriminant);
+        for case in &it.cases {
+            self.branch(|this| this.visit_switch_case(case));
+        }
+    }
+
+    fn visit_try_statement(&mut self, it: &TryStatement<'a>) {
+        self.branch(|this| this.visit_block_statement(&it.block));
+        if let Some(handler) = &it.handler {
+            self.branch(|this| this.visit_catch_clause(handler));
+        }
+        if let Some(finalizer) = &it.finalizer {
+            self.branch(|this| this.visit_block_statement(finalizer));
+        }
+    }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        self.branch(|this| walk::walk_class(this, it));
+    }
+
+    fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
+        self.branch(|this| walk::walk_property_definition(this, it));
+    }
+
+    fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
+        self.branch(|this| walk::walk_static_block(this, it));
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.branch(|this| walk::walk_arrow_function_expression(this, it));
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        // Code before a declaration can call it.
+        let outer = it.is_declaration().then(|| mem::take(&mut self.proven));
+        self.branch(|this| walk::walk_function(this, it, flags));
+        if let Some(outer) = outer {
+            self.proven = outer;
+        }
     }
 }
 
@@ -168,15 +427,16 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Notes the object of a private name if nothing is known to give it a value.
     pub(super) fn note_valueless(&mut self, object: &Expression<'a>) {
-        if self.own_ty(object) == Ty::default() {
-            self.valueless.insert((self.module, object.node_id()));
+        let place = (self.module, object.node_id());
+        if self.context.claims.0.contains_key(&place) && self.own_ty(object) == Ty::default() {
+            self.valueless.insert(place);
         }
     }
 
     /// Takes those that still have no value for what they have to be, and returns whether there
     /// are any.
     pub(super) fn settle_claims(&mut self) -> bool {
-        let valueless = std::mem::take(&mut self.valueless);
+        let valueless = mem::take(&mut self.valueless);
         let count = self.settled.len();
         self.settled.extend(valueless);
         self.settled.len() > count

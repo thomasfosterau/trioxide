@@ -15,7 +15,9 @@
 
 use std::{cell::RefCell, collections::VecDeque};
 
-use crate::{Abrupt, Binding, Object, Property, PropertyValue, Throw, Value, instance::Counted};
+use crate::{
+    Abrupt, Binding, Object, Property, PropertyValue, Throw, Value, heap::Header, instance::Counted,
+};
 
 /// Something that can hold counted references.
 pub(crate) trait Trace {
@@ -28,7 +30,15 @@ pub(crate) trait Trace {
 pub(crate) enum Reference<'a> {
     Object(&'a Object),
     Binding(&'a Binding),
-    Instance(&'a dyn Counted),
+    /// With its header, as only a call of one of its methods could find that.
+    Instance(&'a dyn Counted, &'a Header),
+}
+
+impl<'a> Reference<'a> {
+    #[inline]
+    pub(crate) fn instance<T: Counted>(instance: &'a T) -> Self {
+        Reference::Instance(instance, instance.header())
+    }
 }
 
 /// What [`Trace::trace`] is called for.
@@ -40,8 +50,8 @@ pub(crate) enum Tracer<'a> {
 }
 
 impl Tracer<'_> {
-    pub(crate) fn instance(&mut self, instance: &dyn Counted) {
-        self.reference(Reference::Instance(instance));
+    pub(crate) fn instance(&mut self, instance: &impl Counted) {
+        self.reference(Reference::instance(instance));
     }
 
     fn reference(&mut self, reference: Reference<'_>) {
@@ -74,7 +84,9 @@ impl Trace for Object {
 
 impl Trace for Binding {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        tracer.reference(Reference::Binding(self));
+        if !self.holds_primitive() {
+            tracer.reference(Reference::Binding(self));
+        }
     }
 }
 

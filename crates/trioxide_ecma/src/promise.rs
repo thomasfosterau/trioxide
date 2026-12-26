@@ -23,6 +23,9 @@ use crate::{
 pub(crate) struct Promise {
     pub(crate) state: RefCell<State>,
     handled: Cell<bool>,
+    /// How many pairs of resolving functions were used. There can be more than one, as resolving
+    /// with a thenable makes the next, but only after the one before was used.
+    used: Cell<u32>,
 }
 
 /// `[[PromiseState]]`, with what belongs to it.
@@ -234,6 +237,22 @@ fn slots(promise: &Object) -> &Promise {
 
 pub(crate) fn is_promise(value: &Value) -> bool {
     matches!(value, Value::Object(object) if matches!(object.slots(), Slots::Promise(_)))
+}
+
+/// What says to resolving functions of a promise that are made now if they were used:
+/// `[[AlreadyResolved]]`.
+pub(crate) fn turn(promise: &Object) -> u32 {
+    slots(promise).used.get()
+}
+
+/// Uses the resolving functions with this [`turn`]. `false` if they already were.
+pub(crate) fn use_turn(promise: &Object, turn: u32) -> bool {
+    let used = &slots(promise).used;
+    let is_first = used.get() == turn;
+    if is_first {
+        used.set(turn + 1);
+    }
+    is_first
 }
 
 pub(crate) fn is_pending(promise: &Object) -> bool {
