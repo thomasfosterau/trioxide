@@ -325,11 +325,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if captures.is_empty() || self.body.is_direct {
             return String::new();
         }
-        let (values, bindings): (Vec<&Capture>, Vec<&Capture>) = captures
+        let (instances, others): (Vec<&Capture>, Vec<&Capture>) = captures
             .iter()
+            .partition(|capture| self.captured_instance(**capture).is_some());
+        let (values, bindings): (Vec<&Capture>, Vec<&Capture>) = others
+            .into_iter()
             .partition(|capture| self.is_fixed(**capture));
         let mut list = String::new();
-        for (captures, method) in [(bindings, "captures"), (values, "values")] {
+        for (captures, method) in [
+            (bindings, "captures"),
+            (values, "values"),
+            (instances, "instances"),
+        ] {
             if !captures.is_empty() {
                 let names = captures.into_iter().map(|it| self.captured_name(*it));
                 let names: Vec<String> = names.collect();
@@ -337,6 +344,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
         }
         for capture in captures {
+            if let Some(ty) = self.captured_instance(*capture) {
+                let name = self.captured_name(*capture);
+                let method = if ty.is_nullable {
+                    "nullable"
+                } else {
+                    "instance"
+                };
+                let of = self.type_name(ty.of);
+                let _ = writeln!(list, "let {name} = &*{name}.{method}::<{of}>();");
+                continue;
+            }
             if let Capture::Symbol(symbol) = capture
                 && let Some(variable) = self.variable(*symbol)
                 && variable.storage == Storage::Fixed
@@ -389,26 +407,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         for shared in &frame.shared {
             let (name, value) = match shared {
                 Capture::This if self.is_fixed(Capture::This) => continue,
-                Capture::This if self.body.receiver.is_some() => ("this", "this.clone()"),
-                Capture::This if !frame.is_derived_constructor => ("this", "call.this.clone()"),
+                Capture::This if self.receiver_of(self.frame).is_some() => {
+                    // Functions among the arguments of `super(…)` can hold it already.
+                    out.push_str("let own_this = this; let this = js::Binding::uninitialized();\n");
+                    continue;
+                }
                 Capture::NewTarget => ("new_target", "call.new_target()"),
                 Capture::HomeObject => ("home_object", "call.home_object()"),
                 Capture::ActiveFunction => ("active_function", "call.function.into()"),
                 _ => continue,
             };
-            if *shared == Capture::This
-                && let Some(ty) = self.receiver_of(self.frame)
-            {
-                if frame.is_derived_constructor {
-                    // Functions among the arguments of `super(…)` can hold it already.
-                    out.push_str("let own_this = this; let this = js::Binding::uninitialized();\n");
-                    continue;
-                }
-                let holding = self.holding(ty.of, "holding");
-                let value = format!("js::Nullable::of({value})");
-                let _ = writeln!(out, "let {name} = js::Binding::{holding}({value});");
-                continue;
-            }
             let _ = writeln!(out, "let {name} = js::Binding::new({value});");
         }
         if let Some(symbol) = own_name

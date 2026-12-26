@@ -1557,7 +1557,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Capture::This => {
                 let own = self.own_frame();
                 let frame = &self.module.analysis.frames[own.0];
-                !frame.is_derived_constructor && self.receiver_of(own).is_none()
+                !frame.is_derived_constructor
             }
             _ => false,
         }
@@ -1565,17 +1565,23 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// `function` with those of its captures that are values.
     fn with_values(&self, function: String, captures: &[Capture]) -> String {
-        let values = self.captured_values(captures);
-        if values.is_empty() {
-            return function;
+        let mut function = function;
+        for (values, with) in [
+            (self.captured_values(captures), "with_values"),
+            (self.captured_instances(captures), "with_instances"),
+        ] {
+            if !values.is_empty() {
+                function = format!("js::{with}({function}, [{}])", values.join(", "));
+            }
         }
-        format!("js::with_values({function}, [{}])", values.join(", "))
+        function
     }
 
     /// The `&js::Value`s that a function made here captures.
     fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
-        let captures = captures.iter().filter(|capture| self.is_fixed(**capture));
+        let captures = captures.iter().filter(|it| self.is_fixed(**it));
         captures
+            .filter(|capture| self.captured_instance(**capture).is_none())
             .map(|capture| {
                 let name = self.captured_name(*capture);
                 if let Capture::Symbol(symbol) = capture
@@ -1605,6 +1611,32 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 }
             })
             .collect()
+    }
+
+    /// The type of what a function captures that is an instance, and no binding.
+    fn captured_instance(&self, capture: Capture) -> Option<crate::structs::InstanceType> {
+        if !self.is_fixed(capture) {
+            return None;
+        }
+        match capture {
+            Capture::Symbol(symbol) => match self.variable(symbol)?.ty {
+                Type::Instance(ty) => Some(ty),
+                _ => None,
+            },
+            Capture::This => self.receiver_of(self.own_frame()),
+            _ => None,
+        }
+    }
+
+    /// The `js::Kept`s that a function made here captures.
+    fn captured_instances(&self, captures: &[Capture]) -> Vec<String> {
+        let captures = captures.iter().filter_map(|capture| {
+            let ty = self.captured_instance(*capture)?;
+            let of = self.holding(ty.of, "of");
+            let name = self.captured_name(*capture);
+            Some(format!("js::Kept::{of}({name}.as_nullable())"))
+        });
+        captures.collect()
     }
 
     /// The `&js::Binding`s a function made here captures.
