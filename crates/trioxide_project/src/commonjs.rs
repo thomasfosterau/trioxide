@@ -10,6 +10,7 @@
 
 use std::{fmt::Write as _, path::Path};
 
+use crate::call_targets::has_target;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingPattern,
@@ -23,7 +24,10 @@ use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::SourceType;
 use oxc_syntax::{module_record::ExportExportName, reference::ReferenceId, scope::ScopeFlags};
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::sloppy::{SLOPPY_CODE, SLOPPY_START};
+use trioxide_common::{
+    IMPORT_TYPES,
+    sloppy::{SLOPPY_CODE, SLOPPY_START},
+};
 
 /// What the wrapper gives the code of a `CommonJS` file.
 const PARAMETERS: [&str; 5] = ["exports", "require", "module", "__filename", "__dirname"];
@@ -292,7 +296,7 @@ fn needs_sloppy(source: &str, source_type: SourceType, scoping: &Scoping) -> boo
     if unresolved.any(|id| scoping.get_reference(*id).is_write()) {
         return true;
     }
-    !is_module_code(source, source_type)
+    has_target(source) || !is_module_code(source, source_type)
 }
 
 /// Whether the code of a file is allowed in an ES module.
@@ -845,6 +849,11 @@ pub(crate) fn marked(path: &str) -> String {
     format!("export*from{path};export{{default}}from{path};export const __esModule=true;\n")
 }
 
+/// The module that only has the default export of another.
+pub(crate) fn same_default(path: &str) -> String {
+    format!("export{{default}}from{};\n", quote(path))
+}
+
 /// The names an ES module exports itself, and whether it does more than that.
 pub(crate) fn needs_mark(source: &str, source_type: SourceType) -> bool {
     let allocator = Allocator::default();
@@ -908,6 +917,31 @@ pub(crate) fn marked_path(path: &Path) -> std::path::PathBuf {
     with_mark(path, MARKED_MODULE)
 }
 
+/// The path of the module that an import with the attribute `type` gives.
+pub(crate) fn typed_path(path: &Path, kind: &str) -> std::path::PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{name}?{kind}.js"))
+}
+
+/// The module that an import with the attribute `type` gives of a file.
+pub(crate) fn typed(kind: &str, content: &[u8]) -> String {
+    let text = String::from_utf8_lossy(content);
+    let text = text.trim_start_matches('\u{feff}');
+    match kind {
+        "json" => format!("export default JSON.parse({});\n", quote(text)),
+        "text" => format!("export default {};\n", quote(text)),
+        _ => {
+            let mut digits = String::new();
+            for byte in content {
+                let _ = write!(digits, "{byte:02x}");
+            }
+            format!(
+                "export default new Uint8Array(Uint8Array.fromHex(\"{digits}\").buffer.transferToImmutable());\n"
+            )
+        }
+    }
+}
+
 /// Which file a module stands for that only the program has.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Virtual {
@@ -915,11 +949,18 @@ pub(crate) enum Virtual {
     Wrapped(std::path::PathBuf),
     /// An ES module as `require` gives it.
     Marked(std::path::PathBuf),
+    /// What an import with this `type` gives of the file.
+    Typed(&'static str, std::path::PathBuf),
 }
 
 /// What `path` stands for, if it isn't a file.
 pub(crate) fn virtual_path(path: &Path) -> Option<Virtual> {
     let name = path.file_name()?.to_str()?;
+    if let Some((file, kind)) = name.strip_suffix(".js").and_then(|it| it.rsplit_once('?'))
+        && let Some(kind) = IMPORT_TYPES.into_iter().find(|known| *known == kind)
+    {
+        return Some(Virtual::Typed(kind, path.with_file_name(file)));
+    }
     if let Some((stem, extension)) = name.rsplit_once("?commonjs.") {
         let extension = extension
             .strip_suffix("json.js")

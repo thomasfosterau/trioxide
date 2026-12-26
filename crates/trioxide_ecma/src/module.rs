@@ -1,10 +1,11 @@
-//! Cyclic Module Records (ECMA-262 §16.2.1.6), for programs that load modules with `import()`.
+//! Cyclic Module Records (ECMA-262 §16.2.1.6), for programs whose modules can run in more than one
+//! order: they load some with `import()`, defer some, or have some that don't wait for others with
+//! top-level `await`.
 //!
-//! A program without `import()` runs its modules in the order the compiler worked out, and
-//! needs no records.
+//! Any other program runs its modules in the order the compiler worked out, and needs no records.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
@@ -13,8 +14,9 @@ use std::{
 };
 
 use crate::{
-    Attributes, Binding, Completion, Coroutine, JsString, ModuleBinding as _, Object, PropertyKey,
-    StatementCompletion, Throw, Value, async_function_start, builtins::Slots, promise,
+    Abrupt, Attributes, Binding, Completion, Coroutine, JsString, ModuleBinding as _, Object,
+    PropertyKey, StatementCompletion, Throw, Value, async_function_start, builtins::Slots, key,
+    promise,
 };
 
 /// A module's code, once it is called.
@@ -27,37 +29,94 @@ pub struct ModuleRecord {
     pub instantiate: fn(),
     /// `ExecuteModule`.
     pub evaluate: fn(Coroutine) -> ModuleEvaluation,
-    /// The modules it imports, in order.
-    pub requests: &'static [&'static LocalKey<ModuleRecord>],
-    /// Its `[[Status]]`.
-    pub status: RefCell<ModuleStatus>,
+    /// `[[HasTLA]]`: whether it uses `await` outside functions.
+    pub has_await: bool,
+    /// Its `[[RequestedModules]]`: the modules it imports, in order.
+    pub requests: &'static [ModuleRequest],
+    /// What changes as it is linked and evaluated.
+    pub state: RefCell<ModuleState>,
+}
+
+/// A module that another one imports.
+#[derive(Debug, Clone, Copy)]
+pub enum ModuleRequest {
+    /// Runs before the module that imports it.
+    Evaluation(Module),
+    /// `import defer`: runs once something uses its namespace object.
+    Deferred(Module),
+}
+
+impl ModuleRequest {
+    fn module(self) -> Module {
+        match self {
+            Self::Evaluation(module) | Self::Deferred(module) => module,
+        }
+    }
+}
+
+/// The fields of a Cyclic Module Record that change.
+#[derive(Debug, Default)]
+pub struct ModuleState {
+    status: Status,
+    /// `[[EvaluationError]]`.
+    error: Option<Value>,
+    /// `[[DFSAncestorIndex]]`.
+    ancestor: usize,
+    /// `[[CycleRoot]]`.
+    root: Option<Module>,
+    /// `[[AsyncEvaluationOrder]]`.
+    order: Order,
+    /// `[[TopLevelCapability]]`'s promise.
+    promise: Option<Object>,
+    /// `[[AsyncParentModules]]`.
+    parents: Vec<Module>,
+    /// `[[PendingAsyncDependencies]]`.
+    pending: usize,
 }
 
 /// The `[[Status]]` of a [`ModuleRecord`].
-#[derive(Debug, Clone, Default)]
-pub enum ModuleStatus {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Status {
     /// Nothing has asked for the module yet.
     #[default]
     Unlinked,
     /// Its functions exist but it hasn't run.
     Linked,
-    /// It is running, or is about to; the promise settles once it is done.
-    Evaluating(Object),
+    Evaluating,
+    /// It waits, or modules that it depends on do.
+    EvaluatingAsync,
     /// It has run, or it threw.
-    Evaluated(Completion<()>),
+    Evaluated,
+}
+
+/// An `[[AsyncEvaluationOrder]]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Order {
+    #[default]
+    Unset,
+    At(usize),
+    Done,
 }
 
 type Module = &'static LocalKey<ModuleRecord>;
 
-fn status(module: Module) -> ModuleStatus {
-    module.with(|record| record.status.borrow().clone())
+fn status(module: Module) -> Status {
+    module.with(|record| record.state.borrow().status)
 }
 
-fn set_status(module: Module, status: ModuleStatus) {
-    module.with(|record| record.status.replace(status));
+fn change<T>(module: Module, change: impl FnOnce(&mut ModuleState) -> T) -> T {
+    module.with(|record| change(&mut record.state.borrow_mut()))
 }
 
-fn requests(module: Module) -> &'static [Module] {
+fn error_of(module: Module) -> Option<Value> {
+    change(module, |state| state.error.clone())
+}
+
+fn has_await(module: Module) -> bool {
+    module.with(|record| record.has_await)
+}
+
+fn requests(module: Module) -> &'static [ModuleRequest] {
     module.with(|record| record.requests)
 }
 
@@ -66,95 +125,323 @@ fn is_same(a: Module, b: Module) -> bool {
     a.with(|a| b.with(|b| std::ptr::eq(a, b)))
 }
 
+/// `IsModuleSCCEvaluated`: whether a module has run, and so have all those that it forms a cycle
+/// with.
+fn is_evaluated(module: Module) -> bool {
+    let root = change(module, |state| state.root).unwrap_or(module);
+    status(root) == Status::Evaluated
+}
+
+fn has(modules: &[Module], module: Module) -> bool {
+    modules.iter().any(|other| is_same(module, other))
+}
+
 /// `Link`.
 fn link(module: Module) {
-    if !matches!(status(module), ModuleStatus::Unlinked) {
+    if status(module) != Status::Unlinked {
         return;
     }
-    set_status(module, ModuleStatus::Linked);
+    change(module, |state| state.status = Status::Linked);
     for request in requests(module) {
-        link(request);
+        link(request.module());
     }
     (module.with(|record| record.instantiate))();
 }
 
-/// The modules to run before and including `module`, in order, and the promises of the ones
-/// already running.
-fn collect(
-    module: Module,
-    order: &mut Vec<Module>,
-    seen: &mut Vec<Module>,
-    running: &mut Vec<Object>,
-) -> Completion<()> {
-    if seen.iter().any(|other| is_same(module, other)) {
-        return Ok(());
+/// `Evaluate`: runs a module after those it imports, unless they have run already. Gives the promise
+/// for when all of that is done.
+fn evaluate(module: Module) -> Object {
+    let module = match status(module) {
+        Status::EvaluatingAsync | Status::Evaluated => {
+            change(module, |state| state.root).unwrap_or(module)
+        }
+        _ => module,
+    };
+    if let Some(promise) = change(module, |state| state.promise.clone()) {
+        return promise;
+    }
+    let promise = promise::new_promise();
+    change(module, |state| state.promise = Some(promise.clone()));
+    let mut stack = Vec::new();
+    match evaluate_inner(module, &mut stack, 0) {
+        Ok(_) => {
+            if !matches!(change(module, |state| state.order), Order::At(_)) {
+                promise::fulfill_promise(&promise, Value::Undefined);
+            }
+        }
+        Err(error) => {
+            let error = error.into_value();
+            for module in stack {
+                change(module, |state| {
+                    state.status = Status::Evaluated;
+                    state.error = Some(error.clone());
+                });
+            }
+            promise::reject_promise(&promise, error);
+        }
+    }
+    promise
+}
+
+/// `InnerModuleEvaluation`.
+fn evaluate_inner(module: Module, stack: &mut Vec<Module>, mut index: usize) -> Completion<usize> {
+    match status(module) {
+        Status::EvaluatingAsync | Status::Evaluated => {
+            return error_of(module).map_or(Ok(index), |error| Err(Throw::new(error)));
+        }
+        Status::Evaluating => return Ok(index),
+        Status::Unlinked | Status::Linked => {}
+    }
+    let own_index = index;
+    change(module, |state| {
+        state.status = Status::Evaluating;
+        state.ancestor = own_index;
+        state.pending = 0;
+    });
+    index += 1;
+    stack.push(module);
+    let mut needed: Vec<Module> = Vec::new();
+    for request in requests(module) {
+        match request {
+            ModuleRequest::Evaluation(request) if has(&needed, request) => {}
+            ModuleRequest::Evaluation(request) => needed.push(request),
+            ModuleRequest::Deferred(request) => {
+                let mut waiting = Vec::new();
+                gather_async_dependencies(request, &mut Vec::new(), &mut waiting);
+                for module in waiting {
+                    if !has(&needed, module) {
+                        needed.push(module);
+                    }
+                }
+            }
+        }
+    }
+    for mut needed in needed {
+        index = evaluate_inner(needed, stack, index)?;
+        if status(needed) == Status::Evaluating {
+            let ancestor = change(needed, |state| state.ancestor);
+            change(module, |state| {
+                state.ancestor = state.ancestor.min(ancestor);
+            });
+        } else {
+            needed = change(needed, |state| state.root).unwrap_or(needed);
+            if let Some(error) = error_of(needed) {
+                return Err(Throw::new(error));
+            }
+        }
+        let waits = change(needed, |state| {
+            let waits = matches!(state.order, Order::At(_));
+            if waits {
+                state.parents.push(module);
+            }
+            waits
+        });
+        if waits {
+            change(module, |state| state.pending += 1);
+        }
+    }
+    let pending = change(module, |state| state.pending);
+    if pending > 0 || has_await(module) {
+        thread_local! {
+            static NEXT: Cell<usize> = const { Cell::new(0) };
+        }
+        change(module, |state| {
+            state.order = Order::At(NEXT.replace(NEXT.get() + 1));
+        });
+        if pending == 0 {
+            execute_async(module);
+        }
+    } else {
+        execute(module)?;
+    }
+    if change(module, |state| state.ancestor) == own_index {
+        while let Some(member) = stack.pop() {
+            change(member, |state| {
+                state.status = if state.order == Order::Unset {
+                    Status::Evaluated
+                } else {
+                    Status::EvaluatingAsync
+                };
+                state.root = Some(module);
+            });
+            if is_same(member, module) {
+                break;
+            }
+        }
+    }
+    Ok(index)
+}
+
+/// `ExecuteModule`, of a module without `await`.
+fn execute(module: Module) -> Completion<()> {
+    let result = Rc::new(RefCell::new(Ok(())));
+    let kept = Rc::clone(&result);
+    let evaluate = module.with(|record| record.evaluate);
+    async_function_start(move |coroutine| async move {
+        if let Err(Abrupt::Throw(value)) = evaluate(coroutine).await {
+            *kept.borrow_mut() = Err(Throw::new(value));
+        }
+        Ok(Value::Undefined)
+    })?;
+    result.replace(Ok(()))
+}
+
+/// `ExecuteAsyncModule`.
+fn execute_async(module: Module) {
+    let evaluate = module.with(|record| record.evaluate);
+    let done = async_function_start(move |coroutine| async move {
+        evaluate(coroutine).await?;
+        Ok(Value::Undefined)
+    });
+    let Ok(Value::Object(done)) = done else {
+        return;
+    };
+    promise::then_native(&done, move |completion| match completion {
+        Ok(_) => fulfilled(module),
+        Err(error) => rejected(module, &error.into_value()),
+    });
+}
+
+/// Marks a module as done, and says so to those that wait for its promise.
+fn finish(module: Module, error: Option<&Value>) {
+    change(module, |state| {
+        state.status = Status::Evaluated;
+        state.order = Order::Done;
+        state.error = error.cloned();
+    });
+}
+
+fn settle(module: Module, error: Option<&Value>) {
+    if let Some(promise) = change(module, |state| state.promise.clone()) {
+        match error {
+            None => promise::fulfill_promise(&promise, Value::Undefined),
+            Some(error) => promise::reject_promise(&promise, error.clone()),
+        }
+    }
+}
+
+/// `AsyncModuleExecutionFulfilled`.
+fn fulfilled(module: Module) {
+    if status(module) == Status::Evaluated {
+        return;
+    }
+    finish(module, None);
+    settle(module, None);
+    let mut ready = Vec::new();
+    gather_available_ancestors(module, &mut ready);
+    ready.sort_by_key(|module| change(module, |state| state.order));
+    for module in ready {
+        if status(module) == Status::Evaluated {
+            continue;
+        }
+        if has_await(module) {
+            execute_async(module);
+            continue;
+        }
+        match execute(module) {
+            Ok(()) => {
+                finish(module, None);
+                settle(module, None);
+            }
+            Err(error) => rejected(module, &error.into_value()),
+        }
+    }
+}
+
+/// `GatherAvailableAncestors`.
+fn gather_available_ancestors(module: Module, ready: &mut Vec<Module>) {
+    for parent in change(module, |state| state.parents.clone()) {
+        let root = change(parent, |state| state.root).unwrap_or(parent);
+        if has(ready, parent) || error_of(root).is_some() {
+            continue;
+        }
+        let pending = change(parent, |state| {
+            state.pending = state.pending.saturating_sub(1);
+            state.pending
+        });
+        if pending == 0 {
+            ready.push(parent);
+            if !has_await(parent) {
+                gather_available_ancestors(parent, ready);
+            }
+        }
+    }
+}
+
+/// `AsyncModuleExecutionRejected`.
+fn rejected(module: Module, error: &Value) {
+    if status(module) == Status::Evaluated {
+        return;
+    }
+    finish(module, Some(error));
+    settle(module, Some(error));
+    for parent in change(module, |state| state.parents.clone()) {
+        rejected(parent, error);
+    }
+}
+
+/// `GatherAsynchronousTransitiveDependencies`: the modules with `await` that `module` needs, which
+/// can't be deferred.
+fn gather_async_dependencies(module: Module, seen: &mut Vec<Module>, found: &mut Vec<Module>) {
+    if has(seen, module) {
+        return;
+    }
+    seen.push(module);
+    if status(module) == Status::Evaluating || is_evaluated(module) {
+        return;
+    }
+    if has_await(module) {
+        found.push(module);
+        return;
+    }
+    for request in requests(module) {
+        gather_async_dependencies(request.module(), seen, found);
+    }
+}
+
+/// `ReadyForSyncExecution`.
+fn is_ready(module: Module, seen: &mut Vec<Module>) -> bool {
+    if has(seen, module) {
+        return true;
     }
     seen.push(module);
     match status(module) {
-        ModuleStatus::Evaluated(completion) => return completion,
-        ModuleStatus::Evaluating(promise) => {
-            running.push(promise);
-            return Ok(());
+        Status::Evaluated => is_evaluated(module),
+        Status::Evaluating | Status::EvaluatingAsync => false,
+        Status::Unlinked | Status::Linked => {
+            let mut requests = requests(module).iter();
+            !has_await(module) && requests.all(|request| is_ready(request.module(), seen))
         }
-        ModuleStatus::Unlinked | ModuleStatus::Linked => {}
     }
-    for request in requests(module) {
-        collect(request, order, seen, running)?;
-    }
-    order.push(module);
-    Ok(())
 }
 
-fn depends_on(module: Module, on: Module, seen: &mut Vec<Module>) -> bool {
-    if is_same(module, on) {
-        return true;
+/// `EvaluateModuleSync`, of a module that is [ready](is_ready).
+fn evaluate_sync(module: Module) -> Completion<()> {
+    promise::mark_handled(&evaluate(module));
+    let root = change(module, |state| state.root).unwrap_or(module);
+    error_of(root).map_or(Ok(()), |error| Err(Throw::new(error)))
+}
+
+/// Runs a module for the first use of its deferred namespace object.
+pub(crate) fn evaluate_deferred(module: Module) -> Completion<()> {
+    if !is_ready(module, &mut Vec::new()) {
+        return Err(crate::type_error(
+            "Cannot use a deferred module that is being evaluated",
+        ));
     }
-    if seen.iter().any(|other| is_same(module, other)) {
-        return false;
-    }
-    seen.push(module);
-    requests(module)
-        .iter()
-        .any(|request| depends_on(request, on, seen))
+    evaluate_sync(module)
 }
 
 /// `Link` and `Evaluate`: runs a module after those it imports, unless they have run already.
 pub async fn evaluate_module(coroutine: &Coroutine, module: Module) -> StatementCompletion {
     link(module);
-    let mut order = Vec::new();
-    let mut running = Vec::new();
-    collect(module, &mut order, &mut Vec::new(), &mut running)?;
-    let done = promise::new_promise();
-    promise::mark_handled(&done);
-    for module in &order {
-        set_status(module, ModuleStatus::Evaluating(done.clone()));
+    let promise = evaluate(module);
+    if !promise::is_pending(&promise) {
+        promise::mark_handled(&promise);
+        let root = change(module, |state| state.root).unwrap_or(module);
+        return error_of(root).map_or(Ok(()), |error| Err(Abrupt::Throw(error)));
     }
-    for promise in running {
-        coroutine.await_value(promise.into()).await?;
-    }
-    for (index, &current) in order.iter().enumerate() {
-        let evaluate = current.with(|record| record.evaluate);
-        let result = evaluate(coroutine.clone()).await;
-        let Err(abrupt) = result else {
-            set_status(current, ModuleStatus::Evaluated(Ok(())));
-            continue;
-        };
-        if let crate::Abrupt::Throw(value) = &abrupt {
-            for other in &order[index..] {
-                set_status(
-                    other,
-                    if depends_on(other, current, &mut Vec::new()) {
-                        ModuleStatus::Evaluated(Err(Throw::new(value.clone())))
-                    } else {
-                        ModuleStatus::Linked
-                    },
-                );
-            }
-            promise::reject_promise(&done, value.clone());
-        }
-        return Err(abrupt);
-    }
-    promise::fulfill_promise(&done, Value::Undefined);
+    coroutine.await_value(promise.into()).await?;
     Ok(())
 }
 
@@ -164,8 +451,29 @@ pub fn import_module(module: Module, namespace: fn() -> Value) -> Completion {
     async_function_start(move |coroutine| async move {
         // Hosts load modules later, even those they have.
         coroutine.await_value(Value::Undefined).await?;
-        evaluate_module(&coroutine, module).await?;
+        link(module);
+        coroutine.await_value(evaluate(module).into()).await?;
+        Ok(namespace())
+    })
+}
+
+/// `import.defer(…)` of a module of the program: runs only what can't be deferred.
+pub fn import_deferred_module(module: Module, namespace: fn() -> Value) -> Completion {
+    async_function_start(move |coroutine| async move {
         coroutine.await_value(Value::Undefined).await?;
+        link(module);
+        let mut waiting = Vec::new();
+        gather_async_dependencies(module, &mut Vec::new(), &mut waiting);
+        let promises: Vec<Object> = waiting.into_iter().map(evaluate).collect();
+        for promise in &promises {
+            promise::mark_handled(promise);
+        }
+        if promises.is_empty() {
+            coroutine.await_value(Value::Undefined).await?;
+        }
+        for promise in promises {
+            coroutine.await_value(promise.into()).await?;
+        }
         Ok(namespace())
     })
 }
@@ -173,24 +481,15 @@ pub fn import_module(module: Module, namespace: fn() -> Value) -> Completion {
 /// `require` of an ES module that has no top-level `await`, like those it imports: runs it now, unless
 /// it has run already.
 pub fn require_module(module: Module, namespace: fn() -> Value) -> Completion {
-    let result = Rc::new(RefCell::new(None));
-    let kept = Rc::clone(&result);
-    async_function_start(move |coroutine| async move {
-        let evaluated = evaluate_module(&coroutine, module).await;
-        kept.replace(Some(match evaluated {
-            Err(crate::Abrupt::Throw(value)) => Err(Throw::new(value)),
-            _ => Ok(()),
-        }));
-        Ok(Value::Undefined)
-    })?;
-    let result = result.take();
+    link(module);
     // Otherwise it's already running, and requires itself through others.
-    result.unwrap_or_else(|| {
-        Err(crate::error::with_code(
+    if !is_ready(module, &mut Vec::new()) {
+        return Err(crate::error::with_code(
             crate::type_error("Cannot require() ES Module in a cycle."),
             "ERR_REQUIRE_CYCLE_MODULE",
-        ))
-    })?;
+        ));
+    }
+    evaluate_sync(module)?;
     Ok(namespace())
 }
 
@@ -207,15 +506,86 @@ pub fn require_async_module() -> Completion {
 /// A module `import()` may load: its specifier, its record and what makes its namespace.
 pub type KnownModule = (&'static str, Module, fn() -> Value);
 
-/// `import(…)` of a specifier that isn't a constant: one of the modules that `known` lists.
-pub fn import_call(specifier: &Value, known: &[KnownModule]) -> Completion {
-    let specifier = crate::to_string(specifier);
-    let found = specifier.map(|specifier| {
-        let module = known.iter().find(|(name, ..)| specifier == **name);
-        (specifier, module)
+/// `import.source(…)` of a module of the program: JavaScript has no source for that.
+pub fn import_module_source(_: Module, _: fn() -> Value) -> Completion {
+    reject(crate::error::syntax_error(
+        "Source phase import object is not defined for the module",
+    ))
+}
+
+/// The attribute `type` in the options of an `import(…)`.
+fn import_type(options: &Value) -> Completion<Option<JsString>> {
+    if options.is_undefined() {
+        return Ok(None);
+    }
+    let Value::Object(options) = options else {
+        return Err(crate::type_error(
+            "The second argument of import() must be an object",
+        ));
+    };
+    let attributes = match options.get(&key!("with"), &options.into())? {
+        Value::Undefined => return Ok(None),
+        Value::Object(attributes) => attributes,
+        _ => {
+            return Err(crate::type_error(
+                "The 'options' argument of import() must be an object",
+            ));
+        }
+    };
+    let mut entries = Vec::new();
+    for key in attributes.own_property_keys()? {
+        if key.is_symbol() {
+            continue;
+        }
+        let property = attributes.get_own_property(&key)?;
+        if property.is_some_and(|it| it.attributes.enumerable) {
+            entries.push((key.clone(), attributes.get(&key, &(&attributes).into())?));
+        }
+    }
+    for (_, value) in &entries {
+        if !matches!(value, Value::String(_)) {
+            return Err(crate::type_error("Import attribute value must be a string"));
+        }
+    }
+    let mut kind = None;
+    for (key, value) in entries {
+        let Value::String(value) = value else {
+            continue;
+        };
+        if key != key!("type") || !["bytes", "json", "text"].iter().any(|it| value == **it) {
+            let error = crate::type_error(&format!(
+                "Import attribute \"{}\" with value \"{value}\" is not supported",
+                key.to_js_string()
+            ));
+            let code = "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED";
+            return Err(crate::error::with_code(error, code));
+        }
+        kind = Some(value);
+    }
+    Ok(kind)
+}
+
+/// `import(…)` of a specifier that isn't a constant, or with options: one of the modules that
+/// `known` lists. `import` is [`import_module`], [`import_deferred_module`] or
+/// [`import_module_source`].
+pub fn import_call(
+    specifier: &Value,
+    options: Option<&Value>,
+    known: &[KnownModule],
+    import: fn(Module, fn() -> Value) -> Completion,
+) -> Completion {
+    let found = crate::to_string(specifier).and_then(|specifier| {
+        let kind = options.map_or(Ok(None), import_type)?;
+        let name = match kind {
+            // As the compiler calls a module that isn't just the file.
+            Some(kind) => format!("{kind}:{specifier}"),
+            None => specifier.to_string(),
+        };
+        let module = known.iter().find(|(own, ..)| name == **own);
+        Ok((specifier, module))
     });
     match found {
-        Ok((_, Some(&(_, module, namespace)))) => import_module(module, namespace),
+        Ok((_, Some(&(_, module, namespace)))) => import(module, namespace),
         Ok((specifier, None)) => reject(not_found(&specifier)),
         Err(error) => reject(error),
     }
@@ -352,14 +722,15 @@ pub fn import_meta(cell: &'static LocalKey<Binding>, path: &str) -> Value {
 /// Declares a module's [`ModuleRecord`].
 #[macro_export]
 macro_rules! module_record {
-    ($name:ident, [$($request:path),* $(,)?], $evaluate:expr) => {
+    ($name:ident, $has_await:expr, [$($phase:ident $request:path),* $(,)?], $evaluate:expr) => {
         ::std::thread_local! {
             /// The module's record.
             pub static $name: $crate::ModuleRecord = $crate::ModuleRecord {
                 instantiate,
                 evaluate: $evaluate,
-                requests: &[$(&$request),*],
-                status: ::std::default::Default::default(),
+                has_await: $has_await,
+                requests: &[$($crate::ModuleRequest::$phase(&$request)),*],
+                state: ::std::default::Default::default(),
             };
         }
     };

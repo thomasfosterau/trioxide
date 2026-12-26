@@ -13,6 +13,7 @@
 
 mod analysis;
 mod annotations;
+mod arguments;
 mod bigints;
 mod block_functions;
 mod block_variables;
@@ -53,6 +54,7 @@ mod stack;
 mod statics;
 mod strings;
 mod structs;
+mod tail_calls;
 mod target;
 mod with_statements;
 
@@ -75,17 +77,25 @@ use crate::{
     keys::Constants,
     library::Library,
     members::Members,
-    module::{ExportEntry, Graph, Module, Parsed},
+    module::{DEFER, ExportEntry, Graph, Module, Parsed},
     rests::Rests,
     statics::Statics,
 };
 pub use crate::{
-    declared::{instance_name, instance_result, letter_of, typed_name},
+    declared::{any_receiver, instance_name, instance_result, letter_of, typed_name},
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     target::Target,
 };
 
 pub(crate) const CODE: &str = "trioxide(native)";
+
+/// The code of what is wrong with how a program's modules fit together, which no engine would run.
+pub(crate) const LINK_CODE: &str = "trioxide(link)";
+
+/// Whether an error is about what can't be compiled, and not about the program.
+pub fn is_unsupported(error: &Diagnostic) -> bool {
+    error.code.as_deref() == Some(CODE)
+}
 
 /// One module of the program.
 #[derive(Debug, Clone, Copy)]
@@ -248,10 +258,16 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             source: parsed.module.source,
             program: parsed.program,
             is_async: false,
+            is_typescript: parsed.module.source_type.is_typescript(),
             order: parsed
                 .specifiers
                 .iter()
-                .filter_map(|specifier| requests.get(specifier).copied())
+                .filter_map(|specifier| {
+                    Some(module::ModuleRequest {
+                        id: *requests.get(specifier)?,
+                        is_deferred: specifier.starts_with(DEFER),
+                    })
+                })
                 .collect(),
             requests,
             dynamic: parsed.dynamic,
@@ -277,6 +293,10 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         module.keeps_source &= features.interpret;
     }
     graph.resolve_required();
+    let unresolved = graph.unresolved();
+    if !unresolved.is_empty() {
+        return Err(unresolved);
+    }
     let mut links = graph.links(&cyclic);
     let statics = Statics::find(&graph, &links);
     let rests = Rests::find(&graph, &links);
@@ -396,12 +416,22 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
 fn requests(parsed: &Parsed<'_>, library: &Library<'_>) -> FxHashMap<String, ModuleId> {
     let own = parsed.module.imports.iter();
     let specifiers = parsed.specifiers.iter().chain(&parsed.dynamic);
+    let deferred = specifiers.clone().filter_map(|specifier| {
+        let requested = specifier.strip_prefix(DEFER)?;
+        let mut own = parsed.module.imports.iter();
+        let id = own.find(|(own, _)| own == requested)?.1?;
+        Some((specifier.clone(), id))
+    });
     own.filter_map(|(specifier, id)| Some((specifier.clone(), (*id)?)))
+        .chain(deferred)
         // As in Node, its own modules win over packages with their names.
         .chain(specifiers.filter_map(|specifier| {
             Some((
                 specifier.clone(),
-                library.get(specifier, parsed.is_library)?,
+                library.get(
+                    specifier.strip_prefix(DEFER).unwrap_or(specifier),
+                    parsed.is_library,
+                )?,
             ))
         }))
         .collect()
@@ -449,19 +479,34 @@ fn evaluation_order(
                         .with_file(module.module.path),
                     );
                 }
+                None if !module.specifiers.contains(specifier) => warnings.push(
+                    Diagnostic::warning(format!(
+                        "importing \"{}\" will fail: it can't be found, or has no source",
+                        specifier.strip_prefix(DEFER).unwrap_or(specifier)
+                    ))
+                    .with_code(CODE)
+                    .with_file(module.module.path)
+                    .with_label(module.spans[specifier], None),
+                ),
+                None if !library.is_missing(specifier) && !specifier.starts_with("node:") => {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "Cannot find module \"{specifier}\": only modules with source in the \
+                             program can be compiled to Rust"
+                        ))
+                        .with_code(LINK_CODE)
+                        .with_file(module.module.path)
+                        .with_label(module.spans[specifier], None),
+                    );
+                }
                 _ => diagnostics.push(
                     Diagnostic::error(if library.is_missing(specifier) {
                         library.missing_message(specifier)
-                    } else if specifier.starts_with("node:") {
+                    } else {
                         format!(
                             "\"{specifier}\" can't be compiled to Rust: of Node's modules only \
                              {} can be imported",
                             library.list()
-                        )
-                    } else {
-                        format!(
-                            "\"{specifier}\" can't be compiled to Rust: only modules with source \
-                             in the program can be imported"
                         )
                     })
                     .with_code(CODE)

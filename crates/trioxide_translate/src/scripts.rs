@@ -101,7 +101,7 @@ fn names<'e>(it: &'e Expression<'_>) -> Vec<&'e str> {
 }
 
 /// The function that holds a script, if this call runs one.
-fn script<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e Function<'a>> {
+pub fn script<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e Function<'a>> {
     if !matches!(&it.callee, Expression::Identifier(id) if id.name == SCRIPT) {
         return None;
     }

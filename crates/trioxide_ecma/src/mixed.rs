@@ -328,7 +328,7 @@ impl<T: ToJsonStruct> ToJson for Mixed<T> {
 
     fn write(&self, key: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
         match self {
-            Self::Object(instance) => instance.write_instance(out),
+            Self::Object(instance) => T::write_converted(instance, out),
             _ => self.value().write(key, out),
         }
     }

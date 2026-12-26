@@ -958,6 +958,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   declaration of one of those still finds that out, and one that could come before the function's
   own `const` keeps it an object. So do `this`, `arguments`, `async`, generators, patterns and
   default values.
+- A parameter that such a function only calls, or passes on to one that does, gets a function
+  expression without an object: a Rust closure on the stack of the caller, which borrows what it
+  uses (`trioxide_translate`'s `analysis/passed.rs`). The parameter is a `&dyn Fn` where the types of
+  the function are known, else a `&dyn js::Callable`, which values are too. Numbers and booleans
+  that such functions change are in a `Cell`, and arrow functions borrow the `this` around them,
+  except in constructors of derived classes. A function that is passed so can call such parameters
+  of the function around it. It has an object if it is async, a generator or named, if it uses its
+  own `this` or `arguments`, or if a function with an object needs the parameter.
+- A call can pass such a function more arguments than it has parameters, if those are literals or
+  variables that surely have a value. The callbacks of functions that were inlined, which
+  `(0, () => …)` keeps nameless, are called directly too.
 - So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
   it directly where the analysis proves which method that is: nothing overrides or replaces it
   for the objects that get there. Only the receiver is checked, for `null` and `undefined`.
@@ -1332,8 +1343,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - An instance of a class can be printed, written as JSON and spread like an object if it always has
   its public fields and gets them in one order: those of the class it extends, the declared ones,
   then those the constructor assigns. Its copy for `console` has a constructor with the class's name.
-  A class with a `toJSON`, or whose instances can contain themselves, stays an object if JSON
-  needs it, and one with a `toString` does if `%s` could call it.
+  JSON calls a `toJSON` without parameters directly, if that returns a primitive value or something
+  whose class has no `toJSON`. A class with another one, or whose instances can contain themselves,
+  stays an object if JSON needs it, and one with a `toString` does if `%s` could call it.
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
   (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.

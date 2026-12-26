@@ -1,6 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-hashbang/line-terminator-carriage-return.js | rejected
-hashbang/line-terminator-line-separator.js | rejected
-hashbang/line-terminator-paragraph-separator.js | rejected
-hashbang/not-empty.js | rejected
-hashbang/use-strict.js | rejected

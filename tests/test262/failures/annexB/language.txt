@@ -1,17 +1,9 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-comments/single-line-html-close-first-line-1.js | rejected
-comments/single-line-html-close-first-line-2.js | rejected
-comments/single-line-html-close-first-line-3.js | rejected
 eval-code/direct/script-decl-lex-no-collision.js | wrong
-expressions/assignmenttargettype/callexpression-as-for-in-lhs.js | rejected
-expressions/assignmenttargettype/callexpression-as-for-of-lhs.js | rejected
-expressions/assignmenttargettype/callexpression-in-compound-assignment.js | rejected
-expressions/assignmenttargettype/callexpression-in-postfix-update.js | rejected
-expressions/assignmenttargettype/callexpression-in-prefix-update.js | rejected
-expressions/assignmenttargettype/callexpression.js | rejected
-expressions/assignmenttargettype/cover-callexpression-and-asyncarrowhead.js | rejected
-function-code/block-decl-func-skip-arguments.js | wrong
-function-code/block-decl-nested-blocks-with-fun-decl.js | wrong
+expressions/assignment/dstr/array-pattern-emulates-undefined.js | wrong
+expressions/assignment/dstr/object-pattern-emulates-undefined.js | wrong
+statements/class/subclass/superclass-emulates-undefined.js | wrong
+statements/class/subclass/superclass-prototype-emulates-undefined.js | wrong
 statements/for-in/nonstrict-initializer.js | wrong
 statements/try/catch-redeclared-for-in-var.js strict | wrong
 statements/try/catch-redeclared-for-of-var.js strict | wrong

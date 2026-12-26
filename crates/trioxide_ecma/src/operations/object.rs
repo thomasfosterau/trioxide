@@ -307,8 +307,19 @@ fn cannot_set(object: &Object, key: &PropertyKey) -> Completion<crate::Throw> {
             "'set' on proxy: trap returned falsish for property '{name}'"
         )));
     }
+    if let Slots::Namespace(namespace) = object.slots()
+        && namespace.exports.contains_key(key)
+    {
+        // Looking at the property would run a deferred module.
+        return Ok(error::type_error(&format!(
+            "Cannot assign to read only property '{name}' of object '{on}'"
+        )));
+    }
     let mut holder = Some(object.clone());
     while let Some(current) = holder {
+        if matches!(current.slots(), Slots::Namespace(_)) {
+            break;
+        }
         if let Some(property) = current.get_own_property(key)? {
             return Ok(error::type_error(&match property.value {
                 PropertyValue::Accessor(..) => {
@@ -991,14 +1002,20 @@ pub fn typeof_global(key: &PropertyKey) -> Completion {
     Ok(super::typeof_operator(&global.get(key, &global.into())?))
 }
 
-/// Assigns a global variable the program doesn't declare.
-pub fn put_global(key: &PropertyKey, value: Value) -> Completion<()> {
+/// Whether there is a global variable the program doesn't declare.
+pub fn has_global(key: &PropertyKey) -> Completion<bool> {
+    intrinsics().global.has_property(key)
+}
+
+/// Assigns a global variable the program doesn't declare. `is_found` is whether there was one
+/// before its value was evaluated.
+pub fn put_global(key: &PropertyKey, is_found: bool, value: Value) -> Completion<()> {
     let value = match assign_script_variable(key, value) {
         Ok(done) => return done,
         Err(value) => value,
     };
     let global = &intrinsics().global;
-    if global.has_property(key)? {
+    if is_found && global.has_property(key)? {
         return set(global, key, value);
     }
     Err(not_defined(key))

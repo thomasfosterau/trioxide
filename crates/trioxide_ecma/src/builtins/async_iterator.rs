@@ -20,7 +20,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         crate::async_function_start(|coroutine| async move {
             let method = get_method_at(&this, site!("return"))?;
             if !method.is_undefined() {
-                let result = self::call(&method, &this, &[Value::Undefined])?;
+                let result = self::call(&method, &this, &[])?;
                 coroutine.await_value(result).await?;
             }
             Ok(Value::Undefined)

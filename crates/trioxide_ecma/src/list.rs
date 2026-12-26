@@ -92,7 +92,7 @@ pub trait ListElement: Clone + Default + 'static {
     }
 
     /// What `concat` adds instead of the value itself, if it is an array.
-    fn spread(&self) -> Completion<Option<Present<Self>>> {
+    fn spread(&self, _: usize) -> Completion<Option<Present<Self>>> {
         Ok(None)
     }
 
@@ -135,8 +135,8 @@ impl ListElement for Value {
         self.is_nullish()
     }
 
-    fn spread(&self) -> Completion<Option<Present<Self>>> {
-        concat_elements(self)
+    fn spread(&self, before: usize) -> Completion<Option<Present<Self>>> {
+        concat_elements(self, before)
     }
 }
 

@@ -56,6 +56,7 @@ mod name;
 mod object;
 mod operations;
 mod parallel;
+mod passed;
 mod path;
 mod promise;
 mod properties;
@@ -120,7 +121,7 @@ pub use self::{
         define_method, define_setter, evaluate_super_call, field_accessor,
         initialize_instance_elements, instance_with, nullable_with, private_get, private_in,
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
-        set_literal_prototype, show_static, super_base, super_call, template_object,
+        set_literal_prototype, show_static, super_base, super_constructor, template_object,
     },
     closure::{Captures, Kept, Lending},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
@@ -178,15 +179,17 @@ pub use self::{
     literal::{Literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
     module::{
-        KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module,
-        has_process_module, import_call, import_meta, import_module, process_module,
-        require_async_module, require_module,
+        KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,
+        has_process_module, import_call, import_deferred_module, import_meta, import_module,
+        import_module_source, process_module, require_async_module, require_module,
     },
     object::{
-        Object, PropertyDescriptor, create_unmapped_arguments_object, module_namespace_create,
+        Object, PropertyDescriptor, create_unmapped_arguments_object, deferred_namespace_create,
+        module_namespace_create,
     },
     operations::*,
     parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
+    passed::{Callable, Passed, PassedCall, passed},
     path::Path,
     realm::{Realm, define_library_global, hide_globals, host_global},
     replicas::{

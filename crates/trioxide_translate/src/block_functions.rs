@@ -185,13 +185,11 @@ fn assigned_variable(
         let Some(found) = found.map(|it| scoping.symbol_flags(it)) else {
             continue;
         };
-        // `var` would be an error next to these, and next to what `catch ({ … })` declares. As in
-        // V8, other functions in blocks don't count.
-        let is_plain =
-            found.is_function() && !found.contains(SymbolFlags::AsyncOrGeneratorFunction);
+        // `var` would be an error next to these, and next to what `catch ({ … })` declares. For V8
+        // other functions in blocks don't count.
         let is_caught =
             found.is_catch_variable() && found.contains(SymbolFlags::FunctionScopedVariable);
-        if !is_caught && !is_plain {
+        if !is_caught {
             return None;
         }
     };

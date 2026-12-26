@@ -191,6 +191,7 @@ impl<'a> Compiler<'a, '_> {
             unreachable!("in a function");
         };
         self.emit(Op::GetSlot(function));
+        self.emit(Op::SuperConstructor);
         self.emit(Op::GetSlot(target));
         self.emit(Op::StartList);
         self.emit(Op::PushArguments);

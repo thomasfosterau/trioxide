@@ -1,31 +1,19 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 Date/non-iso.js | wrong
-Function/Function-prototype.js | wrong
-Function/arguments-parameter-shadowing.js | wrong
-Function/function-bind.js | wrong
-Function/function-caller-restrictions.js | wrong
-Function/function-caller.js | wrong
-Function/throw-type-error.js | wrong
+Function/function-caller.js strict | wrong
 JSON/parse-with-source.js | wrong
-PrivateName/modify-non-extensible.js | wrong
 PrivateName/unicode-names.js | wrong
 Proxy/revoked-get-function-realm-typeerror.js | wrong
-RegExp/instance-property-storage-introspection.js | wrong
 RegExp/unicode-braced.js | wrong
 RegExp/unicode-class-lead-trail.js | wrong
 RegExp/unicode-lead-trail.js | wrong
 RegExp/unicode-raw.js | wrong
-Set/difference.js | wrong
-String/replace-math.js | crash
 String/string-upper-lower-mapping.js | rust
 Symbol/comparisons.js | wrong
 async-functions/constructor.js | wrong
 async-functions/toString.js | wrong
-class/derivedConstructorTDZExplicitThis.js strict | wrong
 class/methodOverwrites.js strict | wrong
 class/parenExprToString.js | wrong
-class/strictExecution.js sloppy | wrong
-class/superCallOrder.js | wrong
 eval/exhaustive-global-strictcaller-indirect-normalcode.js | wrong
 expressions/destructuring-array-default-call.js | unsupported: eval can't be compiled ahead of time
 expressions/destructuring-array-default-class.js | unsupported: eval can't be compiled ahead of time
@@ -35,17 +23,11 @@ expressions/destructuring-array-default-simple.js | unsupported: eval can't be c
 expressions/destructuring-array-default-yield.js | unsupported: eval can't be compiled ahead of time
 expressions/exponentiation-unparenthesised-unary.js | wrong
 expressions/object-literal-__proto__.js | wrong
-expressions/short-circuit-compound-assignment-anon-fns.js strict | wrong
 extensions/arguments-property-access-in-function.js | wrong
-extensions/builtin-function-arguments-caller.js | wrong
-extensions/censor-strict-caller.js | wrong
 extensions/function-caller-skips-eval-frames.js | wrong
 extensions/function-properties.js | wrong
 extensions/newer-type-functions-caller-arguments.js | wrong
-lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
 lexical-environment/for-loop.js | wrong
-regress/regress-1507322-deep-weakmap.js | crash
-regress/regress-569306.js | wrong
 regress/regress-577648-1.js | wrong
 regress/regress-577648-2.js | wrong
 regress/regress-584355.js | wrong

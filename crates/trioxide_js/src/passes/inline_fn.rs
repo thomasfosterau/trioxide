@@ -1273,6 +1273,9 @@ impl<'a> Visitor<'a, '_> {
                     );
                 }
                 match argument {
+                    None if reads_early(parameters, position, scoping) => {
+                        return Err("a default reads a parameter that has no value yet".into());
+                    }
                     None => How::LocalDefault,
                     Some(argument) if is_defined_literal(argument) => {
                         if mutable {
@@ -1895,6 +1898,23 @@ fn receiver_of<'a>(call: &CallExpression<'a>, allocator: &'a Allocator) -> Optio
 }
 
 /// How many times `expression` reads `symbol`.
+/// Whether the default of the parameter at `position` mentions that or a later one.
+fn reads_early(
+    parameters: &[oxc_ast::ast::FormalParameter<'_>],
+    position: usize,
+    scoping: &Scoping,
+) -> bool {
+    let default = parameters[position].initializer.as_deref();
+    default.is_some_and(|default| {
+        let mut later = parameters[position..].iter();
+        later.any(|it| {
+            let ids = it.pattern.get_binding_identifiers();
+            ids.iter()
+                .any(|id| uses(default, id.symbol_id(), scoping) > 0)
+        })
+    })
+}
+
 fn uses(expression: &Expression<'_>, symbol: SymbolId, scoping: &Scoping) -> usize {
     struct Count<'s> {
         scoping: &'s Scoping,
