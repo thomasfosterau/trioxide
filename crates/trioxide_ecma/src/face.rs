@@ -435,10 +435,6 @@ impl Counted for Rc<dyn Behind> {
         (**self).header()
     }
 
-    fn strong_count(&self) -> usize {
-        Rc::strong_count(self)
-    }
-
     fn share(&self) -> Rc<dyn Cyclic> {
         self.clone()
     }
@@ -512,7 +508,7 @@ impl FacedInstance {
     pub(crate) fn hold(&self, face: &Object) {
         if self.behind.known_face().keep(face) {
             // The face is newer than the instance.
-            heap::add_candidate(Reference::Instance(&self.behind));
+            heap::add_candidate(Reference::instance(&self.behind));
         }
     }
 
@@ -629,10 +625,6 @@ impl Counted for Rc<dyn Callable> {
         (**self).header()
     }
 
-    fn strong_count(&self) -> usize {
-        Rc::strong_count(self)
-    }
-
     fn share(&self) -> Rc<dyn Cyclic> {
         self.clone()
     }
@@ -652,7 +644,7 @@ impl FunctionBehind {
     /// See [`FacedInstance::hold`].
     pub(crate) fn hold(&self, face: &Object) {
         if self.behind.known_face().keep(face) {
-            heap::add_candidate(Reference::Instance(&self.behind));
+            heap::add_candidate(Reference::instance(&self.behind));
         }
     }
 
