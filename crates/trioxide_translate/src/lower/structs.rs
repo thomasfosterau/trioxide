@@ -1032,8 +1032,8 @@ impl<'a> Lowerer<'_, 'a> {
             String::new()
         };
         Some(match method {
-            ListMethod::IndexOf => Ex::number(format!("{list}.index_of(&{values})")).simple(),
-            ListMethod::Includes => Ex::boolean(format!("{list}.includes(&{values})")).simple(),
+            ListMethod::IndexOf => Ex::number(format!("{list}.index_of({values})")).simple(),
+            ListMethod::Includes => Ex::boolean(format!("{list}.includes({values})")).simple(),
             ListMethod::Fill => Ex::instance(format!("{list}.fill(&{values})"), list_type),
             ListMethod::Reverse => Ex::instance(format!("{list}.reverse()"), list_type),
             ListMethod::Sort => Ex::instance(format!("{list}.sort_as_text()?"), list_type),

@@ -12,8 +12,8 @@ use crate::{
     error,
     instance::Field,
     list::{ListKey, OptionalNumber, OptionalString},
-    operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
-    string::{Piece, StringBuilder, Units, latin1_unit},
+    operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string, trimmed},
+    string::{Piece, StackText, StringBuilder, Units, latin1_unit},
 };
 
 /// One of the operands of a chain of `+`, or a part of a template.
@@ -70,6 +70,33 @@ impl<'t> Part<'t> {
         Self(Content::Units(text.units().range(start, end)))
     }
 
+    /// `text.trim()`.
+    #[inline]
+    pub fn trim(text: &'t JsString) -> Self {
+        Self::trimmed(text, true, true)
+    }
+
+    /// `text.trimStart()`.
+    #[inline]
+    pub fn trim_start(text: &'t JsString) -> Self {
+        Self::trimmed(text, true, false)
+    }
+
+    /// `text.trimEnd()`.
+    #[inline]
+    pub fn trim_end(text: &'t JsString) -> Self {
+        Self::trimmed(text, false, true)
+    }
+
+    #[inline]
+    fn trimmed(text: &'t JsString, is_start: bool, is_end: bool) -> Self {
+        let (start, end) = trimmed(text, is_start, is_end);
+        if end - start == text.len() {
+            return Self(Content::Text(text));
+        }
+        Self(Content::Units(text.units().range(start, end)))
+    }
+
     /// `ToString` of a String or `undefined`.
     #[inline]
     pub fn optional(text: &'t OptionalString) -> Self {
@@ -116,6 +143,63 @@ impl<'t> Part<'t> {
             Content::Ascii(text) => Units::Latin1(text.as_bytes()),
             Content::Number(number) => Units::Latin1(number.as_bytes()),
         })
+    }
+}
+
+impl StackText {
+    /// `text.slice(start, end)`.
+    #[inline]
+    pub fn slice<'p>(
+        &'p mut self,
+        text: &'p JsString,
+        start: Option<f64>,
+        end: Option<f64>,
+    ) -> &'p JsString {
+        let (start, end) = sliced(text, start, end);
+        self.part(text, start, end)
+    }
+
+    /// `text.substring(start, end)`.
+    #[inline]
+    pub fn between<'p>(
+        &'p mut self,
+        text: &'p JsString,
+        start: Option<f64>,
+        end: Option<f64>,
+    ) -> &'p JsString {
+        let (start, end) = between(text, start, end);
+        self.part(text, start, end)
+    }
+
+    /// `text.trim()`.
+    #[inline]
+    pub fn trim<'p>(&'p mut self, text: &'p JsString) -> &'p JsString {
+        let (start, end) = trimmed(text, true, true);
+        self.part(text, start, end)
+    }
+
+    /// `text.trimStart()`.
+    #[inline]
+    pub fn trim_start<'p>(&'p mut self, text: &'p JsString) -> &'p JsString {
+        let (start, end) = trimmed(text, true, false);
+        self.part(text, start, end)
+    }
+
+    /// `text.trimEnd()`.
+    #[inline]
+    pub fn trim_end<'p>(&'p mut self, text: &'p JsString) -> &'p JsString {
+        let (start, end) = trimmed(text, false, true);
+        self.part(text, start, end)
+    }
+
+    /// [`concat`].
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
+    pub fn concat<const N: usize>(&mut self, parts: &[Part<'_>; N]) -> Completion<&JsString> {
+        self.short_or(&pieces(parts), || concat(parts))
     }
 }
 

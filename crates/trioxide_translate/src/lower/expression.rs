@@ -877,6 +877,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some((number, radix)) = self.module.analysis.to_radix(&self.module.scoping, it) {
             let number = self.expression(number).to_number();
+            if radix == 10 {
+                return Ex::number_text(&number);
+            }
             return Ex::string(format!("js::number_to_radix({number}, {radix})"));
         }
         if let Some(call) = self.bigint_call(it) {

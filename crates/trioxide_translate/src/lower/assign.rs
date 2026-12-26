@@ -157,6 +157,14 @@ impl<'a> Lowerer<'_, 'a> {
                 self.units.insert(symbol, unit.or_empty);
                 writeln!(out, "let {name} = {};", unit.code)
             }
+            Storage::Local
+                if self.is_looked_at(symbol, variable)
+                    && value.ty == Type::String
+                    && let Some(code) = self.stacked(&name, value) =>
+            {
+                self.borrowed.insert(symbol);
+                writeln!(out, "{code}")
+            }
             Storage::Local if self.can_borrow(symbol, variable, value) => {
                 self.borrowed.insert(symbol);
                 writeln!(out, "let {name} = {};", value.code)
@@ -245,7 +253,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether nothing assigns a variable, and no other Rust function uses it.
-    fn is_private(&self, symbol: SymbolId) -> bool {
+    pub(super) fn is_private(&self, symbol: SymbolId) -> bool {
         let what = Capture::Symbol(symbol);
         let mut frames = self.module.analysis.frames.iter();
         !self.module.scoping.symbol_is_mutated(symbol)

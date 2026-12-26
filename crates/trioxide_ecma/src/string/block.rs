@@ -11,7 +11,7 @@
 use std::{
     alloc::{self, Layout},
     iter,
-    mem::{self, ManuallyDrop},
+    mem::{self, ManuallyDrop, MaybeUninit},
     ptr::{self, NonNull},
     slice,
 };
@@ -19,7 +19,7 @@ use std::{
 use smallvec::SmallVec;
 
 use super::{JsString, Units};
-use crate::operations::MAX_LENGTH;
+use crate::{Completion, operations::MAX_LENGTH};
 
 /// The start of a string's block, or of a text that is part of the program.
 #[repr(C)]
@@ -30,7 +30,7 @@ pub(super) struct Header {
     length: u32,
     /// 0 until something asks for it.
     hash: u32,
-    /// How many references there are, or [`UNCOUNTED`].
+    /// How many references there are, [`UNCOUNTED`] or [`STACKED`].
     count: u32,
     kind: Kind,
     /// Whether code units take two bytes. Then at least one is above U+00FF.
@@ -40,6 +40,8 @@ pub(super) struct Header {
 
 /// The count of a text that is part of the program, which nothing changes or frees.
 const UNCOUNTED: u32 = u32::MAX;
+/// The count of a string in a [`StackText`], of which a clone is a copy.
+const STACKED: u32 = UNCOUNTED - 1;
 
 /// What follows a header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +277,39 @@ const fn hash_of(bytes: &[u8]) -> u32 {
 }
 
 impl JsString {
+    /// A clone of a string that can't have another reference.
+    #[inline(never)]
+    fn clone_uncounted(&self) -> Self {
+        if !self.is_stacked() {
+            // As `Rc` does. So many references take 32 GB.
+            std::process::abort();
+        }
+        self.part(0, self.len())
+    }
+
+    /// Whether it is in a [`StackText`], and so only there for a while.
+    #[inline]
+    pub(crate) fn is_stacked(&self) -> bool {
+        // SAFETY: a string's header is there for as long as the string.
+        unsafe { (*self.header()).count == STACKED }
+    }
+
+    /// The string whose memory has the code units, if it is there for as long as something keeps
+    /// it.
+    #[inline]
+    fn whole(&self) -> Option<&Self> {
+        let header = self.header();
+        // SAFETY: the header is there. A part is followed by the string that has the units.
+        let whole = unsafe {
+            if (*header).kind == Kind::Part {
+                &*payload::<Self>(header)
+            } else {
+                self
+            }
+        };
+        (!whole.is_stacked()).then_some(whole)
+    }
+
     /// The header, which is read through this pointer because it can change meanwhile.
     #[inline]
     fn header(&self) -> *mut Header {
@@ -628,30 +663,24 @@ impl JsString {
         let units = self.units().range(start, end);
         let header = self.header();
         let shift = u32::from(self.is_wide());
-        if (end - start) << shift < MIN_PART || shift != 0 && !units.is_wide() {
-            let part = Self::joining(end - start, iter::once(units));
-            // SAFETY: both headers are there.
-            unsafe {
-                if (*header).ascii == Ascii::Yes {
-                    (*part.header()).ascii = Ascii::Yes;
+        let is_shared = (end - start) << shift >= MIN_PART && (shift == 0 || units.is_wide());
+        let part = match self.whole() {
+            Some(whole) if is_shared => {
+                // SAFETY: `units` has joined it, and `whole` has these in its memory.
+                unsafe {
+                    let first = (*header).units.add(start << shift);
+                    Self::sharing(whole, first, end - start, shift != 0)
                 }
             }
-            return part;
-        }
-        // SAFETY: `units` has joined it. A part is followed by the string that has the units.
+            _ => Self::joining(end - start, iter::once(units)),
+        };
+        // SAFETY: both headers are there.
         unsafe {
-            let whole = if (*header).kind == Kind::Part {
-                &*payload::<Self>(header)
-            } else {
-                self
-            };
-            let first = (*header).units.add(start << shift);
-            let part = Self::sharing(whole, first, end - start, shift != 0);
             if (*header).ascii == Ascii::Yes {
                 (*part.header()).ascii = Ascii::Yes;
             }
-            part
         }
+        part
     }
 
     /// Whether every code unit is ASCII.
@@ -893,6 +922,139 @@ impl JsString {
     }
 }
 
+/// How many bytes the longest string has that a [`StackText`] has room for.
+const MOST_STACKED: usize = 48;
+
+/// Where a function keeps a string that it needs only for a while, without allocating.
+///
+/// What it gives out is as good as any other string. Something that keeps the string clones it,
+/// which copies it.
+#[repr(C)]
+pub struct StackText {
+    header: MaybeUninit<Header>,
+    /// The string whose code units these are, which outlasts this. It isn't counted.
+    whole: MaybeUninit<JsString>,
+    /// The string that is given out: this one, or one that is allocated.
+    text: MaybeUninit<JsString>,
+    is_allocated: bool,
+    units: MaybeUninit<[u8; MOST_STACKED]>,
+}
+
+impl Default for StackText {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StackText {
+    /// One without a string.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            header: MaybeUninit::uninit(),
+            whole: MaybeUninit::uninit(),
+            text: MaybeUninit::uninit(),
+            is_allocated: false,
+            units: MaybeUninit::uninit(),
+        }
+    }
+
+    /// Keeps a string that is allocated.
+    #[inline]
+    pub(crate) fn allocated(&mut self, text: JsString) -> &JsString {
+        self.clear();
+        self.is_allocated = true;
+        self.text.write(text)
+    }
+
+    /// The part of `text` from `start` to before `end`.
+    #[inline]
+    pub(crate) fn part<'p>(
+        &'p mut self,
+        text: &'p JsString,
+        start: usize,
+        end: usize,
+    ) -> &'p JsString {
+        let units = text.units().range(start, end);
+        // Without any unit above U+00FF, the part isn't wide.
+        let (first, is_wide) = match units {
+            Units::Latin1(units) => (units.as_ptr(), false),
+            Units::Utf16(all) if units.is_wide() => (all.as_ptr().cast(), true),
+            Units::Utf16(_) => return self.allocated(text.substring(start, end)),
+        };
+        let header = text.header();
+        // SAFETY: a part is followed by the string that has the units.
+        let whole = unsafe {
+            if (*header).kind == Kind::Part {
+                (*payload::<JsString>(header)).0
+            } else {
+                text.0
+            }
+        };
+        // SAFETY: that is a string's header, which outlasts this.
+        self.whole.write(unsafe { JsString::from_header(whole) });
+        self.give(first, end - start, Kind::Part, is_wide)
+    }
+
+    /// The string of pieces, which `allocate` makes unless all are at most U+00FF and there is room.
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
+    pub(crate) fn short_or<const N: usize>(
+        &mut self,
+        pieces: &[Piece<'_>; N],
+        allocate: impl FnOnce() -> Completion<JsString>,
+    ) -> Completion<&JsString> {
+        match short_pieces(pieces) {
+            Some((length, all)) if length <= MOST_STACKED => {
+                let units = self.units.as_mut_ptr().cast();
+                // SAFETY: there is room for the bytes of all pieces.
+                unsafe { write_short(&all, units) };
+                Ok(self.give(units, length, Kind::Whole, false))
+            }
+            _ => Ok(self.allocated(allocate()?)),
+        }
+    }
+
+    /// The string with these code units, which last as long as this is borrowed.
+    #[inline]
+    fn give(&mut self, units: *const u8, length: usize, kind: Kind, is_wide: bool) -> &JsString {
+        self.clear();
+        let place: *mut Self = self;
+        // SAFETY: this stays where it is while the string is borrowed. What the kind says is in
+        // the field after the header. The string is never dropped, as `is_allocated` isn't set.
+        unsafe {
+            let header = place.cast::<Header>();
+            header.write(Header {
+                count: STACKED,
+                ..Header::new(units, length, kind, is_wide)
+            });
+            let text = (&raw mut (*place).text).cast::<JsString>();
+            text.write(JsString::from_header(NonNull::new_unchecked(header)));
+            &*text
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        if mem::take(&mut self.is_allocated) {
+            // SAFETY: there is one then, which nothing uses any more.
+            unsafe { self.text.assume_init_drop() };
+        }
+    }
+}
+
+impl Drop for StackText {
+    #[inline]
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// The bytes of pieces, and how many those are, if every piece is short.
 #[expect(
     clippy::inline_always,
@@ -957,12 +1119,10 @@ impl Clone for JsString {
         // SAFETY: the header is there, and is written to only if it is counted.
         unsafe {
             let count = (*header).count;
-            if count != UNCOUNTED {
-                if count == UNCOUNTED - 1 {
-                    // As `Rc` does. So many references take 32 GB.
-                    std::process::abort();
-                }
+            if count < STACKED - 1 {
                 (*header).count = count + 1;
+            } else if count != UNCOUNTED {
+                return self.clone_uncounted();
             }
             Self::from_header(self.0)
         }
