@@ -2558,6 +2558,8 @@ struct Walker<'w, 'c, 'a> {
     named: RefCell<FxHashSet<usize>>,
     /// The slots that are given something this knows nothing of.
     doubtful: FxHashSet<Slot>,
+    /// What something that nothing is known of flows to.
+    unknown: Vec<usize>,
     /// The object literals that are evaluated.
     objects: Vec<Made>,
     /// The kinds of objects that `next()` of an iterator makes.
@@ -2697,6 +2699,8 @@ struct Walker<'w, 'c, 'a> {
     names_in: Vec<(usize, NodeId, Vec<usize>)>,
     /// What [`InstanceTypes::claim`] has, with the module.
     claims: Vec<(usize, NodeId, claims::Use)>,
+    /// Those whose values go where any value can be.
+    unneeded: FxHashSet<(usize, NodeId)>,
     /// An expression that isn't taken for what the private name used on it says.
     unclaimed: Option<NodeId>,
     /// The uses of private names on what nothing is known to give a value, and those among them
@@ -2743,6 +2747,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             texts: RefCell::default(),
             named: RefCell::default(),
             doubtful: FxHashSet::default(),
+            unknown: Vec::new(),
             objects: Vec::new(),
             firsts: Vec::new(),
             unordered: Vec::new(),
@@ -2813,6 +2818,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             others: Vec::new(),
             names_in: Vec::new(),
             claims: Vec::new(),
+            unneeded: FxHashSet::default(),
             unclaimed: None,
             valueless: FxHashSet::default(),
             settled: FxHashSet::default(),
@@ -2855,6 +2861,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         self.drop_mixed();
+        self.drop_unknown();
         for (kind, name) in std::mem::take(&mut self.doubts) {
             if self.parsed.contains(&kind) && !self.is_doubted(kind, name) {
                 self.doubted.push((kind, name));
@@ -2868,6 +2875,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if !self.has_dropped {
             self.check_written();
             self.drop_mixed();
+        }
+    }
+
+    /// Drops what something unknown flows to, unless something else changed first. More code may
+    /// run then, such as methods that untyped code calls, which may give that a value.
+    fn drop_unknown(&mut self) {
+        if !self.has_dropped {
+            for class in std::mem::take(&mut self.unknown) {
+                self.drop_class(Some(class));
+            }
         }
     }
 
@@ -3963,6 +3980,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             found[module].0.tests.insert(node, test);
         }
         for &(module, node, it) in &self.claims {
+            if self.unneeded.contains(&(module, node)) {
+                continue;
+            }
             if let Some(&of) = ids.get(&families.root(it.class)) {
                 let claim = self.claim(it, of, number);
                 let ty = InstanceType {
@@ -4806,10 +4826,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if ty == Ty::default() {
                 self.doubtful.insert(slot);
                 // Such code never runs, so that an instance is behind any value is enough there.
+                // Where any value can be, an instance is in an object.
                 let count = self.context.candidates.len();
-                self.drop_class(holds.class.filter(|class| *class >= count));
+                let is_enough =
+                    |class| class < count || self.is_boxable(class) && self.can_be_boxed(holds);
+                if !holds.class.is_some_and(is_enough) {
+                    self.unknown.extend(holds.class);
+                }
                 if let Slot::Element(kind) | Slot::Key(kind) = slot {
-                    self.drop_class(Some(kind));
+                    self.unknown.push(kind);
                 }
             }
             if let Slot::Field(class, field) = slot {
@@ -5597,6 +5622,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Goes through an expression whose value is used in a way that instances allow.
     fn walk(&mut self, expression: &Expression<'a>) {
+        if matches!(expression, Expression::Identifier(_)) {
+            self.note_valueless(expression);
+        }
         if let Some(claim) = self.claimed(expression, self.own_ty(expression)) {
             self.walk_claimed(expression, claim);
             return;
@@ -6535,7 +6563,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Something this knows nothing of, or that isn't such an object.
             if self.is_checking {
                 self.visit_expression(from);
-                self.drop_class(Some(to));
+                if ty == Ty::default() {
+                    self.unknown.push(to);
+                } else {
+                    self.drop_class(Some(to));
+                }
             } else {
                 self.walk(from);
             }
