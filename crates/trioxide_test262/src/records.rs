@@ -45,19 +45,24 @@ fn reason(failure: &Failure) -> String {
 impl Expectations {
     pub fn read(directory: &Path) -> io::Result<Self> {
         let mut own = Self::default();
-        if !directory.exists() {
-            return Ok(own);
-        }
-        for group in fs::read_dir(directory)? {
-            let group = group?.path();
-            for file in fs::read_dir(&group)? {
-                let file = file?.path();
-                let area = file.with_extension("");
-                let area = area.strip_prefix(directory).unwrap_or(&area);
-                own.parse(&area.to_string_lossy().replace('\\', "/"), &file)?;
-            }
+        if directory.exists() {
+            own.visit(directory, directory)?;
         }
         Ok(own)
+    }
+
+    fn visit(&mut self, root: &Path, directory: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                self.visit(root, &path)?;
+                continue;
+            }
+            let area = path.with_extension("");
+            let area = area.strip_prefix(root).unwrap_or(&area);
+            self.parse(&area.to_string_lossy().replace('\\', "/"), &path)?;
+        }
+        Ok(())
     }
 
     fn parse(&mut self, area: &str, file: &Path) -> io::Result<()> {
@@ -238,6 +243,42 @@ pub fn summary(results: &Results) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_are_read_as_they_were_written() {
+        let failure = |kind| {
+            Some(Failure {
+                kind,
+                detail: "eval".to_owned(),
+            })
+        };
+        let run = |test: &str, variant| (test.to_owned(), variant);
+        let results = Results::from([
+            (run("harness/a.js", Variant::Sloppy), failure(Kind::Wrong)),
+            (run("harness/a.js", Variant::Strict), None),
+            (run("a/b/c/d.js", Variant::Sloppy), failure(Kind::Rust)),
+            (run("a/b/c/d.js", Variant::Strict), failure(Kind::Rust)),
+            (run("a/b/e.js", Variant::Module), failure(Kind::Unsupported)),
+        ]);
+        let tests = results.keys().map(|(test, _)| test.clone()).collect();
+        let mut written = Expectations::default();
+        written.update(&results, &tests);
+        let directory = std::env::temp_dir().join(format!("test262-{}", std::process::id()));
+        written
+            .write(&directory, |test| {
+                Ok(match test {
+                    "a/b/e.js" => &[Variant::Module],
+                    _ => &[Variant::Sloppy, Variant::Strict],
+                })
+            })
+            .unwrap();
+        let read = Expectations::read(&directory);
+        fs::remove_dir_all(&directory).unwrap();
+        let read = read.unwrap();
+        for (run, failure) in &results {
+            assert_eq!(read.has(run), failure.is_some(), "{run:?}");
+        }
+    }
 
     #[test]
     fn areas_are_two_directories() {

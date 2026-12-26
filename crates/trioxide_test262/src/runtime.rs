@@ -152,10 +152,6 @@ impl Runtime {
         program: &NativeProgram,
         directory: &Path,
     ) -> io::Result<Result<PathBuf, String>> {
-        if !program.host.is_empty() || !program.islands.is_empty() {
-            let host = program.host.join(", ");
-            return Ok(Err(format!("it needs more than the runtime: {host}")));
-        }
         let source = directory.join("src");
         if source.exists() {
             fs::remove_dir_all(&source)?;

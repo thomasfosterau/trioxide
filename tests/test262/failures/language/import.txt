@@ -1,0 +1,114 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+import-attributes/json-extensibility-array.js | rust
+import-attributes/json-extensibility-object.js | rust
+import-attributes/json-idempotency.js | rust
+import-attributes/json-invalid.js | rust
+import-attributes/json-named-bindings.js | rust
+import-attributes/json-value-array.js | rust
+import-attributes/json-value-boolean.js | rust
+import-attributes/json-value-null.js | rust
+import-attributes/json-value-number.js | rust
+import-attributes/json-value-object.js | rust
+import-attributes/json-value-string.js | rust
+import-attributes/json-via-namespace.js | rust
+import-attributes/text-empty.js | unsupported: "./text-empty_FIXTURE" can't be compiled to Rust: only modules with source in the program can be imported
+import-attributes/text-javascript.js | rejected
+import-attributes/text-self.js | unsupported: "./text-self.js" does not provide an export for this name
+import-attributes/text-string.js | unsupported: "./text-string_FIXTURE" can't be compiled to Rust: only modules with source in the program can be imported
+import-attributes/text-via-namespace.js | unsupported: "./text-via-namespace_FIXTURE" can't be compiled to Rust: only modules with source in the program can be imported
+import-bytes/bytes-from-empty.js | unsupported: "./bytes-from-empty_FIXTURE.bin" can't be compiled to Rust: only modules with source in the program can be imported
+import-bytes/bytes-from-js.js | unsupported: "./bytes-from-js_FIXTURE.js" does not provide an export for this name
+import-bytes/bytes-from-json.js | rust
+import-bytes/bytes-from-png.js | unsupported: "./bytes-from-png_FIXTURE.png" can't be compiled to Rust: only modules with source in the program can be imported
+import-bytes/bytes-from-txt.js | unsupported: "./bytes-from-txt_FIXTURE.txt" can't be compiled to Rust: only modules with source in the program can be imported
+import-defer/deferred-namespace-object/identity.js | wrong
+import-defer/deferred-namespace-object/json-module.js | rust
+import-defer/deferred-namespace-object/reexport-deferred-ns-evaluation.js | wrong
+import-defer/deferred-namespace-object/to-string-tag.js | wrong
+import-defer/errors/get-other-while-dep-evaluating-async/main.js | wrong
+import-defer/errors/get-other-while-dep-evaluating/main.js | wrong
+import-defer/errors/get-other-while-evaluating-async/main.js | wrong
+import-defer/errors/get-other-while-evaluating/main.js | wrong
+import-defer/errors/get-self-while-defer-evaluating/main.js | wrong
+import-defer/errors/get-self-while-evaluating-async/main.js | wrong
+import-defer/errors/get-self-while-evaluating.js | wrong
+import-defer/errors/module-throws/defer-import-after-evaluation.js | wrong
+import-defer/errors/module-throws/third-party-evaluation-after-defer-import.js | wrong
+import-defer/errors/module-throws/trigger-evaluation.js | wrong
+import-defer/errors/resolution-error/import-defer-of-missing-module-fails.js | unsupported: "./missing.js" can't be compiled to Rust: only modules with source in the program can be imported
+import-defer/evaluation-sync/import-defer-does-not-evaluate.js | wrong
+import-defer/evaluation-sync/module-imported-defer-and-eager.js | wrong
+import-defer/evaluation-top-level-await/async-cycle-dependency-of-deferred-module/main.js | wrong
+import-defer/evaluation-top-level-await/flattening-order/main.js | wrong
+import-defer/evaluation-top-level-await/import-defer-transitive-async-module/main.js | wrong
+import-defer/evaluation-top-level-await/sync-dependency-of-deferred-async-module/main.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-defineOwnProperty.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-delete.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-get-in-prototype.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-get.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-getOwnProperty.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-hasProperty-in-prototype.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-hasProperty.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-super-get.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-super-property-define.js | wrong
+import-defer/evaluation-triggers/ignore-exported-then-super-property-set-exported.js | wrong
+import-defer/evaluation-triggers/ignore-getPrototypeOf.js | wrong
+import-defer/evaluation-triggers/ignore-isExtensible.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-defineOwnProperty.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-delete.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-get-in-prototype.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-get.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-getOwnProperty.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-hasProperty-in-prototype.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-hasProperty.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-super-get.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-super-property-define.js | wrong
+import-defer/evaluation-triggers/ignore-not-exported-then-super-property-set-exported.js | wrong
+import-defer/evaluation-triggers/ignore-preventExtensions.js | wrong
+import-defer/evaluation-triggers/ignore-private-name-access.js | wrong
+import-defer/evaluation-triggers/ignore-set-string-exported.js | wrong
+import-defer/evaluation-triggers/ignore-set-string-not-exported.js | wrong
+import-defer/evaluation-triggers/ignore-setPrototypeOf.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-defineOwnProperty.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-delete.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-get-in-prototype.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-get.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-getOwnProperty.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-hasProperty-in-prototype.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-hasProperty.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-super-get.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-super-property-define.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-other-super-property-set-exported.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-defineOwnProperty.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-delete.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-get-in-prototype.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-get.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-getOwnProperty.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-hasProperty-in-prototype.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-hasProperty.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-super-get.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-super-property-define.js | wrong
+import-defer/evaluation-triggers/ignore-symbol-toStringTag-super-property-set-exported.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-defineOwnProperty.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-delete.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-get-in-prototype.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-get.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-getOwnProperty.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-hasProperty-in-prototype.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-hasProperty.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-super-get.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-super-property-define.js | wrong
+import-defer/evaluation-triggers/trigger-exported-string-super-property-set-exported.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-defineOwnProperty.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-delete.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-get-in-prototype.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-get.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-getOwnProperty.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-hasProperty-in-prototype.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-hasProperty.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-super-get.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-super-property-define.js | wrong
+import-defer/evaluation-triggers/trigger-not-exported-string-super-property-set-exported.js | wrong
+import-defer/evaluation-triggers/trigger-ownPropertyKey-names.js | wrong
+import-defer/evaluation-triggers/trigger-ownPropertyKeys-symbols.js | wrong
+import-defer/evaluation-triggers/trigger-ownPropertyKeys.js | wrong

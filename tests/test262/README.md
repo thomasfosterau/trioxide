@@ -10,7 +10,7 @@ cargo run --release -p trioxide_test262 -- run --every 100   # what CI runs for 
 cargo run --release -p trioxide_test262 -- run --update language/statements/for-of
 ```
 
-It fetches the suite the first time, into `target/test262`. The whole suite is about 97,000 runs,
+It fetches the suite the first time, into `target/test262`. The whole suite is about 104,000 runs,
 most tests being run as sloppy and as strict code, and takes about 25 hours of a processor core. The
 `Test262` workflow runs it daily in parts, and by hand for a branch that changes the suite's setup.
 To record what it found, download its `test262-results` artifact and run
@@ -32,7 +32,7 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
 
 | | |
 |---|---|
-| `unsupported` | trioxide says it can't compile the program: `eval`, `with` |
+| `unsupported` | trioxide says it can't compile the program: `eval`, `with`; or the runner lacks `trioxide_host` |
 | `rejected` | trioxide says a correct program is wrong |
 | `accepted` | trioxide compiles what should be a syntax error |
 | `panic` | trioxide panics |
@@ -57,3 +57,8 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
   (`REPLACED` in `crates/trioxide_test262/src/program.rs`).
 - A test that must be rejected early passes if trioxide's parser rejects it as it is, or if trioxide
   finds an error in the program.
+
+## Results
+
+The first full run, on 2026-12-26: 81,857 of 103,970 runs pass (78.7%), or 90.5% of those tried,
+since the 13,562 for Temporal aren't. The workflow's summary has the table by directory.

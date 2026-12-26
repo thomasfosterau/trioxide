@@ -229,6 +229,11 @@ impl Suite {
         if is_syntax {
             return Ok(Err(Kind::Accepted.because("SyntaxError")));
         }
+        if !translated.host.is_empty() || !translated.islands.is_empty() {
+            return Ok(Err(
+                Kind::Unsupported.because("this runner has no trioxide_host")
+            ));
+        }
         let binary = match self.runtime.compile(&translated, directory)? {
             Ok(binary) => binary,
             Err(message) => {

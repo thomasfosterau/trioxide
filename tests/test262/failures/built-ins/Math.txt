@@ -1,0 +1,16 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+f16round/length.js | wrong
+f16round/name.js | wrong
+f16round/not-a-constructor.js | wrong
+f16round/prop-desc.js | wrong
+f16round/value-conversion.js | wrong
+sumPrecise/length.js | wrong
+sumPrecise/name.js | wrong
+sumPrecise/not-a-constructor.js | wrong
+sumPrecise/prop-desc.js | wrong
+sumPrecise/sum-is-NaN.js | wrong
+sumPrecise/sum-is-infinite.js | wrong
+sumPrecise/sum-is-minus-zero.js | wrong
+sumPrecise/sum.js | wrong
+sumPrecise/takes-iterable.js | wrong
+sumPrecise/throws-on-non-number.js | wrong

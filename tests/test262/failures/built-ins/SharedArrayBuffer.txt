@@ -1,0 +1,5 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+data-allocation-after-object-creation.js | wrong
+proto-from-ctor-realm.js | wrong
+return-abrupt-from-length-symbol.js | wrong
+return-abrupt-from-length.js | wrong

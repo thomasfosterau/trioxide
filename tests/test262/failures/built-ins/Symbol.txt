@@ -1,0 +1,18 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+asyncDispose/cross-realm.js | wrong
+asyncIterator/cross-realm.js | wrong
+dispose/cross-realm.js | wrong
+for/cross-realm.js | wrong
+hasInstance/cross-realm.js | wrong
+isConcatSpreadable/cross-realm.js | wrong
+iterator/cross-realm.js | wrong
+keyFor/cross-realm.js | wrong
+match/cross-realm.js | wrong
+matchAll/cross-realm.js | wrong
+replace/cross-realm.js | wrong
+search/cross-realm.js | wrong
+species/cross-realm.js | wrong
+split/cross-realm.js | wrong
+toPrimitive/cross-realm.js | wrong
+toStringTag/cross-realm.js | wrong
+unscopables/cross-realm.js | wrong

@@ -1,0 +1,48 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+apply/arguments-realm.js | wrong
+apply/null-handler-realm.js | wrong
+apply/trap-is-not-callable-realm.js | wrong
+construct/arguments-realm.js | wrong
+construct/null-handler-realm.js | wrong
+construct/return-not-object-throws-boolean-realm.js | wrong
+construct/return-not-object-throws-null-realm.js | wrong
+construct/return-not-object-throws-number-realm.js | wrong
+construct/return-not-object-throws-string-realm.js | wrong
+construct/return-not-object-throws-symbol-realm.js | wrong
+construct/return-not-object-throws-undefined-realm.js | wrong
+construct/trap-is-not-callable-realm.js | wrong
+construct/trap-is-undefined-proto-from-cross-realm-newtarget.js | wrong
+construct/trap-is-undefined-proto-from-newtarget-realm.js | wrong
+create-target-is-not-a-constructor.js | wrong
+defineProperty/desc-realm.js | wrong
+defineProperty/null-handler-realm.js | wrong
+defineProperty/targetdesc-configurable-desc-not-configurable-realm.js | wrong
+defineProperty/targetdesc-not-compatible-descriptor-not-configurable-target-realm.js | wrong
+defineProperty/targetdesc-not-compatible-descriptor-realm.js | wrong
+defineProperty/targetdesc-undefined-not-configurable-descriptor-realm.js | wrong
+defineProperty/targetdesc-undefined-target-is-not-extensible-realm.js | wrong
+defineProperty/trap-is-not-callable-realm.js | wrong
+deleteProperty/trap-is-not-callable-realm.js | wrong
+get-fn-realm-recursive.js | wrong
+get-fn-realm.js | wrong
+get/trap-is-not-callable-realm.js | wrong
+getOwnPropertyDescriptor/result-type-is-not-object-nor-undefined-realm.js | wrong
+getOwnPropertyDescriptor/trap-is-not-callable-realm.js | wrong
+getPrototypeOf/trap-is-not-callable-realm.js | wrong
+has/call-with.js | unsupported: with can't be compiled to Rust
+has/null-handler-using-with.js | unsupported: with can't be compiled to Rust
+has/return-false-target-not-extensible-using-with.js | unsupported: with can't be compiled to Rust
+has/return-false-target-prop-exists-using-with.js | unsupported: with can't be compiled to Rust
+has/return-false-targetdesc-not-configurable-using-with.js | unsupported: with can't be compiled to Rust
+has/return-is-abrupt-with.js | unsupported: with can't be compiled to Rust
+has/return-true-target-prop-exists-using-with.js | unsupported: with can't be compiled to Rust
+has/trap-is-not-callable-realm.js | wrong
+has/trap-is-not-callable-using-with.js | unsupported: with can't be compiled to Rust
+has/trap-is-undefined-using-with.js | unsupported: with can't be compiled to Rust
+isExtensible/trap-is-not-callable-realm.js | wrong
+ownKeys/return-not-list-object-throws-realm.js | wrong
+ownKeys/trap-is-not-callable-realm.js | wrong
+preventExtensions/trap-is-not-callable-realm.js | wrong
+revocable/tco-fn-realm.js | wrong
+set/trap-is-not-callable-realm.js | wrong
+setPrototypeOf/trap-is-not-callable-realm.js | wrong

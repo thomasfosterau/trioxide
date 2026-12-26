@@ -1,0 +1,27 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+custom-proto-access-detaches-buffer.js | wrong
+custom-proto-access-resizes-buffer-invalid-by-length.js | wrong
+custom-proto-access-resizes-buffer-invalid-by-offset.js | wrong
+proto-from-ctor-realm-sab.js | wrong
+proto-from-ctor-realm.js | wrong
+prototype/byteLength/detached-buffer.js | wrong
+prototype/byteLength/resizable-array-buffer-auto.js | wrong
+prototype/byteLength/resizable-array-buffer-fixed.js | wrong
+prototype/byteOffset/detached-buffer.js | wrong
+prototype/byteOffset/resizable-array-buffer-auto.js | wrong
+prototype/byteOffset/resizable-array-buffer-fixed.js | wrong
+prototype/setBigInt64/immutable-buffer.js | wrong
+prototype/setBigUint64/immutable-buffer.js | wrong
+prototype/setFloat16/immutable-buffer.js | wrong
+prototype/setFloat32/immutable-buffer.js | wrong
+prototype/setFloat64/immutable-buffer.js | wrong
+prototype/setInt16/immutable-buffer.js | wrong
+prototype/setInt32/immutable-buffer.js | wrong
+prototype/setInt8/immutable-buffer.js | wrong
+prototype/setUint16/immutable-buffer.js | wrong
+prototype/setUint32/immutable-buffer.js | wrong
+prototype/setUint8/immutable-buffer.js | wrong
+return-abrupt-tonumber-byteoffset-sab.js | wrong
+return-abrupt-tonumber-byteoffset-symbol-sab.js | wrong
+return-abrupt-tonumber-byteoffset-symbol.js | wrong
+return-abrupt-tonumber-byteoffset.js | wrong

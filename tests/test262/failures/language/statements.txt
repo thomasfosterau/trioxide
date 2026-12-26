@@ -1,0 +1,586 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+async-function/cptn-decl.js | unsupported: eval can't be compiled ahead of time
+async-function/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
+async-function/evaluation-body.js | wrong
+async-function/unscopables-with-in-nested-fn.js | unsupported: with can't be compiled to Rust
+async-function/unscopables-with.js | unsupported: with can't be compiled to Rust
+async-generator/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
+async-generator/unscopables-with-in-nested-fn.js | unsupported: with can't be compiled to Rust
+async-generator/unscopables-with.js | unsupported: with can't be compiled to Rust
+async-generator/yield-star-return-then-getter-ticks.js | wrong
+await-using/syntax/await-using-not-allowed-at-top-level-of-eval.js | unsupported: eval can't be compiled ahead of time
+await-using/throws-if-initializer-not-object.js | wrong
+block/tco-stmt-list.js | wrong
+block/tco-stmt.js | wrong
+break/S12.8_A7.js | unsupported: eval can't be compiled ahead of time
+class/cptn-decl.js | unsupported: eval can't be compiled ahead of time
+class/definition/methods-restricted-properties.js | wrong
+class/elements/arrow-body-derived-cls-direct-eval-contains-superproperty-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-derived-cls-direct-eval-contains-superproperty-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-derived-cls-direct-eval-err-contains-supercall-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-derived-cls-direct-eval-err-contains-supercall-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-derived-cls-direct-eval-err-contains-supercall.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-derived-cls-indirect-eval-contains-superproperty-1.js | wrong
+class/elements/arrow-body-derived-cls-indirect-eval-contains-superproperty-2.js | wrong
+class/elements/arrow-body-derived-cls-indirect-eval-err-contains-supercall-1.js | wrong
+class/elements/arrow-body-derived-cls-indirect-eval-err-contains-supercall-2.js | wrong
+class/elements/arrow-body-derived-cls-indirect-eval-err-contains-supercall.js | wrong
+class/elements/arrow-body-direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-indirect-eval-err-contains-newtarget.js | wrong
+class/elements/arrow-body-private-derived-cls-direct-eval-contains-superproperty-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-private-derived-cls-direct-eval-contains-superproperty-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-private-derived-cls-direct-eval-err-contains-supercall-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-private-derived-cls-direct-eval-err-contains-supercall-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-private-derived-cls-direct-eval-err-contains-supercall.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-private-derived-cls-indirect-eval-contains-superproperty-1.js | wrong
+class/elements/arrow-body-private-derived-cls-indirect-eval-contains-superproperty-2.js | wrong
+class/elements/arrow-body-private-derived-cls-indirect-eval-err-contains-supercall-1.js | wrong
+class/elements/arrow-body-private-derived-cls-indirect-eval-err-contains-supercall-2.js | wrong
+class/elements/arrow-body-private-derived-cls-indirect-eval-err-contains-supercall.js | wrong
+class/elements/arrow-body-private-direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-private-direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
+class/elements/arrow-body-private-indirect-eval-err-contains-newtarget.js | wrong
+class/elements/derived-cls-direct-eval-contains-superproperty-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/derived-cls-direct-eval-contains-superproperty-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/derived-cls-direct-eval-err-contains-supercall-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/derived-cls-direct-eval-err-contains-supercall-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/derived-cls-direct-eval-err-contains-supercall.js | unsupported: eval can't be compiled ahead of time
+class/elements/derived-cls-indirect-eval-contains-superproperty-1.js | wrong
+class/elements/derived-cls-indirect-eval-contains-superproperty-2.js | wrong
+class/elements/derived-cls-indirect-eval-err-contains-supercall-1.js | wrong
+class/elements/derived-cls-indirect-eval-err-contains-supercall-2.js | wrong
+class/elements/derived-cls-indirect-eval-err-contains-supercall.js | wrong
+class/elements/direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
+class/elements/direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
+class/elements/grammar-private-field-optional-chaining.js strict | wrong
+class/elements/indirect-eval-contains-arguments.js | wrong
+class/elements/indirect-eval-err-contains-newtarget.js | wrong
+class/elements/nested-derived-cls-direct-eval-contains-superproperty-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-derived-cls-direct-eval-contains-superproperty-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-derived-cls-direct-eval-err-contains-supercall-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-derived-cls-direct-eval-err-contains-supercall-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-derived-cls-direct-eval-err-contains-supercall.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-derived-cls-indirect-eval-contains-superproperty-1.js | wrong
+class/elements/nested-derived-cls-indirect-eval-contains-superproperty-2.js | wrong
+class/elements/nested-derived-cls-indirect-eval-err-contains-supercall-1.js | wrong
+class/elements/nested-derived-cls-indirect-eval-err-contains-supercall-2.js | wrong
+class/elements/nested-derived-cls-indirect-eval-err-contains-supercall.js | wrong
+class/elements/nested-direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-indirect-eval-contains-arguments.js | wrong
+class/elements/nested-indirect-eval-err-contains-newtarget.js | wrong
+class/elements/nested-private-derived-cls-direct-eval-contains-superproperty-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-private-derived-cls-direct-eval-contains-superproperty-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-private-derived-cls-direct-eval-err-contains-supercall-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-private-derived-cls-direct-eval-err-contains-supercall-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-private-derived-cls-direct-eval-err-contains-supercall.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-private-derived-cls-indirect-eval-contains-superproperty-1.js | wrong
+class/elements/nested-private-derived-cls-indirect-eval-contains-superproperty-2.js | wrong
+class/elements/nested-private-derived-cls-indirect-eval-err-contains-supercall-1.js | wrong
+class/elements/nested-private-derived-cls-indirect-eval-err-contains-supercall-2.js | wrong
+class/elements/nested-private-derived-cls-indirect-eval-err-contains-supercall.js | wrong
+class/elements/nested-private-direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-private-direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
+class/elements/nested-private-indirect-eval-contains-arguments.js | wrong
+class/elements/nested-private-indirect-eval-err-contains-newtarget.js | wrong
+class/elements/private-class-field-on-nonextensible-objects.js | wrong
+class/elements/private-derived-cls-direct-eval-contains-superproperty-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-derived-cls-direct-eval-contains-superproperty-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-derived-cls-direct-eval-err-contains-supercall-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-derived-cls-direct-eval-err-contains-supercall-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-derived-cls-direct-eval-err-contains-supercall.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-derived-cls-indirect-eval-contains-superproperty-1.js | wrong
+class/elements/private-derived-cls-indirect-eval-contains-superproperty-2.js | wrong
+class/elements/private-derived-cls-indirect-eval-err-contains-supercall-1.js | wrong
+class/elements/private-derived-cls-indirect-eval-err-contains-supercall-2.js | wrong
+class/elements/private-derived-cls-indirect-eval-err-contains-supercall.js | wrong
+class/elements/private-direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-field-visible-to-direct-eval-on-initializer.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-field-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-getter-shadowed-by-field-on-nested-class.js strict | wrong
+class/elements/private-getter-shadowed-by-getter-on-nested-class.js strict | wrong
+class/elements/private-getter-visible-to-direct-eval-on-initializer.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-getter-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-indirect-eval-contains-arguments.js | wrong
+class/elements/private-indirect-eval-err-contains-newtarget.js | wrong
+class/elements/private-method-visible-to-direct-eval-on-initializer.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-method-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-setter-visible-to-direct-eval-on-initializer.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-setter-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-static-field-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-static-getter-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-static-method-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
+class/elements/private-static-setter-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
+class/elements/privatefieldset-typeerror-1.js strict | wrong
+class/elements/privatename-not-valid-eval-earlyerr-1.js | unsupported: eval can't be compiled ahead of time
+class/elements/privatename-not-valid-eval-earlyerr-2.js | unsupported: eval can't be compiled ahead of time
+class/elements/privatename-not-valid-eval-earlyerr-3.js | unsupported: eval can't be compiled ahead of time
+class/elements/privatename-not-valid-eval-earlyerr-4.js | unsupported: eval can't be compiled ahead of time
+class/elements/privatename-not-valid-eval-earlyerr-5.js | unsupported: eval can't be compiled ahead of time
+class/elements/privatename-not-valid-eval-earlyerr-6.js | unsupported: eval can't be compiled ahead of time
+class/elements/privatename-not-valid-eval-earlyerr-7.js | unsupported: eval can't be compiled ahead of time
+class/elements/privatename-not-valid-eval-earlyerr-8.js | unsupported: eval can't be compiled ahead of time
+class/elements/static-field-init-with-this.js | unsupported: eval can't be compiled ahead of time
+class/elements/static-private-method-subclass-receiver.js strict | wrong
+class/method-static/dflt-params-ref-later.js strict | wrong
+class/name-binding/const.js | wrong
+class/params-dflt-gen-meth-ref-arguments.js | rust
+class/params-dflt-gen-meth-static-ref-arguments.js | rust
+class/params-dflt-meth-ref-arguments.js | rust
+class/params-dflt-meth-static-ref-arguments.js | rust
+class/restricted-properties.js | wrong
+class/scope-meth-paramsbody-var-open.js | wrong
+class/scope-name-lex-close.js | wrong
+class/scope-name-lex-open-heritage.js | wrong
+class/scope-name-lex-open-no-heritage.js | wrong
+class/scope-setter-paramsbody-var-open.js | wrong
+class/scope-static-meth-paramsbody-var-open.js | wrong
+class/scope-static-setter-paramsbody-var-open.js | wrong
+class/static-init-arguments-functions.js | rust
+class/static-init-arguments-methods.js | rust
+class/static-init-expr-new-target.js strict | rust
+class/strict-mode/arguments-callee.js | wrong
+class/subclass-builtins/subclass-Function.js | wrong
+class/subclass/builtin-objects/ArrayBuffer/regular-subclassing.js | wrong
+class/subclass/builtin-objects/Function/instance-length.js | wrong
+class/subclass/builtin-objects/Function/instance-name.js | wrong
+class/subclass/builtin-objects/Function/regular-subclassing.js | wrong
+class/subclass/builtin-objects/Function/super-must-be-called.js | wrong
+class/subclass/builtin-objects/GeneratorFunction/instance-length.js | wrong
+class/subclass/builtin-objects/GeneratorFunction/instance-name.js | wrong
+class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js | wrong
+class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js | wrong
+class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js | wrong
+class/subclass/class-definition-null-proto-this.js strict | wrong
+class/subclass/derived-class-return-override-catch-finally-arrow.js strict | wrong
+class/subclass/derived-class-return-override-finally-super-arrow.js strict | wrong
+class/subclass/private-class-field-on-nonextensible-return-override.js | wrong
+class/super/in-constructor-superproperty-evaluation.js | wrong
+class/super/in-static-setter.js strict | wrong
+const/cptn-value.js | unsupported: eval can't be compiled ahead of time
+const/syntax/const-invalid-assignment-next-expression-for.js | rust
+const/syntax/const-invalid-assignment-statement-body-for-of.js strict | rust
+continue/S12.7_A7.js | unsupported: eval can't be compiled ahead of time
+continue/labeled-continue-label-set-nested.js strict | timeout
+continue/labeled-continue-label-set.js strict | timeout
+do-while/S12.6.1_A3.js | unsupported: eval can't be compiled ahead of time
+do-while/S12.6.1_A5.js | unsupported: eval can't be compiled ahead of time
+do-while/S12.6.1_A7.js | unsupported: eval can't be compiled ahead of time
+do-while/S12.6.1_A8.js | unsupported: eval can't be compiled ahead of time
+do-while/cptn-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+do-while/cptn-normal.js | unsupported: eval can't be compiled ahead of time
+do-while/tco-body.js | wrong
+empty/cptn-value.js | unsupported: eval can't be compiled ahead of time
+expression/S12.4_A2_T1.js | unsupported: eval can't be compiled ahead of time
+expression/S12.4_A2_T2.js | unsupported: eval can't be compiled ahead of time
+for-await-of/async-func-decl-dstr-array-elem-init-simple-no-strict.js | wrong
+for-await-of/async-func-decl-dstr-obj-id-init-simple-no-strict.js | wrong
+for-await-of/async-gen-decl-dstr-array-elem-init-simple-no-strict.js | wrong
+for-await-of/async-gen-decl-dstr-array-elem-iter-rtrn-close-null.js | wrong
+for-await-of/async-gen-decl-dstr-array-elem-target-simple-no-strict.js | wrong
+for-await-of/async-gen-decl-dstr-obj-id-init-simple-no-strict.js | wrong
+for-in/S12.6.4_A3.1.js | unsupported: eval can't be compiled ahead of time
+for-in/S12.6.4_A3.js | unsupported: eval can't be compiled ahead of time
+for-in/S12.6.4_A4.1.js | unsupported: eval can't be compiled ahead of time
+for-in/S12.6.4_A4.js | unsupported: eval can't be compiled ahead of time
+for-in/cptn-decl-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+for-in/cptn-decl-itr.js | unsupported: eval can't be compiled ahead of time
+for-in/cptn-decl-skip-itr.js | unsupported: eval can't be compiled ahead of time
+for-in/cptn-decl-zero-itr.js | unsupported: eval can't be compiled ahead of time
+for-in/cptn-expr-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+for-in/cptn-expr-itr.js | unsupported: eval can't be compiled ahead of time
+for-in/cptn-expr-skip-itr.js | unsupported: eval can't be compiled ahead of time
+for-in/cptn-expr-zero-itr.js | unsupported: eval can't be compiled ahead of time
+for-in/scope-body-lex-open.js strict | wrong
+for-in/scope-head-lex-close.js strict | wrong
+for-in/scope-head-lex-open.js strict | wrong
+for-in/scope-head-var-none.js | unsupported: eval can't be compiled ahead of time
+for-of/cptn-decl-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+for-of/cptn-decl-itr.js | unsupported: eval can't be compiled ahead of time
+for-of/cptn-decl-no-itr.js | unsupported: eval can't be compiled ahead of time
+for-of/cptn-expr-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+for-of/cptn-expr-itr.js | unsupported: eval can't be compiled ahead of time
+for-of/cptn-expr-no-itr.js | unsupported: eval can't be compiled ahead of time
+for-of/dstr/array-elem-init-simple-no-strict.js | wrong
+for-of/dstr/array-elem-iter-rtrn-close-err.js | wrong
+for-of/dstr/array-elem-iter-rtrn-close-null.js | wrong
+for-of/dstr/array-elem-target-simple-no-strict.js | wrong
+for-of/dstr/array-elem-trlg-iter-list-rtrn-close-err.js | wrong
+for-of/dstr/array-elem-trlg-iter-list-rtrn-close-null.js | wrong
+for-of/dstr/array-elem-trlg-iter-rest-rtrn-close-err.js | wrong
+for-of/dstr/array-elem-trlg-iter-rest-rtrn-close-null.js | wrong
+for-of/dstr/array-rest-iter-rtrn-close-err.js | wrong
+for-of/dstr/array-rest-iter-rtrn-close-null.js | wrong
+for-of/scope-body-lex-open.js strict | wrong
+for-of/scope-head-lex-close.js strict | wrong
+for-of/scope-head-lex-open.js strict | wrong
+for-of/scope-head-var-none.js | unsupported: eval can't be compiled ahead of time
+for/S12.6.3_A5.js | unsupported: eval can't be compiled ahead of time
+for/cptn-decl-expr-iter.js | unsupported: eval can't be compiled ahead of time
+for/cptn-decl-expr-no-iter.js | unsupported: eval can't be compiled ahead of time
+for/cptn-expr-expr-iter.js | unsupported: eval can't be compiled ahead of time
+for/cptn-expr-expr-no-iter.js | unsupported: eval can't be compiled ahead of time
+for/head-init-expr-check-empty-inc-empty-completion.js | unsupported: eval can't be compiled ahead of time
+for/head-init-var-check-empty-inc-empty-completion.js | unsupported: eval can't be compiled ahead of time
+for/scope-body-var-none.js | unsupported: eval can't be compiled ahead of time
+for/scope-head-var-none.js | unsupported: eval can't be compiled ahead of time
+for/tco-const-body.js | wrong
+for/tco-let-body.js | wrong
+for/tco-lhs-body.js | wrong
+for/tco-var-body.js | wrong
+function/13.0-12-s.js | wrong
+function/13.0-13-s.js | unsupported: eval can't be compiled ahead of time
+function/13.0-15-s.js | unsupported: eval can't be compiled ahead of time
+function/13.0-16-s.js | unsupported: eval can't be compiled ahead of time
+function/13.0-17-s.js | unsupported: eval can't be compiled ahead of time
+function/13.0-7-s.js | unsupported: eval can't be compiled ahead of time
+function/13.0-8-s.js | unsupported: eval can't be compiled ahead of time
+function/13.0_4-17gs.js | wrong
+function/13.1-19-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-2-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-21-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-22-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-23-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-25-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-27-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-29-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-31-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-33-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-39-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-4-s.js | unsupported: eval can't be compiled ahead of time
+function/13.1-41-s.js | unsupported: eval can't be compiled ahead of time
+function/13.2-10-s.js | wrong
+function/13.2-11-s.js | wrong
+function/13.2-12-s.js | wrong
+function/13.2-13-s.js | wrong
+function/13.2-14-s.js | wrong
+function/13.2-15-s.js | wrong
+function/13.2-16-s.js | wrong
+function/13.2-17-s.js | wrong
+function/13.2-18-s.js | wrong
+function/13.2-19-b-3gs.js | wrong
+function/13.2-19-s.js | wrong
+function/13.2-2-s.js | wrong
+function/13.2-20-s.js | wrong
+function/13.2-21-s.js | wrong
+function/13.2-22-s.js | wrong
+function/13.2-25-s.js | wrong
+function/13.2-26-s.js | wrong
+function/13.2-30-s.js | wrong
+function/13.2-4-s.js | wrong
+function/13.2-5-s.js | wrong
+function/13.2-6-s.js | wrong
+function/13.2-7-s.js | wrong
+function/13.2-8-s.js | wrong
+function/13.2-9-s.js | wrong
+function/S13.2.2_A13.js | unsupported: eval can't be compiled ahead of time
+function/S13.2.2_A14.js | unsupported: eval can't be compiled ahead of time
+function/S13.2.2_A17_T2.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A17_T3.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A18_T1.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A18_T2.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A19_T1.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A19_T2.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A19_T3.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A19_T4.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A19_T5.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A19_T6.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A19_T7.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A19_T8.js | unsupported: with can't be compiled to Rust
+function/S13.2.2_A8_T3.js | wrong
+function/S13_A11_T1.js | wrong
+function/S13_A14_T1.js | unsupported: eval can't be compiled ahead of time
+function/S13_A15_T4.js | wrong
+function/arguments-with-arguments-fn.js | rust
+function/arguments-with-arguments-lex.js | rust
+function/cptn-decl.js | unsupported: eval can't be compiled ahead of time
+function/dflt-params-ref-later.js strict | wrong
+function/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
+function/name-eval-stricteval.js | unsupported: eval can't be compiled ahead of time
+function/name-unicode.js | unsupported: eval can't be compiled ahead of time
+function/param-duplicated-non-strict.js | rust
+function/param-duplicated-trailing-comma-non-strict.js | rust
+function/param-eval-stricteval.js | unsupported: eval can't be compiled ahead of time
+function/params-dflt-ref-arguments.js | rust
+function/scope-body-lex-distinct.js | unsupported: eval can't be compiled ahead of time
+function/scope-param-elem-var-close.js | unsupported: eval can't be compiled ahead of time
+function/scope-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
+function/scope-param-rest-elem-var-close.js | unsupported: eval can't be compiled ahead of time
+function/scope-param-rest-elem-var-open.js | unsupported: eval can't be compiled ahead of time
+function/scope-paramsbody-var-open.js | wrong
+function/unscopables-with-in-nested-fn.js | unsupported: with can't be compiled to Rust
+function/unscopables-with.js | unsupported: with can't be compiled to Rust
+generators/arguments-with-arguments-fn.js | rust
+generators/arguments-with-arguments-lex.js | rust
+generators/cptn-decl.js | unsupported: eval can't be compiled ahead of time
+generators/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
+generators/invoke-as-constructor.js strict | wrong
+generators/params-dflt-ref-arguments.js | rust
+generators/restricted-properties.js | wrong
+generators/scope-body-lex-distinct.js | unsupported: eval can't be compiled ahead of time
+generators/scope-param-elem-var-close.js | unsupported: eval can't be compiled ahead of time
+generators/scope-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
+generators/scope-param-rest-elem-var-close.js | unsupported: eval can't be compiled ahead of time
+generators/scope-param-rest-elem-var-open.js | unsupported: eval can't be compiled ahead of time
+generators/unscopables-with-in-nested-fn.js | unsupported: with can't be compiled to Rust
+generators/unscopables-with.js | unsupported: with can't be compiled to Rust
+if/S12.5_A2.js | unsupported: eval can't be compiled ahead of time
+if/cptn-else-false-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+if/cptn-else-false-nrml.js | unsupported: eval can't be compiled ahead of time
+if/cptn-else-true-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+if/cptn-else-true-nrml.js | unsupported: eval can't be compiled ahead of time
+if/cptn-empty-statement.js | unsupported: eval can't be compiled ahead of time
+if/cptn-no-else-false.js | unsupported: eval can't be compiled ahead of time
+if/cptn-no-else-true-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+if/cptn-no-else-true-nrml.js | unsupported: eval can't be compiled ahead of time
+if/tco-else-body.js | wrong
+if/tco-if-body.js | wrong
+labeled/cptn-break.js | unsupported: eval can't be compiled ahead of time
+labeled/cptn-nrml.js | unsupported: eval can't be compiled ahead of time
+labeled/tco.js | wrong
+let/cptn-value.js | unsupported: eval can't be compiled ahead of time
+return/tco.js | wrong
+switch/cptn-a-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-a-fall-thru-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-a-fall-thru-nrml.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-b-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-b-fall-thru-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-b-fall-thru-nrml.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-b-final.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-dflt-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-dflt-b-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-dflt-b-fall-thru-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-dflt-b-fall-thru-nrml.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-dflt-b-final.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-dflt-fall-thru-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-dflt-fall-thru-nrml.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-dflt-final.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-no-dflt-match-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-no-dflt-match-fall-thru-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-no-dflt-match-fall-thru-nrml.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-no-dflt-match-final.js | unsupported: eval can't be compiled ahead of time
+switch/cptn-no-dflt-no-match.js | unsupported: eval can't be compiled ahead of time
+switch/scope-var-none-case.js | unsupported: eval can't be compiled ahead of time
+switch/scope-var-none-dflt.js | unsupported: eval can't be compiled ahead of time
+switch/tco-case-body-dflt.js | wrong
+switch/tco-case-body.js | wrong
+switch/tco-dftl-body.js | wrong
+try/S12.14_A14.js | unsupported: with can't be compiled to Rust
+try/catch-parameter-boundnames-restriction-arguments-eval-throws.js | unsupported: eval can't be compiled ahead of time
+try/catch-parameter-boundnames-restriction-eval-eval-throws.js | unsupported: eval can't be compiled ahead of time
+try/completion-values.js | unsupported: eval can't be compiled ahead of time
+try/cptn-catch-empty-break.js | unsupported: eval can't be compiled ahead of time
+try/cptn-catch-empty-continue.js | unsupported: eval can't be compiled ahead of time
+try/cptn-catch-finally-empty-break.js | unsupported: eval can't be compiled ahead of time
+try/cptn-catch-finally-empty-continue.js | unsupported: eval can't be compiled ahead of time
+try/cptn-catch.js | unsupported: eval can't be compiled ahead of time
+try/cptn-finally-empty-break.js | unsupported: eval can't be compiled ahead of time
+try/cptn-finally-empty-continue.js | unsupported: eval can't be compiled ahead of time
+try/cptn-finally-from-catch.js | unsupported: eval can't be compiled ahead of time
+try/cptn-finally-skip-catch.js | unsupported: eval can't be compiled ahead of time
+try/cptn-finally-wo-catch.js | unsupported: eval can't be compiled ahead of time
+try/cptn-try.js | unsupported: eval can't be compiled ahead of time
+try/scope-catch-param-var-none.js | unsupported: eval can't be compiled ahead of time
+try/tco-catch-finally.js | wrong
+try/tco-catch.js | wrong
+try/tco-finally.js | wrong
+using/cptn-value.js | unsupported: eval can't be compiled ahead of time
+using/syntax/using-not-allowed-at-top-level-of-eval.js | unsupported: eval can't be compiled ahead of time
+using/throws-if-initializer-not-object.js | wrong
+variable/12.2.1-10-s.js | wrong
+variable/12.2.1-11.js | unsupported: eval can't be compiled ahead of time
+variable/12.2.1-16-s.js | wrong
+variable/12.2.1-17-s.js | wrong
+variable/12.2.1-18-s.js | unsupported: eval can't be compiled ahead of time
+variable/12.2.1-19-s.js | unsupported: eval can't be compiled ahead of time
+variable/12.2.1-2-s.js | unsupported: eval can't be compiled ahead of time
+variable/12.2.1-20-s.js | wrong
+variable/12.2.1-21-s.js | wrong
+variable/12.2.1-22-s.js | wrong
+variable/12.2.1-3-s.js | unsupported: eval can't be compiled ahead of time
+variable/12.2.1-4-s.js | unsupported: eval can't be compiled ahead of time
+variable/12.2.1-5-s.js | wrong
+variable/12.2.1-6-s.js | wrong
+variable/12.2.1-7-s.js | unsupported: eval can't be compiled ahead of time
+variable/12.2.1-8-s.js | unsupported: eval can't be compiled ahead of time
+variable/12.2.1-9-s.js | wrong
+variable/S12.2_A11.js | wrong
+variable/S12.2_A2.js | wrong
+variable/S12.2_A5.js | unsupported: eval can't be compiled ahead of time
+variable/S12.2_A9.js | wrong
+variable/binding-resolution.js | unsupported: with can't be compiled to Rust
+variable/cptn-value.js | unsupported: eval can't be compiled ahead of time
+while/S12.6.2_A3.js | unsupported: eval can't be compiled ahead of time
+while/S12.6.2_A5.js | unsupported: eval can't be compiled ahead of time
+while/S12.6.2_A7.js | unsupported: eval can't be compiled ahead of time
+while/S12.6.2_A8.js | unsupported: eval can't be compiled ahead of time
+while/cptn-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+while/cptn-iter.js | unsupported: eval can't be compiled ahead of time
+while/cptn-no-iter.js | unsupported: eval can't be compiled ahead of time
+while/tco-body.js | wrong
+with/12.10-0-1.js | unsupported: with can't be compiled to Rust
+with/12.10-0-10.js | unsupported: with can't be compiled to Rust
+with/12.10-0-11.js | unsupported: with can't be compiled to Rust
+with/12.10-0-12.js | unsupported: with can't be compiled to Rust
+with/12.10-0-3.js | unsupported: with can't be compiled to Rust
+with/12.10-0-7.js | unsupported: with can't be compiled to Rust
+with/12.10-0-8.js | unsupported: with can't be compiled to Rust
+with/12.10-0-9.js | unsupported: with can't be compiled to Rust
+with/12.10-2-1.js | unsupported: with can't be compiled to Rust
+with/12.10-2-2.js | unsupported: with can't be compiled to Rust
+with/12.10-2-3.js | unsupported: with can't be compiled to Rust
+with/12.10-2-4.js | unsupported: with can't be compiled to Rust
+with/12.10-2-5.js | unsupported: with can't be compiled to Rust
+with/12.10-7-1.js | unsupported: with can't be compiled to Rust
+with/12.10.1-10-s.js | unsupported: eval can't be compiled ahead of time
+with/12.10.1-12-s.js | unsupported: eval can't be compiled ahead of time
+with/12.10.1-13-s.js | unsupported: with can't be compiled to Rust
+with/12.10.1-5-s.js | wrong
+with/S12.10_A1.10_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.10_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.10_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.10_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.10_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.11_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.11_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.11_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.11_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.11_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.12_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.12_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.12_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.12_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.12_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.1_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.1_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.1_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.2_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.2_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.2_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.2_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.2_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.3_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.3_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.3_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.3_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.3_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.4_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.4_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.4_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.4_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.4_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.5_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.5_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.5_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.5_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.5_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.6_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.6_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.6_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.7_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.7_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.7_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.7_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.7_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.8_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.8_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.8_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.8_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.8_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.9_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.9_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A1.9_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.10_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.10_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.10_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.10_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.10_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.11_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.11_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.11_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.11_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.11_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.12_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.12_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.12_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.12_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.12_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.1_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.1_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.1_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.2_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.2_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.2_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.2_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.2_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.3_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.3_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.3_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.3_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.4_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.4_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.4_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.4_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.4_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.5_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.5_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.5_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.5_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.5_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.6_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.6_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.6_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.7_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.7_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.7_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.7_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.7_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.8_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.8_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.8_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.8_T4.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.8_T5.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.9_T1.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.9_T2.js | unsupported: with can't be compiled to Rust
+with/S12.10_A3.9_T3.js | unsupported: with can't be compiled to Rust
+with/S12.10_A4_T1.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A4_T2.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A4_T3.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A4_T4.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A4_T5.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A4_T6.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A5_T1.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A5_T2.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A5_T3.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A5_T4.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A5_T5.js | unsupported: eval can't be compiled ahead of time
+with/S12.10_A5_T6.js | unsupported: eval can't be compiled ahead of time
+with/binding-blocked-by-unscopables.js | unsupported: with can't be compiled to Rust
+with/binding-not-blocked-by-unscopables-falsey-prop.js | unsupported: with can't be compiled to Rust
+with/binding-not-blocked-by-unscopables-non-obj.js | unsupported: with can't be compiled to Rust
+with/cptn-abrupt-empty.js | unsupported: eval can't be compiled ahead of time
+with/cptn-nrml.js | unsupported: eval can't be compiled ahead of time
+with/get-binding-value-call-with-proxy-env.js | unsupported: with can't be compiled to Rust
+with/get-binding-value-idref-with-proxy-env.js | unsupported: with can't be compiled to Rust
+with/get-mutable-binding-binding-deleted-in-get-unscopables-strict-mode.js | unsupported: with can't be compiled to Rust
+with/get-mutable-binding-binding-deleted-in-get-unscopables.js | unsupported: with can't be compiled to Rust
+with/has-binding-call-with-proxy-env.js | unsupported: with can't be compiled to Rust
+with/has-binding-idref-with-proxy-env.js | unsupported: with can't be compiled to Rust
+with/has-property-err.js | unsupported: with can't be compiled to Rust
+with/let-block-with-newline.js | unsupported: with can't be compiled to Rust
+with/let-identifier-with-newline.js | unsupported: with can't be compiled to Rust
+with/scope-var-close.js | unsupported: with can't be compiled to Rust
+with/scope-var-open.js | unsupported: with can't be compiled to Rust
+with/set-mutable-binding-binding-deleted-in-get-unscopables-strict-mode.js | unsupported: with can't be compiled to Rust
+with/set-mutable-binding-binding-deleted-in-get-unscopables.js | unsupported: with can't be compiled to Rust
+with/set-mutable-binding-binding-deleted-with-typed-array-in-proto-chain-strict-mode.js | unsupported: with can't be compiled to Rust
+with/set-mutable-binding-binding-deleted-with-typed-array-in-proto-chain.js | unsupported: with can't be compiled to Rust
+with/set-mutable-binding-idref-compound-assign-with-proxy-env.js | unsupported: with can't be compiled to Rust
+with/set-mutable-binding-idref-with-proxy-env.js | unsupported: with can't be compiled to Rust
+with/unscopables-get-err.js | unsupported: with can't be compiled to Rust
+with/unscopables-inc-dec.js | unsupported: with can't be compiled to Rust
+with/unscopables-not-referenced-for-undef.js | unsupported: with can't be compiled to Rust
+with/unscopables-prop-get-err.js | unsupported: with can't be compiled to Rust
