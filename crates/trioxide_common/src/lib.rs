@@ -25,6 +25,10 @@ pub use path::relative_path;
 /// The values of the import attribute `type` that say how a module is made of a file.
 pub const IMPORT_TYPES: [&str; 3] = ["bytes", "json", "text"];
 
+/// The export that has a module's source object (`[[ModuleSource]]`), which `import source` imports.
+/// JavaScript modules have no such object, so only modules made for other kinds have the export.
+pub const MODULE_SOURCE: &str = "[[ModuleSource]]";
+
 /// The specifier that stands for an import with the attribute `type`. The same specifier without
 /// it is another module.
 pub fn typed_specifier(kind: &str, specifier: &str) -> String {

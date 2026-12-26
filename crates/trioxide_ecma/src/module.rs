@@ -506,11 +506,24 @@ pub fn require_async_module() -> Completion {
 /// A module `import()` may load: its specifier, its record and what makes its namespace.
 pub type KnownModule = (&'static str, Module, fn() -> Value);
 
-/// `import.source(…)` of a module of the program: JavaScript has no source for that.
-pub fn import_module_source(_: Module, _: fn() -> Value) -> Completion {
-    reject(crate::error::syntax_error(
-        "Source phase import object is not defined for the module",
-    ))
+/// `import.source(…)` of a module of the program: what a module that isn't JavaScript exports as its
+/// source. JavaScript has none.
+pub fn import_module_source(module: Module, namespace: fn() -> Value) -> Completion {
+    let name = PropertyKey::from("[[ModuleSource]]");
+    async_function_start(move |coroutine| async move {
+        coroutine.await_value(Value::Undefined).await?;
+        let namespace = namespace();
+        let object = namespace.as_object().expect("it is an object");
+        if !object.has_property(&name)? {
+            return Err(crate::error::syntax_error(
+                "Source phase import object is not defined for the module",
+            )
+            .into());
+        }
+        link(module);
+        coroutine.await_value(evaluate(module).into()).await?;
+        Ok(object.get(&name, &namespace)?)
+    })
 }
 
 /// The attribute `type` in the options of an `import(…)`.

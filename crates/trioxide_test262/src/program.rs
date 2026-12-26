@@ -88,6 +88,10 @@ impl Harness {
     pub fn of(checkout: &Path) -> io::Result<Self> {
         let define = checkout.join("trioxide-define.mjs");
         fs::write(&define, DEFINE)?;
+        let source = checkout.join("node_modules/<module source>");
+        fs::create_dir_all(&source)?;
+        fs::write(source.join("index.mjs"), MODULE_SOURCE)?;
+        fs::write(source.join("package.json"), r#"{ "main": "index.mjs" }"#)?;
         Ok(Self {
             directory: checkout.join("harness"),
             define,
@@ -112,6 +116,12 @@ impl Harness {
 
 /// The module that calls the function that has a test's code.
 const DEFINE: &str = "export function define(code) { code.call(globalThis); }\n";
+
+/// The module `<module source>`, which Test262 asks hosts for: one that has a source object.
+const MODULE_SOURCE: &str = "const prototype = Object.create($262.AbstractModuleSource.prototype);
+const source = Object.create(prototype);
+export { source as '[[ModuleSource]]' };
+";
 
 /// Makes a program of a test: what its file would have.
 pub fn program(

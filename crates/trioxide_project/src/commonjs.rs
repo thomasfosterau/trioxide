@@ -16,13 +16,16 @@ use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingPattern,
     CallExpression, Class, ClassElement, Expression, Function, IdentifierReference,
     ImportSpecifier, NewTarget, ObjectExpression, ObjectMethodKind, ObjectPropertyKind, Program,
-    PropertyKey, ReturnStatement, Statement, ThisExpression, VariableDeclarator,
+    PropertyKey, ReturnStatement, Statement, StaticMemberExpression, ThisExpression,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::SourceType;
-use oxc_syntax::{module_record::ExportExportName, reference::ReferenceId, scope::ScopeFlags};
+use oxc_syntax::{
+    module_record::ExportExportName, reference::ReferenceId, scope::ScopeFlags, symbol::SymbolId,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{
     IMPORT_TYPES,
@@ -238,7 +241,7 @@ pub(crate) fn find(
     if (is_entry || source_type.is_typescript())
         && !is_used
         && !is_required(&parsed.program)
-        && !(is_sloppy && needs_sloppy(source, source_type, semantic.scoping()))
+        && !(is_sloppy && needs_sloppy(source, source_type, &parsed.program, semantic.scoping()))
     {
         return None;
     }
@@ -291,12 +294,63 @@ fn top_this(
 
 /// Whether a file without anything of `CommonJS` obviously needs sloppy mode: it is no strict code,
 /// makes global variables, or asks for what called a function, which strict ones don't say.
-fn needs_sloppy(source: &str, source_type: SourceType, scoping: &Scoping) -> bool {
+fn needs_sloppy(
+    source: &str,
+    source_type: SourceType,
+    program: &Program<'_>,
+    scoping: &Scoping,
+) -> bool {
     let mut unresolved = scoping.root_unresolved_references().values().flatten();
     if unresolved.any(|id| scoping.get_reference(*id).is_write()) || source.contains(".caller") {
         return true;
     }
-    has_target(source) || !is_module_code(source, source_type)
+    let mut calls = CallArguments {
+        scoping,
+        functions: FxHashSet::default(),
+        read: Vec::new(),
+    };
+    if source.contains(".arguments") {
+        calls.visit_program(program);
+    }
+    calls.read.iter().any(|it| calls.functions.contains(it))
+        || has_target(source)
+        || !is_module_code(source, source_type)
+}
+
+/// Finds `f.arguments` of functions. Other objects often have such a property too.
+struct CallArguments<'s> {
+    scoping: &'s Scoping,
+    functions: FxHashSet<SymbolId>,
+    /// The variables that `arguments` is read of.
+    read: Vec<SymbolId>,
+}
+
+impl<'a> Visit<'a> for CallArguments<'_> {
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        let id = it.id.as_ref().and_then(|id| id.symbol_id.get());
+        self.functions.extend(id);
+        walk::walk_function(self, it, flags);
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(id), Some(Expression::FunctionExpression(_))) =
+            (&it.id, &it.init)
+        {
+            self.functions.extend(id.symbol_id.get());
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if it.property.name == "arguments"
+            && let Expression::Identifier(object) = &it.object
+        {
+            let reference = object.reference_id.get();
+            let symbol = reference.and_then(|it| self.scoping.get_reference(it).symbol_id());
+            self.read.extend(symbol);
+        }
+        walk::walk_static_member_expression(self, it);
+    }
 }
 
 /// Whether the code of a file is allowed in an ES module.
