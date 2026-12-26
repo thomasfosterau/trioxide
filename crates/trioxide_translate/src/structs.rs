@@ -25,6 +25,7 @@
 
 mod awaiting;
 mod boxing;
+mod class_values;
 mod dictionaries;
 mod errors;
 mod families;
@@ -78,7 +79,7 @@ pub use self::{
     },
     errors::ErrorStatement,
     families::Families,
-    functions::parameter_field,
+    functions::{THIS, parameter_field},
     iterables::{implied_call, implied_call_at, symbol_key, symbol_name},
     narrowing::Narrowing,
 };
@@ -86,6 +87,7 @@ use crate::{
     analysis::{Direct, Elements, FunctionPlace, Type, is_decorated},
     bigints::Width,
     bound_methods::own_method,
+    class_variables::had_no_dead_zone,
     declared::{Declared, DeclaredPrimitive, DeclaredShape, declared_primitive, json_parse},
     globals::Pattern,
     integers::Range,
@@ -204,6 +206,8 @@ pub struct StructClass {
     pub is_used: bool,
     /// Whether anything makes instances of exactly this class.
     pub is_constructed: bool,
+    /// Whether the program uses the class as a value.
+    pub is_value: bool,
     /// The fields that are public in the order that its instances get them, by their numbers, if
     /// that is always the same.
     pub properties: Option<Vec<usize>>,
@@ -735,11 +739,18 @@ pub struct Structs {
     pub made: FxHashMap<NodeId, usize>,
     /// The variant of what each object literal makes, if that is an enum.
     pub variants: FxHashMap<NodeId, usize>,
+    /// The functions that are values and use `this`, with the struct that it is an instance of.
+    pub receivers: FxHashMap<NodeId, StructId>,
     /// The `super(…)`s, with the struct and the number of the class they are in.
     pub super_calls: FxHashMap<NodeId, (StructId, usize)>,
     /// The `instanceof`s, with the numbers of the classes for which they are `true`, if the
     /// instance's class makes a difference.
     pub tests: FxHashMap<NodeId, InstanceTest>,
+    /// The `instanceof`s, and the names that start inlined calls of static methods, for classes
+    /// that code can use before they are declared, with the struct and number of the class.
+    pub early: FxHashMap<NodeId, (StructId, usize)>,
+    /// The names of classes that are used as values, with the struct and number of the class.
+    pub class_values: FxHashMap<NodeId, (StructId, usize)>,
     /// The `it.constructor.name`s and `new.target.name`s of instances, with the numbers of the classes that `it` can be
     /// of and their names.
     pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
@@ -844,11 +855,16 @@ pub struct Context<'c, 'a> {
     pub families: Families<'a>,
     /// Whether the program may change what arrays and other objects inherit.
     pub changes: Changes,
+    /// Whether classes stay as they are where the program has them as values, which [`find`] finds
+    /// out.
+    pub has_plain_classes: bool,
 }
 
 /// What is known of the rest of a module.
 pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
+    /// Whether it is one of the modules that come with the compiler.
+    pub is_library: bool,
     pub scoping: &'c Scoping,
     /// The variables of other modules that its imports stand for, except those whose values may
     /// be used in ways that this doesn't see.
@@ -1332,6 +1348,11 @@ impl<'a> Candidate<'a> {
             .chain(self.initializers().map(|(_, definition, _)| definition))
     }
 
+    /// Whether it was the value of a `var` that code can use before that has it.
+    pub fn is_early_variable(&self) -> bool {
+        self.is_checked && self.class.is_some_and(had_no_dead_zone)
+    }
+
     /// The initialisers of its fields, with the field's index and definition.
     fn initializers(&self) -> impl Iterator<Item = (usize, NodeId, &'a Expression<'a>)> {
         self.fields.iter().enumerate().filter_map(|(index, field)| {
@@ -1450,17 +1471,13 @@ impl<'a> Candidate<'a> {
             };
             // `this` doesn't exist yet there.
             let mut exposes = Exposes::new(&[], private_id);
-            let mut has_spread = false;
             for statement in &statements[..index] {
                 exposes.visit_statement(statement);
             }
             for argument in arguments {
-                match argument.as_expression() {
-                    Some(argument) => exposes.visit_expression(argument),
-                    None => has_spread = true,
-                }
+                exposes.visit_argument(argument);
             }
-            if exposes.found || has_spread {
+            if exposes.found {
                 return false;
             }
             statements = &statements[index + 1..];
@@ -1749,6 +1766,7 @@ fn static_key<'a>(
 pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
     let candidates = std::mem::take(&mut context.candidates);
     (context.candidates, context.families) = families::find(candidates, &context.modules);
+    context.has_plain_classes = class_values::stay_as_declared(&context.modules);
     let mut all = Vec::new();
     let mut found = Vec::new();
     found.resize_with(context.modules.len(), Default::default);
@@ -1902,6 +1920,8 @@ struct Literals<'a> {
     records: Vec<Option<Vec<usize>>>,
     /// How many parameters each function has.
     counts: Vec<usize>,
+    /// Whether each function uses `this`.
+    uses_this: Vec<bool>,
     /// What else each literal can be taken for.
     turns: Vec<Option<Turn>>,
     /// The array literals that are taken for tuples.
@@ -1928,6 +1948,7 @@ impl<'a> Literals<'a> {
         self.forms.push(form);
         self.records.push(None);
         self.counts.push(0);
+        self.uses_this.push(false);
         self.turns.push(None);
     }
 
@@ -2226,6 +2247,8 @@ struct Walker<'w, 'c, 'a> {
     records: RefCell<Vec<Option<Vec<usize>>>>,
     /// The same for how many parameters functions have at most.
     counts: RefCell<Vec<usize>>,
+    /// Whether one of the functions uses `this`, for each kind of function.
+    uses_this: RefCell<Vec<bool>>,
     /// Whether kinds turned out to be the same.
     has_merged: Cell<bool>,
     /// The types of member expressions and calls, which chains of them ask for again and again,
@@ -2306,6 +2329,8 @@ struct Walker<'w, 'c, 'a> {
     is_checking: bool,
     /// The candidate whose method or initialiser this is in.
     this: Option<usize>,
+    /// The same for a function that is a value.
+    receiver: Option<functions::Receiver>,
     /// The function whose result callers get directly.
     function: Option<NodeId>,
     /// What those do with it.
@@ -2325,6 +2350,8 @@ struct Walker<'w, 'c, 'a> {
     callbacks: Vec<FunctionPlace>,
     /// Those that are values without objects.
     functions: Vec<FunctionPlace>,
+    /// Those that use `this`, with the kind of literal that it is.
+    receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
     values: Vec<(usize, usize, usize, Assigned<'a>)>,
     /// What the elements of lists are given, other than `undefined`: the module, the list and the
@@ -2338,6 +2365,10 @@ struct Walker<'w, 'c, 'a> {
     tests: Vec<(usize, NodeId, Option<usize>, usize)>,
     /// The `it.constructor.name`s, with the module and the class of `it`.
     class_names: Vec<(usize, NodeId, usize)>,
+    /// What [`Structs::early`] has, with the module and the class.
+    early: Vec<(usize, NodeId, usize)>,
+    /// What [`Structs::class_values`] has, with the module and the class.
+    class_values: Vec<(usize, NodeId, usize)>,
     /// The calls of `Object.assign` that assign fields, by module, as in [`Structs::assigns`].
     assigns: Vec<(usize, NodeId, Vec<String>)>,
     /// The properties of kinds of objects that something gives `undefined`.
@@ -2380,6 +2411,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             kinds: RefCell::new((0..literals.records.len()).collect()),
             records: RefCell::new(literals.records.clone()),
             counts: RefCell::new(literals.counts.clone()),
+            uses_this: RefCell::new(literals.uses_this.clone()),
             has_merged: Cell::new(false),
             known: RefCell::default(),
             evaluated: Vec::new(),
@@ -2421,6 +2453,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             has_changed: false,
             is_checking: false,
             this: None,
+            receiver: None,
             function: None,
             results: Results::Value,
             is_guarded: false,
@@ -2431,12 +2464,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             calls: Vec::new(),
             callbacks: Vec::new(),
             functions: Vec::new(),
+            receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
             made: Vec::new(),
             super_calls: Vec::new(),
             tests: Vec::new(),
             class_names: Vec::new(),
+            early: Vec::new(),
+            class_values: Vec::new(),
             assigns: Vec::new(),
             undefined: FxHashSet::default(),
             dispatches: Vec::new(),
@@ -3180,6 +3216,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             let mut counts = self.counts.borrow_mut();
             counts[to - count] = counts[to - count].max(counts[from - count]);
+            let mut uses_this = self.uses_this.borrow_mut();
+            uses_this[to - count] |= uses_this[from - count];
             self.kinds.borrow_mut()[from - count] = to - count;
             self.has_merged.set(true);
             self.known.borrow_mut().clear();
@@ -3418,6 +3456,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             found[module].0.tests.insert(node, test);
         }
+        for &(module, node, class) in &self.early {
+            if let Some(of) = ids.get(&families.root(class)) {
+                found[module].0.early.insert(node, (*of, number(class)));
+            }
+        }
+        for &(module, node, class) in &self.class_values {
+            let Some(of) = ids.get(&families.root(class)) else {
+                continue;
+            };
+            let values = &mut found[module].0.class_values;
+            values.insert(node, (*of, number(class)));
+            let constructor = families.constructor(&self.context.candidates, class);
+            if let Some((owner, function)) = constructor {
+                let (home, function) = self.place(owner, function);
+                found[home].0.exposed.insert(function);
+            }
+        }
         for (module, node, names) in std::mem::take(&mut self.assigns) {
             found[module].0.assigns.insert(node, names);
         }
@@ -3568,6 +3623,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &(module, function) in &self.functions {
             found[module].0.functions.insert(function);
         }
+        for &((module, function), of) in &self.receivers {
+            let of = ids[&self.kind(of)];
+            found[module].0.receivers.insert(function, of);
+            all[of.0].is_shared |= all[of.0].module != module;
+            all[of.0].is_captured |= (self.context.modules[module].shares_this)(function);
+        }
         for &(module, class, field, value) in &self.values {
             let index = self
                 .names(class)
@@ -3616,6 +3677,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 native: candidate.native,
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
+                is_value: self.class_values.iter().any(|(_, _, it)| *it == class),
                 properties: self.properties(class),
                 is_checked: candidate.is_checked,
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
@@ -4260,7 +4322,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut targets: Vec<Target<'a>> = Vec::new();
         let mut is_method = false;
         let count = arguments.len();
-        let has_spread = arguments.iter().any(|it| it.as_expression().is_none());
         for member in families.below(class) {
             let Some((owner, function)) = families.method(candidates, member, property.key) else {
                 // A field could be called too, and lacking a private method is another error.
@@ -4279,10 +4340,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             // One can have fewer parameters than what it overrides.
             let passed = match self.direct(self.place(owner, function)) {
-                Some(it) if !is_alone => it.count().min(count),
+                Some(it) if !is_alone && it.rest().is_none() => it.count().min(count),
                 _ => count,
             };
-            if !self.can_pass(owner, function, &arguments[..passed]) || has_spread {
+            if !self.can_pass(owner, function, &arguments[..passed]) {
                 return None;
             }
             match targets.iter_mut().find(|target| target.owner == owner) {
@@ -4341,9 +4402,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Whether a method or constructor of a candidate can be passed these arguments directly.
     fn can_pass(&self, class: usize, function: &Function<'a>, arguments: &[Argument<'a>]) -> bool {
-        let direct = self.direct(self.place(class, function));
-        direct.is_some_and(|it| arguments.len() <= it.count())
-            && arguments.iter().all(|it| it.as_expression().is_some())
+        let Some(direct) = self.direct(self.place(class, function)) else {
+            return false;
+        };
+        // Only a rest parameter can take what is spread, as it isn't known how much that is.
+        let count = direct.rest().unwrap_or(arguments.len());
+        let mut others = arguments.iter().take(count);
+        direct.takes(arguments.len()) && others.all(|it| it.as_expression().is_some())
     }
 
     fn direct(&self, (module, function): FunctionPlace) -> Option<&'c Direct> {
@@ -4493,7 +4558,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 let ty = self.ty_of_updated(&it.argument);
                 Ty::numeric(None, ty, ty)
             }
-            Expression::ThisExpression(_) => self.this.map_or(Ty::OTHER, Ty::instance),
+            Expression::ThisExpression(_) => match self.receiver {
+                Some(functions::Receiver::Kind(of)) => Ty::instance(self.kind(of)),
+                Some(functions::Receiver::Unknown) => Ty::default(),
+                None => self.this.map_or(Ty::OTHER, Ty::instance),
+            },
             Expression::ParenthesizedExpression(it) => self.ty(&it.expression),
             Expression::SequenceExpression(it) => {
                 it.expressions.last().map_or(Ty::OTHER, |it| self.ty(it))
@@ -4911,6 +4980,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::BinaryExpression(it) if let Some((left, right)) = self.test(it) => {
                 self.walk(&it.left);
+                self.note_named(it.node_id.get(), right);
                 if self.is_checking {
                     let ty = self.ty(&it.left);
                     if self.kept(ty).is_none() && left.is_some_and(|it| !self.is_boxable(it)) {
@@ -5029,12 +5099,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn walk_discarded(&mut self, expression: &Expression<'a>) {
         if let Expression::Identifier(id) = expression
             && let Some(symbol) = self.symbol(id)
-            && self.by_symbol.contains_key(&symbol)
+            && let Some(class) = self.by_symbol.get(&symbol)
         {
             // Inlined calls of static methods start with the class.
+            self.note_named(id.node_id.get(), *class);
             return;
         }
         self.walk(expression);
+    }
+
+    /// Notes that an expression throws if it runs before a class is declared.
+    fn note_named(&mut self, node: NodeId, class: usize) {
+        if self.is_checking && self.context.candidates[class].is_checked {
+            self.early.push((self.module, node, class));
+        }
     }
 
     /// Finds what an expression only makes sense for if it isn't of the type it has.
@@ -5513,7 +5591,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if item == Ty::default() {
                 self.drop_class(Some(kind));
             } else if self.kept(item).is_none() && !item.is_value() {
-                self.drop_class(item.class);
+                // Its instances then go into an ordinary array, which hands them out.
                 self.drop_class(Some(kind));
             }
         }
@@ -6184,10 +6262,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.note_called(target);
             self.pass_arguments(place, arguments);
             let count = self.direct(place).map_or(0, Direct::count);
-            for argument in arguments.iter().skip(count) {
+            let has_rest = self.direct(place).is_some_and(|it| it.rest().is_some());
+            let others = if has_rest { arguments.len() } else { count };
+            for argument in arguments.iter().skip(others) {
                 is_dispatched = true;
-                if let Some(argument) = argument.as_expression() {
-                    self.walk(argument);
+                match argument {
+                    Argument::SpreadElement(it) => self.visit_spread_element(it),
+                    it => self.walk(it.to_expression()),
                 }
             }
             self.note_call(call, place);
@@ -6337,16 +6418,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         };
-        if !self.constructed.contains(&class) {
-            self.constructed.push(class);
-            self.has_changed = true;
-            self.known.borrow_mut().clear();
-            for class in self.context.families.line(class) {
-                if !self.used.contains(&class) {
-                    self.used.push(class);
-                }
-            }
-        }
+        self.note_constructed(class);
         if self.is_checking && self.has_other_prototype(class) {
             self.drop_class(Some(class));
         }
@@ -6356,6 +6428,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.run_constructor(it.node_id.get(), class, &it.arguments);
     }
 
+    /// Something makes instances of a class.
+    fn note_constructed(&mut self, class: usize) {
+        if self.constructed.contains(&class) {
+            return;
+        }
+        self.constructed.push(class);
+        self.has_changed = true;
+        self.known.borrow_mut().clear();
+        for class in self.context.families.line(class) {
+            if !self.used.contains(&class) {
+                self.used.push(class);
+            }
+        }
+    }
+
     fn note_call(&mut self, call: NodeId, function: FunctionPlace) {
         if self.is_checking {
             self.calls.push((self.module, call, function));
@@ -6363,9 +6450,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn pass_arguments(&mut self, function: FunctionPlace, arguments: &[Argument<'a>]) {
-        let parameters = self.direct(function).map_or(&[][..], Direct::parameters);
+        let direct = self.direct(function);
+        let parameters = direct.map_or(&[][..], Direct::parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             let slot = Slot::Variable((function.0, *parameter));
+            if direct.is_some_and(|it| it.rest() == Some(index)) {
+                // These go into an ordinary array.
+                for argument in arguments.iter().skip(index) {
+                    self.visit_argument(argument);
+                }
+                self.join(slot, Ty::OTHER);
+                continue;
+            }
             match arguments.get(index).and_then(|it| it.as_expression()) {
                 Some(argument) => self.flow(argument, slot),
                 None => self.join(slot, Ty::UNDEFINED),
@@ -6793,11 +6889,10 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if self.is_checking
-            && let Some(symbol) = self.symbol(it)
+        if let Some(symbol) = self.symbol(it)
+            && let Some(class) = self.by_symbol.get(&symbol)
         {
-            // Its class is used as an object.
-            self.drop_class(self.by_symbol.get(&symbol).copied());
+            self.use_class(it.node_id.get(), *class);
         }
     }
 
@@ -6874,10 +6969,20 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             // `pass` goes through what is used of it.
             return;
         }
+        if self.is_checking
+            && let Some(heritage) = &it.heritage
+            && let Expression::Identifier(id) = &heritage.expression
+            && let Some(symbol) = self.symbol(id)
+        {
+            // Its instances are objects, so those of the class that it extends have to be too.
+            self.drop_class(self.by_symbol.get(&symbol).copied());
+        }
         let this = self.this.take();
+        let receiver = self.receiver.take();
         let function = self.function.take();
         let results = std::mem::replace(&mut self.results, Results::Value);
         walk::walk_class(self, it);
+        self.receiver = receiver;
         self.this = this;
         self.function = function;
         self.results = results;
@@ -6895,10 +7000,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
     fn visit_function(&mut self, it: &Function<'a>, _: ScopeFlags) {
         let this = self.this.take();
+        let receiver = self.receiver.take();
         let is_method = std::mem::take(&mut self.is_method);
         let has_own_this = std::mem::replace(&mut self.has_own_this, is_method);
         self.enter(it);
         self.has_own_this = has_own_this;
+        self.receiver = receiver;
         self.this = this;
     }
 

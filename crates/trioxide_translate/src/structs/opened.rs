@@ -50,7 +50,7 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Lets instances of a class and those that share its struct be in any value, and returns
     /// whether that works.
-    fn open(&mut self, class: usize) -> bool {
+    pub(super) fn open(&mut self, class: usize) -> bool {
         if self.is_opened(class) {
             return true;
         }

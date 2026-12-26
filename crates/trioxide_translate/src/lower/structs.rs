@@ -16,7 +16,8 @@ use oxc_syntax::{
 };
 
 use super::{
-    Body, Ex, Integer, Kind, Lowerer, Stored, expression::returned, quote, tag_of, undefined,
+    Body, Ex, Integer, Kind, Lowerer, Stored, argument_expressions, expression::returned, quote,
+    tag_of, undefined,
 };
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
@@ -1085,6 +1086,9 @@ impl<'a> Lowerer<'_, 'a> {
                 self.struct_frames.extend(frames);
             }
         }
+        let receivers = analysis.structs.receivers.iter();
+        let frames = receivers.map(|(node, of)| (analysis.frame_of[node], *of));
+        self.struct_frames.extend(frames);
     }
 
     /// The path of a struct's type.
@@ -1118,6 +1122,19 @@ impl<'a> Lowerer<'_, 'a> {
         let own = names.classes.get(class).map(|it| &it.declared);
         let name = own.unwrap_or(&names.declared).as_ref()?;
         Some(self.item(structure.classes.get(class)?.module, name))
+    }
+
+    /// A statement that throws if one of a struct's classes isn't declared yet, if that is checked.
+    pub(super) fn check_declared(&self, id: StructId, class: usize) -> Option<String> {
+        let declared = self.declared(id, class)?;
+        let name = quote(&self.structure(id).0.classes[class].name);
+        Some(format!("js::check_declared({declared}.get(), {name})?;"))
+    }
+
+    /// [`Self::check_declared`] for the class that an expression in [`Structs::early`] names.
+    pub(super) fn check_early(&self, node: NodeId) -> Option<String> {
+        let &(of, class) = self.module.analysis.structs.early.get(&node)?;
+        self.check_declared(of, class)
     }
 
     /// The path of the variable for what the objects that stand for instances of one of a struct's
@@ -1940,6 +1957,10 @@ impl<'a> Lowerer<'_, 'a> {
         class: usize,
         out: &mut String,
     ) {
+        let parent = self.module.analysis.structs.all[id.0].classes[class].parent;
+        if let Some(check) = parent.and_then(|it| self.check_declared(id, it)) {
+            let _ = writeln!(out, "{check}");
+        }
         if let Some(declared) = self.declared(id, class) {
             let _ = writeln!(out, "{declared}.set(true);");
             let name = declared.rsplit("::").next().unwrap_or(&declared);
@@ -2212,7 +2233,7 @@ impl<'a> Lowerer<'_, 'a> {
             format!("{{ {start}")
         } else {
             let of = (id, class.parent?);
-            arguments.extend(self.constructor_arguments(call, Some(of), &expressions));
+            arguments.extend(self.constructor_arguments(call, Some(of), &it.arguments));
             format!(
                 "{{ {}({})?;",
                 self.class_init(of.0, of.1),
@@ -2234,8 +2255,6 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn dispatched_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let call = it.node_id.get();
         self.module.analysis.dispatches.get(&call)?;
-        let expressions = it.arguments.iter();
-        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
         let error = format!("{} is not a function", self.describe(&it.callee));
         match &it.callee {
             Expression::StaticMemberExpression(member) => {
@@ -2245,7 +2264,7 @@ impl<'a> Lowerer<'_, 'a> {
                     &member.object,
                     member.optional,
                     name,
-                    &expressions,
+                    &it.arguments,
                     &error,
                 )
             }
@@ -2256,7 +2275,7 @@ impl<'a> Lowerer<'_, 'a> {
                     &member.object,
                     member.optional,
                     name,
-                    &expressions,
+                    &it.arguments,
                     &error,
                 )
             }
@@ -2269,7 +2288,7 @@ impl<'a> Lowerer<'_, 'a> {
                     &member.object,
                     member.optional,
                     function.symbol_name(),
-                    &expressions,
+                    &it.arguments,
                     &error,
                 )
             }
@@ -2386,7 +2405,7 @@ impl<'a> Lowerer<'_, 'a> {
         object: &Expression<'a>,
         is_optional: bool,
         name: &str,
-        expressions: &[&Expression<'a>],
+        arguments: &[Argument<'a>],
         error: &str,
     ) -> Option<Ex> {
         self.module.analysis.dispatches.get(&call)?;
@@ -2394,10 +2413,10 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         };
         let mut object = self.object_of(object, is_optional);
-        self.keep(&mut object, expressions);
+        self.keep(&mut object, &argument_expressions(arguments));
         // Temporary values live as long as what is matched.
         let instance = receiver(&object, name);
-        let operands = self.operands(expressions);
+        let operands = self.passed_operands(arguments);
         self.dispatch(call, of.of, &instance, &operands, error)
     }
 
@@ -2424,6 +2443,7 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(names, ", {argument}");
             operands.push(Ex {
                 ty: operand.ty,
+                is_spread: operand.is_spread,
                 ..Ex::value(argument)
             });
         }
@@ -2461,11 +2481,7 @@ impl<'a> Lowerer<'_, 'a> {
                 .direct
                 .get(&target.function)?;
             let mut arguments = vec![receiver.clone()];
-            for index in 0..function.count() {
-                let argument = operands.get(index).cloned();
-                let argument = argument.unwrap_or_else(Ex::undefined);
-                arguments.push(self.passed_to(target.module, function, index, &argument));
-            }
+            arguments.extend(self.all_passed(target.module, function, &operands));
             let path = &self.names.direct[target.module][&target.function];
             let path = self.item(target.module, path);
             let place = (target.module, target.function);
@@ -2503,6 +2519,19 @@ impl<'a> Lowerer<'_, 'a> {
         if it.operator == BinaryOperator::In {
             return self.name_test(it, test);
         }
+        let found = self.tested(it, test)?;
+        let Some(check) = self.check_early(it.node_id.get()) else {
+            return Some(found);
+        };
+        // What is on the left runs first.
+        Some(Ex::boolean(format!(
+            "{{ let is_one = {}; {check} is_one }}",
+            found.code
+        )))
+    }
+
+    /// Whether what is on the left of an `instanceof` is an instance.
+    fn tested(&mut self, it: &BinaryExpression<'a>, test: &InstanceTest) -> Option<Ex> {
         let left = self.expression(&it.left);
         let is_nullable = match left.ty {
             Type::Instance(ty) => ty.is_nullable,

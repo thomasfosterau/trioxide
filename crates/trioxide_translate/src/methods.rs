@@ -3,12 +3,16 @@
 //! `{ get() { return value; } }` becomes `{ get: () => { return value; } }`. Neither function can be
 //! constructed and both have the same name, so nothing sees the difference. An object literal can then
 //! become a struct that holds functions, as one with functions in ordinary properties can.
+//!
+//! One that uses `this` becomes a function in an ordinary property, with a mark that it is a
+//! method: without the mark `new` could construct it, and it would have a `prototype`.
 
 use oxc_allocator::{Allocator, TakeIn as _};
 use oxc_ast::{
     ast::{
-        ArrowFunctionBody, Expression, Function, IdentifierReference, NewTarget, ObjectMethodKind,
-        ObjectMethodProperty, ObjectPropertyKind, Program, PropertyKey, Super, ThisExpression,
+        ArrowFunctionBody, Expression, Function, FunctionType, IdentifierReference, NewTarget,
+        ObjectMethodKind, ObjectMethodProperty, ObjectPropertyKind, Program, PropertyKey, Super,
+        ThisExpression,
     },
     builder::AstBuilder,
 };
@@ -31,7 +35,16 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
         let ObjectPropertyKind::MethodProperty(method) = it else {
             return;
         };
-        if !is_like_arrow(method) {
+        let Some(uses_this) = uses_this(method) else {
+            return;
+        };
+        if uses_this {
+            let mut function = method.value.take_in_box(&self.ast);
+            mark(&mut function);
+            let key = method.key.take_in(&self.ast);
+            let value = Expression::FunctionExpression(function);
+            *it =
+                ObjectPropertyKind::new_object_property(method.span, key, value, false, &self.ast);
             return;
         }
         let Some(body) = method.value.body.take() else {
@@ -52,8 +65,20 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
     }
 }
 
-/// Whether a method does the same as an arrow function in its place.
-fn is_like_arrow(it: &ObjectMethodProperty<'_>) -> bool {
+/// Marks a function expression as a method. `declare` means nothing in an expression.
+fn mark(it: &mut Function<'_>) {
+    it.r#type = FunctionType::FunctionExpression;
+    it.declare = true;
+}
+
+/// Whether a function expression was a method of an object literal.
+pub fn is_method(it: &Function<'_>) -> bool {
+    it.declare
+}
+
+/// Whether a method uses `this`, if it is one that can be an ordinary property. If it doesn't use
+/// that, it does the same as an arrow function.
+fn uses_this(it: &ObjectMethodProperty<'_>) -> Option<bool> {
     // `__proto__: value` isn't a property.
     let is_proto = match &it.key {
         PropertyKey::StaticIdentifier(id) => id.name == "__proto__",
@@ -61,37 +86,42 @@ fn is_like_arrow(it: &ObjectMethodProperty<'_>) -> bool {
         _ => false,
     };
     if it.kind != ObjectMethodKind::Method || it.value.generator || is_proto {
-        return false;
+        return None;
     }
-    let mut finder = Finder { is_found: false };
+    let mut finder = Finder {
+        uses_this: false,
+        uses_other: false,
+    };
     finder.visit_formal_parameters(&it.value.params);
     if let Some(body) = &it.value.body {
         finder.visit_function_body(body);
     }
-    !finder.is_found
+    (!finder.uses_other).then_some(finder.uses_this)
 }
 
 /// Looks for what a function has of its own and an arrow function doesn't.
 struct Finder {
-    is_found: bool,
+    uses_this: bool,
+    /// Something besides `this`.
+    uses_other: bool,
 }
 
 impl<'a> Visit<'a> for Finder {
     fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
 
     fn visit_this_expression(&mut self, _it: &ThisExpression) {
-        self.is_found = true;
+        self.uses_this = true;
     }
 
     fn visit_super(&mut self, _it: &Super) {
-        self.is_found = true;
+        self.uses_other = true;
     }
 
     fn visit_new_target(&mut self, _it: &NewTarget) {
-        self.is_found = true;
+        self.uses_other = true;
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        self.is_found |= it.name == "arguments" || it.name == "eval";
+        self.uses_other |= it.name == "arguments" || it.name == "eval";
     }
 }
