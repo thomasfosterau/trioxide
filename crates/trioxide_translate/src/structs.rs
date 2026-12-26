@@ -719,6 +719,12 @@ struct Property<'e, 'a> {
 }
 
 impl Property<'_, '_> {
+    /// The same with the key of its setter.
+    fn setter(self) -> Option<Self> {
+        let key = self.key.setter()?;
+        Some(Self { key, ..self })
+    }
+
     /// The same with the key of its getter.
     fn getter(self) -> Option<Self> {
         let key = self.key.getter()?;
@@ -1134,10 +1140,12 @@ impl<'a> Candidate<'a> {
             statements = &statements[index + 1..];
         }
         let mut definite: Vec<(Key<'a>, &'a str)> = Vec::new();
+        let is_code = |key: Key<'_>| self.has_code(key);
         let mut is_hidden = parent.is_none_or(|it| it.is_hidden);
         for field in &self.fields {
             if let Some((_, initializer)) = field.initializer {
-                is_hidden = is_hidden && initialize(initializer, private_id, &mut definite);
+                is_hidden =
+                    is_hidden && initialize(initializer, private_id, &is_code, &mut definite);
                 if is_hidden {
                     definite.push((field.key, field.name));
                 }
@@ -1151,7 +1159,7 @@ impl<'a> Candidate<'a> {
                 break;
             }
             is_hidden = if let Statement::ExpressionStatement(it) = statement {
-                initialize(&it.expression, private_id, &mut definite)
+                initialize(&it.expression, private_id, &is_code, &mut definite)
             } else {
                 let mut exposes = Exposes::new(&definite, private_id);
                 exposes.visit_statement(statement);
@@ -1187,12 +1195,6 @@ impl<'a> Candidate<'a> {
 
     fn field(&self, key: Key<'_>) -> Option<usize> {
         self.fields.iter().position(|field| field.key == key)
-    }
-
-    /// Whether it has both a getter and a setter of a property.
-    fn has_accessors(&self, key: Key<'_>) -> bool {
-        let has = |key: Option<Key<'_>>| key.is_some_and(|key| self.method(key).is_some());
-        has(key.getter()) && has(key.setter())
     }
 
     /// Whether it has a method, getter or setter called `key`.
@@ -1267,10 +1269,12 @@ impl<'a> Visit<'a> for Exposes<'_, 'a> {
 }
 
 /// Whether an expression that runs while an instance is made only uses `this` to assign fields,
-/// which are added to `definite`, and to read those.
+/// which are added to `definite`, and to read those. `is_code` says whether a property is a
+/// method, getter or setter.
 fn initialize<'a>(
     expression: &'a Expression<'a>,
     private_id: PrivateIds<'_>,
+    is_code: &dyn Fn(Key<'_>) -> bool,
     definite: &mut Vec<(Key<'a>, &'a str)>,
 ) -> bool {
     if let Expression::AssignmentExpression(it) = expression
@@ -1287,8 +1291,10 @@ fn initialize<'a>(
             }
             _ => None,
         };
-        if let Some((Expression::ThisExpression(_), key, name)) = target {
-            let is_hidden = initialize(&it.right, private_id, definite);
+        if let Some((Expression::ThisExpression(_), key, name)) = target
+            && !is_code(key)
+        {
+            let is_hidden = initialize(&it.right, private_id, is_code, definite);
             if is_hidden {
                 definite.push((key, name));
             }
@@ -3088,6 +3094,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.targets(it.getter()?, &[])
     }
 
+    /// The setters of candidates that assigning a property can run.
+    fn setters(&self, it: Property<'_, 'a>) -> Option<Vec<Target<'a>>> {
+        if matches!(it.object, Expression::Super(_)) {
+            return None;
+        }
+        self.targets(it.setter()?, &[])
+    }
+
     fn targets(
         &self,
         property: Property<'_, 'a>,
@@ -4591,11 +4605,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         for target in targets {
             let place = self.place(target.owner, target.function);
-            let mut called = self.called.iter();
-            if !called.any(|(class, it)| self.place(*class, it) == place) {
-                self.called.push((target.owner, target.function));
-                self.has_changed = true;
-            }
+            self.note_called(target);
             self.pass_arguments(place, arguments);
             let count = self.direct(place).map_or(0, Direct::count);
             for argument in arguments.iter().skip(count) {
@@ -4616,12 +4626,26 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         if self.is_checking && is_dispatched {
-            let targets = targets.iter();
-            let targets = targets
-                .map(|it| (it.classes.clone(), self.place(it.owner, it.function)))
-                .collect();
-            self.dispatches.push((self.module, call, targets));
+            self.note_dispatch(call, targets);
         }
+    }
+
+    /// Notes that something calls a method.
+    fn note_called(&mut self, target: &Target<'a>) {
+        let place = self.place(target.owner, target.function);
+        let mut called = self.called.iter();
+        if !called.any(|(class, it)| self.place(*class, it) == place) {
+            self.called.push((target.owner, target.function));
+            self.has_changed = true;
+        }
+    }
+
+    fn note_dispatch(&mut self, call: NodeId, targets: &[Target<'a>]) {
+        let targets = targets.iter();
+        let targets = targets
+            .map(|it| (it.classes.clone(), self.place(it.owner, it.function)))
+            .collect();
+        self.dispatches.push((self.module, call, targets));
     }
 
     /// Goes through a `super(…)`, which only a constructor's first statement can be.
@@ -4727,9 +4751,70 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// Goes through an assignment or update `call` of a property that has setters. `read` is the
+    /// member expression, if that is read too. `value` is what is assigned, if that is an
+    /// expression, and its type otherwise.
+    fn walk_setters(
+        &mut self,
+        (call, read): (NodeId, Option<NodeId>),
+        member: Property<'_, 'a>,
+        setters: &[Target<'a>],
+        value: Result<&Expression<'a>, Ty>,
+    ) {
+        let class = self.ty(member.object).only();
+        match read.map(|read| (read, self.getters(member))) {
+            Some((read, Some(getters))) => {
+                let getter = member.getter().unwrap_or(member);
+                self.walk_method_call((read, false), getter, &[], &getters);
+            }
+            Some((_, None)) => {
+                self.drop_class(class);
+                return;
+            }
+            None => self.walk(member.object),
+        }
+        for target in setters {
+            let place = self.place(target.owner, target.function);
+            self.note_called(target);
+            let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+            if let Some(parameter) = parameters.first() {
+                let slot = Slot::Variable((place.0, *parameter));
+                match value {
+                    Ok(value) => self.flow(value, slot),
+                    Err(ty) => self.join(slot, ty),
+                }
+            }
+            self.note_call(call, place);
+        }
+        if !self.is_checking {
+            return;
+        }
+        let setter = member.setter().unwrap_or(member);
+        if setters.is_empty() || self.lacking(setter, false).is_some() {
+            self.drop_class(class);
+        }
+        if setters.len() > 1 {
+            self.note_dispatch(call, setters);
+        }
+    }
+
     fn walk_assignment(&mut self, it: &AssignmentExpression<'a>) {
         // The logical ones assign the right side or nothing.
         let is_plain = it.operator == AssignmentOperator::Assign || it.operator.is_logical();
+        if let Some(member) = self.target(&it.left)
+            && let Some(setters) = self.setters(member)
+        {
+            let is_read = it.operator != AssignmentOperator::Assign;
+            let nodes = (it.node_id.get(), is_read.then(|| it.left.node_id()));
+            if is_plain {
+                self.walk_setters(nodes, member, &setters, Ok(&it.right));
+            } else {
+                let ty = self.ty_of_compound(it);
+                self.walk_setters(nodes, member, &setters, Err(ty));
+                self.visit_expression(&it.right);
+            }
+            return;
+        }
         if let Some(member) = self.target(&it.left)
             && self.walk_member(member)
         {
@@ -4829,6 +4914,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn walk_update(&mut self, it: &UpdateExpression<'a>) {
         let ty = self.ty_of_updated(&it.argument);
         let ty = Ty::numeric(None, ty, ty);
+        if let Some(member) = self.updated(&it.argument)
+            && let Some(setters) = self.setters(member)
+        {
+            let nodes = (it.node_id.get(), Some(it.argument.node_id()));
+            self.walk_setters(nodes, member, &setters, Err(ty));
+            return;
+        }
         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &it.argument {
             if let Some(symbol) = self.symbol(id) {
                 self.join(Slot::Variable(symbol), ty);

@@ -17,6 +17,7 @@ mod analysis;
 mod bigints;
 mod block_functions;
 mod bounds;
+mod class_variables;
 mod commonjs;
 mod declared;
 mod environment;

@@ -17,6 +17,7 @@ use crate::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
         Variable,
     },
+    class_variables::had_no_dead_zone,
     names::Names,
     stack::is_leaf,
     statics::function_name,
@@ -448,6 +449,23 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
+    /// Gives the variable of a class that was a `var` its first value, if anything may read that.
+    fn start_as_undefined(&self, symbol: SymbolId, out: &mut String, statics: Option<&mut String>) {
+        let Some(variable) = self.variable(symbol) else {
+            return;
+        };
+        if !variable.is_checked && !self.cyclic.contains(&self.module.id) {
+            return;
+        }
+        let name = self.name(Capture::Symbol(symbol));
+        let out = match variable.storage {
+            Storage::Static => statics.unwrap_or(out),
+            Storage::Shared => out,
+            _ => return,
+        };
+        let _ = writeln!(out, "{name}.initialize(js::Value::Undefined);");
+    }
+
     /// Declares a function's or module's `var`s. `statics` gets the code for top-level ones.
     pub(super) fn hoist_variables(&mut self, out: &mut String, statics: Option<&mut String>) {
         let mut symbols: Vec<SymbolId> = self
@@ -530,6 +548,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         mut statics: Option<&mut String>,
     ) {
         let mut functions: Vec<&Function<'a>> = Vec::new();
+        let mut variables = Vec::new();
         for mut statement in statements {
             while let Statement::LabeledStatement(it) = statement {
                 statement = &it.body;
@@ -545,7 +564,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                         ids.extend(declarator.id.get_binding_identifiers());
                     }
                 }
-                Some(Declaration::ClassDeclaration(it)) => ids.extend(&it.id),
+                Some(Declaration::ClassDeclaration(it)) => {
+                    ids.extend(&it.id);
+                    let structs = &self.module.analysis.structs;
+                    let class = &it.node_id.get();
+                    let is_struct =
+                        structs.by_class.contains_key(class) || structs.unused.contains_key(class);
+                    if had_no_dead_zone(it) && !is_struct {
+                        variables.extend(it.id.as_ref().and_then(|id| id.symbol_id.get()));
+                    }
+                }
                 Some(Declaration::FunctionDeclaration(it)) => functions.push(it),
                 _ => {}
             }
@@ -561,6 +589,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     self.declare_early(symbol, out);
                 }
             }
+        }
+        for symbol in variables {
+            self.start_as_undefined(symbol, out, statics.as_deref_mut());
         }
         for function in &functions {
             if let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
