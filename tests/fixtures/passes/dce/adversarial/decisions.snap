@@ -6,19 +6,23 @@ input_file: tests/fixtures/passes/dce/adversarial/input.ts
 //- input.ts
 22:20 inline skipped: the read may throw (e.g. in its temporal dead zone)
 39:25 inline applied
+60:10 inline applied
 31:10 fold applied
-59:22 fold applied
+69:22 fold applied
+69:56 fold applied
 22:11 dce skipped: unused, but its initialiser has effects
 33:3 dce applied
 41:3 dce skipped: unreachable, but declares a `var` or function, which are visible before it
 41:7 dce applied
-56:9 dce skipped: unused, but its initialiser has effects
-57:9 dce skipped: unused, but its initialiser has effects
-58:9 dce skipped: unused, but its initialiser has effects
+58:9 dce applied
+66:9 dce skipped: unused, but its initialiser has effects
+67:9 dce skipped: unused, but its initialiser has effects
+68:9 dce skipped: unused, but its initialiser has effects
 30:1 dce applied
+53:1 dce applied
 22:11 dce skipped: unused, but its initialiser has effects
-56:9 dce skipped: unused, but its initialiser has effects
-57:9 dce skipped: unused, but its initialiser has effects
-58:9 dce skipped: unused, but its initialiser has effects
+66:9 dce skipped: unused, but its initialiser has effects
+67:9 dce skipped: unused, but its initialiser has effects
+68:9 dce skipped: unused, but its initialiser has effects
 47:3 for-of skipped: the array's type is unknown
 39:18 simplify applied

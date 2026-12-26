@@ -20,6 +20,7 @@ mod block_variables;
 mod bound_methods;
 mod bounds;
 mod called_values;
+mod catch_variables;
 mod class_variables;
 mod commonjs;
 mod comparisons;
@@ -128,6 +129,8 @@ pub struct Input<'s> {
     pub transform: &'s TransformOptions,
     /// What the whole-program analysis found out about exactly these modules.
     pub facts: Option<&'s Facts>,
+    /// How functions were written, by how passes print them.
+    pub texts: &'s FxHashMap<String, String>,
     /// What there is besides the language where it runs.
     pub environment: &'s Environment,
     /// How many threads run copies of a server, with 0 for one on each core. `None` for the usual
@@ -288,6 +291,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             runs_code: own_features.interpret,
             tracks_calls: false,
             has_html_dda: parsed.module.source.contains("IsHTMLDDA"),
+            texts: input.texts,
             imports: parsed.imports,
             helpers: parsed.helpers,
             block_assignments: parsed.block_assignments,

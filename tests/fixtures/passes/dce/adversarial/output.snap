@@ -40,5 +40,5 @@ export function main() {
 	const viaGetter = tracked.noisy;
 	const viaPrimitive = +primitive;
 	const viaTemplate = `${primitive}`;
-	console.log(tdz(), 7, deadVar(), iterates(), log);
+	console.log(tdz(), 7, deadVar(), iterates(), undefined, log);
 }

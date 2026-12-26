@@ -21,7 +21,7 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    declared_names, islands, json_types,
+    declared_names, function_texts, islands, json_types,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -348,7 +348,7 @@ impl Project {
             self.options.environment == Environment::default()
                 || self
                     .graph_errors()
-                    .and_then(|()| self.translate(entry, &workers, None))
+                    .and_then(|()| self.translate(entry, &workers, None, &FxHashMap::default()))
                     .is_ok_and(|program| program.warnings.is_empty())
         };
         let is_binary = self.native_target == Target::Native;
@@ -416,9 +416,10 @@ impl Project {
     ) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
         // Errors have to point at the program as it was written.
         let mut warnings = Vec::new();
+        let unchanged = FxHashMap::default();
         let program = loop {
             let result = self.graph_errors();
-            match result.and_then(|()| self.translate(entry, workers, None)) {
+            match result.and_then(|()| self.translate(entry, workers, None, &unchanged)) {
                 Ok(program) => break program,
                 Err(errors) => {
                     let errors: Vec<_> = errors.into_iter().filter(Diagnostic::is_error).collect();
@@ -443,11 +444,17 @@ impl Project {
             // assignments to `module.exports`.
             return Ok(ecma_program(program));
         }
+        let has_texts = program
+            .features
+            .iter()
+            .any(|it| matches!(*it, "source" | "interpret"));
+        let texts = has_texts.then(|| function_texts::of(self.graph.modules()));
+        let texts = texts.unwrap_or_default();
         let optimised =
             self.optimised_for_native(entry, workers)
                 .and_then(|(project, entry, workers)| {
                     let facts = &project.analysis.facts;
-                    project.translate(entry, &workers, Some(facts)).ok()
+                    project.translate(entry, &workers, Some(facts), &texts).ok()
                 });
         debug_assert!(
             optimised.is_some(),
@@ -622,6 +629,7 @@ impl Project {
         entry: ModuleId,
         workers: &[ModuleId],
         facts: Option<&Facts>,
+        texts: &FxHashMap<String, String>,
     ) -> std::result::Result<trioxide_translate::Program, Vec<Diagnostic>> {
         let imports = self.module_imports();
         let modules: Vec<trioxide_translate::SourceModule<'_>> = self
@@ -643,6 +651,7 @@ impl Project {
             workers,
             transform: &self.native_transform,
             facts,
+            texts,
             environment: &self.options.environment,
             server_threads: self.options.server_threads.map(ServerThreads::count),
             target: self.native_target,

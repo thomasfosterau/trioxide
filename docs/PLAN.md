@@ -1715,8 +1715,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`intl/dates/temporal.rs`), the same as they write a `Date`, where V8 has other patterns for some
   locales.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
-- Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
-  a day off; `toString` of a function doesn't return its source; stack traces have no locations.
+- Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be a
+  day off; stack traces have no locations; `toString` of a function returns its source as a
+  pass changed it, if one did, and only where the program visibly asks a function for it
+  (`f.toString()`, `String(f)`, a function as a computed key).
 
 **Typed native servers (experimental):** A program that imports `node:http` is first compiled with
 its types. This is a separate path

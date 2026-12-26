@@ -126,6 +126,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if !self.module.keeps_source || span.is_empty() {
             return function;
         }
+        let text = span.source_text(self.module.source);
+        if let Some(text) = self.module.texts.get(text) {
+            return format!("js::with_source({function}, {text:?})");
+        }
         format!(
             "js::with_source({function}, &SOURCE[{}..{}])",
             span.start, span.end

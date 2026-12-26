@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 
 use self::{
     backtracking::{Names, Program, Slots as Groups, UNSET},
-    rewrite::rewrite,
+    rewrite::{has_wide, rewrite},
     simple::{First, Simple},
 };
 
@@ -187,12 +187,13 @@ impl Engines {
             ))
         };
         let points = rewrite(&points, flags).map_err(invalid)?.unwrap_or(points);
+        let has_wide = has_wide(&points);
         let regex = Regex::from_unicode(points.into_iter(), flags)
             .map_err(|problem| invalid(&problem.text))?;
         let simple = Simple::new(source, flags);
         Ok(Self {
-            // Under these flags some characters outside ASCII match ones in it.
-            is_ascii_safe: !(is_unicode && flags.contains('i')),
+            // Under these flags some characters outside ASCII match ones in it, see `has_wide` too.
+            is_ascii_safe: !(has_wide || is_unicode && flags.contains('i')),
             program: match simple {
                 Some(_) => None,
                 None => Program::new(source, flags),
