@@ -2,8 +2,8 @@
 //! between: a copy of an object counts another reference to it, and then one less.
 
 use crate::{
-    Completion, Site, Value, get_element, get_v_at, is_strictly_equal, is_text, is_type,
-    known_number, to_boolean,
+    Completion, Site, Value, get_element, get_element_at, get_length, get_v_at, is_strictly_equal,
+    is_text, is_type, known_number, to_boolean,
 };
 
 /// Where a chain of property reads has got to.
@@ -85,6 +85,42 @@ impl<'v> Path<'v> {
             return Ok(found.clone());
         }
         self.read_element(property)
+    }
+
+    /// [`element`](Self::element) for an index that is an integer.
+    #[inline]
+    pub fn element_at(self, index: i64) -> Completion<Self> {
+        if let Self::At(value) = self
+            && let Some(found) = crate::operations::peek_element_at(value, index)
+        {
+            return Ok(Self::At(found));
+        }
+        self.read_element_at(index).map(Self::Own)
+    }
+
+    /// [`get_element`](Self::get_element) for an index that is an integer.
+    #[inline]
+    pub fn get_element_at(self, index: i64) -> Completion {
+        if let Self::At(value) = self
+            && let Some(found) = crate::operations::peek_element_at(value, index)
+        {
+            return Ok(found.clone());
+        }
+        self.read_element_at(index)
+    }
+
+    /// `.length`, as the end of the chain.
+    #[inline]
+    pub fn length(self) -> Completion {
+        match self {
+            Self::At(value) => get_length(value),
+            Self::Own(value) => get_length(&value),
+        }
+    }
+
+    #[inline(never)]
+    fn read_element_at(self, index: i64) -> Completion {
+        get_element_at(&self.value(), index)
     }
 
     #[inline(never)]

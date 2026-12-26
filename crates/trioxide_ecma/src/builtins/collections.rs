@@ -13,7 +13,9 @@ use crate::{
     builtins::{
         Slots, callback, create_from_constructor, iterator, iterator::Items, object::group_by,
     },
-    call, create_array_from_list, error, get_iterator, get_v, get_v_at, key,
+    call, create_array_from_list, error,
+    function::Lent,
+    get_iterator, get_v, get_v_at, key,
     object::WeakObject,
     realm::{Intrinsics, intrinsics},
     same_value_zero, site,
@@ -195,7 +197,7 @@ fn set_up_map(realm: &Intrinsics) {
             let mut cursor = this_map(call, "forEach")?.cursor();
             let function = callback(call, 0)?;
             while let Some((key, value)) = cursor.next() {
-                let arguments = [value, key, call.this.clone()];
+                let arguments = Lent::new([&value, &key, call.this]);
                 self::call(&function, call.borrowed(1), &arguments)?;
             }
             Ok(Value::Undefined)
@@ -354,7 +356,7 @@ fn set_up_set(realm: &Intrinsics) {
             let mut cursor = this_set(call, "forEach")?.cursor();
             let function = callback(call, 0)?;
             while let Some((key, _)) = cursor.next() {
-                let arguments = [key.clone(), key, call.this.clone()];
+                let arguments = Lent::new([&key, &key, call.this]);
                 self::call(&function, call.borrowed(1), &arguments)?;
             }
             Ok(Value::Undefined)

@@ -312,6 +312,21 @@ pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
     get_v_elsewhere(value, site)
 }
 
+/// [`get_v_at`] of `length`, which most often is that of an array or a String.
+#[inline]
+pub fn get_length(value: &Value) -> Completion {
+    match value {
+        Value::Object(object) if let Some(array) = object.as_array() => Ok(array.length().into()),
+        Value::String(text) => Ok(text.len().into()),
+        _ => get_other_length(value),
+    }
+}
+
+#[inline(never)]
+fn get_other_length(value: &Value) -> Completion {
+    get_v_at(value, site!("length"))
+}
+
 /// The rest of [`get_v_at`].
 #[inline(never)]
 fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {

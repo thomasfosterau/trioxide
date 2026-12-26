@@ -365,6 +365,12 @@ impl Ex {
 
     /// The property of `object` that `site` names.
     fn member(object: &Self, site: &str) -> Self {
+        if site == self::site("length") {
+            return Self::value(match object.stored_path() {
+                Some(path) => format!("{path}.length()?"),
+                None => format!("js::get_length({})?", object.by_ref()),
+            });
+        }
         let code = match object.stored_path() {
             Some(path) => format!("{path}.get({site})?"),
             None => format!("js::get_v_at({}, {site})?", object.by_ref()),
@@ -375,13 +381,18 @@ impl Ex {
 
     /// The property of `object` under the key that `property` is, a reference to which can be
     /// evaluated without changing any value but Numbers if `is_quiet`.
-    fn plain_element(object: &Self, property: &str, is_quiet: bool) -> Self {
+    fn plain_element(object: &Self, property: &Self, is_quiet: bool) -> Self {
+        let is_index = property.is_whole() || matches!(property.integer, Some(Integer::Literal(_)));
+        let (at, property) = match property.whole().filter(|_| is_index) {
+            Some(index) => ("_at", index),
+            None => ("", property.by_ref()),
+        };
         let code = match object.stored_path().filter(|_| is_quiet) {
-            Some(path) => format!("{path}.get_element({property})?"),
-            None => format!("js::get_element({}, {property})?", object.by_ref()),
+            Some(path) => format!("{path}.get_element{at}({property})?"),
+            None => format!("js::get_element{at}({}, {property})?", object.by_ref()),
         };
         let path = object.as_path().filter(|_| is_quiet);
-        let path = path.map(|path| format!("{path}.element({property})?"));
+        let path = path.map(|path| format!("{path}.element{at}({property})?"));
         Self::value(code).with_path(path)
     }
 
@@ -419,7 +430,7 @@ impl Ex {
         ty: Type,
         is_quiet: bool,
     ) -> Self {
-        let value = Self::plain_element(object, &index.by_ref(), is_quiet);
+        let value = Self::plain_element(object, index, is_quiet);
         if (index.ty, ty.defined()) != (Type::Number, Type::Number) {
             return value.known(ty);
         }

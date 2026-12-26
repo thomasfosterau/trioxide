@@ -252,7 +252,7 @@ fn object_argument(call: &Call<'_>, name: &str) -> Completion<Object> {
     }
 }
 
-fn prototype_argument(value: &Value) -> Completion<Option<Object>> {
+pub(super) fn prototype_argument(value: &Value) -> Completion<Option<Object>> {
     match value {
         Value::Object(object) => Ok(Some(object.clone())),
         Value::Null => Ok(None),

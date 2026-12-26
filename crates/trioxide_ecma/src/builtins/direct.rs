@@ -1,7 +1,7 @@
 //! Built-in functions that Rust code calls itself, where the program can't have changed them.
 
 pub use super::object::object_names;
-use super::object::{own_enumerable, own_keys, to_string_method};
+use super::object::{own_enumerable, own_keys, prototype_argument, to_string_method};
 use crate::{
     Completion, JsString, Object, Value, create_array_from_list, key, realm::intrinsics, to_object,
     to_property_key, to_string,
@@ -47,6 +47,11 @@ pub fn object_prototype_of(value: &Value) -> Completion {
         value => to_object(value)?.get_prototype_of()?,
     };
     Ok(prototype.map_or(Value::Null, Value::Object))
+}
+
+/// `Object.create(prototype)`.
+pub fn object_create(prototype: &Value) -> Completion {
+    Ok(Object::create(prototype_argument(prototype)?).into())
 }
 
 /// `Object.hasOwn(value, key)`.

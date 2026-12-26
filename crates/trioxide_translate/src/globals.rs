@@ -247,6 +247,7 @@ impl Analysis {
                 "entries" => ("object_entries", 1, Type::Any),
                 "getOwnPropertyNames" => ("object_own_names", 1, Type::Any),
                 "getOwnPropertySymbols" => ("object_own_symbols", 1, Type::Any),
+                "create" => ("object_create", 1, Type::Any),
                 "getPrototypeOf" => ("object_prototype_of", 1, Type::Any),
                 "hasOwn" => ("object_has_own", 2, Type::Boolean),
                 _ => return None,

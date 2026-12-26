@@ -77,9 +77,9 @@ pub use self::{
     bigint::BigInt,
     builtins::{
         direct::{
-            has_own_property, object_entries, object_has_own, object_keys, object_names,
-            object_own_names, object_own_symbols, object_prototype, object_prototype_of,
-            object_to_string, object_values,
+            has_own_property, object_create, object_entries, object_has_own, object_keys,
+            object_names, object_own_names, object_own_symbols, object_prototype,
+            object_prototype_of, object_to_string, object_values,
         },
         events,
         global::{parse_float, parse_int},
@@ -164,8 +164,8 @@ pub use self::{
     path::Path,
     realm::{define_library_global, hide_globals, host_global},
     site::{
-        Site, get_number_at, get_numbers_length, get_v_at, has_property_at, put_number_at,
-        put_value_at,
+        Site, get_length, get_number_at, get_numbers_length, get_v_at, has_property_at,
+        put_number_at, put_value_at,
     },
     string::{JsString, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},

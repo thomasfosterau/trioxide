@@ -79,6 +79,31 @@ pub fn get_element(value: &Value, property: &Value) -> Completion {
     get_v(value, &to_property_key(property)?)
 }
 
+/// The same for an index that is an integer.
+#[inline]
+pub fn get_element_at(value: &Value, index: i64) -> Completion {
+    match peek_element_at(value, index) {
+        Some(element) => Ok(element.clone()),
+        None => get_other_element_at(value, index),
+    }
+}
+
+#[inline(never)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the compiler only has integers that Numbers can be"
+)]
+fn get_other_element_at(value: &Value, index: i64) -> Completion {
+    get_element(value, &Value::number(index as f64))
+}
+
+/// [`peek_element`] for an index that is an integer.
+#[inline]
+pub(crate) fn peek_element_at(value: &Value, index: i64) -> Option<&Value> {
+    let index = u32::try_from(index).ok()?;
+    value.as_object()?.as_array()?.peek(index)
+}
+
 /// An element of an array where it is stored, if it has it. Nothing may change the array while
 /// the reference is used.
 #[inline]
@@ -285,16 +310,17 @@ pub(crate) fn delete_property_or_throw(object: &Object, key: &PropertyKey) -> Co
 pub fn create_data_property_or_throw(
     object: &Object,
     key: &PropertyKey,
-    value: Value,
+    mut value: Value,
 ) -> Completion<()> {
     if object.is_ordinary_without(key) {
         object.store(key, Property::data(value, Attributes::ALL));
         return Ok(());
     }
-    if let PropertyKey::Index(index) = key
-        && object.store_element(*index, &value)
-    {
-        return Ok(());
+    if let PropertyKey::Index(index) = key {
+        match object.store_element(*index, value) {
+            Ok(()) => return Ok(()),
+            Err(unstored) => value = unstored,
+        }
     }
     define_property_or_throw(
         object,

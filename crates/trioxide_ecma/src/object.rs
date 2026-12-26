@@ -502,17 +502,17 @@ impl Object {
     }
 
     /// Gives an array an element with the attributes that assignment gives, if that comes down to
-    /// storing it.
+    /// storing it. Else it gives the value back.
     #[inline]
-    pub(crate) fn store_element(&self, index: u32, value: &Value) -> bool {
+    pub(crate) fn store_element(&self, index: u32, value: Value) -> Result<(), Value> {
         let Slots::Array(array) = self.slots() else {
-            return false;
+            return Err(value);
         };
         if !self.0.extensible.get() || !array.length_writable.get() {
-            return false;
+            return Err(value);
         }
-        self.will_hold(value);
-        array.store(index, value.clone())
+        self.will_hold(&value);
+        array.store(index, value)
     }
 
     /// The names of the enumerable properties of an ordinary object, if none is an array index.
@@ -536,7 +536,7 @@ impl Object {
         if let (Some(array), PropertyKey::Index(index)) = (self.as_array(), key) {
             if let PropertyValue::Data(value) = &property.value
                 && property.attributes == Attributes::ALL
-                && array.store(*index, value.clone())
+                && array.store(*index, value.clone()).is_ok()
             {
                 return;
             }
