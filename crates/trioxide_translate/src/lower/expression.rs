@@ -239,7 +239,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    let property = self.expression(&it.expression).by_ref();
+                    let property = self.expression(&it.expression).as_operand();
                     return self.super_property(&format!("js::to_property_key({property})?"));
                 }
                 if let Some(element) = self.list_element(it) {
@@ -706,11 +706,11 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    let property = self.expression(&it.expression).by_ref();
+                    let property = self.expression(&it.expression).as_operand();
                     return self.super_callee(&format!("js::to_property_key({property})?"));
                 }
                 let object = self.object_of(&it.object, it.optional).owned();
-                let property = self.expression(&it.expression).by_ref();
+                let property = self.expression(&it.expression).as_operand();
                 format!("js::Callee::element({object}, {property})?")
             }
             Expression::PrivateFieldExpression(it) => {
@@ -739,7 +739,7 @@ impl<'a> Lowerer<'_, 'a> {
                     ChainElement::ComputedMemberExpression(member) => {
                         let object = |this: &mut Self| {
                             let object = this.object_of(&member.object, member.optional).owned();
-                            let property = this.expression(&member.expression).by_ref();
+                            let property = this.expression(&member.expression).as_operand();
                             format!("js::Callee::element({object}, {property})?")
                         };
                         Some(self.in_chain(nothing, object))
@@ -1097,7 +1097,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let mut later = vec![&member.expression];
                 later.extend(arguments);
                 self.keep(&mut object, &later);
-                let property = self.expression(&member.expression).by_ref();
+                let property = self.expression(&member.expression).as_operand();
                 Some(format!(
                     "js::Method::element({}, {property})?",
                     object.by_ref()
@@ -1753,7 +1753,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::ComputedMemberExpression(it) => {
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
-                let property = self.expression(&it.expression).by_ref();
+                let property = self.expression(&it.expression).as_operand();
                 Ex::boolean(format!(
                     "{js}::delete_property({}, &js::to_property_key({property})?)?",
                     object.by_ref()
@@ -1771,7 +1771,7 @@ impl<'a> Lowerer<'_, 'a> {
                     }
                     ChainElement::ComputedMemberExpression(it) => {
                         let object = this.object_of(&it.object, it.optional).owned();
-                        let property = this.expression(&it.expression).by_ref();
+                        let property = this.expression(&it.expression).as_operand();
                         format!(
                             "{js}::delete_property(&{object}, &js::to_property_key({property})?)?"
                         )
@@ -2006,6 +2006,8 @@ impl<'a> Lowerer<'_, 'a> {
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
         let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
+        let generic =
+            |name: &str| format!("js::{name}({}, {})?", left.as_operand(), right.as_operand());
         let compare = |symbol: &str, name: &str| {
             if let Some(result) = compared(symbol, left, right) {
                 result
@@ -2015,7 +2017,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let (left, right) = (left.string_place(), right.string_place());
                 Ex::boolean(format!("{left} {symbol} {right}"))
             } else {
-                Ex::boolean(runtime(name)).simple()
+                Ex::boolean(generic(name)).simple()
             }
         };
         match operator {
@@ -2062,23 +2064,27 @@ impl<'a> Lowerer<'_, 'a> {
                             path.map(|path| (path, left))
                         })
                 {
-                    let other = other.by_ref();
+                    let other = other.as_operand();
                     return Ex::boolean(format!("{not}{path}.is_strictly_equal({other})"));
                 }
                 return Ex::boolean(if is_strict {
                     format!(
                         "{not}js::is_strictly_equal({}, {})",
-                        left.by_ref(),
-                        right.by_ref()
+                        left.as_operand(),
+                        right.as_operand()
                     )
                 } else {
-                    format!("{not}{}", runtime("is_loosely_equal"))
+                    format!("{not}{}", generic("is_loosely_equal"))
                 });
             }
             Op::In => {
+                let (key, reference) = match left.ty {
+                    Type::Number => (left.code.clone(), ""),
+                    Type::String => (left.string_owned(), "&"),
+                    _ => (left.owned(), "&"),
+                };
                 return Ex::boolean(format!(
-                    "{{ let key = {}; js::has_property({}, &key)? }}",
-                    left.owned(),
+                    "{{ let key = {key}; js::has_property({}, {reference}key)? }}",
                     right.by_ref()
                 ));
             }
@@ -2108,7 +2114,10 @@ impl<'a> Lowerer<'_, 'a> {
             _ => "bitwise_xor",
         };
         if ty != Type::Number {
-            return Ex::value(runtime(name));
+            return Ex::value(match operator {
+                Op::Addition => generic(name),
+                _ => runtime(name),
+            });
         }
         if both_numbers {
             return number_operator(operator, left, right);

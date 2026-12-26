@@ -1898,7 +1898,7 @@ impl Object {
     }
 
     /// `[[Set]]`.
-    pub fn set(&self, key: &PropertyKey, value: Value, receiver: &Value) -> Completion<bool> {
+    pub fn set(&self, key: &PropertyKey, mut value: Value, receiver: &Value) -> Completion<bool> {
         let own_receiver = matches!(receiver, Value::Object(object) if object == self);
         let mut is_new = false;
         if own_receiver {
@@ -1918,10 +1918,11 @@ impl Object {
                         is_new = self.0.extensible.get();
                     }
                 }
-                (Slots::Array(array), PropertyKey::Index(index))
-                    if array.replace(*index, &value) =>
-                {
-                    return Ok(true);
+                (Slots::Array(array), PropertyKey::Index(index)) => {
+                    match array.replace(*index, value) {
+                        Ok(()) => return Ok(true),
+                        Err(new) => value = new,
+                    }
                 }
                 _ => {}
             }

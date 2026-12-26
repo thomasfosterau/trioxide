@@ -136,7 +136,7 @@ pub fn evaluate() -> js::Completion<()> {
                             + 1_i64,
                     ) as f64),
                 ),
-                js::add(&lied, &js::Value::number(1.0))?,
+                js::add(&lied, 1.0)?,
                 accounts.read_at(0.0, |it| Ok(it.reading("count")?.count.get()))?,
             ],
             "console.log",

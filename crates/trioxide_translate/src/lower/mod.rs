@@ -410,7 +410,7 @@ impl Ex {
         let is_index = property.is_whole() || matches!(property.integer, Some(Integer::Literal(_)));
         let (at, property) = match property.whole().filter(|_| is_index) {
             Some(index) => ("_at", index),
-            None => ("", property.by_ref()),
+            None => ("", property.as_operand()),
         };
         let code = match object.stored_path().filter(|_| is_quiet) {
             Some(path) => format!("{path}.get_element{at}({property})?"),
@@ -527,6 +527,19 @@ impl Ex {
                 format!("&{}", self.code)
             }
             _ => format!("&{}", self.owned()),
+        }
+    }
+
+    /// As a `js::Operand`: a Number, Boolean or String as it is, for a function that is generic
+    /// over them.
+    fn as_operand(&self) -> String {
+        match self.ty {
+            Type::Number | Type::Boolean => self.code.clone(),
+            Type::String if self.boxed.is_none() => match self.kind {
+                Kind::Reference => self.code.clone(),
+                _ => format!("&{}", self.operand()),
+            },
+            _ => self.by_ref(),
         }
     }
 
@@ -1596,7 +1609,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         match key.as_expression() {
             Some(expression) => {
                 let value = self.expression(expression);
-                format!("js::to_property_key({})?", value.by_ref())
+                format!("js::to_property_key({})?", value.as_operand())
             }
             None => "js::key!(\"\")".to_owned(),
         }
