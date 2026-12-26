@@ -77,7 +77,8 @@ pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
     boxed::{
-        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, error_message, known_unboxed, unboxed,
+        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, ShownError, error_message,
+        known_unboxed, unboxed,
     },
     builtins::{
         direct::{

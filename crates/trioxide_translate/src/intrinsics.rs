@@ -4,10 +4,10 @@
 //! its properties. A constant that holds one counts as the prototype itself.
 
 use oxc_ast::ast::{
-    BinaryExpression, BindingPattern, CallExpression, ComputedMemberExpression, Declaration,
-    ExportDeclaration, Expression, IdentifierReference, NewExpression, Program, PropertyKey,
-    SimpleAssignmentTarget, StaticMemberExpression, StringLiteral, SwitchCase, UnaryExpression,
-    VariableDeclarator,
+    BinaryExpression, BindingPattern, CallExpression, ClassHeritage, ComputedMemberExpression,
+    Declaration, ExportDeclaration, Expression, IdentifierReference, NewExpression, Program,
+    PropertyKey, SimpleAssignmentTarget, StaticMemberExpression, StringLiteral, SwitchCase,
+    UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping};
@@ -44,6 +44,21 @@ pub struct Changes {
     pub patterns: bool,
     /// Whether a module can read `RegExp.$1` and the like.
     pub last_match: bool,
+    /// Whether a module does more with `Error` and those that extend it than to make errors, to
+    /// test for them and to extend the classes.
+    pub errors: bool,
+}
+
+/// The language's classes of errors that a class can extend and still be a struct.
+pub fn native_error(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Error" => "Error",
+        "TypeError" => "TypeError",
+        "RangeError" => "RangeError",
+        "SyntaxError" => "SyntaxError",
+        "ReferenceError" => "ReferenceError",
+        _ => return None,
+    })
 }
 
 impl Changes {
@@ -70,6 +85,7 @@ impl Changes {
             bigints: false,
             pattern: false,
             pattern_property: false,
+            errors: false,
             holders: FxHashSet::default(),
             escaped: FxHashSet::default(),
             keys: FxHashSet::default(),
@@ -92,6 +108,7 @@ impl Changes {
             bigints: finder.found || finder.globals || finder.bigints,
             patterns: finder.found || finder.pattern,
             last_match: finder.found || finder.pattern || finder.pattern_property,
+            errors: finder.found || finder.errors,
         }
     }
 
@@ -108,6 +125,7 @@ impl Changes {
             bigints: self.bigints || other.bigints,
             patterns: self.patterns || other.patterns,
             last_match: self.last_match || other.last_match,
+            errors: self.errors || other.errors,
         }
     }
 }
@@ -141,6 +159,9 @@ struct Finder<'s, 'n> {
     pattern: bool,
     /// Whether it reads its properties.
     pattern_property: bool,
+    /// Whether it uses one of the classes of errors as a value, or their properties other than to
+    /// call `Error.captureStackTrace` or to look whether there is such a function.
+    errors: bool,
     /// Constants that hold a prototype or a property of `globalThis`.
     holders: FxHashSet<SymbolId>,
     /// Variables that are used for more than [`Finder::visit_read`] allows.
@@ -289,6 +310,11 @@ impl Finder<'_, '_> {
             if id.name == name && self.is_unresolved(id))
     }
 
+    fn is_error(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::Identifier(id)
+            if native_error(&id.name).is_some() && self.is_unresolved(id))
+    }
+
     fn is_unresolved(&self, id: &IdentifierReference<'_>) -> bool {
         let reference = id.reference_id.get();
         reference.is_none_or(|it| self.scoping.get_reference(it).symbol_id().is_none())
@@ -395,6 +421,8 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             self.pattern_property = true;
         } else if self.is_named(&it.object, "Number") {
             self.globals |= name == "prototype";
+        } else if self.is_error(&it.object) {
+            self.errors |= name != "captureStackTrace";
         } else if self.is_named(&it.object, "BigInt") {
             // Nothing here depends on what BigInts inherit.
         } else if self.global(&it.object).is_some() {
@@ -415,11 +443,27 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             self.visit_read_arguments(it);
             return;
         }
+        if matches!(&it.callee, Expression::StaticMemberExpression(member)
+            if self.is_error(&member.object) && member.property.name == "captureStackTrace")
+        {
+            // It only looks at its second argument, often `this.constructor`.
+            if let Some(object) = it.arguments.first() {
+                self.visit_argument(object);
+            }
+            for argument in it.arguments.iter().skip(1) {
+                match argument.as_expression() {
+                    Some(argument) => self.visit_read(argument),
+                    None => self.visit_argument(argument),
+                }
+            }
+            return;
+        }
         if self.global(&it.callee).is_none()
             && !self.is_string(&it.callee)
             && !self.is_named(&it.callee, "Number")
             && !self.is_named(&it.callee, "BigInt")
             && !self.is_named(&it.callee, "RegExp")
+            && !self.is_error(&it.callee)
         {
             self.visit_expression(&it.callee);
         }
@@ -430,13 +474,22 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
         if self.global(&it.callee).is_none()
             && !self.is_collection(&it.callee)
             && !self.is_named(&it.callee, "RegExp")
+            && !self.is_error(&it.callee)
         {
             self.visit_read(&it.callee);
         }
         self.visit_arguments(&it.arguments);
     }
 
+    fn visit_class_heritage(&mut self, it: &ClassHeritage<'a>) {
+        if !self.is_error(&it.expression) {
+            walk::walk_class_heritage(self, it);
+        }
+    }
+
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        self.errors |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if self.is_error(&it.object));
         self.json |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.is_json(&it.object));
         self.console |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
@@ -470,6 +523,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             || self.global(&it.right).is_none()
                 && !self.is_collection(&it.right)
                 && !self.is_named(&it.right, "RegExp")
+                && !self.is_error(&it.right)
         {
             self.visit_expression(&it.right);
         }
@@ -490,6 +544,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             self.globals |= it.name == "Number";
             self.bigints |= it.name == "BigInt";
             self.pattern |= it.name == "RegExp";
+            self.errors |= native_error(&it.name).is_some();
         }
         self.escaped.extend(self.symbol(it));
     }

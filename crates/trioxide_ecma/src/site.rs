@@ -203,7 +203,11 @@ impl Site {
         crate::lasting::keep(Self {
             is_length,
             is_byte_length: key == key!("byteLength"),
-            special: Special::of_key(is_length, numeric_index(&key).is_some()),
+            special: Special::of_key(
+                is_length,
+                numeric_index(&key).is_some(),
+                key == key!("stack"),
+            ),
             key,
             first: Entry::default(),
             more: OnceCell::new(),

@@ -15,15 +15,17 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Body, Ex, Integer, Kind, Lowerer, Stored, expression::returned, quote, tag_of};
+use super::{
+    Body, Ex, Integer, Kind, Lowerer, Stored, expression::returned, quote, tag_of, undefined,
+};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     integers::Range,
     names::Names,
     patterns,
     structs::{
-        Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place, Struct,
-        StructClass, StructId, Taken, element_name, object_assign, parts, taken_apart,
+        ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place,
+        Struct, StructClass, StructId, Taken, element_name, object_assign, parts, taken_apart,
     },
 };
 
@@ -111,6 +113,9 @@ impl StructNames {
         }
         if structure.boxing.is_some() {
             fields.unique("carrier".to_owned());
+        }
+        if structure.is_error() {
+            fields.unique("error".to_owned());
         }
         if !structure.variants.is_empty() {
             fields.unique(VARIANT.to_owned());
@@ -1264,6 +1269,10 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(fields, "{public}carrier: js::Carrier,");
             initial.push_str("carrier: ::std::default::Default::default(),");
         }
+        if structure.is_error() {
+            let _ = write!(fields, "{public}error: js::ErrorPart,");
+            initial.push_str("error: ::std::default::Default::default(),");
+        }
         for (index, (field, rust)) in structure.fields.iter().zip(&names.fields).enumerate() {
             if field.place != Place::Struct {
                 continue;
@@ -1888,7 +1897,7 @@ impl<'a> Lowerer<'_, 'a> {
             start = format!("{{ let this = &this; {start} }}\n");
         }
         self.struct_methods(it, id, class);
-        let (signature, arguments) = self.passed_on(class);
+        let (signature, arguments) = self.passed_on(class, false);
         if let Some(constructor) = &class.constructor {
             let _ = writeln!(
                 start,
@@ -1927,14 +1936,18 @@ impl<'a> Lowerer<'_, 'a> {
         self.struct_methods(it, id, class);
         let name = self.type_name(id);
         let names = &self.names.structs[id.0].classes[number];
-        let (signature, arguments) = self.passed_on(class);
+        let (signature, arguments) = self.passed_on(class, structure.is_error_class(number));
         let constructor = class.constructor.map(|constructor| {
             let name = &self.names.direct[self.place][&constructor];
             format!("self::{name}(this{arguments})?;")
         });
         let code = match (class.parent, constructor) {
+            (None, None) if class.native.is_some() => {
+                let start = self.start_error(id, "this", "argument_0", "&argument_1");
+                start + &fields
+            }
             // It starts with `super(…)`, which runs the initialisers too.
-            (Some(_), Some(constructor)) => {
+            (parent, Some(constructor)) if parent.is_some() || class.native.is_some() => {
                 if !fields.is_empty() {
                     let _ = write!(
                         self.items,
@@ -1948,7 +1961,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let parent = self.class_init(id, parent);
                 format!("{parent}(this{arguments})?; {fields}")
             }
-            (None, constructor) => fields + &constructor.unwrap_or_default(),
+            (_, constructor) => fields + &constructor.unwrap_or_default(),
         };
         let _ = write!(
             self.items,
@@ -1967,6 +1980,49 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Code that does what the constructor of `Error` does with a message, which is a
+    /// `js::OptionalString`, and options.
+    fn start_error(&self, id: StructId, this: &str, message: &str, options: &str) -> String {
+        let Some(index) = self.structure(id).0.message() else {
+            return String::new();
+        };
+        let text = Ex::string(format!("{this}.error.start({message}, {options})?"));
+        self.field_access(id, index).set(this, &text)
+    }
+
+    /// The arguments for that.
+    pub(super) fn error_arguments(operands: &[Ex]) -> (String, String) {
+        let message = operands.first().map_or_else(
+            || undefined(Type::OptionalString).to_owned(),
+            |it| match it.ty {
+                Type::String | Type::OptionalString => it.represented_as(Type::OptionalString),
+                _ => format!("js::error_message({})?", it.by_ref()),
+            },
+        );
+        let options = operands.get(1).cloned().unwrap_or_else(Ex::undefined);
+        (message, options.owned())
+    }
+
+    /// Whether this is one of the statements in the constructor of an error that say what it is
+    /// for the language, which nothing has to run.
+    pub(super) fn is_error_statement(&self, it: &Statement<'a>) -> bool {
+        let Some(this) = self.receiver_of(self.frame) else {
+            return false;
+        };
+        let (structure, analysis) = (self.structure(this.of).0, &self.module.analysis);
+        let is_constructor = structure.classes.iter().enumerate().any(|(index, class)| {
+            class.module == self.place
+                && structure.is_error_class(index)
+                && class
+                    .constructor
+                    .is_some_and(|it| analysis.frame_of[&it] == self.frame)
+        });
+        if !is_constructor {
+            return false;
+        }
+        ErrorStatement::of(&self.module.scoping, it).is_some()
+    }
+
     /// The path of the function that runs the constructor of one of the classes of a struct.
     fn class_init(&self, id: StructId, class: usize) -> String {
         let (structure, names) = self.structure(id);
@@ -1975,7 +2031,11 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Parameters like those of the constructor that `new` of a class runs, and code that passes
     /// them on after another argument.
-    fn passed_on(&self, class: &StructClass) -> (String, String) {
+    fn passed_on(&self, class: &StructClass, is_error: bool) -> (String, String) {
+        if is_error && class.runs.is_none() {
+            let signature = "argument_0: js::OptionalString, argument_1: js::Value,";
+            return (signature.to_owned(), ", argument_0, argument_1".to_owned());
+        }
         let (mut signature, mut arguments) = (String::new(), String::new());
         let runs = class.runs.and_then(|(place, function)| {
             let direct = self.graph.0[place].analysis.direct.get(&function)?;
@@ -2070,9 +2130,19 @@ impl<'a> Lowerer<'_, 'a> {
         let expressions = it.arguments.iter();
         let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
         let mut arguments = vec![self.this().by_ref()];
-        arguments.extend(self.constructor_arguments(call, &expressions));
-        let parent = self.class_init(id, class.parent?);
-        let mut code = format!("{{ {parent}({})?;", arguments.join(", "));
+        let mut code = if class.native.is_some() {
+            let (message, options) = Self::error_arguments(&self.operands(&expressions));
+            let start = self.start_error(id, &arguments[0], &message, &format!("&{options}"));
+            format!("{{ {start}")
+        } else {
+            let of = (id, class.parent?);
+            arguments.extend(self.constructor_arguments(call, Some(of), &expressions));
+            format!(
+                "{{ {}({})?;",
+                self.class_init(of.0, of.1),
+                arguments.join(", ")
+            )
+        };
         if class.has_initializers {
             let _ = write!(
                 code,
