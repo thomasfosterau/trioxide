@@ -68,9 +68,7 @@ impl<'a> Walker<'_, '_, 'a> {
 
     fn can_open(&self, root: usize) -> bool {
         let is_callable = |class: usize, key: Key<'_>, function| match key.property() {
-            Key::Public(name) => {
-                self.direct(self.place(class, function)).is_some() && !is_symbol(name)
-            }
+            Key::Public(_) => self.direct(self.place(class, function)).is_some(),
             _ => true,
         };
         self.context.families.members(root).iter().all(|&class| {

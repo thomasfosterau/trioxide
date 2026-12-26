@@ -7,7 +7,10 @@ use oxc_ast::ast::{
 };
 
 use super::{Ex, Lowerer, expression::accessor_name, quote};
-use crate::{analysis::Type, structs::StructId};
+use crate::{
+    analysis::Type,
+    structs::{StructId, symbol_key},
+};
 
 impl Ex {
     /// The same as any value: an instance is the object that stands for it.
@@ -176,8 +179,15 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             };
             let function = method.value.node_id.get();
-            let PropertyKey::StaticIdentifier(key) = &method.key else {
-                continue;
+            let key = match &method.key {
+                PropertyKey::StaticIdentifier(key) => format!("js::key!({})", quote(&key.name)),
+                key => match symbol_key(key, &self.module.scoping) {
+                    Some(("[Symbol.iterator]", _)) => {
+                        "js::PropertyKey::from(js::Symbol::iterator())".to_owned()
+                    }
+                    Some(_) => "js::PropertyKey::from(js::Symbol::async_iterator())".to_owned(),
+                    None => continue,
+                },
             };
             if method.kind.is_constructor() || method.r#static {
                 continue;
@@ -191,7 +201,6 @@ impl<'a> Lowerer<'_, 'a> {
                 _ => (ObjectMethodKind::Method, "define_method"),
             };
             let own = super::function::function_kind(&method.value, true);
-            let key = format!("js::key!({})", quote(&key.name));
             let this = format!("&js::known_instance::<{name}>(&call.this, {class_name})?");
             let code = self.direct_object_code(function, direct, &this);
             let object = self.create(

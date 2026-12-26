@@ -98,7 +98,7 @@ impl<'a> Walker<'_, '_, 'a> {
             // The iterator is used as an object.
             for target in &targets {
                 let result = Slot::Result(self.place(target.owner, target.function));
-                self.drop_class(self.slot(result).class);
+                self.hand_out(self.slot(result));
             }
         }
     }
