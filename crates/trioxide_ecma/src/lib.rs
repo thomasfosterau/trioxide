@@ -178,8 +178,8 @@ pub use self::{
     path::Path,
     realm::{define_library_global, hide_globals, host_global},
     site::{
-        InstanceSite, Site, get_length, get_number_at, get_numbers_length, get_v_at,
-        has_property_at, put_number_at, put_value_at,
+        InstanceSite, Run, Site, get_length, get_number_at, get_numbers_length, get_v_at,
+        has_property_at, put_number_at, put_value_at, put_values_at,
     },
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
