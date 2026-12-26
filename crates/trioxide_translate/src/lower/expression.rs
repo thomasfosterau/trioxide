@@ -604,7 +604,10 @@ impl<'a> Lowerer<'_, 'a> {
         let object = self.object_of(object, is_optional);
         field.is_lent =
             !field.is_fixed && !field.is_copied() && self.module.analysis.unchanged.contains(&node);
-        field.read(&object)
+        Ex {
+            is_fleeting: object.kind == Kind::Owned || object.is_fleeting,
+            ..field.read(&object)
+        }
     }
 
     fn chain(&mut self, it: &ChainExpression<'a>, ty: Type, otherwise: &'static str) -> Ex {

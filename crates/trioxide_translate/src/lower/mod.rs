@@ -89,6 +89,8 @@ struct Ex {
     path: Option<String>,
     /// Whether it is the array of what an argument like `...values` passes.
     is_spread: bool,
+    /// Whether it points into something that is freed at the end of the Rust statement.
+    is_fleeting: bool,
 }
 
 /// What holds something that a reference points into.
@@ -212,6 +214,7 @@ impl Ex {
             borrows: None,
             path: None,
             is_spread: false,
+            is_fleeting: false,
         }
     }
 
@@ -455,7 +458,7 @@ impl Ex {
         }
     }
 
-    /// Code for the value as a `js::Path`, if it is stored somewhere.
+    /// Code for the value as a `js::Path`, if it is stored somewhere and stays there.
     fn as_path(&self) -> Option<String> {
         if let Some(value) = &self.boxed {
             return value.as_path();
@@ -463,7 +466,8 @@ impl Ex {
         let is_place = matches!(self.kind, Kind::Variable(_) | Kind::Reference);
         let path = self.path.clone();
         path.or_else(|| {
-            (is_place && self.ty == Type::Any).then(|| format!("js::Path::of({})", self.by_ref()))
+            (is_place && !self.is_fleeting && self.ty == Type::Any)
+                .then(|| format!("js::Path::of({})", self.by_ref()))
         })
     }
 
@@ -1305,6 +1309,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 borrows: None,
                 path: None,
                 is_spread: false,
+                is_fleeting: false,
             },
             Storage::Cell | Storage::StaticCell => Ex {
                 ty: variable.ty,
