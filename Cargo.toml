@@ -96,6 +96,10 @@ print_stdout = "warn"
 print_stderr = "warn"
 todo = "warn"
 
+# Unicode 17 for tsrs and oxc, see the crate.
+[patch.crates-io]
+unicode-id-start = { path = "crates/unicode_id_start" }
+
 [profile.dev]
 # tsrs is very slow unoptimised; dependencies build optimised, workspace crates stay debuggable.
 debug = "line-tables-only"
