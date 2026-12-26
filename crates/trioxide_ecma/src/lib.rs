@@ -11,7 +11,7 @@
 //! Objects that refer to each other in a cycle are found from time to time (`heap.rs`), by
 //! looking only at those that could be part of one.
 //!
-//! A program has one realm and one agent per thread (`thread.rs`).
+//! A program has one agent per thread (`thread.rs`), which starts with one realm (`realm.rs`).
 
 #![expect(
     clippy::format_push_string,
@@ -53,12 +53,14 @@ mod module;
 mod name;
 mod object;
 mod operations;
+mod parallel;
 mod path;
 mod promise;
 mod properties;
 mod proxy;
 mod realm;
 mod record;
+mod replicas;
 mod site;
 mod string;
 mod table;
@@ -100,8 +102,8 @@ pub use self::{
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
-            ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes, view_number,
-            with_bytes, with_bytes_mut,
+            ViewBytes, ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes,
+            view_number, with_bytes, with_bytes_mut,
         },
         typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
     },
@@ -138,7 +140,7 @@ pub use self::{
         function_create, lent, make_method, native_closure, native_function, shared_closure,
         with_values,
     },
-    heap::Header,
+    heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
     host::{
         Embedder, EventSource, LoopTimes, begin_with_ticks, embed, enter, flush_output, has_events,
@@ -175,8 +177,12 @@ pub use self::{
         Object, PropertyDescriptor, create_unmapped_arguments_object, module_namespace_create,
     },
     operations::*,
+    parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     path::Path,
-    realm::{define_library_global, hide_globals, host_global},
+    realm::{Realm, define_library_global, hide_globals, host_global},
+    replicas::{
+        allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
+    },
     site::{
         InstanceSite, Run, Site, get_length, get_number_at, get_numbers_length, get_v_at,
         has_property_at, put_number_at, put_value_at, put_values_at,

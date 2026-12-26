@@ -350,7 +350,11 @@ impl<'a> Lowerer<'a> {
             }
             out.push_str("}\n");
         }
-        let _ = write!(out, "fn main() {{ node::run(|| {{ {main} }}); }}\n{items}");
+        let run = match input.server_threads {
+            Some(threads) => format!("node::run_replicas({threads}, "),
+            None => "node::run(".to_owned(),
+        };
+        let _ = write!(out, "fn main() {{ {run}|| {{ {main} }}); }}\n{items}");
         out
     }
 

@@ -1,5 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-isError/errors-other-realm.js | wrong
 isError/non-error-objects-other-realm.js | wrong
 proto-from-ctor-realm.js | wrong
 prototype/stack/getter-cross-realm.js | wrong

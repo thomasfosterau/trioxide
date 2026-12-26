@@ -22,7 +22,7 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use trioxide::{
     Diagnostic, Environment, EnvironmentPreset, ExplainQuery, IslandArtifact, IslandSource,
-    ModuleOutput, Options, Project, Severity, Target, WASM_URL_PLACEHOLDER,
+    ModuleOutput, Options, Project, ServerThreads, Severity, Target, WASM_URL_PLACEHOLDER,
 };
 use trioxide_wasm::toolchain::Toolchain;
 
@@ -81,6 +81,11 @@ enum Command {
         /// globals that web runtimes share, or nothing. Default: what fits the target. Overrides `environment` in the config.
         #[arg(long, value_enum)]
         environment: Option<EnvironmentArg>,
+        /// How many threads answer a server's requests: a number, or `cores`. Each runs a copy of
+        /// the program, so requests on different threads share no variables. Default:
+        /// `serverThreads` in the config file, else one.
+        #[arg(long, value_name = "THREADS")]
+        server_threads: Option<ServerThreads>,
         /// The binary to write, or the directory for a project. Default: the entry's name without
         /// its extension, or `worker`.
         #[arg(long, short)]
@@ -397,13 +402,17 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
             entry,
             target,
             environment,
+            server_threads,
             out,
             train,
         } => native(
             global,
             entry,
-            (*target).into(),
-            *environment,
+            Platform {
+                target: (*target).into(),
+                environment: *environment,
+                server_threads: *server_threads,
+            },
             train.as_deref(),
             out.as_deref(),
             renderer,
@@ -418,13 +427,23 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
     }
 }
 
+/// What a native program runs on, as the arguments say.
+struct Platform {
+    target: Target,
+    environment: Option<EnvironmentArg>,
+    server_threads: Option<ServerThreads>,
+}
+
 /// `trioxide native`: compiles a program to Rust, and unless `--emit=rust` to a binary or a
 /// project.
 fn native(
     global: &GlobalArgs,
     entry: &Path,
-    target: Target,
-    environment: Option<EnvironmentArg>,
+    Platform {
+        target,
+        environment,
+        server_threads,
+    }: Platform,
     training: Option<&str>,
     out: Option<&Path>,
     renderer: &Renderer,
@@ -441,6 +460,7 @@ fn native(
     } else if options.environment == Environment::default() {
         options.environment = target.environment();
     }
+    options.server_threads = server_threads.or(options.server_threads);
     let mut project = Project::new(root, options)?;
     project.set_native_target(target);
     add_debug_islands(global, &mut project)?;

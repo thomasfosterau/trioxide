@@ -2,13 +2,24 @@ name: Release
 
 # Cross-builds the `trioxide` binary and the napi binding for every supported platform, then
 # (on a `v*` tag) attaches the binaries and checksums to a GitHub release and publishes the npm
-# packages. Everything else (pull requests touching the release path, manual runs) is a dry
-# run: same builds, `npm publish --dry-run`, no release. Publishing also needs the NPM_TOKEN
-# secret; without it a tag run stays a dry run.
+# packages. Everything else (pull requests and merges touching the release path, manual runs) is a
+# dry run: `npm publish --dry-run`, no release. Pull requests build for one platform only, as the
+# seven take over an hour of machine time. Publishing also needs the NPM_TOKEN secret; without it a
+# tag run stays a dry run.
 
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    # GitHub ignores these for tags.
+    paths:
+      - .github/workflows/release.yml
+      - crates/trioxide_cli/**
+      - crates/trioxide_napi/**
+      - packages/trioxide/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -22,7 +33,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
@@ -59,14 +70,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: x86_64-unknown-linux-gnu, platform: linux-x64-gnu, os: ubuntu-latest, zig: true, smoke: true }
-          - { target: aarch64-unknown-linux-gnu, platform: linux-arm64-gnu, os: ubuntu-latest, zig: true }
-          - { target: x86_64-unknown-linux-musl, platform: linux-x64-musl, os: ubuntu-latest, zig: true }
-          - { target: aarch64-unknown-linux-musl, platform: linux-arm64-musl, os: ubuntu-latest, zig: true }
-          - { target: x86_64-apple-darwin, platform: darwin-x64, os: macos-latest }
-          - { target: aarch64-apple-darwin, platform: darwin-arm64, os: macos-latest, smoke: true }
-          - { target: x86_64-pc-windows-msvc, platform: win32-x64-msvc, os: windows-latest, smoke: true }
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+            { "target": "x86_64-unknown-linux-gnu", "platform": "linux-x64-gnu", "os": "ubuntu-latest", "zig": true, "smoke": true }
+          ]' || '[
+            { "target": "x86_64-unknown-linux-gnu", "platform": "linux-x64-gnu", "os": "ubuntu-latest", "zig": true, "smoke": true },
+            { "target": "aarch64-unknown-linux-gnu", "platform": "linux-arm64-gnu", "os": "ubuntu-latest", "zig": true },
+            { "target": "x86_64-unknown-linux-musl", "platform": "linux-x64-musl", "os": "ubuntu-latest", "zig": true },
+            { "target": "aarch64-unknown-linux-musl", "platform": "linux-arm64-musl", "os": "ubuntu-latest", "zig": true },
+            { "target": "x86_64-apple-darwin", "platform": "darwin-x64", "os": "macos-latest" },
+            { "target": "aarch64-apple-darwin", "platform": "darwin-arm64", "os": "macos-latest", "smoke": true },
+            { "target": "x86_64-pc-windows-msvc", "platform": "win32-x64-msvc", "os": "windows-latest", "smoke": true }
+          ]') }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
     defaults:
@@ -87,6 +102,8 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/') }} # zizmor: ignore[cache-poisoning]
         with:
           shared-key: release-${{ matrix.target }}
+          # GitHub keeps 10 GB of caches. Those of pull requests would push out the ones all share.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install zig and cargo-zigbuild
         if: matrix.zig
         run: pip3 install --user cargo-zigbuild && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -157,8 +174,10 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # Only a tag publishes, so nothing else gets the token.
+      NODE_AUTH_TOKEN: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.NPM_TOKEN || '' }}
       RELEASE: ${{ needs.version.outputs.release }}
+      ALLOW_MISSING: ${{ github.event_name == 'pull_request' && '--allow-missing' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,7 +194,7 @@ jobs:
           path: artifacts
       - name: Stage the packages
         working-directory: packages/trioxide
-        run: node scripts/publish.js --version "$VERSION" --artifacts ../../artifacts --out ../../staged --no-npm
+        run: node scripts/publish.js --version "$VERSION" --artifacts ../../artifacts --out ../../staged --no-npm $ALLOW_MISSING
       - name: Install the staged packages into a fresh project
         run: |
           for dir in staged/trioxide staged/npm/linux-x64-gnu; do (cd "$dir" && npm pack --pack-destination "$GITHUB_WORKSPACE"); done
@@ -194,7 +213,7 @@ jobs:
             flags=(--dry-run)
           fi
           [[ "$VERSION" == *-* ]] && flags+=(--tag next)
-          node scripts/publish.js --version "$VERSION" --artifacts ../../artifacts --out ../../staged "${flags[@]}"
+          node scripts/publish.js --version "$VERSION" --artifacts ../../artifacts --out ../../staged "${flags[@]}" $ALLOW_MISSING
 
   release:
     name: GitHub release${{ needs.version.outputs.release != 'true' && ' (dry run)' || '' }}

@@ -18,6 +18,7 @@ mod json;
 mod records;
 mod runs;
 mod scripts;
+mod shared_rounds;
 mod stack_texts;
 mod statement;
 mod strings;
@@ -94,6 +95,8 @@ struct Ex {
     path: Option<String>,
     /// Whether it is the array of what an argument like `...values` passes.
     is_spread: bool,
+    /// Whether it is a reference to such values instead, see `slices`.
+    is_slice: bool,
     /// Whether it points into something that is freed at the end of the Rust statement.
     is_fleeting: bool,
 }
@@ -219,6 +222,7 @@ impl Ex {
             borrows: None,
             path: None,
             is_spread: false,
+            is_slice: false,
             is_fleeting: false,
         }
     }
@@ -900,6 +904,8 @@ struct Lowerer<'g, 'a> {
     views: Vec<views::View>,
     /// The typed arrays whose elements the loops around here have at hand.
     array_views: Vec<array_views::ArrayView>,
+    /// Whether several threads could run what is lowered.
+    is_shared: bool,
     /// The variables that hold a code unit for a String of at most one, and whether they are the
     /// empty String without one, and not `undefined`.
     units: FxHashMap<SymbolId, bool>,
@@ -926,12 +932,14 @@ pub struct Threads<'w> {
     pub workers: &'w [ModuleId],
 }
 
-/// What other processes of a program can run.
-pub struct Processes<'p> {
-    /// The program's entry first. Empty if it starts none.
-    pub modules: &'p [ModuleId],
-    /// `node:cluster`, if the program has it.
+/// How a program runs more than once.
+pub struct Copies<'p> {
+    /// The modules that processes of it can start with.
+    pub processes: &'p [ModuleId],
+    /// `node:cluster`, if it uses that.
     pub cluster: Option<ModuleId>,
+    /// How many threads run it as a server, with 0 for one on each core.
+    pub server_threads: Option<usize>,
 }
 
 /// Declares what workers can run, and returns the function that runs a program with it.
@@ -988,14 +996,16 @@ pub fn program(
     graph: &mut Graph<'_>,
     entry: ModuleId,
     threads: Option<&Threads<'_>>,
-    &Processes {
-        modules: processes,
-        cluster,
-    }: &Processes<'_>,
+    copies: &Copies<'_>,
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
     target: Target,
 ) -> Result<Program, Vec<Diagnostic>> {
+    let Copies {
+        processes,
+        cluster,
+        server_threads,
+    } = *copies;
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let mut main = format!("{HEADER}{ALLOW}\nuse trioxide_ecma as js;\n\n");
@@ -1004,10 +1014,16 @@ pub fn program(
     }
     let texts = tag_texts(graph);
     let run = declare_workers(graph, threads, missing, &mut main);
+    // Each copy of a server runs it.
+    let start = if server_threads.is_some() {
+        "let program = |coroutine: js::Coroutine|"
+    } else {
+        &format!("{run}|coroutine|")
+    };
     let _ = match target {
         Target::Native => write!(
             main,
-            "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
+            "\nfn main() -> ::std::process::ExitCode {{\n {start} async move {{\n"
         ),
         Target::Workers => write!(main, "{}", workers::start()),
     };
@@ -1052,7 +1068,14 @@ pub fn program(
             writeln!(main, "{}::evaluate()?;", module.name)
         };
     }
-    main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
+    main.push_str("Ok(js::Value::Undefined)\n }");
+    if let Some(threads) = server_threads {
+        let _ = write!(
+            main,
+            ";\n js::allow_replicas({threads}, program);\n {run}program"
+        );
+    }
+    main.push_str(")\n}\n");
     main.push_str(&tag_texts(graph));
     let calls = graph.0.iter();
     let calls = calls.flat_map(|module| {
@@ -1123,6 +1146,7 @@ pub fn program(
             patterns: Vec::new(),
             views: Vec::new(),
             array_views: Vec::new(),
+            is_shared: false,
             units: FxHashMap::default(),
             borrowed: FxHashSet::default(),
         };
@@ -1281,6 +1305,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return self.read_import(symbol);
         };
         let name = self.name(Capture::Symbol(symbol));
+        if self.module.analysis.slices.contains(&symbol) {
+            return Ex::value(format!("js::Value::Object({})", slice_array(&name)));
+        }
         let is_reference = self.module.analysis.by_reference.contains(&symbol)
             || self.borrowed.contains(&symbol)
             || variable.frame != self.frame && !variable.stored().is_copied();
@@ -1360,6 +1387,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 borrows: None,
                 path: None,
                 is_spread: false,
+                is_slice: false,
                 is_fleeting: false,
             },
             Storage::Cell | Storage::StaticCell => Ex {
@@ -1613,6 +1641,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// The same for the arguments of a direct call.
     fn passed_operands(&mut self, arguments: &[Argument<'a>]) -> Vec<Ex> {
         let operands = arguments.iter().map(|it| match it {
+            Argument::SpreadElement(it) if let Some(slice) = self.slice(&it.argument) => Ex {
+                is_spread: true,
+                is_slice: true,
+                ..Ex::value(slice)
+            },
             Argument::SpreadElement(it) => {
                 let iterable = self.iterable(&it.argument, false).by_ref();
                 let name = quote(&self.describe(&it.argument));
@@ -1694,7 +1727,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         finder.2
     }
 
-    /// A list of arguments or elements: `[a, b]`, or a `Vec` if some are spread.
+    /// The name of a rest parameter that is a reference to the arguments, see `slices`.
+    fn slice(&self, expression: &Expression<'a>) -> Option<String> {
+        let module = self.module;
+        let symbol = module.analysis.slice(&module.scoping, expression)?;
+        Some(self.name(Capture::Symbol(symbol)))
+    }
+
+    /// What `&` before makes a list of arguments: `[a, b]`, a `Vec` if some are spread, or the
+    /// arguments that are passed on.
     fn list(&mut self, arguments: &[Argument<'a>]) -> String {
         if !arguments
             .iter()
@@ -1707,10 +1748,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 .collect();
             return format!("[{}]", values.join(", "));
         }
+        if let [Argument::SpreadElement(spread)] = arguments
+            && let Some(slice) = self.slice(&spread.argument)
+        {
+            return format!("*{slice}");
+        }
         let list = self.temporary("list");
         let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
         for argument in arguments {
             let _ = match argument {
+                Argument::SpreadElement(spread)
+                    if let Some(slice) = self.slice(&spread.argument) =>
+                {
+                    write!(code, "{list}.extend({slice}.iter().cloned());")
+                }
                 Argument::SpreadElement(spread) => {
                     let iterable = self.iterable(&spread.argument, false).by_ref();
                     let name = quote(&self.describe(&spread.argument));
@@ -2082,4 +2133,9 @@ fn argument_expressions<'e, 'a>(arguments: &'e [Argument<'a>]) -> Vec<&'e Expres
         it => it.to_expression(),
     });
     expressions.collect()
+}
+
+/// Code for the array of a rest parameter that is a reference to the arguments.
+fn slice_array(slice: &str) -> String {
+    format!("js::create_array_from_list({slice}.iter().cloned())")
 }
