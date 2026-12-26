@@ -24,6 +24,7 @@
 //! names them by Strings that it calculates, they are dictionaries (`dictionaries.rs`).
 
 mod awaiting;
+mod borrowed;
 mod boxing;
 mod class_values;
 mod dictionaries;
@@ -141,6 +142,9 @@ pub struct Struct {
     /// Whether code that doesn't know its class can get its instances, as objects that stand for
     /// them.
     pub is_opened: bool,
+    /// Whether other objects can become such objects of a literal, as untyped code can call their
+    /// methods on those.
+    pub is_adopting: bool,
     /// The fields of an opened object that a literal makes, in the order of the properties, if all
     /// have the same. Otherwise its variants say that.
     pub given: Vec<usize>,
@@ -1097,6 +1101,12 @@ impl Kinds {
         self.0 & other.0 != 0
     }
 
+    /// Any Boolean if one of them is among these, and any String the same way.
+    fn whole(self) -> Self {
+        let all = [Self::BOOLEAN, Self::STRING].into_iter();
+        all.filter(|it| self.has(*it)).fold(self, Self::join)
+    }
+
     fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
     }
@@ -1165,6 +1175,14 @@ impl Ty {
         Self {
             others,
             ..Self::OTHER
+        }
+    }
+
+    /// The same with any value of the primitive types in it.
+    fn whole(self) -> Self {
+        Self {
+            others: self.others.whole(),
+            ..self
         }
     }
 
@@ -1938,6 +1956,11 @@ fn find_in<'a>(
             literals.add_functions(context.modules[module].direct.iter());
         }
     }
+    if literals.uses_this.contains(&true) {
+        for module in &context.modules {
+            literals.borrows.add(module.program, module.scoping);
+        }
+    }
     let candidates = context.candidates.iter();
     let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
     dropped.resize(context.candidates.len() + literals.forms.len(), false);
@@ -2017,6 +2040,8 @@ struct Literals<'a> {
     counts: Vec<usize>,
     /// Whether each function uses `this`.
     uses_this: Vec<bool>,
+    /// How the program can get methods to other objects, if it has functions that use `this`.
+    borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
     turns: Vec<Option<Turn>>,
     /// The literals that are taken for something else, with the form and names that each had.
@@ -2389,6 +2414,8 @@ struct Walker<'w, 'c, 'a> {
     has_dropped: bool,
     /// The roots of the families whose instances can be in any value.
     opened: BTreeSet<usize>,
+    /// The kinds of functions that untyped code gets other than as methods of their object.
+    loose: BTreeSet<usize>,
     /// The expressions whose instances are values, by their module and node.
     faced: FxHashSet<(usize, NodeId)>,
     /// What code that doesn't know the object assigns to properties, by their names.
@@ -2539,6 +2566,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             parsed: Vec::new(),
             has_dropped: false,
             opened: BTreeSet::new(),
+            loose: BTreeSet::new(),
             faced: FxHashSet::default(),
             written_names: FxHashMap::default(),
             writes_any: false,
@@ -3860,6 +3888,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             given: Vec::new(),
             late: None,
             is_opened: self.opened.contains(&root),
+            is_adopting: false,
             reassigned: self
                 .reassigned
                 .iter()
@@ -3938,6 +3967,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             given: Vec::new(),
             late,
             is_opened: self.is_opened(kind),
+            is_adopting: self.is_adopting(kind),
             reassigned: names
                 .iter()
                 .flatten()

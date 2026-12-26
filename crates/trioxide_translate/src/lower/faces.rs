@@ -114,11 +114,7 @@ impl<'a> Lowerer<'_, 'a> {
                     );
                     continue;
                 }
-                let fitting = format!(
-                    "js::fitting::<{}>(&value, {key})?",
-                    self.representation(access.ty),
-                );
-                let value = super::expression::returned(access.ty, fitting);
+                let value = self.fitting_field(id, index, "&value");
                 let set = access.set("this", &value);
                 let _ = write!(writes, "({case}, {place}) => {{ {set} }}");
                 if structure.reassigned.contains(&index) {
@@ -159,7 +155,8 @@ impl<'a> Lowerer<'_, 'a> {
                     match ({own}, field) {{ {assigned} _ => false }}
                 }}
                 {late}
-            }}\n",
+            }}\n{adopting}",
+            adopting = if is_literal { self.adopting(id) } else { String::new() },
             late = if structure.has_late_fields() {
                 "fn late(&self) -> ::std::option::Option<&js::Late> { Some(&self.late) }"
             } else {
@@ -171,6 +168,91 @@ impl<'a> Lowerer<'_, 'a> {
                 ""
             }
         )
+    }
+
+    /// Says how an object that untyped code copied the properties of a literal's object to becomes
+    /// such an object, if functions of the kind can be called on others.
+    fn adopting(&self, id: StructId) -> String {
+        let (structure, _) = self.structure(id);
+        if !structure.is_adopting {
+            return String::new();
+        }
+        let variants = structure.variants.iter().enumerate();
+        let variants = variants.map(|(index, it)| (Some(index), it.given.clone()));
+        let mut makers: Vec<_> = variants.collect();
+        if makers.is_empty() {
+            makers.push((None, structure.given.clone()));
+        }
+        // An object with the properties of several has more than the smaller ones need.
+        makers.sort_by_key(|(_, given)| std::cmp::Reverse(given.len()));
+        let mut cases = String::new();
+        for (variant, given) in makers {
+            if given.is_empty() {
+                continue;
+            }
+            let late = structure.late.filter(|it| !given.contains(it));
+            let (mut values, mut later) = (String::new(), String::new());
+            for &index in &given {
+                let key = self.field_access(id, index).key;
+                let _ = write!(cases, "let value_{index} = own(&js::key!({key})); ");
+            }
+            let all = given.iter().map(|it| format!("Some(value_{it})"));
+            let all: Vec<_> = all.collect();
+            let names = given.iter().map(|it| format!("value_{it}"));
+            let names: Vec<_> = names.collect();
+            for index in self.given_fields(id, variant) {
+                let access = self.field_access(id, index);
+                if !given.contains(&index) {
+                    // Only objects of other literals have it.
+                    values.push_str("::std::default::Default::default(), ");
+                    continue;
+                }
+                let value = self.fitting_field(id, index, &format!("&value_{index}"));
+                let _ = write!(values, "{}, ", value.represented_as(access.stored()));
+            }
+            if let Some(index) = late {
+                let access = self.field_access(id, index);
+                let set = access.set("it", &self.fitting_field(id, index, "&value"));
+                let _ = write!(
+                    later,
+                    "if let Some(value) = own(&js::key!({})) {{ {set} }}",
+                    access.key
+                );
+            }
+            let new = self.object_maker(id, variant);
+            let _ = write!(
+                cases,
+                "if let ({},) = ({},) {{
+                    let it = {new}({values});
+                    {later}
+                    return Ok(Some(it));
+                }}\n",
+                all.join(", "),
+                names.join(", "),
+            );
+        }
+        let name = self.type_name(id);
+        format!(
+            "\nimpl js::Adopting for {name} {{
+                fn adopt(
+                    own: &dyn Fn(&js::PropertyKey) -> ::std::option::Option<js::Value>,
+                ) -> js::Completion<::std::option::Option<js::Instance<Self>>> {{
+                    {cases}
+                    Ok(None)
+                }}
+            }}\n"
+        )
+    }
+
+    /// `value`, code for a reference to any value, as one of the type of a field.
+    fn fitting_field(&self, id: StructId, index: usize, value: &str) -> Ex {
+        let access = self.field_access(id, index);
+        let fitting = format!(
+            "js::fitting::<{}>({value}, {})?",
+            self.representation(access.ty),
+            access.key,
+        );
+        super::expression::returned(access.ty, fitting)
     }
 
     /// Declares what the objects that stand for those of a literal have in common, for each of

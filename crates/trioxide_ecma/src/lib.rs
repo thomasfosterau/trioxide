@@ -129,9 +129,9 @@ pub use self::{
     environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
-        Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late, Standing, appear,
-        check_constructed, face, fitting, function_face, handed, instance_behind, known_instance,
-        unwritable,
+        Adopting, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late, Standing,
+        appear, check_constructed, face, fitting, function_face, function_known, handed,
+        instance_behind, known_instance, method_receiver, unwritable,
     },
     function::{
         Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,

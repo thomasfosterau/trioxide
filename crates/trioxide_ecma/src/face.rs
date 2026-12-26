@@ -621,6 +621,16 @@ pub fn function_face<T: FacedFunction>(function: &Instance<T>) -> Object {
     face
 }
 
+/// The function whose object a value is, if it is one of this kind.
+#[must_use]
+pub fn function_known<T: FacedFunction>(value: &Value) -> Option<Instance<T>> {
+    let Slots::Function(function) = value.as_object()?.slots() else {
+        return None;
+    };
+    let function: Rc<dyn Any> = function.behind()?.behind.clone();
+    function.downcast().ok().map(Instance::from_rc)
+}
+
 /// A struct whose instances have objects that stand for them.
 pub trait Standing: Cyclic + Sized {
     /// That object.
@@ -675,6 +685,51 @@ pub fn instance_behind<T: Faced>(value: &Value) -> Option<Instance<T>> {
 pub fn known_instance<T: Faced>(value: &Value, class: &str) -> Completion<Instance<T>> {
     instance_behind(value)
         .ok_or_else(|| error::type_error(&format!("The value is not an instance of {class}")))
+}
+
+/// A struct for the objects that literals make, for which an object with the same properties can
+/// get an instance.
+pub trait Adopting: Faced {
+    /// An instance whose fields have the values of an object's properties, which `own` finds.
+    /// `None` if it lacks some. A value that isn't of the field's type is an error.
+    fn adopt(own: &dyn Fn(&PropertyKey) -> Option<Value>) -> Completion<Option<Instance<Self>>>;
+}
+
+/// The instance that `this` stands for in a method of an object literal which untyped code calls.
+///
+/// That code may have copied the method to another object, as `{ ...object }` does. If that has the
+/// properties of the literal, it becomes the face of an instance of its own.
+pub fn method_receiver<T: Adopting>(value: &Value) -> Completion<Instance<T>> {
+    match instance_behind(value) {
+        Some(instance) => Ok(instance),
+        None => adopted(value),
+    }
+}
+
+#[cold]
+fn adopted<T: Adopting>(value: &Value) -> Completion<Instance<T>> {
+    let unknown = || {
+        error::type_error(
+            "The method is compiled for the objects of its literal, and this isn't like them",
+        )
+    };
+    let object = value.as_object().ok_or_else(unknown)?;
+    if !matches!(object.slots(), Slots::Ordinary) || !object.is_extensible()? {
+        return Err(unknown());
+    }
+    let instance = T::adopt(&|key| object.own_plain(key))?.ok_or_else(unknown)?;
+    let behind = instance.clone().into_rc();
+    let fields = instance.class().with(|class| class.fields.clone());
+    let fields: Vec<_> = fields
+        .into_iter()
+        .filter(|key| object.own_plain(key).is_some())
+        .collect();
+    // Its properties can be in another order than the fields.
+    let count = None;
+    object.become_face(Slots::Instance(FacedInstance { behind, count }), &fields);
+    // The object may have other properties, or be a key somewhere.
+    object.will_matter();
+    Ok(instance)
 }
 
 /// Something in the representation of a type that the compiler knows, which can be made a value.

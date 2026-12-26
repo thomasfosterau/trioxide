@@ -1565,7 +1565,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The fields that the function which makes an object, of one of the variants if there are
     /// any, takes the values of.
-    fn given_fields(&self, of: StructId, variant: Option<usize>) -> Vec<usize> {
+    pub(super) fn given_fields(&self, of: StructId, variant: Option<usize>) -> Vec<usize> {
         let structure = self.structure(of).0;
         let own = variant.map_or(&[][..], |it| &structure.variants[it].fields);
         let is_given =
@@ -1970,7 +1970,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The function that makes objects of a kind, of one of its variants if there are any.
-    fn object_maker(&self, id: StructId, variant: Option<usize>) -> String {
+    pub(super) fn object_maker(&self, id: StructId, variant: Option<usize>) -> String {
         let Some(variant) = variant else {
             return self.maker(id);
         };

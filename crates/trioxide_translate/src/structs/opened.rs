@@ -47,6 +47,7 @@ impl<'a> Walker<'_, '_, 'a> {
                         | Expression::FunctionExpression(_)
                 )
         };
+        self.note_loose(class);
         if is_new() || !self.open(class) {
             self.drop_class(Some(class));
         } else if self.kept(ty).is_some() {
@@ -56,6 +57,20 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// The same for a value that no expression has.
     pub(super) fn hand_out(&mut self, ty: Ty) {
+        if let Some(class) = ty.class {
+            self.note_loose(class);
+        }
+        self.reveal(ty);
+    }
+
+    fn note_loose(&mut self, class: usize) {
+        if self.form(class) == Form::Function {
+            self.loose.insert(class);
+        }
+    }
+
+    /// The same for the value of a property of an object that untyped code gets.
+    fn reveal(&mut self, ty: Ty) {
         if let Some(class) = ty.class
             && !self.open(class)
         {
@@ -240,6 +255,7 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// The same for the properties of objects that literals make.
     fn expose_literal(&mut self, kind: usize) {
+        let is_adopting = self.is_adopting(kind);
         for name in self.names(kind).unwrap_or_default() {
             let slot = Slot::Field(kind, name);
             let written = self.written_names.get(self.literals.names[name]).copied();
@@ -248,6 +264,14 @@ impl<'a> Walker<'_, '_, 'a> {
             } else {
                 written
             };
+            if is_adopting {
+                // Others can have other texts, say, than any object of the literal.
+                let whole = match self.slot(slot) {
+                    _ if self.is_replaced(name) => Ty::OTHER,
+                    ty => ty.whole(),
+                };
+                self.join(slot, whole);
+            }
             if let Some(ty) = written {
                 self.join(slot, ty);
                 self.has_changed |= self.changed.insert((kind, name));
@@ -255,8 +279,8 @@ impl<'a> Walker<'_, '_, 'a> {
             }
             if self.is_checking {
                 let ty = self.slot(slot);
-                self.hand_out(ty);
-                if written.is_some() {
+                self.reveal(ty);
+                if written.is_some() || is_adopting {
                     self.module = self.literals.modules[kind - self.context.candidates.len()];
                     self.value(kind, name, Assigned::Known(any_of(ty)));
                 }
@@ -393,7 +417,7 @@ impl<'a> Walker<'_, '_, 'a> {
         let classes = self.opened.range(..first).copied().filter(is_given_up);
         let literals = self.opened_literals().into_iter();
         let can_stay = |kind: usize| match self.form(kind) {
-            Form::Function => self.is_uniform(kind),
+            Form::Function => self.has_known_receiver(kind),
             _ => self.has_fixed_properties(kind),
         };
         let literals = literals.filter(|it| is_given_up(it) || !can_stay(*it));

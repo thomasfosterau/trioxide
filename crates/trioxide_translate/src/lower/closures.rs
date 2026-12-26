@@ -79,7 +79,7 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(Type::Instance(ty)) = Self::receiver_type(&fields[THIS]) {
             let _ = write!(
                 passed,
-                ", &js::known_instance::<{}>(&call.this, \"the object of the method\")?",
+                ", &js::method_receiver::<{}>(&call.this)?",
                 self.type_name(ty.of)
             );
         }
@@ -100,7 +100,9 @@ impl<'a> Lowerer<'_, 'a> {
         format!(
             "\nimpl js::Standing for {name} {{
                 fn object(this: &js::Instance<Self>) -> js::Object {{ js::function_face(this) }}
-                fn behind(_: &js::Value) -> ::std::option::Option<js::Instance<Self>> {{ None }}
+                fn behind(value: &js::Value) -> ::std::option::Option<js::Instance<Self>> {{
+                    js::function_known(value)
+                }}
             }}
             impl js::FacedFunction for {name} {{
                 fn face(&self) -> &js::Face {{ &self.face }}

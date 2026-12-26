@@ -70,12 +70,12 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Whether a function of a kind uses `this`.
-    fn uses_this(&self, kind: usize) -> bool {
+    pub(super) fn uses_this(&self, kind: usize) -> bool {
         self.uses_this.borrow()[self.kind(kind) - self.context.candidates.len()]
     }
 
     /// The kind of object literal that a kind of function is always called on.
-    fn receiver(&self, kind: usize) -> Option<usize> {
+    pub(super) fn receiver(&self, kind: usize) -> Option<usize> {
         let ty = self.slot(Slot::Field(self.kind(kind), THIS));
         let of = ty.only()?;
         (self.form(of) == Form::Object).then_some(of)
