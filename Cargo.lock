@@ -4409,6 +4409,7 @@ dependencies = [
  "prettyplease",
  "rustc-hash",
  "syn 3.0.10",
+ "tempfile",
  "trioxide",
  "trioxide_analysis",
  "trioxide_common",
