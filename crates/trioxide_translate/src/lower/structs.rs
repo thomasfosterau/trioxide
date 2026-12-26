@@ -121,6 +121,14 @@ impl ClassNames {
 }
 
 impl StructNames {
+    /// Whether one of its Rust fields has this name.
+    pub fn has(&self, field: &str) -> bool {
+        let own = [
+            "header", "face", "late", "class", "carrier", "error", VARIANT,
+        ];
+        own.contains(&field) || self.fields.iter().any(|it| it == field)
+    }
+
     /// Chooses names that aren't in `items` yet, and adds them.
     pub fn new(structure: &Struct, items: &mut Names) -> Self {
         let characters = structure.name.chars();
@@ -181,7 +189,7 @@ impl StructNames {
             variants,
             name: items.unique(name),
             fields: names.map(|field| fields.variable(&field.name)).collect(),
-            new: if structure.is_called {
+            new: if structure.called.is_some() {
                 items.variable(&structure.name)
             } else if structure.is_family() {
                 String::new()
@@ -1482,6 +1490,15 @@ impl<'a> Lowerer<'_, 'a> {
             initial.push_str("face: ::std::default::Default::default(),");
             links.push_str("links.face(&self.face);");
         }
+        let mut held_links = String::new();
+        for held in self.held.get(&id).into_iter().flatten() {
+            let _ = write!(fields, "{}: {},", held.field, held.rust);
+            held_links.push_str(&held.links);
+        }
+        if !held_links.is_empty() {
+            // Nothing changes these, so any cycle through them also goes through something else.
+            let _ = write!(links, "if links.is_visiting() {{ {held_links} }}");
+        }
         if structure.has_late_fields() {
             let _ = write!(fields, "{public}late: js::Late,");
             initial.push_str("late: ::std::default::Default::default(),");
@@ -1702,6 +1719,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 if structure.has_late_fields() {
                     values.push_str("late: ::std::default::Default::default(),");
+                }
+                let held = self.held.get(&id).into_iter().flatten();
+                for (index, held) in held.enumerate() {
+                    let _ = write!(parameters, "held_{index}: {},", held.rust);
+                    let _ = write!(values, "{}: held_{index},", held.field);
                 }
                 // The object is newer than all it refers to, so the collector needs no note of that.
                 for index in self.given_fields(id, variant) {
@@ -1934,7 +1956,11 @@ impl<'a> Lowerer<'_, 'a> {
         let own = self.given_fields(ty.of, variant);
         let mut told = self.structure(ty.of).0.fields.iter();
         let told = told.position(|field| field.place == Place::Discriminant);
-        let is_told = |index: &usize| told == Some(*index);
+        // Nor does the object have the fields with functions that calls only go through.
+        let functions = self.structure(ty.of).0.fields.iter();
+        let is_function: Vec<bool> = functions.map(|it| it.place == Place::Called).collect();
+        let is_told = |index: &usize| told == Some(*index) || is_function[*index];
+        let held = self.called_functions(&parts, ty.of);
         let places: Option<Vec<_>> = parts
             .iter()
             .map(|part| match part {
@@ -1955,6 +1981,7 @@ impl<'a> Lowerer<'_, 'a> {
                     values.push(self.given_value(ty.of, field, name, value));
                 }
             }
+            values.splice(0..0, held);
             return Some(Ex::instance(format!("{new}({})", values.join(", ")), ty));
         }
         // The values are evaluated in the literal's order.
@@ -1971,6 +1998,9 @@ impl<'a> Lowerer<'_, 'a> {
                     let Some(field) = fields.iter().position(|field| field == name) else {
                         continue;
                     };
+                    if self.is_called(value) {
+                        continue;
+                    }
                     let value = self.given_value(ty.of, field, name, value);
                     let name = self.temporary(&format!("value_{index}"));
                     let _ = write!(code, "let {name} = {value}; ");
@@ -2008,14 +2038,12 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
         }
-        let arguments: Vec<_> = own
-            .iter()
-            .map(|index| {
-                given[*index]
-                    .take()
-                    .unwrap_or_else(|| "::std::default::Default::default()".to_owned())
-            })
-            .collect();
+        let given = own.iter().map(|index| {
+            given[*index]
+                .take()
+                .unwrap_or_else(|| "::std::default::Default::default()".to_owned())
+        });
+        let arguments: Vec<_> = held.into_iter().chain(given).collect();
         let _ = write!(code, "{new}({}) }}", arguments.join(", "));
         Some(Ex::instance(code, ty))
     }
