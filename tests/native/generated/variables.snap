@@ -91,7 +91,7 @@ fn early_direct() -> js::Completion<f64> {
         code: |call| {
             let _depth = js::Depth::enter()?;
             let [later] = call.captures();
-            Ok(js::known_number(&later.get("later")?))
+            Ok(js::known_number(later.lasting_of("later")?))
         },
     });
     let before = read.clone();
