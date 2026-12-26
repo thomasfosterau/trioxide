@@ -86,6 +86,13 @@ function nesting() {
     } catch (error) {
       console.log((error as Error).message, storage.getStore());
     }
+    try {
+      storage.run('not called', 5 as never);
+    } catch (error) {
+      console.log((error as Error).name, storage.getStore());
+    }
+    const { value, ...attributes } = Object.getOwnPropertyDescriptor(AsyncLocalStorage.prototype, 'run')!;
+    console.log(value.name, value.length, attributes);
     console.log(storage.run('result', (a, b) => a + b, 1, 2), other.getStore());
   });
 }
