@@ -52,8 +52,6 @@ impl Special {
     /// What a typed array takes for an index.
     pub(crate) const NUMERIC: Self = Self(2);
     const ANY: Self = Self(4);
-    /// The `stack` of an error.
-    const STACK: Self = Self(8);
     /// Not a kind of key, but there is room for it here: `[[Extensible]]` is `false`.
     const FIXED: Self = Self(16);
 
@@ -63,7 +61,6 @@ impl Special {
             // Only their indices and `length` are special, and a site's key is no index.
             Slots::Array(_) | Slots::String(_) => Self::LENGTH,
             Slots::TypedArray(_) => Self::NUMERIC,
-            Slots::Error(_) => Self::STACK,
             // Functions get their first properties when they are needed.
             Slots::Function(_)
             | Slots::BoundFunction(_)
@@ -77,11 +74,10 @@ impl Special {
     }
 
     /// Those that a key can be among.
-    pub(crate) const fn of_key(is_length: bool, is_numeric: bool, is_stack: bool) -> Self {
+    pub(crate) const fn of_key(is_length: bool, is_numeric: bool) -> Self {
         let length = if is_length { Self::LENGTH.0 } else { 0 };
         let numeric = if is_numeric { Self::NUMERIC.0 } else { 0 };
-        let stack = if is_stack { Self::STACK.0 } else { 0 };
-        Self(Self::ANY.0 | length | numeric | stack)
+        Self(Self::ANY.0 | length | numeric)
     }
 }
 
@@ -894,15 +890,6 @@ impl Object {
         }
     }
 
-    /// Gives an error the `stack` if `key` is that and it has none yet.
-    fn look(&self, has_stack: &Cell<bool>, key: &PropertyKey) {
-        if !has_stack.get() && *key == key!("stack") {
-            // Finding out what it starts with can look for it too.
-            has_stack.set(true);
-            error::install_stack(self, &error::header(self));
-        }
-    }
-
     /// Whether it is an object that `Error` or one of its subclasses made.
     pub(crate) fn is_error(&self) -> bool {
         match self.slots() {
@@ -1552,8 +1539,6 @@ impl Object {
     pub fn get_own_property(&self, key: &PropertyKey) -> Completion<Option<Property>> {
         self.materialize();
         match self.slots() {
-            Slots::Boxed(boxed) => boxed.look(self, key),
-            Slots::Error(has_stack) => self.look(has_stack, key),
             Slots::Proxy(proxy) => return proxy::get_own_property(proxy, key),
             Slots::Array(array) => {
                 if let PropertyKey::Index(index) = key {
@@ -1966,13 +1951,8 @@ impl Object {
                 arguments.materialize(self);
                 true
             }
-            Slots::Error(has_stack) => {
-                self.look(has_stack, &site.key);
-                true
-            }
             Slots::Boxed(boxed) => {
                 let is_final = boxed.materialize(self);
-                boxed.look(self, &site.key);
                 is_final && !boxed.is_error()
             }
             Slots::Instance(_) => return self.field_at(site).is_none(),
@@ -2116,10 +2096,8 @@ impl Object {
     /// Has to be called when the program gives the object a property.
     #[inline]
     fn extended(&self, key: &PropertyKey) {
-        match self.slots() {
-            Slots::Boxed(boxed) => boxed.extended(self, key),
-            Slots::Error(has_stack) if *key == key!("stack") => has_stack.set(true),
-            _ => {}
+        if let Slots::Boxed(boxed) = self.slots() {
+            boxed.extended(self, key);
         }
     }
 

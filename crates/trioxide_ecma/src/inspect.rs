@@ -1183,6 +1183,10 @@ impl Inspector {
         let name = text(key!("name"));
         let mut stack = match get_v_at(&this, site!("stack")) {
             Ok(Value::String(stack)) if !stack.is_empty() => stack.to_string(),
+            // The prototype doesn't have it.
+            Ok(Value::Undefined) if let Some(stack) = crate::error::stack_of(object) => {
+                stack.to_string()
+            }
             _ => {
                 let name = name.clone().unwrap_or_else(|| "Error".into());
                 match &message {

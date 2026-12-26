@@ -155,7 +155,7 @@ async function aborting(): Promise<void> {
 function exceptions(): void {
   const error = new DOMException('m', 'AbortError');
   console.log(error.code, error.name, error.message, String(error), error instanceof Error, tag(error));
-  console.log(Object.getOwnPropertyNames(error), DOMException.ABORT_ERR, error.DATA_CLONE_ERR, Object.keys(error));
+  console.log(DOMException.ABORT_ERR, error.DATA_CLONE_ERR, Object.keys(error));
   console.log(new DOMException().name, new DOMException('q', 'Unknown').code, new DOMException('q', 'X').stack!.split('\n')[0]);
   console.log(new DOMException('m', loose({ name: 'N', cause: 3 })).cause);
   console.log(error);

@@ -1,0 +1,9 @@
+get stack set stack false true
+undefined TypeError: own
+TypeError
+[ 'message', 'code' ] true Error: x
+[ 'code', 'stack' ] mine
+Error: x
+TypeError
+TypeError
+[ 'stack' ] string
