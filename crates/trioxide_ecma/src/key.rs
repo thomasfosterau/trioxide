@@ -74,6 +74,44 @@ struct Interner {
     atoms: FxHashSet<ByContent>,
     /// Unused atoms are dropped when the table grows to this.
     sweep_at: usize,
+    recent: Recent,
+}
+
+/// The keys of texts that were used as one lately, by address. Holding the texts keeps their
+/// addresses from being used again.
+struct Recent(Box<[Option<(JsString, PropertyKey)>; RECENT]>);
+
+const RECENT: usize = 256;
+
+/// Longer texts are hardly ever keys, and would be kept for long.
+const MAX_RECENT_LENGTH: usize = 64;
+
+impl Default for Recent {
+    fn default() -> Self {
+        Self(Box::new([const { None }; RECENT]))
+    }
+}
+
+impl Recent {
+    #[inline]
+    fn place(text: &JsString) -> usize {
+        // Allocations are aligned to at least 16 bytes.
+        let address = text.address() >> 4;
+        (address ^ (address >> 8)) % RECENT
+    }
+
+    #[inline]
+    fn get(&self, text: &JsString) -> Option<PropertyKey> {
+        match &self.0[Self::place(text)] {
+            Some((own, key)) if own.address() == text.address() => Some(key.clone()),
+            _ => None,
+        }
+    }
+
+    /// Returns what was in its place, as dropping that can take long.
+    fn set(&mut self, text: &JsString, key: &PropertyKey) -> Option<(JsString, PropertyKey)> {
+        self.0[Self::place(text)].replace((text.clone(), key.clone()))
+    }
 }
 
 thread_local!(static INTERNER: RefCell<Interner> = RefCell::default());
@@ -155,7 +193,15 @@ impl PropertyKey {
 
 impl From<&JsString> for PropertyKey {
     fn from(text: &JsString) -> Self {
-        array_index(text).map_or_else(|| Self::String(intern(text)), Self::Index)
+        if let Some(key) = INTERNER.with_borrow(|interner| interner.recent.get(text)) {
+            return key;
+        }
+        let key = array_index(text).map_or_else(|| Self::String(intern(text)), Self::Index);
+        // One that nothing else refers to is about to be gone.
+        if text.len() <= MAX_RECENT_LENGTH && text.is_shared() {
+            drop(INTERNER.with_borrow_mut(|interner| interner.recent.set(text, &key)));
+        }
+        key
     }
 }
 

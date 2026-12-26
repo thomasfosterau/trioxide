@@ -181,6 +181,26 @@ impl JsString {
         self.0.addr().get() & 1 != 0
     }
 
+    /// The address of what it points to, by which one that is used again can be recognised.
+    #[inline]
+    pub(crate) fn address(&self) -> usize {
+        self.0.as_ptr().addr()
+    }
+
+    /// Whether something else refers to the same text, as the program does to its literals.
+    #[inline]
+    pub(crate) fn is_shared(&self) -> bool {
+        match self.target() {
+            Target::Literal(_) => true,
+            Target::Counted(_) => {
+                // SAFETY: it is from `Rc::into_raw`, and the count that `self` has stays its own.
+                let inner =
+                    ManuallyDrop::new(unsafe { Rc::from_raw(self.0.as_ptr().cast::<Inner>()) });
+                Rc::strong_count(&inner) > 1
+            }
+        }
+    }
+
     #[inline]
     fn target(&self) -> Target<'_> {
         let pointer = self.0.as_ptr();
