@@ -11,6 +11,8 @@ pub struct Features {
     dates: bool,
     names: bool,
     temporal: bool,
+    /// Whether `toLocaleString` is written, which formats what `Temporal` makes.
+    locale_string: bool,
 }
 
 impl Features {
@@ -47,6 +49,7 @@ impl Features {
                 "localeCompare" => own.intl = true,
                 "DateTimeFormat" => own.dates = true,
                 "DisplayNames" => own.names = true,
+                "toLocaleString" => own.locale_string = true,
                 "Temporal" | "toTemporalInstant" => own.temporal = true,
                 "Intl" => {
                     own.intl = true;
@@ -66,15 +69,17 @@ impl Features {
             dates: self.dates || other.dates,
             names: self.names || other.names,
             temporal: self.temporal || other.temporal,
+            locale_string: self.locale_string || other.locale_string,
         }
     }
 
     /// The names of the runtime's Cargo features.
     pub fn list(self) -> Vec<&'static str> {
         let mut list = Vec::new();
-        if self.intl {
+        let formats_temporal = self.temporal && self.locale_string;
+        if self.intl || formats_temporal {
             list.push("intl");
-            if self.dates {
+            if self.dates || formats_temporal {
                 list.push("intl-dates");
             }
             if self.names {

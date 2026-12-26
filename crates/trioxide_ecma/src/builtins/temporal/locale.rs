@@ -1,44 +1,76 @@
-//! `toLocaleString` of `Temporal`'s classes, one function for each. They don't format for a locale
-//! yet, which ECMA-262 allows: the text is that of `toString`.
-
-#![expect(clippy::unnecessary_wraps, reason = "reading `Intl` options can throw")]
+//! `toLocaleString` of `Temporal`'s classes, one function for each. A program that is built
+//! without `Intl` gets the text of `toString`, which ECMA-262 allows.
 
 use temporal_rs::{
     Duration, Instant, PlainDate, PlainDateTime, PlainMonthDay, PlainTime, PlainYearMonth,
     ZonedDateTime,
 };
 
-use super::{instant, plain_time, zoned_date_time};
+#[cfg(feature = "intl-dates")]
+use crate::builtins::intl::{
+    DateFields as Fields, duration_to_locale_string, temporal_to_locale_string,
+    zoned_to_locale_string,
+};
 use crate::{Call, Completion};
 
-pub fn duration(own: &Duration, _: &Call<'_>) -> Completion {
-    Ok(own.to_string().into())
+#[cfg(not(feature = "intl-dates"))]
+enum Fields {
+    Date,
+    Time,
+    Any,
 }
 
-pub fn instant(own: &Instant, _: &Call<'_>) -> Completion {
-    Ok(instant::text(own).into())
+#[cfg(feature = "intl-dates")]
+fn format(call: &Call<'_>, fields: Fields, _: impl FnOnce() -> String) -> Completion {
+    temporal_to_locale_string(call, fields)
 }
 
-pub fn plain_date(own: &PlainDate, _: &Call<'_>) -> Completion {
-    Ok(own.to_string().into())
+#[cfg(not(feature = "intl-dates"))]
+#[expect(clippy::unnecessary_wraps, reason = "reading `Intl` options can throw")]
+fn format(_: &Call<'_>, _: Fields, text: impl FnOnce() -> String) -> Completion {
+    Ok(text().into())
 }
 
-pub fn plain_date_time(own: &PlainDateTime, _: &Call<'_>) -> Completion {
-    Ok(own.to_string().into())
+#[cfg(feature = "intl-dates")]
+pub fn duration(_: &Duration, call: &Call<'_>) -> Completion {
+    duration_to_locale_string(call)
 }
 
-pub fn plain_month_day(own: &PlainMonthDay, _: &Call<'_>) -> Completion {
-    Ok(own.to_string().into())
+#[cfg(not(feature = "intl-dates"))]
+pub fn duration(own: &Duration, call: &Call<'_>) -> Completion {
+    format(call, Fields::Any, || own.to_string())
 }
 
-pub fn plain_time(own: &PlainTime, _: &Call<'_>) -> Completion {
-    Ok(plain_time::text(own).into())
+pub fn instant(own: &Instant, call: &Call<'_>) -> Completion {
+    format(call, Fields::Any, || super::instant::text(own))
 }
 
-pub fn plain_year_month(own: &PlainYearMonth, _: &Call<'_>) -> Completion {
-    Ok(own.to_string().into())
+pub fn plain_date(own: &PlainDate, call: &Call<'_>) -> Completion {
+    format(call, Fields::Date, || own.to_string())
 }
 
-pub fn zoned_date_time(own: &ZonedDateTime, _: &Call<'_>) -> Completion {
-    Ok(zoned_date_time::text(own).into())
+pub fn plain_date_time(own: &PlainDateTime, call: &Call<'_>) -> Completion {
+    format(call, Fields::Any, || own.to_string())
+}
+
+pub fn plain_month_day(own: &PlainMonthDay, call: &Call<'_>) -> Completion {
+    format(call, Fields::Date, || own.to_string())
+}
+
+pub fn plain_time(own: &PlainTime, call: &Call<'_>) -> Completion {
+    format(call, Fields::Time, || super::plain_time::text(own))
+}
+
+pub fn plain_year_month(own: &PlainYearMonth, call: &Call<'_>) -> Completion {
+    format(call, Fields::Date, || own.to_string())
+}
+
+#[cfg(feature = "intl-dates")]
+pub fn zoned_date_time(own: &ZonedDateTime, call: &Call<'_>) -> Completion {
+    zoned_to_locale_string(call, own, &super::zoned_date_time::time_zone_id(own)?)
+}
+
+#[cfg(not(feature = "intl-dates"))]
+pub fn zoned_date_time(own: &ZonedDateTime, call: &Call<'_>) -> Completion {
+    format(call, Fields::Any, || super::zoned_date_time::text(own))
 }

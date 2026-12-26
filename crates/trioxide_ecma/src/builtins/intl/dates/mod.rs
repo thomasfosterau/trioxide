@@ -4,6 +4,8 @@ mod calendar;
 mod format;
 mod pattern;
 mod range;
+#[cfg(feature = "temporal")]
+mod temporal;
 mod zone;
 
 use std::{
@@ -14,6 +16,8 @@ use std::{
 use icu_locale::{Locale, extensions::unicode};
 use rustc_hash::FxHashMap;
 
+#[cfg(feature = "temporal")]
+pub(in crate::builtins) use self::temporal::{temporal_to_locale_string, zoned_to_locale_string};
 use self::{
     format::{Digits, Formatter, Part, calendar_value},
     pattern::{Generator, Item, Patterns, items},
@@ -42,15 +46,32 @@ const NAME: &str = "Intl.DateTimeFormat";
 #[derive(Debug)]
 pub(crate) struct DateTimeFormat {
     locale: String,
-    system: String,
     hour_cycle: Option<&'static str>,
     date_style: Option<&'static str>,
     time_style: Option<&'static str>,
-    formatter: Rc<Formatter>,
-    /// Made when a range is first asked for.
-    range: OnceCell<Range>,
+    formats: Rc<Formats>,
     /// The function `format` returns.
     format: OnceCell<Object>,
+}
+
+/// A pattern with what it takes to write times and ranges of them.
+#[derive(Debug)]
+struct Format {
+    formatter: Formatter,
+    system: String,
+    /// Made when a range is first asked for.
+    range: OnceCell<Range>,
+}
+
+/// The format for a value and the time that the value stands for.
+type OwnFormat<'f> = (&'f Format, f64);
+
+/// The format of dates, and those of the classes of `Temporal`.
+#[derive(Debug)]
+struct Formats {
+    own: Format,
+    #[cfg(feature = "temporal")]
+    variants: temporal::Variants,
 }
 
 impl Trace for DateTimeFormat {
@@ -296,12 +317,29 @@ fn numbering_override(systems: &'static str) -> Option<(char, &'static str)> {
     }
 }
 
-/// `CreateDateTimeFormat`.
+/// The fields of a style's pattern, as a skeleton with the letter of an hour cycle.
+fn items_skeleton(pattern: &[Item], cycle: &str) -> String {
+    let fields = pattern.iter().filter_map(|item| match item {
+        Item::Literal(_) | Item::Field('a' | 'b' | 'B', _) => None,
+        Item::Field(letter, length) => {
+            let letter = match letter {
+                'h' | 'H' | 'k' | 'K' => hour_letter(cycle),
+                letter => *letter,
+            };
+            Some(letter.to_string().repeat(*length))
+        }
+    });
+    fields.collect()
+}
+
+/// `CreateDateTimeFormat`. The time zone is given for the text of a `Temporal.ZonedDateTime`,
+/// which has the zone's name by default.
 fn create(
     locales: &Value,
     options: &Value,
     required: Fields,
     defaults: Fields,
+    own_zone: Option<&str>,
 ) -> Completion<DateTimeFormat> {
     let requested = canonicalize_locale_list(locales)?;
     let options = match options {
@@ -342,12 +380,18 @@ fn create(
         Value::Undefined => Value::Undefined,
         options => get_v(options, &"timeZone".into())?,
     };
-    let zone = if zone.is_undefined() {
-        Zone::system()
-    } else {
-        let name = to_string(&zone)?.to_string();
-        Zone::new(&name)
-            .ok_or_else(|| error::range_error(&format!("Invalid time zone specified: {name}")))?
+    let name = match own_zone {
+        Some(_) if !zone.is_undefined() => {
+            return Err(error::type_error("Invalid option : timeZone"));
+        }
+        Some(name) => Some(name.to_owned()),
+        None if zone.is_undefined() => None,
+        None => Some(to_string(&zone)?.to_string()),
+    };
+    let zone = match name {
+        None => Zone::system(),
+        Some(name) => Zone::new(&name)
+            .ok_or_else(|| error::range_error(&format!("Invalid time zone specified: {name}")))?,
     };
 
     let mut fields = components(&options)?;
@@ -361,6 +405,10 @@ fn create(
     let pattern_locale = pattern_locale(&tag, &calendar);
     let generator = || generator(pattern_locale, &tag, &calendar, &system);
     let mut override_ = None;
+    let hour = hour_letter(cycle).to_string();
+    fields.skeleton = fields.skeleton.replace('j', &hour);
+    #[cfg(feature = "temporal")]
+    let mut request = temporal::Request::Fields(fields.skeleton.clone());
     let pattern = if date_style.is_some() || time_style.is_some() {
         if fields.is_explicit {
             return Err(error::type_error("Invalid option : option"));
@@ -375,30 +423,37 @@ fn create(
         let date = date_style.map(|style| items(find("date", style)));
         let time = time_style.map(|style| items(find("time", style)));
         override_ = date_style.and_then(|style| numbering_override(find("systems", style)));
-        let mut pattern = match (date, time) {
-            (Some(date), Some(time)) => {
-                let index = STYLES.iter().position(|own| Some(*own) == date_style);
-                let glue = glue.split(data::FIELD).nth(index.unwrap_or(0));
-                pattern::fill(glue.unwrap_or_default(), &[&time, &date])
+        let is_other_cycle =
+            |pattern: &[Item]| pattern_hour(pattern).is_some_and(|hour| hour != hour_letter(cycle));
+        let in_cycle = |pattern: Vec<Item>| {
+            if !is_other_cycle(&pattern) {
+                return pattern;
             }
+            let skeleton = items_skeleton(&pattern, cycle);
+            let mut pattern = generator().best_pattern(&skeleton, true);
+            replace_hours(&mut pattern, cycle);
+            pattern
+        };
+        let index = STYLES.iter().position(|own| Some(*own) == date_style);
+        let glue = glue.split(data::FIELD).nth(index.unwrap_or(0));
+        let glue = glue.unwrap_or_default();
+        #[cfg(feature = "temporal")]
+        {
+            request = temporal::Request::Styles {
+                date: date.clone(),
+                date_override: override_,
+                time: time.clone().map(in_cycle),
+                glue,
+            };
+        }
+        let pattern = match (date, time) {
+            (Some(date), Some(time)) => pattern::fill(glue, &[&time, &date]),
             (date, time) => date.or(time).unwrap_or_default(),
         };
-        if pattern_hour(&pattern).is_some_and(|hour| hour != hour_letter(cycle)) {
+        if is_other_cycle(&pattern) {
             override_ = None;
-            let skeleton: String = pattern
-                .iter()
-                .filter_map(|item| match item {
-                    Item::Literal(_) | Item::Field('a' | 'b' | 'B', _) => None,
-                    Item::Field('h' | 'H' | 'k' | 'K', length) => {
-                        Some(hour_letter(cycle).to_string().repeat(*length))
-                    }
-                    Item::Field(letter, length) => Some(letter.to_string().repeat(*length)),
-                })
-                .collect();
-            pattern = generator().best_pattern(&skeleton, true);
-            replace_hours(&mut pattern, cycle);
         }
-        pattern
+        in_cycle(pattern)
     } else {
         let needs_defaults = match required {
             Fields::Date => !fields.has_date,
@@ -409,12 +464,14 @@ fn create(
             fields.skeleton.push_str("yMd");
         }
         if needs_defaults && defaults != Fields::Date {
-            fields.skeleton.push_str("jms");
+            fields.skeleton.push_str(&hour);
+            fields.skeleton.push_str("ms");
         }
-        let skeleton = fields
-            .skeleton
-            .replace('j', &hour_letter(cycle).to_string());
-        let mut pattern = generator().best_pattern(&skeleton, true);
+        let has_zone = fields.skeleton.contains(['z', 'O', 'v']);
+        if needs_defaults && own_zone.is_some() && !has_zone {
+            fields.skeleton.push('z');
+        }
+        let mut pattern = generator().best_pattern(&fields.skeleton, true);
         replace_hours(&mut pattern, cycle);
         pattern
     };
@@ -440,33 +497,81 @@ fn create(
         hour_cycle,
         date_style,
         time_style,
-        formatter: Rc::new(formatter),
-        system,
-        range: OnceCell::new(),
+        formats: Rc::new(Formats {
+            own: Format::new(formatter, system),
+            #[cfg(feature = "temporal")]
+            variants: temporal::Variants::new(request, cycle),
+        }),
         format: OnceCell::new(),
     })
 }
 
-impl DateTimeFormat {
-    /// `PartitionDateTimeRangePattern`, with the source of each part.
-    /// Without them if both dates are written the same.
-    fn range_parts(&self, call: &Call<'_>) -> Completion<Result<Vec<(Part, Source)>, f64>> {
-        let ends = [call.argument(0), call.argument(1)];
-        if ends.iter().any(Value::is_undefined) {
-            return Err(error::type_error("Invalid time value"));
+impl Format {
+    fn new(formatter: Formatter, system: String) -> Self {
+        Self {
+            formatter,
+            system,
+            range: OnceCell::new(),
         }
-        let ends = [to_number(&ends[0])?, to_number(&ends[1])?];
-        let [start, end] = [time_clip(ends[0])?, time_clip(ends[1])?];
-        let range = self.range.get_or_init(|| {
+    }
+
+    fn range(&self) -> &Range {
+        self.range.get_or_init(|| {
             let Formatter {
                 locale, calendar, ..
-            } = &*self.formatter;
+            } = &self.formatter;
             let patterns = pattern_locale(locale, calendar);
             let generator = generator(patterns, locale, calendar, &self.system);
             let glue = calendar_value(locale, "gregory", "glue").unwrap_or("{1} {0}");
             Range::new(patterns, &self.formatter, &generator, glue)
-        });
-        Ok(range.parts(start, end).ok_or(start))
+        })
+    }
+}
+
+impl Formats {
+    /// The format for a value and the time that it stands for.
+    fn find(&self, value: &Value) -> Completion<OwnFormat<'_>> {
+        #[cfg(feature = "temporal")]
+        if let Some(value) = temporal::formattable(value)? {
+            return self.variants.find(&self.own, &value);
+        }
+        Ok((&self.own, time(value)?))
+    }
+
+    /// `PartitionDateTimeRangePattern`, with the source of each part.
+    /// Without them if both dates are written the same.
+    fn range_parts(
+        &self,
+        call: &Call<'_>,
+    ) -> Completion<Result<Vec<(Part, Source)>, OwnFormat<'_>>> {
+        let ends = [call.borrowed(0), call.borrowed(1)];
+        if ends.iter().any(|end| end.is_undefined()) {
+            return Err(error::type_error("Invalid time value"));
+        }
+        #[cfg(feature = "temporal")]
+        {
+            let is_temporal = ends.map(temporal::is_temporal);
+            if is_temporal.contains(&true) {
+                for (end, is_temporal) in ends.into_iter().zip(is_temporal) {
+                    if !is_temporal {
+                        to_number(end)?;
+                    }
+                }
+                let ends = [
+                    temporal::formattable(ends[0])?,
+                    temporal::formattable(ends[1])?,
+                ];
+                let [Some(start), Some(end)] = ends else {
+                    return Err(temporal::different_classes());
+                };
+                let (format, start, end) = self.variants.find_range(&self.own, &start, &end)?;
+                return Ok(format.range().parts(start, end).ok_or((format, start)));
+            }
+        }
+        let ends = [to_number(ends[0])?, to_number(ends[1])?];
+        let [start, end] = [time_clip(ends[0])?, time_clip(ends[1])?];
+        let parts = self.own.range().parts(start, end);
+        Ok(parts.ok_or((&self.own, start)))
     }
 }
 
@@ -510,23 +615,23 @@ pub(in crate::builtins) fn date_to_locale_string(
     time: f64,
     fields: Fields,
 ) -> Completion {
-    thread_local!(static DEFAULTS: [OnceCell<Rc<Formatter>>; 3] = const {
+    thread_local!(static DEFAULTS: [OnceCell<Rc<Formats>>; 3] = const {
         [OnceCell::new(), OnceCell::new(), OnceCell::new()]
     });
     let (locales, options) = (call.argument(0), call.argument(1));
-    let new = || Ok(create(&locales, &options, fields, fields)?.formatter);
-    let formatter = if locales.is_undefined() && options.is_undefined() {
+    let new = || Ok(create(&locales, &options, fields, fields, None)?.formats);
+    let formats = if locales.is_undefined() && options.is_undefined() {
         let index = fields as usize;
-        if let Some(formatter) = DEFAULTS.with(|own| own[index].get().cloned()) {
-            formatter
+        if let Some(formats) = DEFAULTS.with(|own| own[index].get().cloned()) {
+            formats
         } else {
-            let formatter: Rc<Formatter> = new()?;
-            DEFAULTS.with(|own| own[index].get_or_init(|| formatter).clone())
+            let formats: Rc<Formats> = new()?;
+            DEFAULTS.with(|own| own[index].get_or_init(|| formats).clone())
         }
     } else {
         new()?
     };
-    Ok(text(&formatter, time).into())
+    Ok(text(&formats.own.formatter, time).into())
 }
 
 fn this_format<'v>(this: &'v Value, method: &str) -> Completion<&'v DateTimeFormat> {
@@ -582,11 +687,13 @@ fn described(component: &Component, pattern: &str) -> Option<&'static str> {
 }
 
 fn resolved_options(own: &DateTimeFormat) -> Value {
-    let formatter = &own.formatter;
+    let Format {
+        formatter, system, ..
+    } = &own.formats.own;
     let mut properties: Vec<(&str, Value)> = vec![
         ("locale", own.locale.as_str().into()),
         ("calendar", formatter.calendar.as_str().into()),
-        ("numberingSystem", own.system.as_str().into()),
+        ("numberingSystem", system.as_str().into()),
         ("timeZone", formatter.zone.name.as_str().into()),
     ];
     if let Some(cycle) = own.hour_cycle {
@@ -640,6 +747,7 @@ pub(super) fn set_up(intl: &Object) {
             call.borrowed(1),
             Fields::Any,
             Fields::Date,
+            None,
         )?;
         let slots = Slots::Intl(Box::new(IntlSlots::DateTime(Box::new(format))));
         let format = Object::with_slots(Some(prototype), slots);
@@ -656,15 +764,15 @@ pub(super) fn set_up(intl: &Object) {
         }),
         ("formatToParts", 1, |call| {
             let own = this_format(call.this, "Intl.DateTimeFormat.prototype.formatToParts")?;
-            let time = time(call.borrowed(0))?;
-            Ok(to_parts(parts(&own.formatter, time)))
+            let (format, time) = own.formats.find(call.borrowed(0))?;
+            Ok(to_parts(parts(&format.formatter, time)))
         }),
         ("formatRange", 2, |call| {
             let own = this_format(call.this, "Intl.DateTimeFormat.prototype.formatRange")?;
             // V8 keeps narrow spaces in ranges.
-            let text = match own.range_parts(call)? {
+            let text = match own.formats.range_parts(call)? {
                 Ok(parts) => parts.into_iter().map(|((_, text), _)| text).collect(),
-                Err(time) => text(&own.formatter, time),
+                Err((format, time)) => text(&format.formatter, time),
             };
             Ok(text.into())
         }),
@@ -673,10 +781,13 @@ pub(super) fn set_up(intl: &Object) {
                 call.this,
                 "Intl.DateTimeFormat.prototype.formatRangeToParts",
             )?;
-            let parts = own.range_parts(call)?.unwrap_or_else(|time| {
-                let parts = parts(&own.formatter, time).into_iter();
-                parts.map(|part| (part, "shared")).collect()
-            });
+            let parts = own
+                .formats
+                .range_parts(call)?
+                .unwrap_or_else(|(format, time)| {
+                    let parts = parts(&format.formatter, time).into_iter();
+                    parts.map(|part| (part, "shared")).collect()
+                });
             let parts = parts.into_iter().map(|((kind, text), source)| {
                 record(&[
                     ("type", kind.into()),
@@ -690,10 +801,11 @@ pub(super) fn set_up(intl: &Object) {
     prototype.getter("format", |call| {
         let this = unwrap(call.this, &prototypes().date_time)?;
         let own = this_format(&this, "get Intl.DateTimeFormat.prototype.format")?;
-        let formatter = own.formatter.clone();
+        let formats = own.formats.clone();
         let format = own.format.get_or_init(|| {
             closure(1, move |call| {
-                Ok(text(&formatter, time(call.borrowed(0))?).into())
+                let (format, time) = formats.find(call.borrowed(0))?;
+                Ok(text(&format.formatter, time).into())
             })
         });
         Ok(format.into())

@@ -71,5 +71,7 @@ export function main(): void {
   zones();
   instants();
   calendars();
+  // The only thing here that needs the locales' data.
+  console.log(Temporal.PlainDate.from('2024-01-31').toLocaleString());
   console.log(Object.prototype.toString.call(Temporal), Temporal.PlainDate.length, attempt(() => Temporal.PlainDate.from('2024-01-01').valueOf()));
 }

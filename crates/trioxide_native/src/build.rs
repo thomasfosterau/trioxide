@@ -136,6 +136,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/intl/dates/range.rs"),
     ),
     (
+        "builtins/intl/dates/temporal.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/temporal.rs"),
+    ),
+    (
         "builtins/intl/dates/zone.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/dates/zone.rs"),
     ),
