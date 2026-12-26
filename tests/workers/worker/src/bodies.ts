@@ -29,7 +29,7 @@ export const bodies: Record<string, Route> = {
 
   "/blob/stored": async (request, env) => {
     const blob = await request.blob();
-    const { size } = await env.BUCKET.put("blob", new Blob(["<", blob.slice(1, 3), ">"]));
+    const { size } = (await env.BUCKET.put("blob", new Blob(["<", blob.slice(1, 3), ">"])))!;
     return new Response(`${size} ${await (await env.BUCKET.get("blob"))?.text()}`);
   },
 
