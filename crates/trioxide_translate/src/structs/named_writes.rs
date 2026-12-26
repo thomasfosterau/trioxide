@@ -83,9 +83,8 @@ impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
         if let SimpleAssignmentTarget::ComputedMemberExpression(it) = it {
             let start = match &it.expression {
                 Expression::Identifier(id) => {
-                    let reference = id.reference_id.get();
-                    let reference = reference.map(|it| self.module.scoping.get_reference(it));
-                    let symbol = reference.and_then(|it| it.symbol_id());
+                    let symbol = |it| self.module.scoping.get_reference(it).symbol_id();
+                    let symbol = id.reference_id.get().and_then(symbol);
                     symbol.map(Start::Constant)
                 }
                 key => start_of(key).map(Start::Text),

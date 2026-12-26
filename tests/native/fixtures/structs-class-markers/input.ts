@@ -71,15 +71,18 @@ export function main() {
   for (let index = 0; index < 10; index++) {
     sum += cell.report() + counter.get() + plain.grow();
   }
-  const values: unknown[] = [cell, counter, plain, {}, null, 'cell', { isMarkedCell: true }];
+  const marks: string[] = [];
+  for (const key in counter) marks.push(key);
+  const marked = Object.fromEntries([['isMarkedCell', true]]);
+  const values: unknown[] = [cell, counter, plain, {}, null, 'cell', marked];
   console.log({
     sum,
     cells: values.map((it) => isCell(it)),
     counters: values.map((it) => isCounter(it)),
     sized: [hasSize(plain), hasSize(cell), hasSize({ size: 2 }), hasSize(4)],
     keys: [Object.keys(counter), Object.keys(plain)],
-    marks: [Object.keys(Cell.prototype), Object.keys(Counter.prototype), Object.keys(Plain.prototype)],
-    inherited: 'isMarkedCell' in counter,
+    marks,
+    has: ['isMarkedCell' in counter, 'count' in counter, 'isMarkedCell' in plain, (cell as any).isMarkedCell],
     stopped: stop('done'),
     arrays: typeof arrays.map,
     label: isCell(values[1]) ? values[1].label : '',

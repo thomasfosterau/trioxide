@@ -5502,7 +5502,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         }
-        Some(classes)
+        // Code that doesn't know the class could give the others such a property.
+        let all_have_it = classes.len() == families.below(class).count();
+        (all_have_it || !self.is_opened(class)).then_some(classes)
     }
 
     /// Goes through a property of a candidate, list or object that is read, and returns whether
