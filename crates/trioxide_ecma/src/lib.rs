@@ -159,7 +159,7 @@ pub use self::{
     operations::*,
     realm::{define_library_global, hide_globals, host_global},
     site::{Site, get_number_at, get_numbers_length, get_v_at, put_number_at, put_value_at},
-    string::{JsString, StaticText, StringBuilder, Units},
+    string::{JsString, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
     text::{Part, append, concat, into_string, is_string, known_string, string_of, to_text},

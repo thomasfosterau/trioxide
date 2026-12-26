@@ -61,8 +61,9 @@ fn requests(module: Module) -> &'static [Module] {
     module.with(|record| record.requests)
 }
 
+/// A module's `LocalKey` is a constant, which can have several addresses. Its record has one.
 fn is_same(a: Module, b: Module) -> bool {
-    std::ptr::eq(a, b)
+    a.with(|a| b.with(|b| std::ptr::eq(a, b)))
 }
 
 /// `Link`.

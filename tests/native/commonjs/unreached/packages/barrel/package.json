@@ -1,0 +1,6 @@
+{
+  "name": "barrel",
+  "type": "module",
+  "sideEffects": ["./parts/registers.js"],
+  "exports": { ".": "./index.js", "./listed": "./parts/listed.js" }
+}

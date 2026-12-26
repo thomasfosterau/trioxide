@@ -929,6 +929,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `bool`, and closures hold a copy of a variable that never changes. Only one that changes and
   that closures share is a counted `Binding`. The check for use before initialisation is emitted
   only where it can fail. 32-bit integers stay integers from one bitwise operation to the next.
+- What compilers for older engines and bundlers make of functions gets three things more. A `var`
+  that is only used after its declaration in the block of that is a `let`
+  (`trioxide_translate/src/block_variables.rs`). Eight or more captured variables of a function share
+  one `Binding` (`Binding::scope`), so that a function captures one thing instead of dozens. And
+  `arguments[i]` and `f.apply(x, arguments)` read what was passed, so the object for `arguments`
+  is only made if something else uses it, or sloppy code assigns a parameter.
 - `--train <command>` builds twice (`trioxide_native::training`): first with LLVM's counters, then,
   after the command has used that binary, with the profile. The counters are mapped into the
   profile's file, so a killed server leaves them too. The default build needs no training, and
@@ -1052,6 +1058,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   it that calls nothing until then doesn't count: neither do tables of functions, static members
   that are functions, or what TypeScript makes of a namespace of functions (`is_quiet` in
   `analysis.rs`).
+- `Object.assign(target, source)` as a statement assigns fields if both are structs and every property of
+  `source` is a field of `target` (`Walker::walk_assign`). A property that some sources lack only counts if it isn't
+  `undefined`, so nothing may give it that. A setter, or any other use of `Object.assign`, keeps both objects.
 - `it.constructor.name` of an instance is the name of its class, as a text of the program.
 - A function with a rest parameter that the program does nothing with but call takes a list, which
   its callers make (`trioxide_translate`'s `rests.rs`): `sum(a, ...others)` is `sum([a, ...others])`,
@@ -1408,6 +1417,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the bytes of `ArrayBuffer`s among the rest. `node:v8` reads and writes V8's format for values; what it
   says of V8 itself is zero, and it has no heap snapshots, `queryObjects` or `promiseHooks`. The active
   domain of `node:domain` is part of the async context, which an uncaught error is reported in.
+- Of the packages in `node_modules`, native programs leave out what they can't reach
+  (`trioxide_project/src/shake.rs`), by the rules of bundlers: `sideEffects` in `package.json`,
+  `/* @__PURE__ */`, and `namespace.name` only using that export. The program's own modules and
+  CommonJS files stay whole.
 - Native programs also compile the packages they import from `node_modules`, resolved as Node does, and
   JSON (`ModuleGraph::include_packages`). A `CommonJS` file becomes two ES modules
   (`trioxide_project/src/commonjs.rs`): one gives its code to the runtime, in the function that Node
@@ -1575,7 +1588,9 @@ Parallel sessions rely on this to stay safe.
   Node prints. `UNSUPPORTED` in `native.test.js` lists those that can't be compiled yet. The Rust
   of the programs in `tests/native/generated` is snapshotted, without the passes except for
   `scalars.ts`. `tests/native/http` sends the same requests, malformed ones included, over raw
-  sockets to a server in Node and to its binary, and expects the same bytes back.
+  sockets to a server in Node and to its binary, and expects the same bytes back. CI splits them
+  over several jobs. `tests/native/.cargo/config.toml` makes these programs quicker to build; on
+  `main`, CI builds them as users' are.
 - **WASM lowering fixtures**: `tests/wasm/<rule>/` (one per lowering rule, run by the
   differential suite) and `"use wasm"` variants of every hand-written island
   (`tests/islands/<case>/wasm/`), with the generated crate snapshotted in `generated.snap`;

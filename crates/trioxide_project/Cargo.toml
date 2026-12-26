@@ -16,11 +16,13 @@ trioxide_common.workspace = true
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
+oxc_ecmascript = { workspace = true, features = ["constant_evaluation", "side_effects"] }
 oxc_parser.workspace = true
 oxc_semantic.workspace = true
 oxc_syntax.workspace = true
 oxc_resolver.workspace = true
 oxc_span.workspace = true
+fast-glob.workspace = true
 json-strip-comments.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true

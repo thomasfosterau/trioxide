@@ -1,0 +1,107 @@
+// `var`s that could be `let`s, next to those that can't.
+
+function inLoops(items: string[]): string[] {
+  var out: string[] = [];
+  for (var i = 0, all = items.length; i < all; i++) {
+    var item = items[i] + i;
+    if (i === 1) {
+      var only = item + "!";
+      out.push(only);
+      continue;
+    }
+    out.push(item);
+  }
+  for (var key in { a: 1, b: 2 }) out.push(key);
+  for (var [index, value] of items.entries()) {
+    var twice = value + value;
+    out.push(twice + index);
+  }
+  return out;
+}
+
+function keepsValues(): unknown[] {
+  var seen: unknown[] = [];
+  for (var i = 0; i < 3; i++) {
+    seen.push(typeof kept);
+    var kept = i;
+    var empty: number | undefined;
+    seen.push(empty);
+    empty = i;
+  }
+  seen.push(i, kept);
+  if (seen.length > 100) {
+    var never = 1;
+  }
+  seen.push(never);
+  return seen;
+}
+
+function sharedByIterations(): number[] {
+  var made: (() => number)[] = [];
+  for (var i = 0; i < 3; i++) {
+    var double = i * 2;
+    made.push(() => double + i);
+  }
+  return made.map((it) => it());
+}
+
+function captured(): number[] {
+  var out: number[] = [];
+  if (out.length === 0) {
+    var count = 1;
+    var more = () => ++count;
+    out.push(more(), more(), count);
+  }
+  out.push(early());
+  var late = 5;
+  function early(): number {
+    return typeof late === "undefined" ? -1 : late;
+  }
+  out.push(early());
+  return out;
+}
+
+function switches(kind: string): string {
+  switch (kind) {
+    case "a":
+      var text = "first";
+      return text + typeof other;
+    case "b":
+      var other = 2;
+    case "c":
+      return `${typeof other} ${other}`;
+    default:
+      var last = kind.length;
+      last += 1;
+      return kind + last;
+  }
+}
+
+function caught(): string {
+  try {
+    throw "thrown";
+  } catch (error) {
+    var error: any = "assigned";
+    var inside = error + "!";
+    return inside;
+  } finally {
+    var end = "end";
+    console.log(end);
+  }
+}
+
+function* steps() {
+  var step = 1;
+  while (step < 4) {
+    var given: number = yield step;
+    step += given;
+  }
+}
+
+export function main(): void {
+  console.log(inLoops(["x", "y", "z"]));
+  console.log(keepsValues(), sharedByIterations(), captured());
+  console.log(["a", "b", "c", "dd"].map(switches), caught());
+  const running = steps();
+  console.log(running.next(), running.next(2), running.next(5));
+}
