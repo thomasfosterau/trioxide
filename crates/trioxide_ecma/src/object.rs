@@ -7,13 +7,14 @@ use std::{
     cell::{Cell, OnceCell, RefCell, UnsafeCell},
     fmt,
     rc::{Rc, Weak},
+    thread::LocalKey,
 };
 
 use rustc_hash::FxHashMap;
 
 use crate::{
-    Attributes, Binding, Call, Completion, JsString, Literal, Property, PropertyKey, PropertyValue,
-    Symbol, Throw, Value,
+    Attributes, Binding, Call, Completion, JsString, Literal, ModuleRecord, Property, PropertyKey,
+    PropertyValue, Symbol, Throw, Value,
     array::{Array, Elements},
     builtins::{Slots, typed_array},
     class::{ClassElements, PrivateElement, PrivateName},
@@ -62,6 +63,8 @@ impl Special {
             Slots::Error(_) => Self::STACK,
             // Functions get their first properties when they are needed.
             Slots::Function(_)
+            | Slots::BoundFunction(_)
+            | Slots::Arguments(_)
             | Slots::Boxed(_)
             | Slots::Proxy(_)
             | Slots::Namespace(_)
@@ -98,7 +101,7 @@ pub(crate) struct Data {
     prototype: Prototype,
     properties: RefCell<Properties>,
     rare: OnceCell<Box<RefCell<Rare>>>,
-    slots: Slots,
+    slots: Kept,
 }
 
 impl Data {
@@ -171,6 +174,34 @@ impl Prototype {
     }
 }
 
+/// The internal slots of an object. They are the same for good, but an ordinary object can become the
+/// face of an instance.
+struct Kept(UnsafeCell<Slots>);
+
+impl Kept {
+    #[inline]
+    const fn new(slots: Slots) -> Self {
+        Self(UnsafeCell::new(slots))
+    }
+
+    #[inline]
+    fn get(&self) -> &Slots {
+        // SAFETY: only `fill` changes them, when they are `Slots::Ordinary`. That has nothing in
+        // it that a reference could lead to.
+        unsafe { &*self.0.get() }
+    }
+
+    /// Gives an ordinary object internal slots.
+    fn fill(&self, slots: Slots) {
+        assert!(
+            matches!(self.get(), Slots::Ordinary),
+            "an object's slots stay"
+        );
+        // SAFETY: no reference to what is inside `Slots::Ordinary` exists, and it needs no drop.
+        unsafe { self.0.get().write(slots) };
+    }
+}
+
 /// Frees long chains of objects without recursing as deep as they are long.
 impl Drop for Data {
     #[inline]
@@ -179,11 +210,12 @@ impl Drop for Data {
             forget_chains();
         }
         if heap::is_stack_deep() {
+            self.header.leave();
             heap::free_later(heap::Freed::Contents(Contents {
                 _prototype: self.prototype.replace(None),
                 _properties: self.properties.take(),
                 _rare: self.rare.take(),
-                _slots: std::mem::replace(&mut self.slots, Slots::Ordinary),
+                _slots: std::mem::replace(self.slots.0.get_mut(), Slots::Ordinary),
             }));
         }
     }
@@ -404,8 +436,6 @@ enum Found<'o> {
     Getter(&'o Value),
     /// What the language's own getter gives for a size.
     Size(usize),
-    /// A field of the instance that the object is the face of.
-    Field(&'o FacedInstance, usize),
 }
 
 impl<'o> Found<'o> {
@@ -437,7 +467,7 @@ impl Object {
             prototype: Prototype::new(prototype),
             properties: RefCell::new(Properties::new()),
             rare: OnceCell::new(),
-            slots,
+            slots: Kept::new(slots),
         }));
         if is_collection {
             object.add_candidate();
@@ -452,7 +482,7 @@ impl Object {
             prototype: Prototype::new(prototype),
             properties: RefCell::new(Properties::new()),
             rare: OnceCell::new(),
-            slots: Slots::Ordinary,
+            slots: Kept::new(Slots::Ordinary),
         }))
     }
 
@@ -469,7 +499,7 @@ impl Object {
             prototype: Prototype::new(Some(intrinsics().object_prototype.clone())),
             properties: RefCell::new(Properties::with_shape(shape, values)),
             rare: OnceCell::new(),
-            slots: Slots::Ordinary,
+            slots: Kept::new(Slots::Ordinary),
         }))
     }
 
@@ -496,7 +526,7 @@ impl Object {
             prototype: Prototype::new(Some(prototype)),
             properties: RefCell::new(Properties::with_values(shape, values)),
             rare,
-            slots: Slots::Ordinary,
+            slots: Kept::new(Slots::Ordinary),
         }))
     }
 
@@ -527,6 +557,30 @@ impl Object {
         self.insert(key, Property::data(value, Attributes::ALL));
     }
 
+    /// The value of an own property as an assignment leaves it: a plain value that anything can
+    /// change. Only for an ordinary object.
+    pub(crate) fn own_plain(&self, key: &PropertyKey) -> Option<Value> {
+        let property = self.0.properties.borrow().get(key)?;
+        match property.value {
+            PropertyValue::Data(value) if property.attributes == Attributes::ALL => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Makes an ordinary object the face of an instance, which has the values of the properties
+    /// `fields` from now on.
+    pub(crate) fn become_face(&self, slots: Slots, fields: &[PropertyKey]) {
+        self.0.header.special.set(Special::of(&slots));
+        self.0.slots.fill(slots);
+        for key in fields {
+            // Nothing reads it there.
+            self.show_property(key, Value::Undefined);
+        }
+        if self.0.header.is_watched.get() {
+            forget_chains();
+        }
+    }
+
     /// The field that a property of an instance's face stands for.
     fn field(&self, key: &PropertyKey) -> Option<(&FacedInstance, usize)> {
         let Slots::Instance(instance) = self.slots() else {
@@ -539,8 +593,14 @@ impl Object {
     /// were made again: it may only be the face of an instance.
     #[inline]
     pub(crate) fn will_matter(&self) {
-        if let Slots::Instance(instance) = self.slots() {
-            instance.hold(self);
+        match self.slots() {
+            Slots::Instance(instance) => instance.hold(self),
+            Slots::Function(function) => {
+                if let Some(behind) = function.behind() {
+                    behind.hold(self);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -645,7 +705,7 @@ impl Object {
     }
 
     pub(crate) fn slots(&self) -> &Slots {
-        &self.0.slots
+        self.0.slots.get()
     }
 
     pub(crate) fn downgrade(&self) -> WeakObject {
@@ -669,7 +729,7 @@ impl Object {
         if let Some(rare) = self.0.rare.get() {
             tracer.cell(rare);
         }
-        self.0.slots.trace(tracer);
+        self.0.slots.get().trace(tracer);
     }
 
     /// Whether the object has a `[[Call]]` internal method.
@@ -781,6 +841,8 @@ impl Object {
     fn materialize(&self) {
         match self.slots() {
             Slots::Function(function) => function.materialize(self),
+            Slots::BoundFunction(function) => function.materialize(self),
+            Slots::Arguments(arguments) => arguments.materialize(self),
             Slots::Boxed(boxed) => {
                 boxed.materialize(self);
             }
@@ -1051,6 +1113,47 @@ impl Object {
         self.define(key, value, Attributes::ALL);
     }
 
+    /// Adds a getter an object literal declares, which doesn't use `super`: it doesn't know its
+    /// object, with which it would be a cycle.
+    pub fn literal_getter(&self, key: &PropertyKey, getter: Object) {
+        self.literal_accessor(key, getter.into(), |accessor| &mut accessor.0);
+    }
+
+    /// Adds a setter as [`literal_getter`](Self::literal_getter) does a getter.
+    pub fn literal_setter(&self, key: &PropertyKey, setter: Object) {
+        self.literal_accessor(key, setter.into(), |accessor| &mut accessor.1);
+    }
+
+    fn literal_accessor(
+        &self,
+        key: &PropertyKey,
+        function: Value,
+        half: fn(&mut (Value, Value)) -> &mut Value,
+    ) {
+        if self.strong_count() == 1 && self.0.header.is_older_than(&function) {
+            self.0.header.renew();
+        }
+        self.will_hold(&function);
+        let mut properties = self.0.properties.borrow_mut();
+        if let Some(accessor) = properties.accessor_mut(key) {
+            let old = std::mem::replace(half(accessor), function);
+            drop(properties);
+            drop(old);
+            return;
+        }
+        drop(properties);
+        let mut accessor = (Value::Undefined, Value::Undefined);
+        *half(&mut accessor) = function;
+        let property = Property {
+            value: PropertyValue::Accessor(accessor.0, accessor.1),
+            attributes: Attributes {
+                writable: false,
+                ..Attributes::ALL
+            },
+        };
+        self.store(key, property);
+    }
+
     /// Adds a property that the object has a copy of.
     pub fn copied_property(&self, key: PropertyKey, value: Value) {
         if matches!(self.slots(), Slots::Boxed(_)) {
@@ -1171,6 +1274,28 @@ impl Object {
                 None => rare.private.push((name.clone(), element)),
             },
         );
+    }
+
+    /// The array's length, if all of its elements are in one list.
+    pub(crate) fn dense_length(&self) -> Option<usize> {
+        match &*self.as_array()?.elements.borrow() {
+            Elements::Dense(elements) => Some(elements.len()),
+            Elements::Sparse(_) => None,
+        }
+    }
+
+    /// Some of an array's elements, if they are all there and in one list.
+    pub(crate) fn dense_range(&self, range: std::ops::Range<usize>) -> Option<Vec<Option<Value>>> {
+        match &*self.as_array()?.elements.borrow() {
+            Elements::Dense(elements) => {
+                let elements = elements.get(range)?;
+                elements
+                    .iter()
+                    .all(Option::is_some)
+                    .then(|| elements.to_vec())
+            }
+            Elements::Sparse(_) => None,
+        }
     }
 
     /// The array's elements, if it is an array without holes, accessors or changed attributes.
@@ -1406,9 +1531,9 @@ impl Object {
                     return Ok(Some(property));
                 }
             }
-            Slots::Namespace(exports) => {
-                if !key.is_symbol() {
-                    let Some(binding) = exports.get(key) else {
+            Slots::Namespace(namespace) => {
+                if !namespace.has_ordinary(key) {
+                    let Some(binding) = namespace.exports()?.get(key) else {
                         return Ok(None);
                     };
                     return Ok(Some(Property::data(
@@ -1460,16 +1585,16 @@ impl Object {
 
     /// The parameter that a property of a sloppy function's `arguments` stands for.
     fn parameter(&self, key: &PropertyKey) -> Option<Binding> {
-        let (Slots::Arguments(mapped), PropertyKey::Index(index)) = (self.slots(), key) else {
+        let (Slots::Arguments(arguments), PropertyKey::Index(index)) = (self.slots(), key) else {
             return None;
         };
-        mapped.borrow().get(*index as usize)?.clone()
+        arguments.mapped.borrow().get(*index as usize)?.clone()
     }
 
     /// Unties a property of `arguments` from its parameter.
     fn unmap(&self, key: &PropertyKey) {
-        if let (Slots::Arguments(mapped), PropertyKey::Index(index)) = (self.slots(), key)
-            && let Some(parameter) = mapped.borrow_mut().get_mut(*index as usize)
+        if let (Slots::Arguments(arguments), PropertyKey::Index(index)) = (self.slots(), key)
+            && let Some(parameter) = arguments.mapped.borrow_mut().get_mut(*index as usize)
         {
             *parameter = None;
         }
@@ -1492,7 +1617,7 @@ impl Object {
                     return self.array_set_length(array, descriptor);
                 }
             }
-            Slots::Namespace(_) if !key.is_symbol() => {
+            Slots::Namespace(namespace) if !namespace.has_ordinary(key) => {
                 let Some(current) = self.get_own_property(key)? else {
                     return Ok(false);
                 };
@@ -1677,8 +1802,8 @@ impl Object {
         loop {
             match object.slots() {
                 Slots::Proxy(proxy) => return proxy::has_property(proxy, key),
-                Slots::Namespace(exports) if !key.is_symbol() => {
-                    return Ok(exports.contains_key(key));
+                Slots::Namespace(namespace) if !namespace.has_ordinary(key) => {
+                    return Ok(namespace.exports()?.contains_key(key));
                 }
                 Slots::TypedArray(array) => {
                     if let Some(index) = typed_array::numeric_index(key) {
@@ -1760,6 +1885,11 @@ impl Object {
                 Some(Slot::Accessor(accessor)) => Own::Getter(accessor.0.clone()),
             });
         }
+        if let Slots::Arguments(arguments) = self.slots()
+            && let Some(value) = arguments.first(key)
+        {
+            return Ok(Own::Data(value));
+        }
         Ok(match self.get_own_property(key)?.map(|own| own.value) {
             None => Own::Missing,
             Some(PropertyValue::Data(value)) => Own::Data(value),
@@ -1779,6 +1909,17 @@ impl Object {
         let is_final = match self.slots() {
             Slots::Function(function) => {
                 function.materialize(self);
+                true
+            }
+            Slots::BoundFunction(function) => {
+                function.materialize(self);
+                true
+            }
+            Slots::Arguments(arguments) => {
+                if arguments.first(&site.key).is_some() {
+                    return false;
+                }
+                arguments.materialize(self);
                 true
             }
             Slots::Error(has_stack) => {
@@ -1933,18 +2074,19 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
-        let found = if let Some(found) = self.find_quickly(site) {
+        let found = if let Some(found) = self.known_value(site) {
             found
+        } else if self.0.header.special.get().0 & site.special.0 != 0
+            // Faces of instances always have something special.
+            && let Some((instance, field, _)) = self.field_at(site)
+        {
+            return Some(Ok(instance.read(field)));
         } else {
-            match self.field_at(site) {
-                Some((instance, field, _)) => Found::Field(instance, field),
-                None => self.find_value(site)?,
-            }
+            self.find_value(site)?
         };
         let getter = match found {
             Found::Value(value) => return Some(Ok(value.clone())),
             Found::Size(size) => return Some(Ok(size.into())),
-            Found::Field(instance, field) => return Some(Ok(instance.read(field))),
             Found::Getter(getter) => getter.clone(),
         };
         Some(match getter {
@@ -1968,35 +2110,23 @@ impl Object {
 
     #[inline(never)]
     fn peek_further(&self, site: &Site) -> Option<&Value> {
-        let found = self.find_quickly(site).or_else(|| self.find_value(site));
-        match found? {
+        match self.known_value(site).or_else(|| self.find_value(site))? {
             Found::Value(value) => Some(value),
-            Found::Getter(_) | Found::Size(_) | Found::Field(..) => None,
+            Found::Getter(_) | Found::Size(_) => None,
         }
     }
 
-    /// What is where `site` found the property before, in an object like this one.
-    #[expect(clippy::inline_always, reason = "as for `Site::find`")]
-    #[inline(always)]
-    fn find_quickly(&self, site: &Site) -> Option<Found<'_>> {
-        let instance = if self.0.header.special.get().0 & site.special.0 == 0 {
-            None
-        } else if let Slots::Instance(instance) = self.slots() {
-            Some(instance)
-        } else {
+    /// What is where `site` found the property before, if that still holds.
+    #[inline]
+    fn known_value(&self, site: &Site) -> Option<Found<'_>> {
+        let is_size = site.is_length || site.is_byte_length;
+        if is_size || self.0.header.special.get().0 & site.special.0 != 0 {
             return None;
-        };
+        }
         // SAFETY: looking for a property changes none, and callers don't either while they use it.
         let properties = unsafe { self.properties() };
         let slot = match site.known(properties.layout(), || self.chain())? {
-            Known::Own(position) => {
-                if let Some(instance) = instance
-                    && let Some(field) = instance.field_at(position, &site.key)
-                {
-                    return Some(Found::Field(instance, field));
-                }
-                properties.slot_at(position)?
-            }
+            Known::Own(position) => properties.slot_at(position)?,
             Known::Inherited(holder, position) => {
                 // SAFETY: the chain is as it was, so it still holds the object.
                 let holder = unsafe { &*holder };
@@ -2006,10 +2136,6 @@ impl Object {
             }
             Known::Missing => return Some(Found::Value(&Value::Undefined)),
         };
-        // What gives a typed array its size isn't always what is there.
-        if matches!(slot, Slot::Accessor(_)) && site.is_size() {
-            return None;
-        }
         Some(Found::of(slot))
     }
 
@@ -2037,7 +2163,7 @@ impl Object {
     /// the getter is the one that all typed arrays start with.
     #[inline]
     fn find_size(&self, site: &Site) -> Option<usize> {
-        if site.is_size() {
+        if site.is_length || site.is_byte_length {
             self.find_typed_size(site)
         } else {
             None
@@ -2050,7 +2176,7 @@ impl Object {
         let Slots::TypedArray(array) = self.slots() else {
             return None;
         };
-        // SAFETY: as in `find_quickly`.
+        // SAFETY: as in `known_value`.
         let properties = unsafe { self.properties() };
         let holder = match site.first_inherited(properties.layout(), || self.chain()) {
             Some((holder, _)) => holder,
@@ -2088,7 +2214,7 @@ impl Object {
         if !self.is_plain(site) {
             return None;
         }
-        // SAFETY: as in `find_quickly`.
+        // SAFETY: as in `known_value`.
         let properties = unsafe { self.properties() };
         let slot = match self.find_known(site, properties)? {
             Place::Own { position, .. } => properties.slot_at(position)?,
@@ -2174,7 +2300,7 @@ impl Object {
         if self.0.header.special.get().0 & site.special.0 != 0 {
             return None;
         }
-        // SAFETY: as in `find_quickly`.
+        // SAFETY: as in `known_value`.
         let properties = unsafe { self.properties() };
         match properties.slot_at(site.first_own(properties.layout())?)? {
             Slot::Data(value) => Some(value),
@@ -2616,8 +2742,8 @@ impl Object {
     pub fn delete(&self, key: &PropertyKey) -> Completion<bool> {
         match self.slots() {
             Slots::Proxy(proxy) => return proxy::delete(proxy, key),
-            Slots::Namespace(exports) if !key.is_symbol() => {
-                return Ok(!exports.contains_key(key));
+            Slots::Namespace(namespace) if !namespace.has_ordinary(key) => {
+                return Ok(!namespace.exports()?.contains_key(key));
             }
             Slots::Array(array) => {
                 if let PropertyKey::Index(index) = key
@@ -2674,8 +2800,8 @@ impl Object {
                 keys.extend_from_slice(&own[split..]);
                 return Ok(keys);
             }
-            Slots::Namespace(exports) => {
-                let mut keys: Vec<_> = exports.keys().cloned().collect();
+            Slots::Namespace(namespace) => {
+                let mut keys: Vec<_> = namespace.exports()?.keys().cloned().collect();
                 keys.sort_by_key(PropertyKey::to_js_string);
                 keys
             }
@@ -2720,6 +2846,9 @@ impl Object {
                 new_target: None,
             }),
             Slots::BoundFunction(bound) => {
+                if bound.arguments.is_empty() {
+                    return bound.target.call(&bound.this, arguments);
+                }
                 let arguments = [&*bound.arguments, arguments].concat();
                 bound.target.call(&bound.this, &arguments)
             }
@@ -2776,47 +2905,79 @@ fn unsupported_change(key: &PropertyKey, change: &str) -> Throw {
     ))
 }
 
+/// What a module namespace object has besides its properties for symbols.
+#[derive(Debug)]
+pub struct Namespace {
+    pub(crate) exports: FxHashMap<PropertyKey, Binding>,
+    /// The module that has to run before its exports can be used, for `import defer`.
+    deferred: Option<&'static LocalKey<ModuleRecord>>,
+}
+
+impl Namespace {
+    /// `IsSymbolLikeNamespaceKey`: whether the property would be one that any object has. A promise
+    /// that is resolved with the namespace looks for `then`, which must not run the module.
+    fn has_ordinary(&self, key: &PropertyKey) -> bool {
+        key.is_symbol() || self.deferred.is_some() && *key == key!("then")
+    }
+
+    /// `GetModuleExportsList`.
+    fn exports(&self) -> Completion<&FxHashMap<PropertyKey, Binding>> {
+        if let Some(module) = self.deferred {
+            crate::module::evaluate_deferred(module)?;
+        }
+        Ok(&self.exports)
+    }
+}
+
 /// `ModuleNamespaceCreate`, with each export's name and binding.
 pub fn module_namespace_create(
     exports: impl IntoIterator<Item = (PropertyKey, Binding)>,
 ) -> Object {
-    let namespace = Object::with_slots(None, Slots::Namespace(exports.into_iter().collect()));
-    namespace.define(Symbol::to_string_tag(), "Module".into(), Attributes::NONE);
+    namespace_create(exports, None)
+}
+
+/// The same for `import defer` of `module`.
+pub fn deferred_namespace_create(
+    exports: impl IntoIterator<Item = (PropertyKey, Binding)>,
+    module: &'static LocalKey<ModuleRecord>,
+) -> Object {
+    namespace_create(exports, Some(module))
+}
+
+fn namespace_create(
+    exports: impl IntoIterator<Item = (PropertyKey, Binding)>,
+    deferred: Option<&'static LocalKey<ModuleRecord>>,
+) -> Object {
+    let exports = exports.into_iter().collect();
+    let namespace = Object::with_slots(None, Slots::Namespace(Namespace { exports, deferred }));
+    let tag = if deferred.is_some() {
+        "Deferred Module"
+    } else {
+        "Module"
+    };
+    namespace.define(Symbol::to_string_tag(), tag.into(), Attributes::NONE);
+    // An ordinary object's never fails.
+    let _ = namespace.prevent_extensions();
     namespace
 }
 
 /// `CreateUnmappedArgumentsObject`: `arguments` in strict code.
 pub fn create_unmapped_arguments_object(arguments: &[Value]) -> Object {
-    let object = create_arguments_object(arguments, Vec::new());
-    let thrower = Value::from(&intrinsics().throw_type_error);
-    object.store(
-        &key!("callee"),
-        Property {
-            value: PropertyValue::Accessor(thrower.clone(), thrower),
-            attributes: Attributes::NONE,
-        },
-    );
-    object
+    create_arguments_object(arguments, Vec::new(), None)
 }
 
-/// An arguments object without `callee`. `mapped` are the parameters its elements stand for.
-pub(crate) fn create_arguments_object(arguments: &[Value], mapped: Vec<Option<Binding>>) -> Object {
-    let object = Object::with_slots(
+/// An arguments object. `mapped` are the parameters its elements stand for.
+pub(crate) fn create_arguments_object(
+    arguments: &[Value],
+    mapped: Vec<Option<Binding>>,
+    callee: Option<Object>,
+) -> Object {
+    Object::with_slots(
         Some(intrinsics().object_prototype.clone()),
-        Slots::Arguments(RefCell::new(mapped)),
-    );
-    object.define("length", arguments.len().into(), Attributes::HIDDEN);
-    for (index, value) in arguments.iter().enumerate() {
-        object.define(
-            PropertyKey::from_index(index),
-            value.clone(),
-            Attributes::ALL,
-        );
-    }
-    object.define(
-        Symbol::iterator(),
-        intrinsics().array_values().into(),
-        Attributes::HIDDEN,
-    );
-    object
+        Slots::Arguments(Box::new(crate::builtins::Arguments {
+            realm: intrinsics(),
+            mapped: RefCell::new(mapped),
+            initial: RefCell::new(Some((arguments.into(), callee))),
+        })),
+    )
 }

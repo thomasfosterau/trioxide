@@ -310,6 +310,9 @@ impl Project {
         entry: &Path,
     ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
         self.graph.include_packages();
+        if !self.options.environment.has_node_modules() {
+            self.graph.leave_out_require();
+        }
         let original = |graph: &ModuleGraph, diagnostics: Vec<Diagnostic>| {
             let diagnostics = diagnostics.into_iter();
             diagnostics.map(|it| graph.original(it)).collect()
@@ -411,9 +414,30 @@ impl Project {
         entry: ModuleId,
         workers: &[ModuleId],
     ) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
-        self.graph_errors()?;
         // Errors have to point at the program as it was written.
-        let program = self.translate(entry, workers, None)?;
+        let mut warnings = Vec::new();
+        let program = loop {
+            let result = self.graph_errors();
+            match result.and_then(|()| self.translate(entry, workers, None)) {
+                Ok(program) => break program,
+                Err(errors) => {
+                    let errors: Vec<_> = errors.into_iter().filter(Diagnostic::is_error).collect();
+                    let roots = [&[entry], workers].concat();
+                    let can_fail_later = !errors.iter().any(trioxide_translate::is_unsupported);
+                    let found = can_fail_later
+                        .then(|| self.graph.fail_later(&roots, &errors))
+                        .flatten();
+                    let Some(found) = found else {
+                        return Err(errors);
+                    };
+                    warnings.extend(found);
+                }
+            }
+        };
+        let program = trioxide_translate::Program {
+            warnings: warnings.iter().cloned().chain(program.warnings).collect(),
+            ..program
+        };
         if program.has_commonjs {
             // The passes print JS, where this syntax is CommonJS itself: calls of `require` and
             // assignments to `module.exports`.
@@ -429,6 +453,10 @@ impl Project {
             optimised.is_some(),
             "passes only write what can be compiled"
         );
+        let optimised = optimised.map(|program| trioxide_translate::Program {
+            warnings: warnings.into_iter().chain(program.warnings).collect(),
+            ..program
+        });
         let shared = program.shared.clone();
         Ok(NativeProgram {
             shared,
@@ -474,6 +502,9 @@ impl Project {
         project.native_target = self.native_target;
         project.compiler.passes.is_native = true;
         project.graph.include_packages();
+        if !self.options.environment.has_node_modules() {
+            project.graph.leave_out_require();
+        }
         for module in self.graph.modules() {
             project
                 .graph

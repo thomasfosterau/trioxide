@@ -1,34 +1,7 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-arrow-function/ArrowFunction_restricted-properties.js | wrong
-assignment/dstr/array-elem-init-simple-no-strict.js | wrong
-assignment/dstr/array-elem-target-simple-no-strict.js | wrong
-assignment/fn-name-lhs-cover.js strict | wrong
-async-arrow-function/prototype.js | wrong
-call/tco-call-args.js | wrong
-call/tco-member-args.js | wrong
 call/tco-non-eval-function-dynamic.js | wrong
-call/tco-non-eval-function.js | wrong
 call/tco-non-eval-global.js | wrong
 call/tco-non-eval-with.js | wrong
-class/elements/indirect-eval-contains-arguments.js | wrong
-class/elements/nested-indirect-eval-contains-arguments.js | wrong
-class/elements/nested-private-indirect-eval-contains-arguments.js | wrong
-class/elements/private-indirect-eval-contains-arguments.js | wrong
-class/private-getter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-method-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-setter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-static-field-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-static-getter-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-static-method-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-static-setter-multiple-evaluations-of-class-function-ctor.js | wrong
-class/restricted-properties.js | wrong
-class/subclass-builtins/subclass-Function.js | wrong
-coalesce/tco-pos-null.js | wrong
-coalesce/tco-pos-undefined.js | wrong
-comma/tco-final.js | wrong
-conditional/tco-cond.js | wrong
-conditional/tco-pos.js | wrong
-delete/S11.4.1_A3.1.js | wrong
 dynamic-import/assignment-expression/additive-expr.js | wrong
 dynamic-import/assignment-expression/array-literal.js | wrong
 dynamic-import/assignment-expression/arrow-function.js | wrong
@@ -38,7 +11,7 @@ dynamic-import/assignment-expression/call-expr-arguments.js | wrong
 dynamic-import/assignment-expression/call-expr-expr.js | wrong
 dynamic-import/assignment-expression/call-expr-identifier.js | wrong
 dynamic-import/assignment-expression/cover-call-expr.js | wrong
-dynamic-import/assignment-expression/cover-parenthesized-expr.js | unsupported: "./module-code_FIXTURE.js" can't be compiled to Rust: only modules with source in the program can be imported
+dynamic-import/assignment-expression/cover-parenthesized-expr.js sloppy | wrong
 dynamic-import/assignment-expression/identifier.js sloppy | wrong
 dynamic-import/assignment-expression/lhs-assign-operator-assign-expr.js | wrong
 dynamic-import/assignment-expression/lhs-eq-assign-expr-nostrict.js | wrong
@@ -51,185 +24,25 @@ dynamic-import/assignment-expression/object-literal.js | wrong
 dynamic-import/assignment-expression/tagged-function-call.js | wrong
 dynamic-import/assignment-expression/ternary.js sloppy | wrong
 dynamic-import/assignment-expression/this.js | wrong
-dynamic-import/assignment-expression/unary-expr.js | wrong
 dynamic-import/assignment-expression/yield-assign-expr.js | wrong
 dynamic-import/assignment-expression/yield-expr.js | wrong
 dynamic-import/assignment-expression/yield-identifier.js | wrong
-dynamic-import/catch/nested-arrow-import-catch-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-arrow-import-catch-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-arrow-import-catch-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-arrow-import-catch-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-arrow-import-catch-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-arrow-import-catch-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-async-arrow-function-await-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-async-arrow-function-await-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/catch/nested-async-arrow-function-await-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-async-arrow-function-return-await-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-async-arrow-function-return-await-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-async-arrow-function-return-await-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-async-arrow-function-return-await-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-async-arrow-function-return-await-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-async-arrow-function-return-await-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-async-function-await-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-async-function-await-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-async-function-await-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-async-function-await-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-async-function-await-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-async-function-await-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-async-function-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-async-function-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-async-function-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-async-function-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-async-function-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-async-function-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-async-function-return-await-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-async-function-return-await-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-async-function-return-await-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-async-function-return-await-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-async-function-return-await-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-async-function-return-await-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-async-gen-await-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-async-gen-await-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-async-gen-await-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-async-gen-await-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-async-gen-await-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-async-gen-await-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-async-gen-return-await-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-async-gen-return-await-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-async-gen-return-await-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-async-gen-return-await-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-async-gen-return-await-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-async-gen-return-await-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-block-import-catch-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-block-import-catch-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-block-import-catch-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-block-import-catch-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-block-import-catch-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-block-import-catch-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-block-labeled-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-block-labeled-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-block-labeled-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-block-labeled-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-block-labeled-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-block-labeled-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-do-while-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-do-while-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-do-while-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-do-while-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-do-while-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-do-while-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-else-import-catch-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-else-import-catch-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-else-import-catch-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-else-import-catch-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-else-import-catch-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-else-import-catch-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-function-import-catch-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-function-import-catch-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-function-import-catch-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-function-import-catch-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-function-import-catch-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-function-import-catch-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-if-import-catch-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-if-import-catch-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-if-import-catch-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-if-import-catch-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-if-import-catch-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-if-import-catch-instn-iee-err-circular.js | wrong
-dynamic-import/catch/nested-while-import-catch-eval-script-code-target.js | rejected
-dynamic-import/catch/nested-while-import-catch-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/nested-while-import-catch-import-source-source-text-module.js | wrong
 dynamic-import/catch/nested-while-import-catch-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/nested-while-import-catch-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/nested-while-import-catch-instn-iee-err-circular.js | wrong
-dynamic-import/catch/top-level-import-catch-eval-script-code-target.js | rejected
-dynamic-import/catch/top-level-import-catch-file-does-not-exist.js | unsupported: "./THIS_FILE_DOES_NOT_EXIST.js" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/catch/top-level-import-catch-import-source-source-text-module.js | wrong
 dynamic-import/catch/top-level-import-catch-import-source-specifier-tostring.js | wrong
-dynamic-import/catch/top-level-import-catch-instn-iee-err-ambiguous-import.js | wrong
-dynamic-import/catch/top-level-import-catch-instn-iee-err-circular.js | wrong
-dynamic-import/eval-self-once-script.js | wrong
-dynamic-import/import-attributes/2nd-param-evaluation-abrupt-return.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/import-attributes/2nd-param-evaluation-abrupt-throw.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/import-attributes/2nd-param-get-with-error.js | wrong
-dynamic-import/import-attributes/2nd-param-non-object.js | wrong
-dynamic-import/import-attributes/2nd-param-with-enumeration-abrupt.js | wrong
-dynamic-import/import-attributes/2nd-param-with-enumeration-enumerable.js | unsupported: this runner has no trioxide_host
-dynamic-import/import-attributes/2nd-param-with-non-object.js | wrong
-dynamic-import/import-attributes/2nd-param-with-type-text.js | unsupported: this runner has no trioxide_host
-dynamic-import/import-attributes/2nd-param-with-value-abrupt.js | wrong
-dynamic-import/import-attributes/2nd-param-with-value-non-string.js | wrong
-dynamic-import/import-defer/import-defer-transitive-async-module/main.js | wrong
-dynamic-import/import-defer/import-defer-transitive-async-module/promise-prototype-then-not-called.js | wrong
-dynamic-import/import-defer/sync-dependency-of-deferred-async-module/main.js | wrong
-dynamic-import/import-defer/sync/main.js | wrong
-dynamic-import/import-fulfilled-member-of-errored-cycle.js | wrong
-dynamic-import/namespace/await-ns-define-own-property.js | wrong
-dynamic-import/namespace/promise-then-ns-define-own-property.js | wrong
-dynamic-import/syntax/valid/nested-arrow-assignment-expression-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-arrow-assignment-expression-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-arrow-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-arrow-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-arrow-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-arrow-function-await-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-arrow-function-await-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-arrow-function-await-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-arrow-function-return-await-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-arrow-function-return-await-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-await-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-await-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-await-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-return-await-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-return-await-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-function-return-await-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-gen-await-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-gen-await-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-async-gen-await-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-block-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-block-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-block-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-block-labeled-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-block-labeled-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-block-labeled-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-do-while-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-do-while-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-do-while-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-else-braceless-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-else-braceless-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-else-braceless-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-else-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-else-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-else-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-function-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-function-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-function-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-function-return-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-function-return-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-function-return-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-if-braceless-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-if-braceless-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-if-braceless-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-if-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-if-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-if-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-while-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-while-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-while-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-with-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-with-expression-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-with-expression-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-with-expression-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-with-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-with-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/new-covered-expression-is-valid.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/top-level-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/top-level-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/top-level-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/usage-from-eval.js | wrong
 dynamic-import/usage/nested-arrow-assignment-expression-specifier-tostring.js | wrong
 dynamic-import/usage/nested-arrow-import-then-specifier-tostring.js | wrong
@@ -249,27 +62,3 @@ dynamic-import/usage/nested-if-import-then-specifier-tostring.js | wrong
 dynamic-import/usage/nested-while-import-then-specifier-tostring.js | wrong
 dynamic-import/usage/syntax-nested-block-labeled-specifier-tostring.js | wrong
 dynamic-import/usage/top-level-import-then-specifier-tostring.js | wrong
-instanceof/S11.8.6_A7_T3.js | wrong
-instanceof/S15.3.5.3_A1_T1.js | wrong
-instanceof/S15.3.5.3_A1_T2.js | wrong
-instanceof/S15.3.5.3_A1_T3.js | wrong
-instanceof/S15.3.5.3_A1_T4.js | wrong
-instanceof/S15.3.5.3_A1_T5.js | wrong
-instanceof/S15.3.5.3_A1_T6.js | wrong
-instanceof/S15.3.5.3_A1_T7.js | wrong
-instanceof/S15.3.5.3_A1_T8.js | wrong
-instanceof/S15.3.5.3_A2_T2.js | wrong
-instanceof/S15.3.5.3_A2_T5.js | wrong
-instanceof/S15.3.5.3_A2_T6.js | wrong
-instanceof/S15.3.5.3_A3_T1.js | wrong
-instanceof/S15.3.5.3_A3_T2.js | wrong
-logical-and/tco-right.js | wrong
-logical-not/S9.2_A6_T2.js | wrong
-logical-or/tco-right.js | wrong
-optional-chaining/eval-optional-call.js | wrong
-tagged-template/cache-differing-expressions-new-function.js | wrong
-tagged-template/cache-identical-source-new-function.js | wrong
-tagged-template/tco-call.js | wrong
-tagged-template/tco-member.js | wrong
-tco-pos.js | wrong
-typeof/native-call.js | wrong

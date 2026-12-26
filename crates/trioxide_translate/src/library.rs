@@ -17,12 +17,18 @@ use trioxide_common::{Diagnostic, ModuleId};
 use crate::{
     SourceModule, Target,
     environment::Missing,
-    module::{ExportEntry, Graph, ImportName, Parsed, parse},
+    module::{DEFER, ExportEntry, Graph, ImportName, Parsed, parse},
 };
 
 macro_rules! sources {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, concat!("node:", $name), include_str!(concat!("../../trioxide_host/lib/", $name, ".js")))),*]
+    ($($name:literal $($typed:ident)?),* $(,)?) => {
+        &[$(($name, concat!("node:", $name), sources!(@file $name $($typed)?))),*]
+    };
+    (@file $name:literal) => {
+        include_str!(concat!("../../trioxide_host/lib/", $name, ".js"))
+    };
+    (@file $name:literal ts) => {
+        include_str!(concat!("../../trioxide_host/lib/", $name, ".ts"))
     };
 }
 
@@ -45,7 +51,7 @@ const MODULES: &[Source] = sources![
     "events",
     "fs",
     "fs/promises",
-    "http",
+    "http" ts,
     "http2",
     "https",
     "inspector",
@@ -108,8 +114,8 @@ const MODULES: &[Source] = sources![
     "internal/glob",
     "internal/handles",
     "internal/http/agent",
-    "internal/http/client",
-    "internal/http/messages",
+    "internal/http/client" ts,
+    "internal/http/messages" ts,
     "internal/http2/client",
     "internal/http2/compat",
     "internal/http2/constants",
@@ -238,7 +244,7 @@ const MODULES: &[Source] = sources![
     "readline/promises",
     "sea",
     "sqlite",
-    "stream",
+    "stream" ts,
     "stream/consumers",
     "stream/promises",
     "stream/web",
@@ -785,6 +791,7 @@ impl Library<'_> {
             .specifiers
             .iter()
             .chain(&module.dynamic)
+            .map(|specifier| specifier.strip_prefix(DEFER).unwrap_or(specifier))
             .filter_map(|specifier| self.find(specifier, module.is_library))
             .collect()
     }
@@ -842,6 +849,11 @@ fn find(specifier: &str, is_library: bool) -> Option<&'static Source> {
 
 fn is_internal(name: &str) -> bool {
     name.starts_with("internal/")
+}
+
+/// Whether a module of the library is one that programs can't import.
+pub fn is_internal_path(path: &Path) -> bool {
+    path.starts_with("node:internal")
 }
 
 /// The module of `trioxide_host` a specifier in the library stands for.
@@ -937,7 +949,7 @@ pub fn add<'a, 'm>(
             id,
             path: Path::new(specifier),
             source,
-            source_type: SourceType::mjs(),
+            source_type: SourceType::ts(),
             imports: &[],
         };
         if let Some(mut module) = parse(allocator, module, options, false, None, diagnostics) {
@@ -976,7 +988,9 @@ fn takes(module: &Parsed<'_>, name: &str, exports: &[&str]) -> bool {
         ExportEntry::Indirect(specifier, own) => {
             is_it(specifier) && (own == "default" || exports.contains(&&**own))
         }
-        ExportEntry::Namespace(specifier) => is_it(specifier),
+        ExportEntry::Namespace(specifier) | ExportEntry::DeferredNamespace(specifier) => {
+            is_it(specifier)
+        }
         ExportEntry::Local(_) | ExportEntry::Default => false,
     });
     passes_on
@@ -1009,7 +1023,9 @@ fn imports_blobs(module: &Parsed<'_>) -> bool {
         || module.imports.values().any(|(specifier, name)| {
             let takes = match name {
                 ImportName::Named(name) => BLOB_NAMES.contains(&&**name),
-                ImportName::Namespace | ImportName::Required => true,
+                ImportName::Namespace | ImportName::DeferredNamespace | ImportName::Required => {
+                    true
+                }
             };
             takes && is_buffer(specifier)
         })

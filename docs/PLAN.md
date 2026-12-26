@@ -958,6 +958,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   declaration of one of those still finds that out, and one that could come before the function's
   own `const` keeps it an object. So do `this`, `arguments`, `async`, generators, patterns and
   default values.
+- A parameter that such a function only calls, or passes on to one that does, gets a function
+  expression without an object: a Rust closure on the stack of the caller, which borrows what it
+  uses (`trioxide_translate`'s `analysis/passed.rs`). The parameter is a `&dyn Fn` where the types of
+  the function are known, else a `&dyn js::Callable`, which values are too. Numbers and booleans
+  that such functions change are in a `Cell`, and arrow functions borrow the `this` around them,
+  except in constructors of derived classes. A function that is passed so can call such parameters
+  of the function around it. It has an object if it is async, a generator or named, if it uses its
+  own `this` or `arguments`, or if a function with an object needs the parameter.
+- A call can pass such a function more arguments than it has parameters, if those are literals or
+  variables that surely have a value. The callbacks of functions that were inlined, which
+  `(0, () => …)` keeps nameless, are called directly too.
 - So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
   it directly where the analysis proves which method that is: nothing overrides or replaces it
   for the objects that get there. Only the receiver is checked, for `null` and `undefined`.
@@ -999,9 +1010,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   class and those that extend it share a struct, and have this together or not at all. An instance
   notes the order in which it gets the public fields that a method assigns first, or that
   something could look for before (`js::Late`), so that its object only has those, in Node's order.
-  There is room for 16 such steps; a class with more, one that extends a built-in and an object
-  literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
+  There is room for 16 such steps; a class with more, or one that extends a built-in, doesn't
+  have this yet: its instances are objects as a whole then. If code copies the known properties of an
+  instance (`{ ...point }`) and other code may have added one, it is an object too. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- Object literals and the functions in them have this as well. One property may be assigned after an
+  object was made, and gets its place in the order of keys then. Unknown code can call such a
+  function with any arguments, so its parameters can be any value. A kind of object is an object as
+  a whole if no typed code uses it, or if unknown code may delete its properties. If unknown code
+  may assign any property, as `Object.assign(it, source)` does, its fields can hold any value.
+  A method that uses `this` can be called on a copy of its object, as `{ ...object }` makes: the copy
+  becomes an object of the same kind then (`js::method_receiver`). If the program could call it on
+  anything else, it is an ordinary function (`structs/borrowed.rs`).
 - A method that untyped code calls checks that `this` is an instance of its own class, not only of one
   that shares the struct, so `Child.prototype.own.call(new Parent())` throws.
 - `it.#name` proves the class of any value `it`, since only instances have the name
@@ -1018,9 +1038,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   or looks at property descriptors; a class with other static members that is a value is an object. An assignment to a property with a
   calculated name is fine if no member's name starts as that one does, as in
   `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
+- `new` of a value that can only be one of certain classes, as in `new makers[kind](size)` with
+  `const makers = { circle: Circle, square: Square }`, compares it with each of them and calls that
+  class's maker directly (`new_of_value` in `lower/expression.rs`). The result is an instance of the
+  nearest class that they share.
 - A constructor that only passes its arguments on, which TypeScript writes for targets before ES2022
   (`constructor(..._args) { super(..._args); … }`), takes the parameters of the one it calls
   (`trioxide_translate`'s `forwards.rs`).
+- `Object.defineProperty(this, "size", { …, value: 0 })` and `__publicField(this, "size", 0)`, which
+  TypeScript and esbuild write for a field for those targets, become fields again before anything
+  else, and so do private members: `__classPrivateFieldGet(this, _Queue_items, "f")` is
+  `this.#items` again, without a `WeakMap` (`older_fields.rs`). If anything else uses the
+  `WeakMap`, or a property isn't made like a field's, that stays as it is.
 - A field that only code outside the class assigns, and that TypeScript erased, is a late field too.
   If two classes that extend one have it, it moves to that one.
 - Functions among the arguments of `super(…)` may use `this`, which they see once it returns.
@@ -1323,8 +1352,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - An instance of a class can be printed, written as JSON and spread like an object if it always has
   its public fields and gets them in one order: those of the class it extends, the declared ones,
   then those the constructor assigns. Its copy for `console` has a constructor with the class's name.
-  A class with a `toJSON`, or whose instances can contain themselves, stays an object if JSON
-  needs it, and one with a `toString` does if `%s` could call it.
+  JSON calls a `toJSON` without parameters directly, if that returns a primitive value or something
+  whose class has no `toJSON`. A class with another one, or whose instances can contain themselves,
+  stays an object if JSON needs it, and one with a `toString` does if `%s` could call it.
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
   (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.
@@ -1355,6 +1385,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
   A function that is declared to return such instances says so in a directive
   (`"trioxide:returns Cache"`), which the JS passes keep and otherwise ignore.
+  The declared type of a constructor parameter that is a field too (`private size: number`) is in a
+  directive as well (`"trioxide:property …"`), since renaming the parameter would rename the field.
+  `trioxide_translate` renames it once the field has its own declaration.
+- Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
+  (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
+  variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or
+  `undefined` or `null`, and throws a `TypeError` otherwise (`trioxide_translate`'s
+  `annotations.rs`). So values that a program or another package can give don't get a type. If a
+  module declares variables to be of its classes, code that assigns properties of objects of any
+  kind, in there or elsewhere, doesn't make the fields of those classes any value. What a response
+  keeps for itself is in an instance of such a class (`OutgoingState`), as the response itself has
+  a prototype that programs change.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared
@@ -1556,7 +1598,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
   object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
   something outside. No file is a script, but Test262's are, so code in a function that is passed to `$script` is
-  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). A function's `caller` and `arguments` are missing. `node:module` lacks what loads or
+  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). Its top-level `let`, `const`
+  and classes stay variables, which evaluated code reads and assigns through functions, as those around a direct `eval`. A function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks

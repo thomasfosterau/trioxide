@@ -26,7 +26,14 @@ const PRINT: &str = "function print(value) { console.log(String(value)); }\n";
 pub const FINISHED: &str = "Test262:Finished";
 
 /// What finds the variables of a script on the global object, besides `this`.
-const LOOKS_AT_GLOBALS: [&str; 4] = ["eval", "globalThis", "$262", "fnGlobalObject"];
+const LOOKS_AT_GLOBALS: [&str; 6] = [
+    "eval",
+    "Function(",
+    "Function (",
+    "globalThis",
+    "$262",
+    "fnGlobalObject",
+];
 
 /// How the code of a test is run. Most tests are run as sloppy and as strict code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -141,7 +148,13 @@ pub fn program(
     }
     let directive = match variant {
         Variant::Strict => "\"use strict\";\n",
-        _ => "",
+        // `-->` is only a comment at the start of a line.
+        _ => "\n",
+    };
+    // A comment that can be elsewhere than at the start of a file ends where `#!` does too.
+    let test = match test.strip_prefix("#!") {
+        Some(rest) => format!("//{rest}"),
+        None => test.to_owned(),
     };
     // The test is a script of its own, so its directives stay at the start of one. It is in that of
     // the harness, whose `let`s and classes it sees.

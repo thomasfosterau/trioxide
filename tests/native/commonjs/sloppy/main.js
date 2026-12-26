@@ -207,8 +207,7 @@ function replaces(own, taken) {
     function taken() { return 'never'; }
     kept.push(() => variable(), typeof taken);
     {
-      function nested() { return 'outer block'; }
-      kept.push(() => nested());
+      kept.push(typeof nested);
       {
         function nested() { return 'inner block'; }
       }
@@ -348,3 +347,83 @@ console.log(twice(1, 2, 3), twice(1));
   }
   console.log(typeof f);
 })();
+
+// `arguments` as a variable
+function assigned() {
+  arguments = [arguments.length, 'assigned'];
+  return arguments;
+}
+console.log(assigned(1, 2).join());
+function declared(first) {
+  var before = typeof arguments;
+  var arguments = arguments[1] || 'none';
+  return { before, arguments };
+}
+console.log(declared(1, 'second'), declared(1));
+function inDefault(read = () => arguments) {
+  var arguments = 'own';
+  return [arguments, read().length];
+}
+console.log(inDefault().join(), inDefault(undefined, 1).join());
+function inArrows() {
+  var own = (arguments) => { arguments += 1; return arguments; };
+  var declared = () => { var arguments = 'declared'; return arguments; };
+  var evaluated = () => { eval("var arguments = 'evaluated'"); return arguments; };
+  { let arguments = 'block'; arguments += 1; own.block = arguments; }
+  return [own(1), declared(), evaluated(), own.block, arguments.length].join();
+}
+console.log(inArrows(1, 2));
+function inParameters(first = eval('arguments.length'), second = (arguments = 'assigned')) {
+  return [first, second, arguments].join();
+}
+console.log(inParameters(undefined, undefined, 3), inParameters(1, 2, 3));
+function argumentsInBlock() {
+  var before = typeof arguments;
+  {
+    function arguments() {}
+  }
+  return [before, typeof arguments].join();
+}
+console.log(argumentsInBlock());
+function spreads() {
+  [arguments = 4] = [];
+  return arguments;
+}
+console.log(spreads());
+function takes() {
+  ({ arguments } = { arguments: 5 });
+  ({ arguments = arguments + 1 } = {});
+  return { arguments };
+}
+console.log(takes());
+
+// What only functions of sloppy code have
+console.log(Object.getOwnPropertyNames(self).join(), self.caller, self.arguments);
+console.log(Object.getOwnPropertyNames(strict.self).join());
+attempt('strict caller', () => strict.self.caller);
+
+// Classes are strict, all of them
+function inClass() {
+  return class {
+    [(Object.freeze({}).key = 'key')]() {}
+  };
+}
+attempt('computed key', () => typeof inClass());
+
+// Assigning to what a call returns, which is an error once it runs
+function target() {
+  console.log('called');
+  return {};
+}
+for (const assign of [
+  () => { target() = console.log('not evaluated'); },
+  () => { target() += 1; },
+  () => { target()++; },
+  () => { for (target() of [1]) console.log('not run'); },
+]) {
+  try {
+    assign();
+  } catch (error) {
+    console.log(error.name);
+  }
+}

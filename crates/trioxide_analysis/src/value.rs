@@ -272,6 +272,14 @@ impl Val {
         let usable = self.trust == Trust::Proven || (declared && self.trust >= Trust::Declared);
         usable && is_primitive(&self.ty)
     }
+
+    /// Whether the value is proven to be a primitive or an array.
+    pub fn is_primitive_or_array(&self) -> bool {
+        let mut members = self.ty.members().iter();
+        self.trust == Trust::Proven
+            && self.ty != Type::Never
+            && members.all(|member| matches!(member, Type::Array(_)) || is_primitive(member))
+    }
 }
 
 /// How deep types in abstract values may nest; deeper parts become `Unknown`.

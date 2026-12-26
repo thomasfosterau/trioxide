@@ -47,6 +47,10 @@ pub struct Changes {
     /// Whether a module does more with `Error` and those that extend it than to make errors, to
     /// test for them and to extend the classes.
     pub errors: bool,
+    /// Whether a module makes objects with the prototype of another, as in
+    /// `Object.create(Object.getPrototypeOf(it))`. They have the methods of its class but aren't
+    /// instances that a constructor made.
+    pub clones: bool,
 }
 
 /// The language's classes of errors that a class can extend and still be a struct.
@@ -86,11 +90,18 @@ impl Changes {
             pattern: false,
             pattern_property: false,
             errors: false,
+            clones: false,
             holders: FxHashSet::default(),
+            prototypes: FxHashSet::default(),
+            inherited: FxHashSet::default(),
             escaped: FxHashSet::default(),
             keys: FxHashSet::default(),
         };
         finder.visit_program(program);
+        // Nothing can change the prototype through an object that inherits from it.
+        let clones = finder.clones || !finder.prototypes.is_disjoint(&finder.inherited);
+        let others = finder.inherited.difference(&finder.prototypes);
+        finder.escaped.extend(others.copied());
         finder.found |= !finder.holders.is_disjoint(&finder.escaped);
         let strings = finder.string_prototype || finder.string && finder.prototype;
         let collections = finder.collection_prototype || finder.collection && finder.prototype;
@@ -109,6 +120,7 @@ impl Changes {
             patterns: finder.found || finder.pattern,
             last_match: finder.found || finder.pattern || finder.pattern_property,
             errors: finder.found || finder.errors,
+            clones: finder.found || clones,
         }
     }
 
@@ -126,6 +138,7 @@ impl Changes {
             patterns: self.patterns || other.patterns,
             last_match: self.last_match || other.last_match,
             errors: self.errors || other.errors,
+            clones: self.clones || other.clones,
         }
     }
 }
@@ -162,8 +175,14 @@ struct Finder<'s, 'n> {
     /// Whether it uses one of the classes of errors as a value, or their properties other than to
     /// call `Error.captureStackTrace` or to look whether there is such a function.
     errors: bool,
+    /// Whether it gives `Object.create` the prototype of an object right away.
+    clones: bool,
     /// Constants that hold a prototype or a property of `globalThis`.
     holders: FxHashSet<SymbolId>,
+    /// Those of them that hold the prototype of an object.
+    prototypes: FxHashSet<SymbolId>,
+    /// Variables that are the first argument of `Object.create`.
+    inherited: FxHashSet<SymbolId>,
     /// Variables that are used for more than [`Finder::visit_read`] allows.
     escaped: FxHashSet<SymbolId>,
     /// Constants that hold a Symbol, which is no name of a global.
@@ -240,6 +259,25 @@ impl<'a> Finder<'_, '_> {
                     | "is"
             );
         is_reader.then_some(name)
+    }
+
+    /// What `Object.create` gets as the prototype, if that is a variable or the prototype of an
+    /// object.
+    fn parent_given<'e>(&self, it: &'e CallExpression<'a>) -> Option<&'e Expression<'a>> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let is_create =
+            member.property.name == "create" && self.global(&member.object) == Some("Object");
+        let parent = it
+            .arguments
+            .first()
+            .filter(|_| is_create)?
+            .as_expression()?;
+        let parent = parent.without_parentheses();
+        let is_prototype = matches!(parent, Expression::CallExpression(_)) && self.holds(parent);
+        let is_variable = matches!(parent, Expression::Identifier(id) if !self.is_unresolved(id));
+        (is_prototype || is_variable).then_some(parent)
     }
 
     fn is_global_object(&self, it: &Expression<'a>) -> bool {
@@ -380,6 +418,9 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
                 return;
             } else if self.holds(init) {
                 self.holders.insert(symbol);
+                if matches!(init, Expression::CallExpression(_)) {
+                    self.prototypes.insert(symbol);
+                }
                 self.visit_parts(init);
                 return;
             }
@@ -441,6 +482,18 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
         if let Some(name) = self.reader(it) {
             self.found |= name == "getPrototypeOf" && !self.reads.only_reads(it.node_id.get());
             self.visit_read_arguments(it);
+            return;
+        }
+        if let Some(parent) = self.parent_given(it) {
+            if let Expression::Identifier(id) = parent {
+                self.inherited.extend(self.symbol(id));
+            } else {
+                self.clones = true;
+                self.visit_parts(parent);
+            }
+            for argument in it.arguments.iter().skip(1) {
+                self.visit_argument(argument);
+            }
             return;
         }
         if matches!(&it.callee, Expression::StaticMemberExpression(member)

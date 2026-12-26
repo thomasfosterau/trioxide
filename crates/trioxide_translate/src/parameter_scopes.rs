@@ -13,13 +13,24 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use crate::direct_evals::SCOPE;
+use crate::{arguments, direct_evals::SCOPE};
 
 /// Resolves the names in parameters that oxc found in the body.
 pub fn find(scoping: &mut Scoping, nodes: &AstNodes<'_>) {
     let mut found = Vec::new();
     let mut objects = Vec::new();
+    let own = scoping.root_unresolved_references().get(arguments::OWN);
+    for reference in own.into_iter().flatten() {
+        // Like the objects of `eval`, but each function has one of the same name.
+        let scope = scoping.get_reference(*reference).scope_id();
+        let mut around = scoping.scope_ancestors(scope);
+        let symbol = around.find_map(|it| scoping.get_binding(it, arguments::OWN.into()));
+        objects.extend(symbol.map(|symbol| (symbol, arguments::OWN.to_owned(), *reference)));
+    }
     for symbol in scoping.symbol_ids() {
+        if scoping.symbol_name(symbol) == arguments::OWN {
+            continue;
+        }
         if scoping.symbol_name(symbol).starts_with(SCOPE) {
             // The body starts with it, but it exists before the parameters, where oxc doesn't see it.
             let name = scoping.symbol_name(symbol).to_owned();

@@ -44,14 +44,27 @@ impl StaticText {
         Self::of(text.as_bytes())
     }
 
-    /// Whether it is this text, which is ASCII or something that it can't be.
-    pub(crate) const fn is(&'static self, text: &str) -> bool {
+    /// How it is sorted beside this text, which is ASCII or something that it can't be.
+    pub(crate) const fn compared_with(&'static self, text: &str) -> Ordering {
         let (text, units) = (text.as_bytes(), self.0.static_units());
         let mut index = 0;
-        while index < text.len() && index < units.len() && units[index] == text[index] {
+        while index < text.len() && index < units.len() {
+            if units[index] != text[index] {
+                return if units[index] < text[index] {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+            }
             index += 1;
         }
-        index == text.len() && index == units.len()
+        if units.len() == text.len() {
+            Ordering::Equal
+        } else if units.len() < text.len() {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        }
     }
 
     /// One for code units that are all at most U+00FF.

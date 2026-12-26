@@ -9,7 +9,19 @@
 //! [`TYPED_ARRAYS`], or in `k_` and the name of a class. Those of private fields can end in the last.
 //! A directive says it for what a function returns, see [`instance_result`].
 
-use oxc_ast::ast::{Argument, CallExpression, Directive, Expression};
+use oxc_allocator::Allocator;
+use oxc_ast::{
+    ast::{
+        Argument, BindingIdentifier, CallExpression, Directive, Expression, IdentifierReference,
+        MethodDefinition, Program,
+    },
+    builder::AstBuilder,
+};
+use oxc_ast_visit::{Visit, VisitMut, walk};
+use oxc_semantic::Scoping;
+use oxc_str::Ident;
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::FxHashMap;
 
 use trioxide_types::TypedArrayKind;
 
@@ -54,6 +66,95 @@ pub fn instance_result(class: &str) -> String {
 pub fn declared_result(directives: &[Directive<'_>]) -> Option<String> {
     let mut texts = directives.iter().map(|it| it.directive.as_str());
     texts.find_map(|it| it.strip_prefix(RESULT).map(str::to_owned))
+}
+
+/// The directive of a method that is declared to be called on anything.
+const ANY_RECEIVER: &str = "trioxide:any this";
+
+/// Whether a method with these directives is declared to be called on more than instances of its
+/// class. One called on something else could still run, so the class can't be a struct.
+pub fn has_any_receiver(directives: &[Directive<'_>]) -> bool {
+    directives.iter().any(|it| it.directive == ANY_RECEIVER)
+}
+
+/// That directive.
+pub fn any_receiver() -> String {
+    format!("\"{ANY_RECEIVER}\";")
+}
+
+/// The start of a directive that has the name with its type of a constructor's parameter that is a
+/// field too, as only the parameter can be renamed.
+const PROPERTY: &str = "trioxide:property ";
+
+/// The directive for such a parameter.
+pub fn typed_property(name: &str) -> String {
+    format!("\"{PROPERTY}{name}\";")
+}
+
+/// Gives the parameters of constructors the names that directives have for them. This is done once
+/// the fields are assigned from them.
+pub fn name_properties<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
+    let mut finder = PropertyFinder::default();
+    finder.visit_program(program);
+    if !finder.has_any {
+        return;
+    }
+    let scoping = trioxide_js::rebuild_scoping(program);
+    finder.visit_program(program);
+    PropertyNamer {
+        ast: AstBuilder::from_program(allocator, program),
+        names: finder.names,
+        scoping,
+    }
+    .visit_program(program);
+}
+
+#[derive(Default)]
+struct PropertyFinder {
+    has_any: bool,
+    /// The new names of parameters, if the program has symbols.
+    names: FxHashMap<SymbolId, String>,
+}
+
+impl<'a> Visit<'a> for PropertyFinder {
+    fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
+        let body = it.value.body.as_ref().filter(|_| it.kind.is_constructor());
+        for directive in body.into_iter().flat_map(|it| &it.directives) {
+            let Some(typed) = directive.directive.as_str().strip_prefix(PROPERTY) else {
+                continue;
+            };
+            self.has_any = true;
+            let parameters = it.value.params.items.iter();
+            let mut names = parameters.flat_map(|it| it.pattern.get_binding_identifiers());
+            let own = names.find(|it| it.name == untyped_name(typed));
+            if let Some(symbol) = own.and_then(|it| it.symbol_id.get()) {
+                self.names.insert(symbol, typed.to_owned());
+            }
+        }
+        walk::walk_method_definition(self, it);
+    }
+}
+
+struct PropertyNamer<'a> {
+    ast: AstBuilder<'a>,
+    names: FxHashMap<SymbolId, String>,
+    scoping: Scoping,
+}
+
+impl<'a> VisitMut<'a> for PropertyNamer<'a> {
+    fn visit_binding_identifier(&mut self, it: &mut BindingIdentifier<'a>) {
+        if let Some(name) = it.symbol_id.get().and_then(|it| self.names.get(&it)) {
+            it.name = Ident::from_str_in(name, &self.ast);
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, it: &mut IdentifierReference<'a>) {
+        let reference = it.reference_id.get();
+        let symbol = reference.and_then(|it| self.scoping.get_reference(it).symbol_id());
+        if let Some(name) = symbol.and_then(|it| self.names.get(&it)) {
+            it.name = Ident::from_str_in(name, &self.ast);
+        }
+    }
 }
 
 /// A variable's name without its type.

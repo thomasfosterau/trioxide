@@ -19,11 +19,11 @@ use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, expression::returned, q
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
-        Variable, is_var,
+        Variable, is_var, nameless,
     },
+    arguments,
     bound_methods::bound_name,
     class_variables::had_no_dead_zone,
-    direct_evals,
     names::Names,
     stack::is_leaf,
     statics::function_name,
@@ -104,6 +104,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.direct_function(it, function, Type::Any);
             return self.direct_object(it, function, &key);
         }
+        if self.is_on_stack(id) {
+            let around = self.captured_around(id);
+            let (_, code) = self.function_code(it, false);
+            return format!("js::passed(|call| {{ {around} {code} }})");
+        }
         let (frame, code) = self.function_code(it, false);
         let code = self.compiled_code(&code);
         let kind = function_kind(it, is_method);
@@ -166,6 +171,58 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         format!("self::{name}")
     }
 
+    /// Whether a function expression is passed to a parameter that is only called.
+    pub(super) fn is_on_stack(&self, function: NodeId) -> bool {
+        self.module.analysis.on_stack.functions.contains(&function)
+    }
+
+    /// Has a function on the stack refer to the variables around it that it uses.
+    pub(super) fn captured_around(&mut self, function: NodeId) -> String {
+        let analysis = &self.module.analysis;
+        let frame = analysis.frame_of[&function];
+        let captures = &analysis.frames[frame.0].captures;
+        if captures.is_empty() {
+            return String::new();
+        }
+        let values = self.passed_captures((self.place, function)).join(", ");
+        let (names, types): (Vec<String>, Vec<String>) =
+            self.in_function(frame, Body::PLAIN, |this| {
+                let captures = captures.iter();
+                captures
+                    .map(|it| (this.captured_name(*it), this.captured_type(*it)))
+                    .unzip()
+            });
+        let (names, types) = (names.join(", "), types.join(", "));
+        format!("let ({names},): ({types},) = ({values},);")
+    }
+
+    /// The Rust type that a function which is called directly has a captured variable as.
+    fn captured_type(&self, capture: Capture) -> String {
+        let variable = match capture {
+            Capture::Symbol(symbol)
+                if self.module.analysis.on_stack.parameters.contains(&symbol) =>
+            {
+                let ty = self.variable(symbol).map_or(Type::Any, |it| it.ty);
+                return self.callable_type(ty);
+            }
+            Capture::This if self.is_fixed(capture) => {
+                let receiver = self.receiver_of(self.own_frame());
+                let ty = receiver.map_or(Type::Any, Type::Instance);
+                return format!("&{}", self.representation(ty));
+            }
+            Capture::Symbol(symbol) => self.variable(symbol),
+            _ => None,
+        };
+        match variable {
+            Some(it) if it.is_held() => self.parameter_type(it.stored(), !it.stored().is_copied()),
+            Some(it) if it.storage == Storage::Cell => {
+                format!("&::std::cell::Cell<{}>", self.representation(it.stored()))
+            }
+            _ if self.is_fixed(capture) => "&js::Value".to_owned(),
+            _ => "&js::Binding".to_owned(),
+        }
+    }
+
     /// The captured variables of a function are only in its frame, so this comes last.
     pub(super) fn create(
         &self,
@@ -175,13 +232,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         params: &FormalParameters<'a>,
         code: &str,
     ) -> String {
-        let captures = &self.module.analysis.frames[frame.0].captures;
-        let function = format!(
+        let frame = &self.module.analysis.frames[frame.0];
+        let captures = &frame.captures;
+        let kind = if frame.is_sloppy && kind == "Normal" {
+            "Sloppy"
+        } else {
+            kind
+        };
+        format!(
             "js::function_create(js::FunctionKind::{kind}, &{key}, {}, {}, {code})",
             length(params),
             self.captures(captures)
-        );
-        self.with_values(function, captures)
+        )
     }
 
     /// Lowers a function's code, which uses a variable `call`.
@@ -195,6 +257,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             is_async: it.r#async,
             is_generator: it.generator,
             is_derived_constructor,
+            is_passed: self.is_on_stack(it.node_id.get()),
             ..Body::PLAIN
         };
         let own_name = it
@@ -215,6 +278,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let frame = self.module.analysis.frame_of[&id];
         let body = Body {
             is_async: it.r#async,
+            is_passed: self.is_on_stack(id),
             ..Body::PLAIN
         };
         let code = match &it.body {
@@ -229,6 +293,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 "|call| {}",
                 self.direct_object_code(id, function, "call.this")
             )
+        } else if self.is_on_stack(id) {
+            let around = self.captured_around(id);
+            let code =
+                self.in_function(frame, body, |this| this.code(None, Some(&it.params), code));
+            return format!("js::passed(|call| {{ {around} {code} }})");
         } else {
             let code =
                 self.in_function(frame, body, |this| this.code(None, Some(&it.params), code));
@@ -263,11 +332,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         });
         let code = self.compiled_code(&code);
         let captures = &self.module.analysis.frames[frame.0].captures;
-        let function = format!(
+        format!(
             "js::function_create(js::FunctionKind::Method, &js::key!(\"\"), 0, {}, {code})",
             self.captures(captures)
-        );
-        self.with_values(function, captures)
+        )
     }
 
     pub(super) fn code(
@@ -290,7 +358,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         let mut code = code;
         if let Code::Statements(statements) = code {
-            let made = statements.iter().take_while(|it| makes_scope(it)).count();
+            // Parameters use these too.
+            let is_first =
+                |it: &&Statement<'a>| arguments::makes_scope(it) || arguments::makes_own(it);
+            let made = statements.iter().take_while(is_first).count();
             let (scopes, rest) = statements.split_at(made);
             if !scopes.is_empty() {
                 self.hoist_block(scopes, &mut start, None);
@@ -368,11 +439,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Whether a function's statements obviously don't complete normally.
     pub(super) fn is_left(statements: &[Statement<'a>]) -> bool {
         let last = statements.last();
-        let leaves = |it| {
+        let leaves = |it: &_| {
             matches!(
                 it,
-                &Statement::ReturnStatement(_) | &Statement::ThrowStatement(_)
-            )
+                Statement::ReturnStatement(_) | Statement::ThrowStatement(_)
+            ) || crate::tail_calls::is_loop(it)
         };
         last.is_some_and(leaves) && !Self::has_using(statements)
     }
@@ -380,7 +451,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// `let [a, b] = call.captures();`
     fn capture_list(&self) -> String {
         let captures = &self.module.analysis.frames[self.frame.0].captures;
-        if captures.is_empty() || self.body.is_direct {
+        // A function on the stack finds them there.
+        if captures.is_empty() || self.body.is_direct || self.body.is_passed {
             return String::new();
         }
         let (instances, others): (Vec<&Capture>, Vec<&Capture>) = captures
@@ -438,7 +510,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     fn own_this(&self) -> String {
         let frame = &self.module.analysis.frames[self.frame.0];
         // It is a parameter of a method that is called directly.
-        let has_own = frame.shared.contains(&Capture::This) && self.body.receiver.is_none();
+        let is_used = frame.lends_this || frame.shared.contains(&Capture::This);
+        let has_own = is_used && self.body.receiver.is_none();
         if has_own && self.is_fixed(Capture::This) {
             "let this = call.this;\n".to_owned()
         } else {
@@ -456,7 +529,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         out.push_str(&self.capture_list());
         if frame.is_derived_constructor && self.body.receiver.is_none() {
-            out.push_str("let this = js::Binding::uninitialized();\n");
+            let kind = if frame.shared.contains(&Capture::This) {
+                "Binding::uninitialized"
+            } else {
+                "OwnThis::new"
+            };
+            let _ = writeln!(out, "let this = js::{kind}();");
         }
         if frame.uses_argument_count {
             out.push_str("let argument_count = call.argument_count();\n");
@@ -898,6 +976,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     ) -> String {
         let analysis = &self.graph.0[place].analysis;
         let (symbol, ty) = analysis.parameter(function, index);
+        if ty != Type::Any && analysis.on_stack.parameters.contains(&symbol) {
+            return if argument.is_closure {
+                argument.by_ref()
+            } else {
+                format!("&{}.closure()", argument.operand())
+            };
+        }
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
@@ -951,6 +1036,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     return SLICE.to_owned();
                 }
                 let (symbol, ty) = analysis.parameter(function, index);
+                if analysis.on_stack.parameters.contains(&symbol) {
+                    return self.callable_type(ty);
+                }
                 self.parameter_type(ty, analysis.by_reference.contains(&symbol))
             })
             .collect()
@@ -966,6 +1054,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// Lowers the function that a variable is declared with, if that is only called directly.
     pub(super) fn local_function(&mut self, it: &Expression<'a>) -> bool {
+        let it = nameless(it);
         let id = it.node_id();
         let function = self.module.analysis.direct.get(&id);
         let function = function.filter(|it| !it.is_value() && !it.needs_object);
@@ -997,20 +1086,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let mut out = String::new();
             for capture in &analysis.frames[frame.0].captures {
                 let name = this.captured_name(*capture);
-                let variable = match capture {
-                    Capture::Symbol(symbol) => this.variable(*symbol),
-                    _ => None,
-                };
-                let ty = match variable {
-                    Some(it) if it.is_held() => {
-                        this.parameter_type(it.stored(), !it.stored().is_copied())
-                    }
-                    Some(it) if it.storage == Storage::Cell => {
-                        format!("&::std::cell::Cell<{}>", this.representation(it.stored()))
-                    }
-                    _ if this.is_fixed(*capture) => "&js::Value".to_owned(),
-                    _ => "&js::Binding".to_owned(),
-                };
+                let ty = this.captured_type(*capture);
                 signature.push(format!("{name}: {ty}"));
                 types.push(ty);
             }
@@ -1023,7 +1099,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     continue;
                 }
                 let is_reference = analysis.by_reference.contains(&symbol);
-                let representation = this.parameter_type(ty, is_reference);
+                let representation = if analysis.on_stack.parameters.contains(&symbol) {
+                    this.callable_type(ty)
+                } else {
+                    this.parameter_type(ty, is_reference)
+                };
                 types.push(representation.clone());
                 let is_local = this.variable(symbol).is_some_and(Variable::is_held);
                 if is_local {
@@ -1312,13 +1392,4 @@ fn extended(operands: &[Ex], list: &str) -> String {
     }
     let _ = write!(code, "{list} }}");
     code
-}
-
-/// Whether a statement makes the object for what `eval` declares, which parameters use too.
-fn makes_scope(it: &Statement<'_>) -> bool {
-    let Statement::VariableDeclaration(it) = it else {
-        return false;
-    };
-    let value = it.declarations.first().and_then(|it| it.init.as_ref());
-    matches!(value, Some(Expression::CallExpression(call)) if direct_evals::makes_scope(call))
 }

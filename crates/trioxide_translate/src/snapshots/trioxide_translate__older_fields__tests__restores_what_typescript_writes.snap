@@ -1,0 +1,151 @@
+---
+source: crates/trioxide_translate/src/older_fields.rs
+expression: "restored(\"typescript\")"
+---
+class Queue {
+	name;
+	step;
+	size = 0;
+	hidden;
+	override describe = () => `${this.name} has ${this.size}`;
+	#items = [];
+	#removed = 0;
+	constructor(name, step = 1) {
+		this.name = name;
+		this.step = step;
+		Queue.made += this.step;
+		Queue.last = name;
+	}
+	push(...items) {
+		for (const item of items) this.#add(item);
+		return this;
+	}
+	shift() {
+		var _c;
+		if (this.#isEmpty) return undefined;
+		this.size--;
+		++this.#removed;
+		return this.#items.shift();
+	}
+	get removed() {
+		return this.#removed;
+	}
+	isFull() {
+		return this.#items.length >= Queue.#limit;
+	}
+	is(other) {
+		return #items in other;
+	}
+	swap(other) {
+		var _c;
+		_c = this, [{ set value(_d) {
+			_c.#items = _d;
+		} }.value, { set value(_d) {
+			other.#items = _d;
+		} }.value] = [other.#items, this.#items];
+	}
+	counts() {
+		var _c, _d, _e, _f, _g, _h;
+		return [
+			this.#removed++,
+			++this.#removed,
+			this.#removed--,
+			this.#removed = this.#removed + 2,
+			--this.#removed
+		];
+	}
+	static of(...names) {
+		return names.map((name) => new Queue(name, 2));
+	}
+	get #isEmpty() {
+		return this.#items.length === 0;
+	}
+	#add(item) {
+		this.#items.push(item);
+		this.size++;
+		return this;
+	}
+	#never() {
+		this.#items = [];
+	}
+	static made = 0;
+	static #limit = 3;
+}
+export class Named extends Queue {
+	size = 10;
+	label = `${this.name}!`;
+	#items = "own";
+	own() {
+		return this.#items;
+	}
+}
+class Guarded {
+	seen = [];
+	set level(it) {
+		this.seen.push(`level ${it}`);
+	}
+}
+export class Defined extends Guarded {
+	level = 5;
+}
+export class Late extends Guarded {
+	after = 1;
+	#x = 2;
+	constructor(level) {
+		super();
+		this.level = level;
+	}
+	x() {
+		return this.#x;
+	}
+}
+/** Makes a class with a class in it. */
+export function nested(start) {
+	class Outer {
+		#value = start;
+		inner() {
+			const outer = this;
+			class Inner {
+				#own = 1;
+				sum() {
+					var _c, _d, _e;
+					return this.#own + outer.#value++;
+				}
+			}
+			return new Inner();
+		}
+		static is(it) {
+			return typeof it === "object" && it !== null && #value in it;
+		}
+	}
+	return Outer;
+}
+class Secretive {
+	count = 1;
+	#secret = "s";
+	reveal() {
+		return this.#secret + this.count;
+	}
+}
+export default Secretive;
+export class Temperature {
+	#celsius = 0;
+	heat(by) {
+		this.#kelvin = this.#kelvin + by;
+		return this.#kelvin;
+	}
+	static from(text) {
+		const it = new Temperature();
+		it.#celsius = Temperature.#parse(text);
+		return it;
+	}
+	set #kelvin(it) {
+		this.#celsius = it - 273;
+	}
+	get #kelvin() {
+		return this.#celsius + 273;
+	}
+	static #parse(text) {
+		return Number.parseFloat(text);
+	}
+}

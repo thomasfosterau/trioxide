@@ -23,17 +23,17 @@ js::module_environment! {
 }
 fn point_constructor_direct(
     this: &js::Value,
-    x: &js::Value,
-    y: &js::Value,
+    x: js::OptionalNumber,
+    y: js::OptionalNumber,
 ) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    js::put_values_at(this, js::run!("x", "y"), [x.clone(), y.clone()])?;
+    js::put_values_at(this, js::run!("x", "y"), [x.value(), y.value()])?;
     Ok(js::Value::Undefined)
 }
 fn point_new(
     class: &js::Value,
-    argument_0: &js::Value,
-    argument_1: &js::Value,
+    argument_0: js::OptionalNumber,
+    argument_1: js::OptionalNumber,
 ) -> js::Completion {
     js::construct_with(
         class,
@@ -86,8 +86,8 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| self::point_constructor_direct(
                 call.this,
-                call.borrowed(0),
-                call.borrowed(1),
+                js::OptionalNumber::declared(call.borrowed(0))?,
+                js::OptionalNumber::declared(call.borrowed(1))?,
             ),
         )?;
         let mut fields = ::std::vec::Vec::new();
@@ -139,9 +139,10 @@ pub fn evaluate() -> js::Completion<()> {
             0,
             [],
             |call| {
-                let this = js::Binding::uninitialized();
+                let this = js::OwnThis::new();
                 js::evaluate_super_call(
                     &call.function.into(),
+                    &js::super_constructor(&call.function.into())?,
                     &[js::Value::number(1.0), js::Value::number(2.0)],
                     &call.new_target(),
                     &this,
@@ -173,8 +174,8 @@ pub fn evaluate() -> js::Completion<()> {
         js::create_array_from_list([
             self::point_new(
                 POINT.lasting(),
-                &js::Value::number((x as f64)),
-                &js::Value::number(
+                js::OptionalNumber::from((x as f64)),
+                js::OptionalNumber::from(
                     (({
                         let assigned = (x + 1_i64);
                         x = assigned;

@@ -146,6 +146,17 @@ pub(super) enum Reference {
     Global(bool),
 }
 
+impl Reference {
+    /// The value of a variable in a scope, which isn't a property of an object.
+    pub(super) fn variable(&self, key: &PropertyKey) -> Option<Completion> {
+        match self {
+            Self::Slot(scope, slot, _) => Some(scope.get(*slot)),
+            Self::Single(binding, _) => Some(binding.get(&key.to_js_string().to_string())),
+            _ => None,
+        }
+    }
+}
+
 /// The elements of a class that is being defined.
 #[derive(Default)]
 struct ClassBuilder {
@@ -465,8 +476,8 @@ impl Machine {
                 }
             }
         }
-        if let Some((binding, kind)) = declarations::script_variable(key) {
-            return Ok(Reference::Single(binding, kind));
+        if let Some(variable) = declarations::script_variable(key) {
+            return Ok(variable);
         }
         let global = &intrinsics().global;
         Ok(Reference::Global(global.has_property(key)?))
@@ -954,11 +965,17 @@ impl Machine {
                     let result = self.evaluate(&arguments, source)?;
                     self.stack.push(result);
                 }
+                Op::SuperConstructor => {
+                    let parent = crate::super_constructor(self.top())?;
+                    self.stack.push(parent);
+                }
                 Op::SuperCall(this) => {
                     let arguments = self.pop_list();
                     let new_target = self.pop();
+                    let parent = self.pop();
                     let constructor = self.pop();
-                    let result = crate::super_call(&constructor, &arguments, &new_target)?;
+                    let result =
+                        crate::class::super_call(&constructor, &parent, &arguments, &new_target)?;
                     if self.slot(this).initialized().is_some() {
                         return Err(error::reference_error(
                             "Super constructor may only be called once",
@@ -974,9 +991,15 @@ impl Machine {
                     self.stack.push(result);
                 }
                 Op::Import { has_options } => {
-                    let _options = has_options.then(|| self.pop());
+                    let options = has_options.then(|| self.pop());
                     let specifier = self.pop();
-                    self.stack.push(crate::import_call(&specifier, &[])?);
+                    let promise = crate::import_call(
+                        &specifier,
+                        options.as_ref(),
+                        &[],
+                        crate::import_module,
+                    )?;
+                    self.stack.push(promise);
                 }
 
                 Op::StartList => self.lists.push(Vec::new()),
@@ -1081,7 +1104,7 @@ impl Machine {
                         compiled.code.name.clone()
                     };
                     let captures = captures(compiled, &self.scopes);
-                    let (constructor, prototype) = crate::class::class_create_with(
+                    let (constructor, prototype) = crate::class::class_create(
                         &name,
                         parent,
                         compiled.code.length,

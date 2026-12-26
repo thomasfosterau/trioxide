@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use super::Operand;
+use super::{Operand, assign_script_variable, read_script_variable};
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
     PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, name,
@@ -66,8 +66,8 @@ pub fn get_element(value: &Value, property: impl Operand) -> Completion {
 /// The same for what isn't an element of an array.
 #[inline(never)]
 fn get_other_element(value: &Value, property: impl Operand) -> Completion {
-    if let (Value::Object(_), Some(text)) = (value, property.text())
-        && let Some(sites) = name::sites_of(text)
+    if let Value::Object(_) = value
+        && let Some(sites) = name::sites_of(property)
     {
         return get_v_at(value, &sites.get);
     }
@@ -266,9 +266,9 @@ pub(super) fn put_other_element(
     property: impl Operand,
     new: Value,
 ) -> Completion<()> {
-    if let (Value::Object(object), Some(text)) = (value, property.text())
+    if let Value::Object(object) = value
         && object.has_shape()
-        && let Some(sites) = name::sites_of(text)
+        && let Some(sites) = name::sites_of(property)
     {
         return put_value_at(value, &sites.set, new);
     }
@@ -307,8 +307,19 @@ fn cannot_set(object: &Object, key: &PropertyKey) -> Completion<crate::Throw> {
             "'set' on proxy: trap returned falsish for property '{name}'"
         )));
     }
+    if let Slots::Namespace(namespace) = object.slots()
+        && namespace.exports.contains_key(key)
+    {
+        // Looking at the property would run a deferred module.
+        return Ok(error::type_error(&format!(
+            "Cannot assign to read only property '{name}' of object '{on}'"
+        )));
+    }
     let mut holder = Some(object.clone());
     while let Some(current) = holder {
+        if matches!(current.slots(), Slots::Namespace(_)) {
+            break;
+        }
         if let Some(property) = current.get_own_property(key)? {
             return Ok(error::type_error(&match property.value {
                 PropertyValue::Accessor(..) => {
@@ -897,8 +908,7 @@ pub fn has_property(value: &Value, key: impl Operand) -> Completion<bool> {
             error::describe(value).trim_matches('"')
         )));
     };
-    if let Some(text) = key.text()
-        && let Some(sites) = name::sites_of(text)
+    if let Some(sites) = name::sites_of(key)
         && let Some(found) = object.has_at(&sites.get)
     {
         return Ok(found);
@@ -928,12 +938,18 @@ pub(crate) fn push_dense(object: &Object, values: &[Value]) -> bool {
 
 /// A global variable the program doesn't declare.
 pub fn get_global(key: &PropertyKey) -> Completion {
+    if let Some(value) = read_script_variable(key) {
+        return value;
+    }
     get_global_of(&intrinsics().global, key)
 }
 
 /// [`get_global`] where the property of the global object is usually in the same place.
 #[inline]
 pub fn global_at(site: &'static Site) -> Completion {
+    if let Some(value) = read_script_variable(&site.key) {
+        return value;
+    }
     let global = &intrinsics().global;
     match global.own_at(site) {
         Some(value) => Ok(value),
@@ -979,14 +995,27 @@ fn get_global_of(global: &Object, key: &PropertyKey) -> Completion {
 
 /// `typeof` of a global variable, which may not exist.
 pub fn typeof_global(key: &PropertyKey) -> Completion {
+    if let Some(value) = read_script_variable(key) {
+        return Ok(super::typeof_operator(&value?));
+    }
     let global = &intrinsics().global;
     Ok(super::typeof_operator(&global.get(key, &global.into())?))
 }
 
-/// Assigns a global variable the program doesn't declare.
-pub fn put_global(key: &PropertyKey, value: Value) -> Completion<()> {
+/// Whether there is a global variable the program doesn't declare.
+pub fn has_global(key: &PropertyKey) -> Completion<bool> {
+    intrinsics().global.has_property(key)
+}
+
+/// Assigns a global variable the program doesn't declare. `is_found` is whether there was one
+/// before its value was evaluated.
+pub fn put_global(key: &PropertyKey, is_found: bool, value: Value) -> Completion<()> {
+    let value = match assign_script_variable(key, value) {
+        Ok(done) => return done,
+        Err(value) => value,
+    };
     let global = &intrinsics().global;
-    if global.has_property(key)? {
+    if is_found && global.has_property(key)? {
         return set(global, key, value);
     }
     Err(not_defined(key))

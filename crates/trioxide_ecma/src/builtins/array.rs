@@ -8,14 +8,13 @@ use std::{
 
 use crate::{
     Attributes, Call, Completion, JsString, Object, PropertyKey, StringBuilder, Symbol, Value,
-    array::{Array, Elements, array_create},
+    array::{Array, Elements, array_create, create_array_from_literal},
     builtins::{Slots, callback, iterator},
     call, check_length, create_array_from_list, create_data_property_or_throw,
     delete_property_or_throw, error,
     function::{Code, Lent, function_realm, get_prototype_from_constructor},
-    get_element, get_iterator_from_method, get_v_at, invoke, is_array, is_strictly_equal, key,
-    length_of_array_like,
-    operations::{get_method_at, object_for},
+    get_element, get_v_at, invoke, is_array, is_strictly_equal, key, length_of_array_like,
+    operations::{get_iterator_with, get_method_at, object_for},
     push_dense,
     realm::{IntrinsicFunction, Intrinsics, intrinsics},
     relative_index, same_value_zero, set, site,
@@ -171,7 +170,20 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("map", 1, |call| {
             let (object, length) = this_array_like(call)?;
             let mapper = Visitor::new(call, &object)?;
-            let result = array_species_create(&object, length)?;
+            let species = array_species(&object)?;
+            if species.is_none() && object.dense_length() == Some(length) {
+                // Nothing sees the new array before it is done.
+                let mut mapped = Vec::with_capacity(length);
+                for_each_present(&object, length, |index, value| {
+                    let value = mapper.visit(&value, index)?;
+                    mapped.resize(index, None);
+                    mapped.push(Some(value));
+                    Ok(())
+                })?;
+                mapped.resize(length, None);
+                return Ok(create_array_from_literal(mapped).into());
+            }
+            let result = create_of_species(species, length)?;
             for_each_present(&object, length, |index, value| {
                 append(&result, index, mapper.visit(&value, index)?)
             })?;
@@ -219,7 +231,13 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let (object, length) = this_array_like(call)?;
             let start = relative_index(call.borrowed(0), length, 0)?;
             let end = relative_index(call.borrowed(1), length, length)?.max(start);
-            let result = array_species_create(&object, end - start)?;
+            let species = array_species(&object)?;
+            if species.is_none()
+                && let Some(elements) = object.dense_range(start..end)
+            {
+                return Ok(create_array_from_literal(elements).into());
+            }
+            let result = create_of_species(species, end - start)?;
             for index in start..end {
                 if let Some(value) = present(&object, index)? {
                     create_data_property_or_throw(
@@ -652,6 +670,11 @@ fn present(object: &Object, index: usize) -> Completion<Option<Value>> {
         return Ok(array.get(index));
     }
     let key = PropertyKey::from_index(index);
+    if let Slots::Arguments(arguments) = object.slots()
+        && let Some(value) = arguments.first(&key)
+    {
+        return Ok(Some(value));
+    }
     if object.has_property(&key)? {
         object.get(&key, &object.into()).map(Some)
     } else {
@@ -724,18 +747,36 @@ fn append(object: &Object, index: usize, value: Value) -> Completion<()> {
 
 /// `ArraySpeciesCreate`.
 fn array_species_create(original: &Object, length: usize) -> Completion<Object> {
+    create_of_species(array_species(original)?, length)
+}
+
+/// The second half of [`array_species_create`].
+fn create_of_species(species: Option<Value>, length: usize) -> Completion<Object> {
+    let Some(species) = species else {
+        return array_create(length_to_number(length), None);
+    };
+    match species.as_constructor() {
+        Some(constructor) => constructor.construct(&[length.into()], constructor),
+        None => Err(error::type_error(
+            "object.constructor[Symbol.species] is not a constructor",
+        )),
+    }
+}
+
+/// The constructor that [`array_species_create`] calls, unless it makes an ordinary array.
+fn array_species(original: &Object) -> Completion<Option<Value>> {
     let intrinsics = intrinsics();
     if !is_array(&original.into())? {
-        return array_create(length_to_number(length), None);
+        return Ok(None);
     }
     let mut constructor = original.read(site!("constructor"))?;
     if constructor == intrinsics.array() {
-        return array_create(length_to_number(length), None);
+        return Ok(None);
     }
     if let Some(object) = constructor.as_constructor() {
         let realm = function_realm(object)?;
         if !std::ptr::eq(realm, intrinsics) && *object == realm.array() {
-            return array_create(length_to_number(length), None);
+            return Ok(None);
         }
     }
     if matches!(constructor, Value::Object(_)) {
@@ -744,15 +785,7 @@ fn array_species_create(original: &Object, length: usize) -> Completion<Object> 
             constructor = Value::Undefined;
         }
     }
-    if constructor.is_undefined() {
-        return array_create(length_to_number(length), None);
-    }
-    match constructor.as_constructor() {
-        Some(constructor) => constructor.construct(&[length.into()], constructor),
-        None => Err(error::type_error(
-            "object.constructor[Symbol.species] is not a constructor",
-        )),
-    }
+    Ok((!constructor.is_undefined()).then_some(constructor))
 }
 
 impl PartialEq<Object> for Value {
@@ -764,11 +797,11 @@ impl PartialEq<Object> for Value {
 /// A new object of the constructor `this`, or an array if it isn't one.
 fn construct_or_create(this: &Value, length: Option<usize>) -> Completion<Object> {
     match this.as_constructor() {
-        Some(constructor) => {
+        Some(constructor) if *constructor != intrinsics().array() => {
             let arguments: Vec<Value> = length.map(Value::from).into_iter().collect();
             constructor.construct(&arguments, constructor)
         }
-        None => array_create(length.map_or(0.0, length_to_number), None),
+        _ => array_create(length.map_or(0.0, length_to_number), None),
     }
 }
 
@@ -785,7 +818,13 @@ fn from(call: &Call<'_>) -> Completion {
     let method = get_method_at(&items, symbol_site!(iterator))?;
     if !method.is_undefined() {
         let array = construct_or_create(call.this, None)?;
-        let mut iterator = get_iterator_from_method(&items, &method)?;
+        let mut iterator = get_iterator_with(&items, &method)?;
+        if mapper.is_none()
+            && *call.this == intrinsics().array()
+            && let Some(elements) = iterator.take_dense()
+        {
+            return Ok(create_array_from_list(elements).into());
+        }
         let mut index = 0;
         while let Some(value) = iterator.step_value()? {
             map(value, index)
@@ -1077,8 +1116,8 @@ pub(super) fn sort(values: Vec<Value>, comparator: &Value) -> Completion<Vec<Val
 pub(crate) type Present<T> = (Vec<(usize, T)>, usize);
 
 /// What `concat` adds of a value that is spreadable: the elements that aren't holes, with their indexes,
-/// and the length.
-pub(crate) fn concat_elements(item: &Value) -> Completion<Option<Present<Value>>> {
+/// and the length. The result has `before` elements already.
+pub(crate) fn concat_elements(item: &Value, before: usize) -> Completion<Option<Present<Value>>> {
     let Value::Object(source) = item else {
         return Ok(None);
     };
@@ -1086,6 +1125,7 @@ pub(crate) fn concat_elements(item: &Value) -> Completion<Option<Present<Value>>
         return Ok(None);
     }
     let length = length_of_array_like(source)?;
+    check_array_like_length(before.saturating_add(length))?;
     let mut elements = Vec::new();
     for_each_present(source, length, |index, value| {
         elements.push((index, value));

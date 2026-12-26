@@ -118,6 +118,13 @@ pub(crate) fn describe_object(object: &Object) -> String {
     if object.as_array().is_some() {
         return "[object Array]".into();
     }
+    if matches!(object.slots(), Slots::Namespace(_)) {
+        return "[object Module]".into();
+    }
+    // Looking for its constructor would call its traps.
+    if matches!(object.slots(), Slots::Proxy(_)) {
+        return "#<Object>".into();
+    }
     if crate::builtins::regexp::literal(object).is_some() {
         return "[object RegExp]".into();
     }

@@ -56,6 +56,7 @@ mod name;
 mod object;
 mod operations;
 mod parallel;
+mod passed;
 mod path;
 mod promise;
 mod properties;
@@ -81,7 +82,7 @@ pub use allocator::{MemoryUsage, memory_usage};
 #[cfg(feature = "interpret")]
 pub use function::with_source;
 #[cfg(feature = "interpret")]
-pub use interpret::{evaluate_in_scopes, evaluate_script};
+pub use interpret::{evaluate_in_scopes, evaluate_script, share_script_scope};
 pub use trioxide_rt::math;
 
 pub use self::{
@@ -100,6 +101,7 @@ pub use self::{
         },
         events,
         global::{parse_float, parse_int},
+        json::constants,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
         regexp::{
@@ -119,7 +121,7 @@ pub use self::{
         define_method, define_setter, evaluate_super_call, field_accessor,
         initialize_instance_elements, instance_with, nullable_with, private_get, private_in,
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
-        set_literal_prototype, show_static, super_base, super_call, template_object,
+        set_literal_prototype, show_static, super_base, super_constructor, template_object,
     },
     closure::{Captures, Kept, Lending},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
@@ -135,16 +137,19 @@ pub use self::{
         legacy_decorate_metadata, legacy_decorate_param,
     },
     disposable::Disposables,
-    environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
+    environment::{
+        Binding, DerivedThis, ModuleBinding, OwnThis, assign_to_constant, check_declared,
+    },
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
-        Face, Faced, FacedClass, Given, Late, appear, check_constructed, face, fitting, handed,
-        instance_behind, known_instance,
+        Adopting, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late, Standing,
+        appear, check_constructed, face, fitting, function_face, function_known, handed,
+        instance_behind, known_instance, method_receiver, unwritable,
     },
     function::{
-        Call, Code, Depth, FunctionKind, Lent, LentText, OwnedCall, derived_constructor_result,
-        function_create, lent, make_method, native_closure, native_function, shared_closure,
-        with_instances, with_values,
+        AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
+        bindings, captured, derived_constructor_result, function_create, lent, make_method,
+        native_closure, native_function, shared_closure,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
@@ -175,15 +180,17 @@ pub use self::{
     literal::{Literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
     module::{
-        KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module,
-        has_process_module, import_call, import_meta, import_module, process_module,
-        require_async_module, require_module,
+        KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,
+        has_process_module, import_call, import_deferred_module, import_meta, import_module,
+        import_module_source, process_module, require_async_module, require_module,
     },
     object::{
-        Object, PropertyDescriptor, create_unmapped_arguments_object, module_namespace_create,
+        Object, PropertyDescriptor, create_unmapped_arguments_object, deferred_namespace_create,
+        module_namespace_create,
     },
     operations::*,
     parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
+    passed::{Callable, Passed, PassedCall, passed},
     path::Path,
     realm::{Realm, define_library_global, hide_globals, host_global},
     replicas::{

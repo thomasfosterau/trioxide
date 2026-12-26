@@ -164,13 +164,22 @@ impl Header {
     }
 }
 
+impl Header {
+    /// Takes the node off the list of candidates. For one that is being freed, before anything
+    /// else is, as its place in the list can't change any more.
+    #[inline]
+    pub(crate) fn leave(&self) {
+        if self.candidate.replace(false) {
+            remove_candidate(self);
+        }
+    }
+}
+
 /// What happens when a node is freed.
 impl Drop for Header {
     #[inline]
     fn drop(&mut self) {
-        if self.candidate.get() {
-            remove_candidate(self);
-        }
+        self.leave();
     }
 }
 

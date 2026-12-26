@@ -552,8 +552,15 @@ impl<'a> Lowerer<'_, 'a> {
         match place {
             Place::Variable(symbol) => self.write(*symbol, value),
             Place::Class(_) => format!("let _ = {owned}; js::assign_to_constant::<()>()?;"),
+            Place::Global(name) if self.is_sloppy() => {
+                format!(
+                    "js::sloppy::put_global(&js::key!({}), {owned})?;",
+                    quote(name)
+                )
+            }
             Place::Global(name) => {
-                format!("{js}::put_global(&js::key!({}), {owned})?;", quote(name))
+                let key = format!("&js::key!({})", quote(name));
+                format!("js::put_global({key}, js::has_global({key})?, {owned})?;")
             }
             Place::Property(object, site) if value.ty == Type::Number && value.boxed.is_none() => {
                 format!("{js}::put_number_at({object}, {site}, {})?;", value.code)
@@ -681,10 +688,7 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> Ex {
         let Some(operator) = it.operator.to_binary_operator() else {
             return match target {
-                // Not `(name) = …`.
-                SimpleAssignmentTarget::AssignmentTargetIdentifier(id)
-                    if it.span.start == id.span.start =>
-                {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                     self.named(&it.right, &format!("js::key!({})", quote(&id.name)))
                 }
                 target if let Some(scoped) = ScopedName::of_target(target) => {
@@ -746,6 +750,24 @@ impl<'a> Lowerer<'_, 'a> {
             it.operator != AssignmentOperator::Assign,
             &mut code,
         );
+        if it.operator == AssignmentOperator::Assign
+            && let Some(value) = self.unfaced(&it.right)
+        {
+            // The target gets the object that stands for the instance, but this is the instance.
+            let name = self.temporary("assigned");
+            let _ = write!(code, "let {name} = {};", value.owned());
+            let bound = Ex {
+                ty: value.ty,
+                kind: Kind::Variable(None),
+                ..Ex::value(name)
+            };
+            let put = self.put(&place, &bound.clone().handed());
+            let _ = write!(code, "{put} {} }}", bound.code);
+            return Ex {
+                ty: value.ty,
+                ..Ex::value(code)
+            };
+        }
         let value = self.assigned_value(it, target, &place);
         let name = self.temporary("assigned");
         if value.is_counted() {

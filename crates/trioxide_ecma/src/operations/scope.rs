@@ -78,9 +78,46 @@ pub fn set_mutable_binding(
 
 /// The value of a global variable, or `undefined` if there is none.
 pub fn global_or_undefined(key: &PropertyKey) -> Completion {
+    if let Some(value) = read_script_variable(key) {
+        return value;
+    }
     let global = &intrinsics().global;
     global.get(key, &global.into())
 }
+
+/// The value of what a script that is evaluated declares with `let`, `const` or `class`.
+#[cfg(feature = "interpret")]
+pub(super) use crate::interpret::{
+    assign_script_variable, is_script_variable, read_script_variable,
+};
+
+/// Nothing is evaluated without the interpreter.
+#[cfg(not(feature = "interpret"))]
+mod no_scripts {
+    use crate::{Completion, PropertyKey, Value};
+
+    /// Nothing needs a script's variables without the interpreter.
+    pub fn share_script_scope(_: &[Value]) {}
+
+    #[inline]
+    pub fn is_script_variable(_: &PropertyKey) -> bool {
+        false
+    }
+
+    #[inline]
+    pub fn read_script_variable(_: &PropertyKey) -> Option<Completion> {
+        None
+    }
+
+    #[inline]
+    pub fn assign_script_variable(_: &PropertyKey, value: Value) -> Result<Completion<()>, Value> {
+        Err(value)
+    }
+}
+#[cfg(not(feature = "interpret"))]
+pub use no_scripts::share_script_scope;
+#[cfg(not(feature = "interpret"))]
+pub(super) use no_scripts::{assign_script_variable, is_script_variable, read_script_variable};
 
 /// `GlobalDeclarationInstantiation`: declares what a script does, before it runs. `lexical` are the
 /// names of its `let`s, `const`s and classes, which aren't properties of the global object.
@@ -93,11 +130,14 @@ pub fn instantiate_script<const N: usize>(
     for key in lexical {
         // `HasRestrictedGlobalProperty`
         let own = global.get_own_property(key)?;
-        if own.is_some_and(|it| !it.attributes.configurable) {
-            return Err(error::syntax_error(&format!(
-                "Identifier '{}' has already been declared",
-                key.to_js_string()
-            )));
+        if own.is_some_and(|it| !it.attributes.configurable) || is_script_variable(key) {
+            return Err(redeclared(key));
+        }
+    }
+    let function_keys = functions.iter().map(|(key, _)| key);
+    for key in function_keys.chain(variables) {
+        if is_script_variable(key) {
+            return Err(redeclared(key));
         }
     }
     for (key, _) in &functions {
@@ -147,6 +187,13 @@ fn can_declare_function(global: &Object, key: &PropertyKey) -> Completion<bool> 
         && own.attributes.writable
         && own.attributes.enumerable;
     Ok(is_plain || own.attributes.configurable)
+}
+
+fn redeclared(key: &PropertyKey) -> crate::Throw {
+    error::syntax_error(&format!(
+        "Identifier '{}' has already been declared",
+        key.to_js_string()
+    ))
 }
 
 fn cannot_declare(key: &PropertyKey) -> crate::Throw {

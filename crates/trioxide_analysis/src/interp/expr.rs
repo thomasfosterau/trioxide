@@ -1,14 +1,20 @@
 //! Expressions.
 
-use oxc_ast::ast::{
-    ArrayExpressionElement, AssignmentTarget, AssignmentTargetMaybeDefault,
-    AssignmentTargetProperty, BinaryExpression, Class, ClassElement, Expression, MemberExpression,
-    ObjectMethodKind, ObjectPropertyKind, SimpleAssignmentTarget, TemplateLiteral, UnaryExpression,
-    UpdateExpression,
+use oxc_ast::{
+    AstKind,
+    ast::{
+        ArrayExpressionElement, AssignmentTarget, AssignmentTargetMaybeDefault,
+        AssignmentTargetProperty, BinaryExpression, Class, ClassElement, Expression,
+        MemberExpression, ObjectMethodKind, ObjectPropertyKind, SimpleAssignmentTarget, Statement,
+        TemplateLiteral, UnaryExpression, UpdateExpression,
+    },
 };
 use oxc_span::GetSpan;
-use oxc_syntax::operator::{
-    AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator,
+use oxc_syntax::{
+    node::NodeId,
+    operator::{
+        AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator,
+    },
 };
 use trioxide_types::{NumberType, Type};
 
@@ -18,7 +24,7 @@ use crate::{
     facts::Trust,
     numeric,
     value::{AllocId, Pts, Val},
-    world::static_key,
+    world::{Module, static_key},
 };
 
 /// A property key as far as the analysis can tell.
@@ -213,6 +219,9 @@ impl<'a> Cx<'_, '_, 'a> {
                 value.join(&Val::proven(Type::Undefined))
             }
             Expression::ThisExpression(this) => {
+                if may_have_no_this(self.module, this.node_id.get(), this.span.start) {
+                    self.always(EffectKind::Throws);
+                }
                 let value = self.this.clone();
                 self.or_declared(value, this.node_id.get(), this.span)
             }
@@ -339,7 +348,7 @@ impl<'a> Cx<'_, '_, 'a> {
 
     /// Compiled JSX calls the JSX factory (and passes the fragment factory): their values
     /// escape, as calls from generated code trioxide doesn't follow.
-    fn jsx_factories(&mut self, node: oxc_syntax::node::NodeId, fragment: bool) {
+    fn jsx_factories(&mut self, node: NodeId, fragment: bool) {
         let factory = if fragment {
             self.an.options.jsx_fragment_factory.clone()
         } else {
@@ -452,7 +461,7 @@ impl<'a> Cx<'_, '_, 'a> {
             Type::union([Type::String, Type::Undefined])
         };
         let length = u32::try_from(quasi.quasis.len()).ok().map(f64::from);
-        let array = |cx: &mut Self, node: oxc_syntax::node::NodeId, element: Type| {
+        let array = |cx: &mut Self, node: NodeId, element: Type| {
             let site = cx.alloc(node, ObjKind::Array);
             let first = cx
                 .an
@@ -518,7 +527,7 @@ impl<'a> Cx<'_, '_, 'a> {
         }
     }
 
-    fn function_value(&mut self, node: oxc_syntax::node::NodeId) -> Val {
+    fn function_value(&mut self, node: NodeId) -> Val {
         let site = self.alloc(node, ObjKind::Function(self.node(node)));
         Val::object(Type::opaque_function(Some(site)), site)
     }
@@ -1387,12 +1396,7 @@ impl<'a> Cx<'_, '_, 'a> {
     }
 
     /// Assigns to a simple target whose object (for members) is evaluated again.
-    fn assign_simple(
-        &mut self,
-        target: &'a SimpleAssignmentTarget<'a>,
-        value: Val,
-        node: oxc_syntax::node::NodeId,
-    ) {
+    fn assign_simple(&mut self, target: &'a SimpleAssignmentTarget<'a>, value: Val, node: NodeId) {
         match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) => {
                 self.assign_identifier(ident, value);
@@ -1417,12 +1421,7 @@ impl<'a> Cx<'_, '_, 'a> {
         }
     }
 
-    fn assign_expression(
-        &mut self,
-        target: &'a Expression<'a>,
-        value: Val,
-        node: oxc_syntax::node::NodeId,
-    ) {
+    fn assign_expression(&mut self, target: &'a Expression<'a>, value: Val, node: NodeId) {
         match target.without_parentheses() {
             Expression::Identifier(ident) => self.assign_identifier(ident, value),
             other => match other.as_member_expression() {
@@ -1432,7 +1431,7 @@ impl<'a> Cx<'_, '_, 'a> {
         }
     }
 
-    fn is_inside(&self, node: oxc_syntax::node::NodeId, around: oxc_syntax::node::NodeId) -> bool {
+    fn is_inside(&self, node: NodeId, around: NodeId) -> bool {
         let nodes = self.module.semantic.nodes();
         nodes.ancestor_ids(node).any(|it| it == around)
     }
@@ -1464,24 +1463,14 @@ impl<'a> Cx<'_, '_, 'a> {
         }
     }
 
-    fn assign_member(
-        &mut self,
-        member: &'a MemberExpression<'a>,
-        value: &Val,
-        node: oxc_syntax::node::NodeId,
-    ) {
+    fn assign_member(&mut self, member: &'a MemberExpression<'a>, value: &Val, node: NodeId) {
         let object = self.expr(member.object());
         let key = self.member_key(&object, member);
         self.write_prop(&object, &key, value, node, false);
     }
 
     /// Assigns `value` to any assignment target, destructuring as needed.
-    pub fn assign_target(
-        &mut self,
-        target: &'a AssignmentTarget<'a>,
-        value: Val,
-        node: oxc_syntax::node::NodeId,
-    ) {
+    pub fn assign_target(&mut self, target: &'a AssignmentTarget<'a>, value: Val, node: NodeId) {
         match target {
             AssignmentTarget::ArrayAssignmentTarget(array) => {
                 let element = self.iterate(&value, array.node_id.get());
@@ -1573,7 +1562,7 @@ impl<'a> Cx<'_, '_, 'a> {
         &mut self,
         target: &'a AssignmentTargetMaybeDefault<'a>,
         value: Val,
-        node: oxc_syntax::node::NodeId,
+        node: NodeId,
     ) {
         match target {
             AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(with_default) => {
@@ -1641,7 +1630,7 @@ impl<'a> Cx<'_, '_, 'a> {
                 }
                 let declaration = scoping.symbol_declaration(symbol);
                 match self.module.kind(declaration) {
-                    oxc_ast::AstKind::VariableDeclarator(declarator) => match &declarator.init {
+                    AstKind::VariableDeclarator(declarator) => match &declarator.init {
                         Some(Expression::StringLiteral(literal))
                             if matches!(
                                 declarator.id,
@@ -1732,7 +1721,7 @@ impl<'a> Cx<'_, '_, 'a> {
         &mut self,
         object: &Val,
         key: &Key,
-        node: oxc_syntax::node::NodeId,
+        node: NodeId,
         member: &'a MemberExpression<'a>,
     ) -> Val {
         // Indexed reads of arrays: in bounds when a loop condition says so.
@@ -1748,7 +1737,7 @@ impl<'a> Cx<'_, '_, 'a> {
     }
 
     /// Reads property `key` of `object`.
-    pub fn read_prop(&mut self, object: &Val, key: &Key, node: oxc_syntax::node::NodeId) -> Val {
+    pub fn read_prop(&mut self, object: &Val, key: &Key, node: NodeId) -> Val {
         self.note_shared_read();
         if is_never(object) || matches!(key, Key::Never) {
             return Val::never();
@@ -1919,7 +1908,7 @@ impl<'a> Cx<'_, '_, 'a> {
         site: AllocId,
         key: &Key,
         receiver: &Val,
-        node: oxc_syntax::node::NodeId,
+        node: NodeId,
         depth: usize,
     ) -> Val {
         let Some(obj) = self.an.heap(site).cloned() else {
@@ -2073,10 +2062,6 @@ impl<'a> Cx<'_, '_, 'a> {
     /// The export `name` of `module`, read through its namespace object.
     fn namespace_member(&mut self, module: trioxide_common::ModuleId, name: &str) -> Val {
         let world = self.an.world;
-        #[expect(
-            clippy::match_same_arms,
-            reason = "distinct cases, documented separately"
-        )]
         match crate::link::resolve_export(
             world,
             world.module(module),
@@ -2085,6 +2070,11 @@ impl<'a> Cx<'_, '_, 'a> {
         ) {
             crate::link::Target::Symbol(target) => {
                 self.always(EffectKind::Reads);
+                if world.module(target.module).info(target.symbol).lexical
+                    && self.is_in_cycle_with(target.module)
+                {
+                    self.always(EffectKind::Throws);
+                }
                 if world.module(target.module).info(target.symbol).tainted {
                     return Val::poisoned();
                 }
@@ -2097,15 +2087,21 @@ impl<'a> Cx<'_, '_, 'a> {
                 let unit = self.unit.id;
                 self.an.namespace(inner, unit)
             }
-            crate::link::Target::Expression(node) if !world.module(node.module).broken => self
-                .an
-                .default_value(node)
-                .cloned()
-                .unwrap_or_else(Val::never),
+            crate::link::Target::Expression(node) if !world.module(node.module).broken => {
+                if self.is_in_cycle_with(node.module) {
+                    self.always(EffectKind::Throws);
+                }
+                self.an
+                    .default_value(node)
+                    .cloned()
+                    .unwrap_or_else(Val::never)
+            }
             crate::link::Target::Expression(_) => Val::unknown(),
             // Namespaces have no other properties (and no prototype).
             crate::link::Target::Unresolved => Val::proven(Type::Undefined),
-            crate::link::Target::External => Val::unknown(),
+            crate::link::Target::DeferredNamespace(_) | crate::link::Target::External => {
+                Val::unknown()
+            }
         }
     }
 
@@ -2137,7 +2133,7 @@ impl<'a> Cx<'_, '_, 'a> {
         obj: &super::Obj,
         key: &Key,
         receiver: &Val,
-        node: oxc_syntax::node::NodeId,
+        node: NodeId,
         depth: usize,
     ) -> Val {
         // Names no prototype in the chain defines give `undefined` only while
@@ -2213,7 +2209,7 @@ impl<'a> Cx<'_, '_, 'a> {
         class: trioxide_common::NodeRef,
         key: &Key,
         receiver: &Val,
-        node: oxc_syntax::node::NodeId,
+        node: NodeId,
         depth: usize,
         prototype: bool,
     ) -> Val {
@@ -2271,7 +2267,7 @@ impl<'a> Cx<'_, '_, 'a> {
         object: &Val,
         key: &Key,
         value: &Val,
-        node: oxc_syntax::node::NodeId,
+        node: NodeId,
         defining: bool,
     ) {
         // A key with no value: the store can't happen (a run on stale inputs).
@@ -2516,7 +2512,7 @@ impl<'a> Cx<'_, '_, 'a> {
     }
 
     /// The values an iteration over `value` (for-of, spread, array destructuring) produces.
-    pub fn iterate(&mut self, value: &Val, node: oxc_syntax::node::NodeId) -> Val {
+    pub fn iterate(&mut self, value: &Val, node: NodeId) -> Val {
         let _ = node;
         if is_never(value) {
             return Val::never();
@@ -2747,4 +2743,37 @@ fn non_configurable(obj: &super::Obj, name: &str) -> bool {
         ObjKind::Namespace(_) | ObjKind::Opaque => true,
         ObjKind::Object | ObjKind::Instance(_) | ObjKind::Prototype(_) => false,
     }
+}
+
+/// Whether `this` is in the constructor of a class that extends another, and nothing shows that
+/// `super(…)` has run.
+fn may_have_no_this(module: &Module<'_>, this: NodeId, at: u32) -> bool {
+    let nodes = module.semantic.nodes();
+    let mut ancestors = nodes.ancestor_ids(this);
+    let function = ancestors.find(|id| {
+        matches!(
+            nodes.kind(*id),
+            AstKind::Function(_)
+                | AstKind::PropertyDefinition(_)
+                | AstKind::AccessorProperty(_)
+                | AstKind::StaticBlock(_)
+        )
+    });
+    let Some((id, AstKind::Function(function))) = function.map(|id| (id, nodes.kind(id))) else {
+        return false;
+    };
+    let is_constructor = matches!(nodes.parent_kind(id), AstKind::MethodDefinition(it)
+        if it.kind.is_constructor());
+    let class = nodes.ancestor_kinds(id).find_map(|kind| match kind {
+        AstKind::Class(class) => Some(class),
+        _ => None,
+    });
+    let mut statements = function.body.iter().flat_map(|body| &body.statements);
+    is_constructor
+        && class.is_some_and(|class| class.heritage.is_some())
+        && !statements.any(|it| {
+            matches!(it, Statement::ExpressionStatement(it) if it.span.end <= at
+                && matches!(&it.expression, Expression::CallExpression(it)
+                    if matches!(it.callee, Expression::Super(_))))
+        })
 }

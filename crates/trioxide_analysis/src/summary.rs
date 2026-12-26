@@ -36,7 +36,7 @@ pub fn facts(
                 .semantic
                 .scoping()
                 .symbol_is_mutated(target.symbol),
-            Target::Namespace(_) | Target::Expression(_) => true,
+            Target::Namespace(_) | Target::DeferredNamespace(_) | Target::Expression(_) => true,
             Target::External | Target::Unresolved => false,
         };
         if is_fixed {

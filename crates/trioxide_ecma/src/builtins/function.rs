@@ -1,8 +1,11 @@
 //! `Function` (ECMA-262 §20.2) and the prototypes of the other kinds of functions
 //! (§27.3-27.7).
 
+use std::cell::Cell;
+
 use crate::{
-    Abrupt, Attributes, Completion, FunctionKind, JsString, Object, Symbol, Value,
+    Abrupt, Attributes, Completion, FunctionKind, JsString, Object, Property, PropertyValue,
+    Symbol, Value,
     builtins::Slots,
     coroutine::{async_generator_enqueue, generator_resume},
     create_list_from_array_like, error,
@@ -69,6 +72,21 @@ pub(super) fn set_up(realm: &Intrinsics) {
             key!("constructor"),
             constructor.into(),
             Attributes::CONFIGURABLE,
+        );
+    }
+    let thrower = &realm.throw_type_error;
+    thrower.define(key!("length"), 0.into(), Attributes::NONE);
+    thrower.define(key!("name"), "".into(), Attributes::NONE);
+    // An ordinary object's never fails.
+    let _ = thrower.prevent_extensions();
+    // `AddRestrictedFunctionProperties`.
+    for key in [key!("arguments"), key!("caller")] {
+        prototype.store(
+            &key,
+            Property {
+                value: PropertyValue::Accessor(thrower.into(), thrower.into()),
+                attributes: Attributes::CONFIGURABLE,
+            },
         );
     }
     prototype.methods(&[
@@ -194,19 +212,27 @@ fn create_function(_: &crate::Call<'_>, _: FunctionKind) -> Completion {
 
 /// `target.bind(this, ...arguments)`.
 pub(crate) fn bind(target: &Object, this: Value, arguments: Box<[Value]>) -> Completion<Object> {
-    let (length, name) = length_and_name(target, arguments.len())?;
-    let name = name.map_or_else(|| "bound ".into(), |name| format!("bound {name}"));
-    let bound = Object::with_slots(
+    let (length, name) = match target.slots() {
+        Slots::Function(function)
+            if let Some((name, length)) = function.first_name_and_length() =>
+        {
+            let length = f64::from(length) - crate::value::length_to_number(arguments.len());
+            (length.max(0.0), name)
+        }
+        _ => {
+            let (length, name) = length_and_name(target, arguments.len())?;
+            (length, name.unwrap_or_else(JsString::empty))
+        }
+    };
+    Ok(Object::with_slots(
         target.get_prototype_of()?,
-        Slots::BoundFunction(BoundFunction {
+        Slots::BoundFunction(Box::new(BoundFunction {
             target: target.clone(),
             this,
             arguments,
-        }),
-    );
-    bound.define(key!("length"), length.into(), Attributes::CONFIGURABLE);
-    bound.define(key!("name"), name.into(), Attributes::CONFIGURABLE);
-    Ok(bound)
+            initial: Cell::new(Some((name, length))),
+        })),
+    ))
 }
 
 /// `CopyNameAndLength`: the length for a function that calls `target` with `bound_count` more

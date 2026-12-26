@@ -5,9 +5,9 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
     ChainExpression, ComputedMemberExpression, Expression, IdentifierReference, ImportExpression,
-    LogicalExpression, NewExpression, ObjectExpression, ObjectMethodKind, ObjectMethodProperty,
-    ObjectPropertyKind, PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral,
-    UnaryExpression, YieldExpression,
+    ImportPhase, LogicalExpression, NewExpression, ObjectExpression, ObjectMethodKind,
+    ObjectMethodProperty, ObjectPropertyKind, PropertyKey as AstPropertyKey,
+    TaggedTemplateExpression, TemplateLiteral, UnaryExpression, YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::{
@@ -22,14 +22,14 @@ use super::{
     structs::{self, FieldAccess, numbers, tag_as},
 };
 use crate::analysis::{
-    Capture, Direct, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied,
-    binary_type, math_constant,
+    Capture, Direct, FrameKind, MathFunction, Storage, Type, ViewRead, applied, binary_type,
+    math_constant,
 };
 use crate::{
     direct_evals,
     keys::is_name,
     members::namespace_member,
-    module::constant_specifier,
+    module::{DEFER, constant_specifier, requested_by},
     scripts::ScriptCall,
     structs::{Claim, Form, InstanceType, StructId, array_test, print_console},
     with_statements::{ScopedName, with_object},
@@ -61,6 +61,11 @@ impl<'a> Lowerer<'_, 'a> {
         let node = expression.node_id();
         let types = &self.module.analysis.structs.types;
         if let Some((claim, ty)) = types.claim(node) {
+            if let Expression::NewExpression(it) = expression
+                && claim.name.is_none()
+            {
+                return self.new_of_value(it, claim, *ty);
+            }
             let outer = types.open(Some(node));
             let value = self.expression(expression);
             self.module.analysis.structs.types.open(outer);
@@ -345,11 +350,25 @@ impl<'a> Lowerer<'_, 'a> {
         let target = |specifier: &str| {
             let id = self.module.requests.get(specifier)?;
             let name = &self.graph.module(*id).name;
-            Some(format!("&crate::{name}::MODULE, crate::{name}::namespace"))
+            let namespace = if specifier.starts_with(DEFER) {
+                "deferred_namespace"
+            } else {
+                "namespace"
+            };
+            Some(format!(
+                "&crate::{name}::MODULE, crate::{name}::{namespace}"
+            ))
+        };
+        let is_deferred = it.phase == Some(ImportPhase::Defer);
+        let import = match it.phase {
+            Some(ImportPhase::Defer) => "import_deferred_module",
+            Some(ImportPhase::Source) => "import_module_source",
+            None => "import_module",
         };
         if let Some(specifier) = constant_specifier(&it.source)
             && it.options.is_none()
-            && let Some(target) = target(&specifier)
+            && it.phase != Some(ImportPhase::Source)
+            && let Some(target) = target(&requested_by(it, &specifier))
         {
             if specifier.starts_with(crate::library::REQUIRE) {
                 let id = self.module.requests[&specifier];
@@ -359,21 +378,26 @@ impl<'a> Lowerer<'_, 'a> {
                     format!("js::require_module({target})?")
                 });
             }
-            return Ex::value(format!("js::import_module({target})?"));
+            return Ex::value(format!("js::{import}({target})?"));
         }
         let known: Vec<String> = self
             .module
             .dynamic
             .iter()
-            .filter_map(|specifier| Some(format!("({}, {})", quote(specifier), target(specifier)?)))
+            .filter_map(|specifier| {
+                let own = specifier.strip_prefix(DEFER);
+                let is_wanted = own.is_some() == is_deferred;
+                let own = own.unwrap_or(specifier);
+                is_wanted.then_some(format!("({}, {})", quote(own), target(specifier)?))
+            })
             .collect();
         let source = self.expression(&it.source).owned();
         let options = match &it.options {
-            Some(options) => format!("{};", self.expression(options).code),
-            None => String::new(),
+            Some(options) => format!("Some({})", self.expression(options).by_ref()),
+            None => "None".to_owned(),
         };
         Ex::value(format!(
-            "{{ let specifier = {source}; {options} js::import_call(&specifier, &[{}])? }}",
+            "js::import_call(&{source}, {options}, &[{}], js::{import})?",
             known.join(", ")
         ))
     }
@@ -477,7 +501,7 @@ impl<'a> Lowerer<'_, 'a> {
             "undefined" => Ex::undefined(),
             "NaN" => Ex::number("f64::NAN").simple().pure(),
             "Infinity" => Ex::number("f64::INFINITY").simple().pure(),
-            "arguments" if self.own_frame() != PROGRAM => {
+            "arguments" if self.has_arguments() => {
                 if self.is_shared(Capture::Arguments) {
                     Ex::value("arguments.value()")
                 } else {
@@ -514,9 +538,16 @@ impl<'a> Lowerer<'_, 'a> {
             return Ex::undefined();
         }
         if frame.is_derived_constructor && self.receiver_of(own).is_none() {
-            return Ex::value("this.this()?");
+            return if self.is_shared(Capture::This) {
+                Ex::value("this.this()?")
+            } else {
+                Ex {
+                    kind: Kind::Reference,
+                    ..Ex::value("this.this()?")
+                }
+            };
         }
-        if self.is_shared(Capture::This) {
+        if own != self.frame || self.is_shared(Capture::This) {
             return match self.receiver_of(own) {
                 Some(ty) if !frame.is_derived_constructor => Ex {
                     ty: Type::Instance(ty),
@@ -615,7 +646,8 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The instance that a value stands for because code uses a private name of its class on it.
     fn claimed(&self, value: &Ex, claim: &Claim, ty: InstanceType) -> Ex {
-        let (of, name) = (self.type_name(claim.of), self.private_name(claim.name));
+        let name = claim.name.map(|it| self.private_name(it));
+        let (of, name) = (self.type_name(claim.of), name.unwrap_or_default());
         let has_name = match &claim.classes {
             Some(classes) => format!("|it| matches!(it.class, {})", numbers(classes)),
             None => "|_| true".to_owned(),
@@ -1065,6 +1097,13 @@ impl<'a> Lowerer<'_, 'a> {
                 it.arguments.iter().map(argument_expression).collect();
             self.keep(&mut function, &expressions);
             let arguments = self.arguments(&it.arguments);
+            if let Expression::Identifier(id) = &it.callee
+                && let Some(symbol) = self.symbol(id)
+                && self.module.analysis.on_stack.parameters.contains(&symbol)
+            {
+                let name = self.name(Capture::Symbol(symbol));
+                return Ex::value(format!("{name}.call_passed({arguments}, {source})?"));
+            }
             return Ex::value(format!(
                 "js::call_function({}, {arguments}, {source})?",
                 function.by_ref()
@@ -1410,7 +1449,7 @@ impl<'a> Lowerer<'_, 'a> {
             "call.new_target()"
         };
         Ex::value(format!(
-            "js::evaluate_super_call(&{function}, &{arguments}, &{new_target}, &this)?"
+            "js::evaluate_super_call(&{function}, &js::super_constructor(&{function})?, &{arguments}, &{new_target}, &this)?"
         ))
     }
 
@@ -1553,6 +1592,66 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// `new` of a value that can only be one of the classes of a struct.
+    fn new_of_value(&mut self, it: &NewExpression<'a>, claim: &Claim, ty: InstanceType) -> Ex {
+        let source = quote(&self.describe(&it.callee));
+        let mut constructor = self.expression(&it.callee);
+        self.keep(&mut constructor, &argument_expressions(&it.arguments));
+        let constructor = constructor.by_ref();
+        let structure = &self.module.analysis.structs.all[claim.of.0];
+        let of = self.type_name(claim.of);
+        let is_own = match &claim.classes {
+            Some(classes) => format!("|it| matches!(it.class, {})", numbers(classes)),
+            None => "|_| true".to_owned(),
+        };
+        let class_name = quote(&structure.name);
+        let known =
+            |value: &str| format!("js::known_instance::<{of}>(&{value}, {class_name}, {is_own})?");
+        if it.arguments.iter().any(oxc_ast::ast::Argument::is_spread) {
+            let arguments = self.arguments(&it.arguments);
+            let value = format!("js::evaluate_new({constructor}, {arguments}, {source})?");
+            return Ex::instance(known(&value), ty);
+        }
+        let operands = self.passed_operands(&it.arguments);
+        let callee = self.temporary("constructor");
+        let (mut values, mut names) = (constructor, callee.clone());
+        let mut passed = Vec::new();
+        for (index, operand) in operands.iter().enumerate() {
+            let argument = self.temporary(&format!("argument_{index}"));
+            let _ = write!(values, ", {}", operand.represented_as(operand.ty));
+            let _ = write!(names, ", {argument}");
+            passed.push(Ex {
+                ty: operand.ty,
+                ..Ex::value(argument)
+            });
+        }
+        let mut code = format!("match ({values}) {{ ({names}) => ");
+        for (number, class) in structure.classes.iter().enumerate() {
+            let is_other = |classes: &Vec<usize>| !classes.contains(&number);
+            if !class.is_value || claim.classes.as_ref().is_some_and(is_other) {
+                continue;
+            }
+            let arguments = class.runs.and_then(|(place, function)| {
+                let direct = self.graph.0[place].analysis.direct.get(&function)?;
+                Some(self.all_passed(place, direct, &passed).join(", "))
+            });
+            let _ = write!(
+                code,
+                "if {}.with(|it| it.is_class({callee})) {{ {}({})? }} else ",
+                self.objects(claim.of, number),
+                self.class_maker(claim.of, number),
+                arguments.unwrap_or_default()
+            );
+        }
+        let arguments: Vec<String> = passed.into_iter().map(|it| it.handed().owned()).collect();
+        let value = format!(
+            "js::evaluate_new({callee}, &[{}], {source})?",
+            arguments.join(", ")
+        );
+        let _ = write!(code, "{{ {} }} }}", known(&value));
+        Ex::instance(code, ty)
+    }
+
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
         if let Some(ty) = self.module.analysis.structs.own(it.node_id.get()) {
             if let Some(list) = self.new_list(it) {
@@ -1579,6 +1678,11 @@ impl<'a> Lowerer<'_, 'a> {
     fn array(&mut self, it: &ArrayExpression<'a>) -> Ex {
         if let Some(list) = self.list_literal(it) {
             return list;
+        }
+        if let Some(values) = self.constants(it) {
+            return Ex::value(format!(
+                "js::Value::Object(js::create_array_from_list({values}))"
+            ));
         }
         let has_spread = it
             .elements
@@ -1732,6 +1836,25 @@ impl<'a> Lowerer<'_, 'a> {
                         "{{ let {key_name} = {key}; let value = {function}.into(); {object}.literal_property({key_name}, value); }}"
                     )
                 }
+                ObjectPropertyKind::MethodProperty(method) if !self.uses_super(method) => {
+                    let define = match method.kind {
+                        ObjectMethodKind::Set => "literal_setter",
+                        _ => "literal_getter",
+                    };
+                    if let Some(key) = Self::static_key(&method.key) {
+                        let name = accessor_name(method.kind, &key);
+                        let function = self.function(&method.value, &name, true);
+                        write!(code, "{object}.{define}(&{key}, {function});")
+                    } else {
+                        let key = self.key(&method.key);
+                        let name = accessor_name(method.kind, &key_name);
+                        let function = self.function(&method.value, &name, true);
+                        write!(
+                            code,
+                            "{{ let {key_name} = {key}; let value = {function}; {object}.{define}(&{key_name}, value); }}"
+                        )
+                    }
+                }
                 ObjectPropertyKind::MethodProperty(method) => {
                     let define = match method.kind {
                         ObjectMethodKind::Method => "define_method",
@@ -1755,9 +1878,13 @@ impl<'a> Lowerer<'_, 'a> {
     /// Whether a method is like any other property, as nothing in it says `super`. Such a method
     /// needn't know its object, with which it would be a cycle.
     fn is_plain_method(&self, it: &ObjectMethodProperty<'a>) -> bool {
+        it.kind == ObjectMethodKind::Method && !self.uses_super(it)
+    }
+
+    fn uses_super(&self, it: &ObjectMethodProperty<'a>) -> bool {
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&it.value.node_id.get()];
-        it.kind == ObjectMethodKind::Method && !analysis.frames[frame.0].uses_super
+        analysis.frames[frame.0].uses_super
     }
 
     fn template(&mut self, it: &TemplateLiteral<'a>) -> Ex {
@@ -1869,14 +1996,14 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Whether the code isn't strict.
     pub(super) fn is_sloppy(&self) -> bool {
-        self.module.analysis.frames[self.frame.0].is_sloppy
+        !self.is_in_class && self.module.analysis.frames[self.frame.0].is_sloppy
     }
 
     /// `delete name`.
     pub(super) fn delete_variable(&self, id: &IdentifierReference<'a>) -> String {
         match self.symbol(id) {
             Some(_) => "false".to_owned(),
-            None if id.name == "arguments" && self.own_frame() != PROGRAM => "false".to_owned(),
+            None if id.name == "arguments" && self.has_arguments() => "false".to_owned(),
             None => format!("js::sloppy::delete_global(&js::key!({}))?", quote(&id.name)),
         }
     }
@@ -2083,7 +2210,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn typeof_operand(&mut self, argument: &Expression<'a>) -> Option<Ex> {
         if let Expression::Identifier(id) = argument
             && self.symbol(id).is_none()
-            && !matches!(&*id.name, "undefined" | "NaN" | "Infinity" | "arguments")
+            && self.may_be_missing(&id.name)
         {
             return None;
         }
@@ -2497,16 +2624,22 @@ impl<'a> Lowerer<'_, 'a> {
     /// `NamedEvaluation`: lowers an expression, naming it if it is an anonymous function.
     /// `key` is Rust code for a `js::PropertyKey`.
     pub(super) fn named(&mut self, expression: &Expression<'a>, key: &str) -> Ex {
-        if let Some(function) = self.typed_function(expression) {
+        if let Some(function) = self.typed_function(expression, key) {
             return function;
         }
         match expression {
             Expression::FunctionExpression(function) => {
                 let code = self.function(function, key, crate::methods::is_method(function));
+                if self.is_on_stack(function.node_id.get()) {
+                    return Ex::value(code);
+                }
                 Ex::value(format!("js::Value::Object({code})"))
             }
             Expression::ArrowFunctionExpression(function) => {
                 let code = self.arrow(function, key);
+                if self.is_on_stack(function.node_id.get()) {
+                    return Ex::value(code);
+                }
                 Ex::value(format!("js::Value::Object({code})"))
             }
             Expression::ClassExpression(class) => self.class(class, key),
@@ -2520,12 +2653,20 @@ impl<'a> Lowerer<'_, 'a> {
 const NO_SUPER: &str =
     "return Err(js::reference_error(\"Unsupported reference to 'super'\").into())";
 
+/// The key of a name with a prefix.
+fn prefixed(prefix: &str, key: &str) -> String {
+    match key.strip_prefix("js::key!(\"") {
+        Some(rest) => format!("js::key!(\"{prefix} {rest}"),
+        None => format!("{key}.prefixed(\"{prefix}\")"),
+    }
+}
+
 /// The name of a method: getters and setters have a prefix.
 pub(super) fn accessor_name(kind: ObjectMethodKind, key: &str) -> String {
     match kind {
         ObjectMethodKind::Method => key.to_owned(),
-        ObjectMethodKind::Get => format!("{key}.prefixed(\"get\")"),
-        ObjectMethodKind::Set => format!("{key}.prefixed(\"set\")"),
+        ObjectMethodKind::Get => prefixed("get", key),
+        ObjectMethodKind::Set => prefixed("set", key),
     }
 }
 

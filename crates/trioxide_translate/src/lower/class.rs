@@ -13,6 +13,7 @@ use super::{Ex, Lowerer, expression::accessor_name, function::length, quote};
 use crate::{
     analysis::{Capture, Storage, Type},
     declared::untyped_name,
+    older_fields::function_name,
 };
 
 /// Names of the variables a class definition's code uses.
@@ -125,6 +126,13 @@ impl<'a> Lowerer<'_, 'a> {
     /// `ClassDefinitionEvaluation`, as a block. `key` is code for the name of a class without
     /// one.
     pub(super) fn class(&mut self, it: &Class<'a>, key: &str) -> Ex {
+        let is_in_class = std::mem::replace(&mut self.is_in_class, true);
+        let class = self.class_definition(it, key);
+        self.is_in_class = is_in_class;
+        class
+    }
+
+    fn class_definition(&mut self, it: &Class<'a>, key: &str) -> Ex {
         let mut out = "{ ".to_owned();
         let symbol = it.id.as_ref().and_then(|id| id.symbol_id.get());
         let binding = symbol.filter(|symbol| {
@@ -224,14 +232,6 @@ impl<'a> Lowerer<'_, 'a> {
             let name = &parts.constructor;
             let class = self.with_source(name.clone(), it.span);
             let _ = writeln!(out, "let {name} = {class};");
-        }
-        if let Some(function) = constructor {
-            let frame = self.module.analysis.frame_of[&function.node_id.get()];
-            let captures = &self.module.analysis.frames[frame.0].captures;
-            let class = self.with_values(parts.constructor.clone(), captures);
-            if class != parts.constructor {
-                let _ = writeln!(out, "let {} = {class};", parts.constructor);
-            }
         }
         if let Some(decoration) = &parts.decoration {
             let _ = writeln!(
@@ -368,10 +368,11 @@ impl<'a> Lowerer<'_, 'a> {
                 let decorated = Self::decorate(&element, &key, decorators, parts)
                     .map(|code| self.field_initializers(&code, out));
                 let create = if is_private { "private" } else { "new" };
+                let function = function_name(it).map(|it| format!("js::key!({})", quote(it)));
                 let field = self.field(
                     create,
                     &key,
-                    &name,
+                    function.as_ref().unwrap_or(&name),
                     (it.node_id.get(), it.value.as_ref()),
                     it.r#static,
                     parts,
