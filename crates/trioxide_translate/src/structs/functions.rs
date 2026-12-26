@@ -3,8 +3,11 @@
 //! A function expression makes something new like a literal does, and all those that end up in the
 //! same place are of one kind. If the program only calls them, and compares them with each other,
 //! then they need no objects: the struct of a kind has the code and what that captured, and its
-//! fields stand for what calls pass and get. The first is what they return, and the others are
-//! their parameters.
+//! fields stand for what calls pass and get. The first is what they return, the second is `this`,
+//! and the others are their parameters.
+//!
+//! `this` is the object in calls such as `object.method()`. A kind with a function that uses it is
+//! only one if that is always the same kind of object literal.
 
 use oxc_ast::ast::{Argument, CallExpression, Expression};
 
@@ -16,9 +19,21 @@ use crate::analysis::Direct;
 /// Which field stands for what the functions return.
 const RETURNS: usize = 0;
 
+/// Which field stands for `this`. It is only of a type if a function of the kind uses it.
+pub const THIS: usize = 1;
+
 /// Which field stands for the parameter at `index`.
 pub fn parameter_field(index: usize) -> usize {
-    index + 1
+    index + 2
+}
+
+/// What `this` is in code that the walk goes through, if that is in a function of a kind.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Receiver {
+    /// No call says what it is yet.
+    Unknown,
+    /// A kind of object literal.
+    Kind(usize),
 }
 
 impl Literals<'_> {
@@ -28,12 +43,16 @@ impl Literals<'_> {
         functions: impl Iterator<Item = (&'d oxc_syntax::node::NodeId, &'d Direct)>,
     ) {
         let functions = functions.filter(|(_, it)| it.is_value());
-        let mut functions: Vec<_> = functions.map(|(id, it)| (*id, it.count())).collect();
+        let functions = functions.map(|(id, it)| (*id, it.count(), it.uses_this));
+        let mut functions: Vec<_> = functions.collect();
         functions.sort_unstable();
-        for (function, count) in functions {
+        for (function, count, uses_this) in functions {
             self.add(function, Form::Function);
             if let Some(last) = self.counts.last_mut() {
                 *last = count;
+            }
+            if let Some(last) = self.uses_this.last_mut() {
+                *last = uses_this;
             }
         }
     }
@@ -47,7 +66,31 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// What holds what a kind of function returns and what it is passed.
     pub(super) fn function_slots(&self, kind: usize) -> impl Iterator<Item = Slot> + use<> {
-        (0..=self.parameter_count(kind)).map(move |index| Slot::Field(kind, index))
+        (0..parameter_field(self.parameter_count(kind))).map(move |index| Slot::Field(kind, index))
+    }
+
+    /// Whether a function of a kind uses `this`.
+    fn uses_this(&self, kind: usize) -> bool {
+        self.uses_this.borrow()[self.kind(kind) - self.context.candidates.len()]
+    }
+
+    /// The kind of object literal that a kind of function is always called on.
+    fn receiver(&self, kind: usize) -> Option<usize> {
+        let ty = self.slot(Slot::Field(self.kind(kind), THIS));
+        let of = ty.only()?;
+        (self.form(of) == Form::Object).then_some(of)
+    }
+
+    /// Notes what a kind of function is called on.
+    fn give_this(&mut self, callee: &Expression<'a>, kind: usize) {
+        if !self.uses_this(kind) {
+            return;
+        }
+        let this = match callee {
+            Expression::StaticMemberExpression(it) => self.ty(&it.object).object_part(),
+            _ => Ty::OTHER,
+        };
+        self.join(Slot::Field(self.kind(kind), THIS), this);
     }
 
     /// The kind of function that a call calls, if it can be nothing else besides `null` and
@@ -69,6 +112,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through a call of a kind of function.
     pub(super) fn walk_function_call(&mut self, it: &CallExpression<'a>, kind: usize) {
         self.walk(&it.callee);
+        self.give_this(&it.callee, kind);
         for (index, argument) in it.arguments.iter().enumerate() {
             let kind = self.kind(kind);
             match argument.as_expression() {
@@ -107,7 +151,21 @@ impl<'a> Walker<'_, '_, 'a> {
             }
             self.check_fits(given, slot, true);
         }
+        let uses_this = self.direct(place).is_some_and(|it| it.uses_this);
+        let this = if uses_this {
+            let ty = self.slot(Slot::Field(self.kind(kind), THIS));
+            let receiver = match self.receiver(kind) {
+                Some(of) => Some(Receiver::Kind(of)),
+                None => (ty == Ty::default()).then_some(Receiver::Unknown),
+            };
+            Some(std::mem::replace(&mut self.receiver, receiver))
+        } else {
+            None
+        };
         self.enter_closure(it, Results::Value);
+        if let Some(this) = this {
+            self.receiver = this;
+        }
         let result = self.slot(Slot::Result(place));
         self.join(Slot::Field(self.kind(kind), RETURNS), result);
         let kind = self.kind(kind);
@@ -116,6 +174,11 @@ impl<'a> Walker<'_, '_, 'a> {
         if self.is_checking {
             self.evaluated.push(kind);
             self.functions.push(place);
+            match self.receiver(kind) {
+                Some(of) if uses_this => self.receivers.push((place, of)),
+                None if self.uses_this(kind) => self.drop_class(Some(kind)),
+                _ => {}
+            }
         }
     }
 
@@ -129,8 +192,12 @@ impl<'a> Walker<'_, '_, 'a> {
             }
             for slot in self.function_slots(self.kind(literal)) {
                 if self.slot(slot) == Ty::default() {
-                    let is_result = matches!(slot, Slot::Field(_, RETURNS));
-                    self.join(slot, if is_result { Ty::UNDEFINED } else { Ty::OTHER });
+                    let is_used = match slot {
+                        Slot::Field(_, RETURNS) => false,
+                        Slot::Field(kind, THIS) => self.uses_this(kind),
+                        _ => true,
+                    };
+                    self.join(slot, if is_used { Ty::OTHER } else { Ty::UNDEFINED });
                 }
             }
         }

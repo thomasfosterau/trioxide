@@ -2334,7 +2334,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         match expression {
             Expression::FunctionExpression(function) => {
-                let code = self.function(function, key, false);
+                let code = self.function(function, key, crate::methods::is_method(function));
                 Ex::value(format!("js::Value::Object({code})"))
             }
             Expression::ArrowFunctionExpression(function) => {

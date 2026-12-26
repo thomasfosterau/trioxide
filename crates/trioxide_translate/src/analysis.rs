@@ -506,6 +506,8 @@ pub struct Direct {
     callback: Option<(ListMethod, NodeId)>,
     /// Whether it is a value without an object, which calls find in variables, fields and so on.
     is_value: bool,
+    /// Whether it is such a value that uses the `this` it is called with.
+    pub uses_this: bool,
     is_async: bool,
     /// What it returns is always the generator, whose code comes later.
     is_generator: bool,
@@ -1744,6 +1746,7 @@ impl<'a> Collector<'_, 'a> {
             is_constructor: false,
             callback: None,
             is_value: false,
+            uses_this: false,
             is_async: it.r#async,
             is_generator: it.generator,
             is_constant: false,
@@ -1762,6 +1765,7 @@ impl<'a> Collector<'_, 'a> {
     fn code_of<'e>(
         &self,
         function: &'e Expression<'a>,
+        may_use_this: bool,
     ) -> Option<(&'e FormalParameters<'a>, Option<&'e [Statement<'a>]>)> {
         match function {
             Expression::ArrowFunctionExpression(it) if !it.r#async => {
@@ -1775,7 +1779,10 @@ impl<'a> Collector<'_, 'a> {
                 let name = it.id.as_ref().and_then(|id| id.symbol_id.get());
                 let is_named = name.is_some_and(|name| !self.scoping.symbol_is_unused(name));
                 let body = &it.body.as_ref()?.statements[..];
-                let is_plain = !is_named && self.uses_no_caller(it.node_id.get());
+                let id = it.node_id.get();
+                let frame = &self.frames[self.frame_of[&id].0];
+                let uses_only_this = may_use_this && !(frame.uses_call || frame.uses_super);
+                let is_plain = !is_named && (uses_only_this || self.uses_no_caller(id));
                 is_plain.then_some((&it.params, Some(body)))
             }
             _ => None,
@@ -1816,6 +1823,7 @@ impl<'a> Collector<'_, 'a> {
             is_constructor: false,
             callback: None,
             is_value: false,
+            uses_this: false,
             is_async: false,
             is_generator: false,
             is_constant: false,
@@ -1851,7 +1859,7 @@ impl<'a> Collector<'_, 'a> {
         );
         if is_lexical
             && is_statement
-            && let Some((params, body)) = self.code_of(init)
+            && let Some((params, body)) = self.code_of(init, false)
         {
             self.may_be_local(init.node_id(), symbol, params, body);
         }
@@ -1888,7 +1896,7 @@ impl<'a> Collector<'_, 'a> {
             method, function, ..
         } = callback;
         let id = function.node_id();
-        let Some((params, body)) = self.code_of(function) else {
+        let Some((params, body)) = self.code_of(function, false) else {
             return;
         };
         let most = method.callback().map_or(0, |(count, _)| count);
@@ -1908,7 +1916,7 @@ impl<'a> Collector<'_, 'a> {
     /// Notes a function that could be a value without an object.
     fn may_be_value(&mut self, function: &Expression<'a>) {
         let id = function.node_id();
-        let Some((params, body)) = self.code_of(function) else {
+        let Some((params, body)) = self.code_of(function, true) else {
             return;
         };
         if let Some((frame, direct)) = self.describe(id, params, body)
@@ -1918,6 +1926,8 @@ impl<'a> Collector<'_, 'a> {
             let direct = Direct {
                 name: "function".to_owned(),
                 is_value: true,
+                uses_this: matches!(function, Expression::FunctionExpression(_))
+                    && self.frames[frame.0].uses_this,
                 ..direct
             };
             self.functions.insert(id, direct);

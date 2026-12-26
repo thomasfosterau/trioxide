@@ -1086,6 +1086,9 @@ impl<'a> Lowerer<'_, 'a> {
                 self.struct_frames.extend(frames);
             }
         }
+        let receivers = analysis.structs.receivers.iter();
+        let frames = receivers.map(|(node, of)| (analysis.frame_of[node], *of));
+        self.struct_frames.extend(frames);
     }
 
     /// The path of a struct's type.
