@@ -38,7 +38,7 @@ jobs:
           shared-key: lint
       - name: The ci job needs every other job
         run: |
-          missing=$(yq '((.jobs | keys) - ["ci"] - .jobs.ci.needs) | join(" ")' .github/workflows/ci.yml)
+          missing=$(yq '((.jobs | keys) - (.jobs.ci.needs + ["ci"])) | join(" ")' .github/workflows/ci.yml)
           if [ -n "$missing" ]; then
             echo "Add to the needs of the ci job: $missing"
             exit 1
