@@ -1,10 +1,9 @@
 //! What sloppy mode does otherwise than strict code: what fails there doesn't throw.
 
-use super::object::put_value as put_strictly;
+use super::{Operand, object::put_value as put_strictly};
 use crate::{
     Attributes, Completion, Object, Property, PropertyKey, PropertyValue, Site, Value,
     environment::Binding, object::create_arguments_object, realm::intrinsics, to_object,
-    to_property_key,
 };
 
 /// The `this` of a sloppy function (`OrdinaryCallBindThis`): always an object.
@@ -48,14 +47,14 @@ pub fn put_number_at(value: &Value, site: &'static Site, new: f64) -> Completion
 }
 
 /// `value[property] = new`.
-pub fn put_element(value: &Value, property: &Value, new: Value) -> Completion<()> {
+pub fn put_element(value: &Value, property: impl Operand, new: Value) -> Completion<()> {
     if value.is_nullish() {
         return super::put_element(value, property, new);
     }
-    if super::object::replace_element(value, property, &new) {
-        return Ok(());
+    match super::object::replace_element(value, property, new) {
+        Ok(()) => Ok(()),
+        Err(new) => put_value(value, &property.to_key()?, new),
     }
-    put_value(value, &to_property_key(property)?, new)
 }
 
 /// [`put_element`] with Numbers.
@@ -64,7 +63,7 @@ pub fn put_number_element(value: &Value, index: f64, new: f64) -> Completion<()>
     if super::object::set_number_element(value, index, new) {
         return Ok(());
     }
-    put_element(value, &Value::number(index), Value::number(new))
+    put_element(value, index, Value::number(new))
 }
 
 /// `super.key = value`.

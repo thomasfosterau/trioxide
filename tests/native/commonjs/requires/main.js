@@ -54,6 +54,8 @@ print(require.cache[require.resolve('./throws')]);
 const module_ = require('./module.mjs');
 print(module_, module_.default(), require('./names.mjs'));
 
+// How bundled code requires what bundlers are to leave alone.
+print(eval("require")("./counter") === require("./counter"), typeof eval("require"));
 print(require('one'), require('one/extra'), require('two').kind, require('@scope/three'));
 import('two').then((two) => print(two.kind, two.default.kind));
 import('./counter.js').then((own) => print(own.default === require('./counter'), Object.keys(own)));

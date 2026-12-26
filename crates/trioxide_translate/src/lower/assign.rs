@@ -323,7 +323,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    let property = self.expression(&it.expression).by_ref();
+                    let property = self.expression(&it.expression).as_operand();
                     let key = self.temporary("key");
                     let _ = write!(out, "let {key} = js::to_property_key({property})?;");
                     let base = format!("&{}", self.super_base());
@@ -510,7 +510,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("{js}::put_number_element({object}, {index}, {value})?;")
             }
             Place::Element(object, property, _) => {
-                let property = property.by_ref();
+                let property = property.as_operand();
                 format!("{js}::put_element({object}, {property}, {owned})?;")
             }
             Place::Super(base, key, this) => {

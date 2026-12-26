@@ -24,6 +24,9 @@ use crate::{
     statics::function_name,
 };
 
+/// How many bytes of Rust are too many for a closure.
+const LONG_CODE: usize = 4000;
+
 /// What a function runs.
 #[derive(Clone, Copy)]
 pub(super) enum Code<'l, 'a> {
@@ -94,13 +97,23 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return self.direct_object(it, function, &key);
         }
         let (frame, code) = self.function_code(it, false);
-        self.create(
-            frame,
-            function_kind(it, is_method),
-            &key,
-            &it.params,
-            &format!("|call| {{ {code} }}"),
-        )
+        let code = self.compiled_code(&code);
+        self.create(frame, function_kind(it, is_method), &key, &it.params, &code)
+    }
+
+    /// What a function object gets for its code: a closure, or the name of a Rust function if the
+    /// code is long. rustc checks a function together with all closures in it, which for a whole
+    /// bundle takes more memory than there is.
+    pub(super) fn compiled_code(&mut self, code: &str) -> String {
+        if code.len() < LONG_CODE {
+            return format!("|call| {{ {code} }}");
+        }
+        let name = self.item_names.unique("code".to_owned());
+        let _ = writeln!(
+            self.items,
+            "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}"
+        );
+        format!("self::{name}")
     }
 
     /// The captured variables of a function are only in its frame, so this comes last.
@@ -162,11 +175,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let code = if let Some(function) = direct.filter(|it| it.needs_object) {
             // A constant of the module holds it.
             self.direct_code(id, code, function, Type::Any);
-            self.direct_object_code(id, function)
+            format!("|call| {}", self.direct_object_code(id, function))
         } else {
             let code =
                 self.in_function(frame, body, |this| this.code(None, Some(&it.params), code));
-            format!("{{ {code} }}")
+            self.compiled_code(&code)
         };
         let kind = if it.r#async { "Async" } else { "Method" };
         let name = bound_name(it).map(|name| format!("js::key!({})", quote(&name)));
@@ -175,7 +188,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             kind,
             name.as_deref().unwrap_or(key),
             &it.params,
-            &format!("|call| {code}"),
+            &code,
         )
     }
 
@@ -194,9 +207,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
             Err(statements) => this.code(None, None, Code::Statements(statements)),
         });
+        let code = self.compiled_code(&code);
         let captures = &self.module.analysis.frames[frame.0].captures;
         let function = format!(
-            "js::function_create(js::FunctionKind::Method, &js::key!(\"\"), 0, {}, |call| {{ {code} }})",
+            "js::function_create(js::FunctionKind::Method, &js::key!(\"\"), 0, {}, {code})",
             self.captures(captures)
         );
         self.with_values(function, captures)
