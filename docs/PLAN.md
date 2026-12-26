@@ -994,8 +994,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   be called with any arguments, and public fields can be assigned wherever the program assigns a
   property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
   field's type, deleting a field or replacing a method through such an object throws. A
-  class and those that extend it share a struct, and have this together or not at all. Classes
-  with a public field that only some instances have, or that extend a built-in don't have this yet, nor do object literals: they are objects as a whole then. Classes whose instances are thrown are put in
+  class and those that extend it share a struct, and have this together or not at all. An instance
+  notes the order in which it gets the public fields that a method assigns first, or that
+  something could look for before (`js::Late`), so that its object only has those, in Node's order.
+  There is room for 16 such steps; a class with more, one that extends a built-in and an object
+  literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose

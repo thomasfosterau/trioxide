@@ -25,6 +25,7 @@ use crate::{
     bound_methods::own_method,
     patterns,
     statics::function_name,
+    structs::bound_field,
 };
 
 /// What leaves a statement early.
@@ -179,8 +180,17 @@ impl<'a> Lowerer<'_, 'a> {
             Statement::ExpressionStatement(_) | Statement::IfStatement(_)
                 if self.is_error_statement(statement) => {}
             Statement::ExpressionStatement(it)
-                if own_method(&it.expression).is_some()
-                    && self.receiver_of(self.frame).is_some() => {}
+                if let Some(name) = own_method(&it.expression)
+                    && let Some(receiver) = self.receiver_of(self.frame) =>
+            {
+                let (structure, _) = self.structure(receiver.of);
+                let name = bound_field(name);
+                let field = structure.fields.iter().position(|it| it.name == name);
+                if let Some(field) = field.filter(|it| structure.is_late(*it)) {
+                    let this = self.this().by_ref();
+                    let _ = writeln!(out, "js::appear({this}, {field});");
+                }
+            }
             Statement::ExpressionStatement(it) => self.discard(&it.expression, out),
             Statement::IfStatement(it) => {
                 let test = self.condition(&it.test);
