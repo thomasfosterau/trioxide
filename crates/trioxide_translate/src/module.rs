@@ -28,7 +28,7 @@ use trioxide_common::{
 use crate::{
     CODE, SourceModule,
     analysis::Analysis,
-    block_functions,
+    block_functions, block_variables,
     bound_methods::{self, Methods},
     class_variables, commonjs, default_exports, keys,
     names::Names,
@@ -290,6 +290,7 @@ pub fn analyse<'a>(
     } else {
         FxHashMap::default()
     };
+    block_variables::find(&mut scoping, &nodes);
     let mut parsed = Parsed {
         module,
         is_library: false,

@@ -177,7 +177,9 @@ impl<'a> Lowerer<'_, 'a> {
                 let holding = self.holding(ty, "holding");
                 writeln!(out, "let {name} = js::Binding::{holding}({value});")
             }
-            Storage::Shared if !variable.is_early && !self.is_hoisted(symbol) => {
+            Storage::Shared
+                if !variable.is_early && !self.is_hoisted(symbol) && !self.is_slot(symbol) =>
+            {
                 writeln!(
                     out,
                     "let {name} = js::Binding::new({});",

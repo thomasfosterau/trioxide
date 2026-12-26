@@ -16,6 +16,7 @@
 mod analysis;
 mod bigints;
 mod block_functions;
+mod block_variables;
 mod bound_methods;
 mod bounds;
 mod class_variables;

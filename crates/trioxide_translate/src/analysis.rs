@@ -88,7 +88,13 @@ pub enum Capture {
     HomeObject,
     /// The constructor, for `super(…)` in an arrow function.
     ActiveFunction,
+    /// The variables of a frame that share a binding.
+    Scope(FrameId),
 }
+
+/// How many captured variables of a function get a binding for all of them. Every function that
+/// uses one of them then keeps all alive, and can be part of more cycles, so it takes several.
+const SCOPE: usize = 8;
 
 /// One frame.
 #[derive(Debug)]
@@ -108,6 +114,9 @@ pub struct Frame {
     pub uses_arguments: bool,
     /// Whether it reads `arguments.length`.
     pub uses_argument_count: bool,
+    /// Whether it reads elements of `arguments` or passes them on with `apply`, without the
+    /// object unless [`uses_arguments`](Self::uses_arguments) is set.
+    reads_arguments: bool,
     /// Whether its code isn't strict.
     pub is_sloppy: bool,
     /// Whether something else may change its `arguments`, or see changes of its parameters there.
@@ -419,6 +428,8 @@ pub struct Analysis {
     pub frames: Vec<Frame>,
     pub frame_of: FxHashMap<NodeId, FrameId>,
     pub variables: FxHashMap<SymbolId, Variable>,
+    /// Those that share a binding with others of the same frame, with their places in it.
+    pub slots: FxHashMap<SymbolId, usize>,
     pub private_names: Vec<PrivateNameInfo>,
     /// The private names each class declares.
     pub class_private_names: FxHashMap<NodeId, Vec<usize>>,
@@ -441,6 +452,8 @@ pub struct Analysis {
     views: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
     pub argument_counts: FxHashSet<NodeId>,
+    /// The `arguments[…]` and `….apply(…, arguments)` that need no object for `arguments`.
+    pub argument_reads: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
     pub suspending: FxHashSet<NodeId>,
     /// See [`bounds::find`].
@@ -526,6 +539,8 @@ pub(crate) struct Collector<'s, 'a> {
     /// The variables that the declarations of functions in blocks assign.
     block_assignments: &'s FxHashMap<NodeId, SymbolId>,
     argument_counts: FxHashMap<NodeId, FrameId>,
+    /// The same for [`Analysis::argument_reads`].
+    argument_reads: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
     awaited: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
@@ -609,6 +624,7 @@ impl<'a> Collector<'_, 'a> {
             shared: Vec::new(),
             uses_arguments: false,
             uses_argument_count: false,
+            reads_arguments: false,
             is_sloppy: false,
             shares_arguments: false,
             mapped: Vec::new(),
@@ -771,6 +787,46 @@ impl<'a> Collector<'_, 'a> {
         let counts = self.argument_counts.iter();
         let lasting = counts.filter(|(_, frame)| self.frames[frame.0].uses_argument_count);
         lasting.map(|(node, _)| *node).collect()
+    }
+
+    /// The same for the other uses that don't need the object.
+    fn lasting_argument_reads(&self) -> FxHashSet<NodeId> {
+        let reads = self.argument_reads.iter();
+        let lasting = reads.filter(|(_, frame)| !self.frames[frame.0].uses_arguments);
+        lasting.map(|(node, _)| *node).collect()
+    }
+
+    /// Whether an expression is the `arguments` of the function it is in.
+    fn is_own_arguments(&self, it: &Expression<'a>) -> bool {
+        let kind = self.frames[self.current.0].kind;
+        matches!(it, Expression::Identifier(id)
+            if id.name == "arguments" && self.symbol(id).is_none())
+            && !matches!(kind, FrameKind::Arrow | FrameKind::Program)
+    }
+
+    /// Notes a use of `arguments` that only needs what was passed.
+    fn read_arguments(&mut self, node: NodeId) {
+        self.argument_reads.insert(node, self.current);
+        let frame = &mut self.frames[self.current.0];
+        frame.reads_arguments = true;
+        frame.uses_call = true;
+    }
+
+    /// Has a function use the object if reading `arguments` could give what was assigned to a
+    /// parameter.
+    fn settle_arguments(&mut self, params: &FormalParameters<'a>) {
+        let frame = &self.frames[self.current.0];
+        if !frame.is_sloppy || !frame.reads_arguments || frame.uses_arguments {
+            return;
+        }
+        let patterns = params.items.iter().map(|it| &it.pattern);
+        let mut ids = patterns.flat_map(|it| it.get_binding_identifiers());
+        if ids.any(|id| {
+            let symbol = id.symbol_id.get();
+            symbol.is_some_and(|it| self.scoping.symbol_is_mutated(it))
+        }) {
+            self.use_own(Capture::Arguments);
+        }
     }
 
     /// The arrow functions that use the `this`, `arguments` and so on of the function around
@@ -988,6 +1044,19 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         walk::walk_static_member_expression(self, it);
     }
 
+    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
+        if !it.optional
+            && self.is_own_arguments(&it.object)
+            && let Expression::Identifier(id) = &it.object
+            && self.only_reads_arguments(id)
+        {
+            self.read_arguments(it.node_id.get());
+            self.visit_expression(&it.expression);
+            return;
+        }
+        walk::walk_computed_member_expression(self, it);
+    }
+
     fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
         walk::walk_unary_expression(self, it);
         if it.operator == UnaryOperator::Delete {
@@ -1200,6 +1269,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         self.in_frame(it.node_id.get(), FrameKind::Function, hoisted, |this| {
             this.note_strictness(it.scope_id.get());
             walk::walk_function(this, it, flags);
+            this.settle_arguments(&it.params);
             this.frames[this.current.0].mapped = this.mapped_parameters(this.current, &it.params);
         });
         if let Some(variable) = self.block_assignments.get(&it.node_id.get()) {
@@ -1422,6 +1492,14 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 callee,
                 arguments: argument_count(&it.arguments),
             });
+        }
+        if let Some((method, [this, list])) = applied(it)
+            && self.is_own_arguments(list)
+        {
+            self.read_arguments(it.node_id.get());
+            self.visit_expression(&method.object);
+            self.visit_expression(this);
+            return;
         }
         walk::walk_call_expression(self, it);
         self.needs_object(&it.callee);
@@ -1688,6 +1766,7 @@ impl<'a> Collector<'_, 'a> {
         };
         if let Some((frame, direct)) = self.describe(id, params, body)
             && !self.frames[frame.0].uses_argument_count
+            && !self.frames[frame.0].reads_arguments
         {
             let direct = Direct {
                 name: "function".to_owned(),
@@ -1747,6 +1826,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
             shared: Vec::new(),
             uses_arguments: false,
             uses_argument_count: false,
+            reads_arguments: false,
             is_sloppy: false,
             shares_arguments: false,
             mapped: Vec::new(),
@@ -1778,6 +1858,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         math_is_intrinsic: true,
         block_assignments: &module.block_assignments,
         argument_counts: FxHashMap::default(),
+        argument_reads: FxHashMap::default(),
         suspending: FxHashSet::default(),
         awaited: FxHashMap::default(),
         nodes_open: Vec::new(),
@@ -2359,6 +2440,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             frames: Vec::new(),
             frame_of: std::mem::take(&mut collector.frame_of),
             variables: self.variables,
+            slots: FxHashMap::default(),
             private_names: std::mem::take(&mut collector.private_names),
             class_private_names: std::mem::take(&mut collector.class_private_names),
             private_references: std::mem::take(&mut collector.private_references),
@@ -2371,6 +2453,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             arrays: stack::arrays(&collector),
             views: data_views::find(&collector),
             argument_counts: collector.lasting_argument_counts(),
+            argument_reads: collector.lasting_argument_reads(),
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
             inside: bounds::find(
@@ -2429,6 +2512,7 @@ impl Analysis {
                 self.by_reference.insert(*symbol);
             }
         }
+        self.slots = self.shared_slots(&collector);
         let mut frames = collector.frames;
         for name in &mut self.private_names {
             name.frame = home(&frames, name.frame);
@@ -2456,7 +2540,12 @@ impl Analysis {
             })
             .map(|reference| {
                 let home = self.variables[&reference.symbol].frame;
-                (Capture::Symbol(reference.symbol), reference.frame, home)
+                let capture = if self.slots.contains_key(&reference.symbol) {
+                    Capture::Scope(home)
+                } else {
+                    Capture::Symbol(reference.symbol)
+                };
+                (capture, reference.frame, home)
             })
             .chain(collector.private_uses.iter().filter_map(|&(id, frame)| {
                 let name = &self.private_names[id];
@@ -2476,6 +2565,91 @@ impl Analysis {
         self.frames = frames;
         self.name(scoping);
     }
+
+    /// Whether the binding of a variable is made once in a call of the function with this frame.
+    fn is_declared_once(
+        &self,
+        symbol: SymbolId,
+        frame: FrameId,
+        (scoping, nodes): (&Scoping, &AstNodes<'_>),
+    ) -> bool {
+        let flags = scoping.symbol_flags(symbol);
+        if flags.intersects(SymbolFlags::Class | SymbolFlags::CatchVariable) {
+            return false;
+        }
+        let declaration = scoping.symbol_declaration(symbol);
+        if matches!(nodes.kind(declaration), AstKind::Function(it) if it.is_expression()) {
+            return false;
+        }
+        for kind in nodes.ancestor_kinds(declaration) {
+            if kind.is_iteration_statement() && !is_var(flags) {
+                return false;
+            }
+            if kind.is_function_like() || matches!(kind, AstKind::StaticBlock(_)) {
+                // The code of some callbacks is in the function around them.
+                return self.frame_of.get(&kind.node_id()) == Some(&frame);
+            }
+        }
+        false
+    }
+
+    /// The places of the variables that share a binding with others of the same function. `var`s
+    /// come first, as they start as `undefined`.
+    fn shared_slots(&self, collector: &Collector<'_, '_>) -> FxHashMap<SymbolId, usize> {
+        let mapped: FxHashSet<SymbolId> = collector
+            .frames
+            .iter()
+            .flat_map(|frame| frame.mapped.iter().flatten().copied())
+            .collect();
+        let mut scopes: FxHashMap<FrameId, Vec<(bool, SymbolId)>> = FxHashMap::default();
+        for (symbol, variable) in &self.variables {
+            if variable.storage == Storage::Shared
+                && variable.frame != PROGRAM
+                && !matches!(variable.ty, Type::Instance(_) | Type::Mixed(_))
+                && !mapped.contains(symbol)
+                && !collector.parameters.contains(symbol)
+                && self.is_declared_once(
+                    *symbol,
+                    variable.frame,
+                    (collector.scoping, collector.nodes),
+                )
+            {
+                let is_var = is_var(collector.scoping.symbol_flags(*symbol));
+                let scope = scopes.entry(variable.frame).or_default();
+                scope.push((!is_var, *symbol));
+            }
+        }
+        let mut slots = FxHashMap::default();
+        for scope in scopes.values_mut().filter(|scope| scope.len() >= SCOPE) {
+            scope.sort_unstable();
+            for (slot, (_, symbol)) in scope.iter().enumerate() {
+                slots.insert(*symbol, slot);
+            }
+        }
+        slots
+    }
+}
+
+/// The method and arguments of an `f.apply(…, …)`.
+pub(crate) fn applied<'e, 'a>(
+    it: &'e CallExpression<'a>,
+) -> Option<(&'e StaticMemberExpression<'a>, [&'e Expression<'a>; 2])> {
+    let Expression::StaticMemberExpression(method) = &it.callee else {
+        return None;
+    };
+    let [this, list] = it.arguments.as_slice() else {
+        return None;
+    };
+    let is_plain = method.property.name == "apply" && !method.optional && !it.optional;
+    let is_super = matches!(method.object, Expression::Super(_));
+    (is_plain && !is_super)
+        .then(|| Some((&**method, [this.as_expression()?, list.as_expression()?])))
+        .flatten()
+}
+
+/// Whether these are the flags of a `var`.
+pub(crate) fn is_var(flags: SymbolFlags) -> bool {
+    flags.intersects(SymbolFlags::FunctionScopedVariable) && !flags.is_function()
 }
 
 /// Finds the structs of the program, and what each module has of them.
@@ -4274,13 +4448,21 @@ impl Analysis {
                 .enumerate()
                 .filter(|(_, name)| !name.is_static && name.frame.0 == index)
                 .map(|(id, _)| Capture::Private(id));
-            let all: Vec<Capture> = captures
+            let mut all: Vec<Capture> = captures
                 .into_iter()
                 .chain(own.map(|(symbol, _)| Capture::Symbol(*symbol)))
                 .chain(private)
                 .collect();
+            let is_scope = |symbol: &SymbolId| self.variables[symbol].frame.0 == index;
+            if self.slots.keys().any(is_scope) {
+                all.push(Capture::Scope(FrameId(index)));
+            }
+            all.retain(|capture| {
+                !matches!(capture, Capture::Symbol(symbol) if self.slots.contains_key(symbol))
+            });
             for capture in all {
                 let text = match capture {
+                    Capture::Scope(_) => "scope",
                     Capture::Symbol(symbol) => scoping.symbol_name(symbol),
                     Capture::Private(id) => private_name_text(&self.private_names[id].name),
                     _ => continue,

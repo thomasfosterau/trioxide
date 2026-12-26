@@ -22,7 +22,8 @@ use super::{
     structs::{self, FieldAccess, tag_as},
 };
 use crate::analysis::{
-    Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, binary_type, math_constant,
+    Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied, binary_type,
+    math_constant,
 };
 use crate::{
     module::constant_specifier,
@@ -215,6 +216,17 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 if let Some(element) = self.string_element(it) {
                     return element;
+                }
+                if self.reads_arguments(it.node_id.get()) {
+                    let index = self.expression(&it.expression);
+                    let object = self.arguments_object();
+                    return Ex::value(if index.ty == Type::Number {
+                        let index = index.to_number();
+                        format!("js::argument_at(call.arguments, {index}, || {object})?")
+                    } else {
+                        let index = index.by_ref();
+                        format!("js::argument_element(call.arguments, {index}, || {object})?")
+                    });
                 }
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
@@ -688,7 +700,32 @@ impl<'a> Lowerer<'_, 'a> {
         format!("js::Callee {{ function: {function}, this: {this} }}")
     }
 
+    /// Whether this reads `arguments` where there is no object for it.
+    fn reads_arguments(&self, node: NodeId) -> bool {
+        self.module.analysis.argument_reads.contains(&node)
+    }
+
+    /// `f.apply(…, arguments)` in a function that has no object for `arguments`.
+    fn apply_arguments(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (method, [this, _]) = applied(it).filter(|_| self.reads_arguments(it.node_id.get()))?;
+        let source = quote(&self.describe(&it.callee));
+        let function = self.expression(&method.object).owned();
+        let this = self.expression(this).owned();
+        let object = self.arguments_object();
+        let [function_name, method_name, this_name] =
+            ["function", "method", "this_value"].map(|name| self.temporary(name));
+        Some(Ex::value(format!(
+            "{{ let {function_name} = {function};
+                let {method_name} = js::Method::member(&{function_name}, js::site!(\"apply\"))?;
+                let {this_name} = {this};
+                {method_name}.apply(&{this_name}, call.arguments, || {object}, {source})? }}"
+        )))
+    }
+
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
+        if let Some(call) = self.apply_arguments(it) {
+            return call;
+        }
         if matches!(it.callee, Expression::Super(_)) {
             if let Some(call) = self.parent_call(it) {
                 return call;

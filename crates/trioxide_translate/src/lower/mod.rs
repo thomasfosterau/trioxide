@@ -900,12 +900,23 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// The Rust name of a variable or private name where the code being generated uses it.
     fn name(&self, capture: Capture) -> String {
         let analysis = &self.module.analysis;
+        if let Capture::Symbol(symbol) = capture
+            && let Some(slot) = analysis.slots.get(&symbol)
+        {
+            let scope = self.name(Capture::Scope(analysis.variables[&symbol].frame));
+            return format!("{scope}.slot({slot})");
+        }
         analysis
             .statics
             .get(&capture)
             .or_else(|| analysis.frames[self.frame.0].names.get(&capture))
             .cloned()
             .unwrap_or_else(|| "unresolved".to_owned())
+    }
+
+    /// Whether a variable shares its binding with others.
+    fn is_slot(&self, symbol: SymbolId) -> bool {
+        self.module.analysis.slots.contains_key(&symbol)
     }
 
     fn js_name(&self, symbol: SymbolId) -> &'g str {
@@ -1200,7 +1211,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     fn captured_name(&self, capture: Capture) -> String {
         match capture {
-            Capture::Symbol(_) | Capture::Private(_) => self.name(capture),
+            Capture::Symbol(_) | Capture::Private(_) | Capture::Scope(_) => self.name(capture),
             Capture::This => "this".to_owned(),
             Capture::Arguments => "arguments".to_owned(),
             Capture::NewTarget => "new_target".to_owned(),
