@@ -270,7 +270,10 @@ pub fn evaluate() -> js::Completion<()> {
         while i < 9_i64 {
             {
                 steps_2 = steps_2 + steps.property(&direction)?.number();
-                direction = self::turned_direct(direction, (i % 4_i64) == 0_i64)?;
+                direction = self::turned_direct(
+                    direction,
+                    ((i as u32 % 4_i64 as u32) as i64) == 0_i64,
+                )?;
             }
             i += 1;
         }

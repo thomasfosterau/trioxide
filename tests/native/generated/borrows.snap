@@ -55,7 +55,8 @@ fn weigh_direct(count: &js::Value) -> js::Completion<js::JsString> {
                         &js::concat(
                             &[js::Part::ascii("item "), js::Part::number((index as f64))],
                         )?,
-                        (js::rounded_integer(index * 7_i64) % 5_i64),
+                        ((js::rounded_integer(index * 7_i64) as u64 % 5_i64 as u64)
+                            as i64),
                     )?,
                 )?;
             }
