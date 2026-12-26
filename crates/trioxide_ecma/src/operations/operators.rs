@@ -131,26 +131,48 @@ numeric_operators! {
 /// `Number::remainder`. Rust's `%` is exact, but slow even for the whole numbers that nearly every
 /// program uses it with.
 #[inline]
+pub fn number_remainder(x: f64, y: f64) -> f64 {
+    // A negative dividend, -0 too, can give -0.
+    if x.is_sign_positive()
+        && let Some(remainder) = whole_remainder(x, y)
+    {
+        return remainder;
+    }
+    other_remainder(x, y)
+}
+
+#[inline(never)]
+fn other_remainder(x: f64, y: f64) -> f64 {
+    if x.is_sign_positive() && y > 0.0 {
+        return x % y;
+    }
+    // The sign is that of the dividend.
+    whole_remainder(x.abs(), y.abs()).map_or_else(|| x % y, |it| it.copysign(x))
+}
+
+/// The remainder of two numbers that aren't negative, if they are whole and not too large.
+#[inline(always)]
 #[expect(
-    clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::float_cmp,
     reason = "only used where the conversions are exact"
 )]
-pub fn number_remainder(x: f64, y: f64) -> f64 {
-    const LIMIT: i64 = 1 << 53;
-    let (dividend, divisor) = (x as i64, y as i64);
-    // A negative dividend, -0 too, can give -0.
-    let is_whole = x.is_sign_positive()
-        && dividend as f64 == x
-        && divisor as f64 == y
-        && dividend <= LIMIT
-        && (1..=LIMIT).contains(&divisor);
-    if is_whole {
-        (dividend % divisor) as f64
-    } else {
-        x % y
+fn whole_remainder(x: f64, y: f64) -> Option<f64> {
+    const LIMIT: f64 = (1_u64 << 53) as f64;
+    if !(x <= LIMIT && (1.0..=LIMIT).contains(&y)) {
+        return None;
     }
+    // SAFETY: both are between 0 and 2^53.
+    let (dividend, divisor) = unsafe { (x.to_int_unchecked::<i64>(), y.to_int_unchecked::<i64>()) };
+    let is_whole = dividend as f64 == x && divisor as f64 == y;
+    is_whole.then(|| {
+        let (dividend, divisor) = (dividend.cast_unsigned(), divisor.cast_unsigned());
+        // Processors divide 32 bits sooner than 64.
+        match (u32::try_from(dividend), u32::try_from(divisor)) {
+            (Ok(dividend), Ok(divisor)) => f64::from(dividend % divisor),
+            _ => (dividend % divisor) as f64,
+        }
+    })
 }
 
 /// `Number::exponentiate`.
@@ -351,6 +373,8 @@ mod tests {
             3.0,
             7.25,
             100.0,
+            4_294_967_295.0,
+            4_294_967_296.0,
             4_294_967_297.0,
             9_007_199_254_740_991.0,
             9_007_199_254_740_992.0,

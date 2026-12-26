@@ -715,6 +715,16 @@ fn tag_of(text: &str) -> String {
     format!("const {{ js::Tag::of(&crate::TAGS, {text}) }}")
 }
 
+/// What a Rust variable of this type holds before it gets its first value, which nothing reads.
+fn blank(ty: Type) -> &'static str {
+    match ty {
+        Type::Number => "f64::NAN",
+        Type::Integer | Type::BigInt(_) => "0",
+        Type::Boolean => "false",
+        ty => undefined(ty),
+    }
+}
+
 /// `undefined` in the representation of an optional type.
 fn undefined(ty: Type) -> &'static str {
     match ty {

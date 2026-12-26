@@ -170,6 +170,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let consequent = self.expression(&it.consequent);
                 let alternate = self.expression(&it.alternate);
+                if ty == Type::Number
+                    && let Some(choice) = self.whole_choice(it, &test, &consequent, &alternate)
+                {
+                    return choice;
+                }
                 let parts = match (&consequent.text, &alternate.text) {
                     (Some(one), Some(other)) => Some(vec![format!(
                         "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
@@ -451,6 +456,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// Ends a block that evaluates to an expression. `code` starts with `{`.
     fn block_value(&mut self, mut code: String, last: &Expression<'a>) -> Ex {
         let value = self.expression(last);
+        if value.is_whole() {
+            return Ex::wide(format!("({code}{} }})", value.to_whole()));
+        }
         let ty = value.ty;
         code.push_str(&value.represented_as(ty));
         code.push_str(" }");
@@ -1379,6 +1387,11 @@ impl<'a> Lowerer<'_, 'a> {
                 })
                 .collect()
         };
+        if code.is_empty()
+            && let Some(result) = self.whole_math(function, it, &numbers)
+        {
+            return result;
+        }
         let arguments: Vec<&str> = numbers.iter().map(|it| it.code.as_str()).collect();
         let result = match function {
             MathFunction::Function("clz32") => {
@@ -2275,7 +2288,13 @@ impl<'a> Lowerer<'_, 'a> {
                         return Some(Ex::boolean(format!("{left} {symbol} {right}")));
                     }
                 }
-                let (left, right) = (left.string_place(), right.string_place());
+                let (left, right) = (
+                    left.string_place(),
+                    match right.ty {
+                        Type::BigInt(_) => format!("js::OptionalBigInt::of({})", right.code),
+                        _ => right.string_place(),
+                    },
+                );
                 Some(Ex::boolean(format!("{left} {symbol} {right}")))
             }
             Op::StrictEquality
