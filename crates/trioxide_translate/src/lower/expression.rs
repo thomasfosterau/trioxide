@@ -514,7 +514,14 @@ impl<'a> Lowerer<'_, 'a> {
             return Ex::undefined();
         }
         if frame.is_derived_constructor && self.receiver_of(own).is_none() {
-            return Ex::value("this.this()?");
+            return if self.is_shared(Capture::This) {
+                Ex::value("this.this()?")
+            } else {
+                Ex {
+                    kind: Kind::Reference,
+                    ..Ex::value("this.this()?")
+                }
+            };
         }
         if self.is_shared(Capture::This) {
             return match self.receiver_of(own) {
@@ -1737,6 +1744,25 @@ impl<'a> Lowerer<'_, 'a> {
                         "{{ let {key_name} = {key}; let value = {function}.into(); {object}.literal_property({key_name}, value); }}"
                     )
                 }
+                ObjectPropertyKind::MethodProperty(method) if !self.uses_super(method) => {
+                    let define = match method.kind {
+                        ObjectMethodKind::Set => "literal_setter",
+                        _ => "literal_getter",
+                    };
+                    if let Some(key) = Self::static_key(&method.key) {
+                        let name = accessor_name(method.kind, &key);
+                        let function = self.function(&method.value, &name, true);
+                        write!(code, "{object}.{define}(&{key}, {function});")
+                    } else {
+                        let key = self.key(&method.key);
+                        let name = accessor_name(method.kind, &key_name);
+                        let function = self.function(&method.value, &name, true);
+                        write!(
+                            code,
+                            "{{ let {key_name} = {key}; let value = {function}; {object}.{define}(&{key_name}, value); }}"
+                        )
+                    }
+                }
                 ObjectPropertyKind::MethodProperty(method) => {
                     let define = match method.kind {
                         ObjectMethodKind::Method => "define_method",
@@ -1760,9 +1786,13 @@ impl<'a> Lowerer<'_, 'a> {
     /// Whether a method is like any other property, as nothing in it says `super`. Such a method
     /// needn't know its object, with which it would be a cycle.
     fn is_plain_method(&self, it: &ObjectMethodProperty<'a>) -> bool {
+        it.kind == ObjectMethodKind::Method && !self.uses_super(it)
+    }
+
+    fn uses_super(&self, it: &ObjectMethodProperty<'a>) -> bool {
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&it.value.node_id.get()];
-        it.kind == ObjectMethodKind::Method && !analysis.frames[frame.0].uses_super
+        analysis.frames[frame.0].uses_super
     }
 
     fn template(&mut self, it: &TemplateLiteral<'a>) -> Ex {
@@ -2525,12 +2555,20 @@ impl<'a> Lowerer<'_, 'a> {
 const NO_SUPER: &str =
     "return Err(js::reference_error(\"Unsupported reference to 'super'\").into())";
 
+/// The key of a name with a prefix.
+fn prefixed(prefix: &str, key: &str) -> String {
+    match key.strip_prefix("js::key!(\"") {
+        Some(rest) => format!("js::key!(\"{prefix} {rest}"),
+        None => format!("{key}.prefixed(\"{prefix}\")"),
+    }
+}
+
 /// The name of a method: getters and setters have a prefix.
 pub(super) fn accessor_name(kind: ObjectMethodKind, key: &str) -> String {
     match kind {
         ObjectMethodKind::Method => key.to_owned(),
-        ObjectMethodKind::Get => format!("{key}.prefixed(\"get\")"),
-        ObjectMethodKind::Set => format!("{key}.prefixed(\"set\")"),
+        ObjectMethodKind::Get => prefixed("get", key),
+        ObjectMethodKind::Set => prefixed("set", key),
     }
 }
 

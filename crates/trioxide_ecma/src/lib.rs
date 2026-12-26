@@ -136,16 +136,18 @@ pub use self::{
         legacy_decorate_metadata, legacy_decorate_param,
     },
     disposable::Disposables,
-    environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
+    environment::{
+        Binding, DerivedThis, ModuleBinding, OwnThis, assign_to_constant, check_declared,
+    },
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
         Face, Faced, FacedClass, Given, Late, appear, check_constructed, face, fitting, handed,
         instance_behind, known_instance,
     },
     function::{
-        Call, Code, Depth, FunctionKind, Lent, LentText, OwnedCall, derived_constructor_result,
-        function_create, lent, make_method, native_closure, native_function, shared_closure,
-        with_instances, with_values,
+        AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
+        bindings, captured, derived_constructor_result, function_create, lent, make_method,
+        native_closure, native_function, shared_closure,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},

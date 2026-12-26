@@ -310,28 +310,29 @@ fn counter_later_direct(this: &js::Instance<Counter>) -> js::Completion {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::Value::Object(
-            js::with_instances(
-                js::function_create(
-                    js::FunctionKind::Method,
-                    &js::key!(""),
-                    0,
+            js::function_create(
+                js::FunctionKind::Method,
+                &js::key!(""),
+                0,
+                js::captured(
                     [],
-                    |call| {
-                        let [this] = call.instances();
-                        let this = &*this.instance::<Counter>();
-                        Ok(
-                            js::Value::number(
-                                (({
-                                    let old = (this).count.get();
-                                    let updated = js::rounded_integer(old + 1);
-                                    (this).count.set(updated);
-                                    updated
-                                }) as f64),
-                            ),
-                        )
-                    },
+                    [],
+                    [js::Kept::of_cyclic::<Counter>(this.as_nullable())],
                 ),
-                [js::Kept::of_cyclic::<Counter>(this.as_nullable())],
+                |call| {
+                    let [this] = call.instances();
+                    let this = &*this.instance::<Counter>();
+                    Ok(
+                        js::Value::number(
+                            (({
+                                let old = (this).count.get();
+                                let updated = js::rounded_integer(old + 1);
+                                (this).count.set(updated);
+                                updated
+                            }) as f64),
+                        ),
+                    )
+                },
             ),
         ),
     );

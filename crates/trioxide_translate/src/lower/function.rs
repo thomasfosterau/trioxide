@@ -176,12 +176,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         code: &str,
     ) -> String {
         let captures = &self.module.analysis.frames[frame.0].captures;
-        let function = format!(
+        format!(
             "js::function_create(js::FunctionKind::{kind}, &{key}, {}, {}, {code})",
             length(params),
             self.captures(captures)
-        );
-        self.with_values(function, captures)
+        )
     }
 
     /// Lowers a function's code, which uses a variable `call`.
@@ -263,11 +262,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         });
         let code = self.compiled_code(&code);
         let captures = &self.module.analysis.frames[frame.0].captures;
-        let function = format!(
+        format!(
             "js::function_create(js::FunctionKind::Method, &js::key!(\"\"), 0, {}, {code})",
             self.captures(captures)
-        );
-        self.with_values(function, captures)
+        )
     }
 
     pub(super) fn code(
@@ -456,7 +454,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         out.push_str(&self.capture_list());
         if frame.is_derived_constructor && self.body.receiver.is_none() {
-            out.push_str("let this = js::Binding::uninitialized();\n");
+            let kind = if frame.shared.contains(&Capture::This) {
+                "Binding::uninitialized"
+            } else {
+                "OwnThis::new"
+            };
+            let _ = writeln!(out, "let this = js::{kind}();");
         }
         if frame.uses_argument_count {
             out.push_str("let argument_count = call.argument_count();\n");
