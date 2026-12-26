@@ -271,3 +271,35 @@ console.log('html');
 --> another
 console.log(function (a, b) { return a; }.length);
 module.exports = self;
+
+// Parameters with the same name
+function twice(a, b, a) {
+  return [a, b];
+}
+console.log(twice(1, 2, 3), twice(1));
+
+// Functions in blocks next to a `let` with their name
+(function () {
+  console.log(typeof f);
+  {
+    let f = 123;
+    if (true) function f() {}
+    console.log(f);
+  }
+  console.log(typeof f);
+  {
+    if (true) function g() { return 'g'; }
+    console.log(g());
+  }
+  console.log(g());
+})();
+(function () {
+  function same() {}
+  var same = 1;
+})();
+
+// `arguments` in parameters is never the body's
+(function (x = arguments) {
+  function arguments() {}
+  console.log(typeof arguments, typeof x, x.length);
+})();

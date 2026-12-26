@@ -29,3 +29,7 @@ export function longest(text: string) {
   for (const flag of isLong) if (flag) words[0] = "long";
   return isLong[3] ? words[0] : words.filter((word) => word === "ab").join();
 }
+
+export function isDate(value: unknown): boolean {
+  return value instanceof Date;
+}

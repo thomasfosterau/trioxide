@@ -4,9 +4,9 @@
 use std::cell::RefCell;
 
 use crate::{
-    Attributes, Call, Completion, JsString, Object, StringBuilder, Throw, Value,
+    Attributes, Call, Completion, JsString, Object, StringBuilder, Throw, Units, Value,
     builtins::{Slots, create_from_constructor, dom_exception, typed_array},
-    error, get_v, get_v_at, key,
+    error, get_v, get_v_at, key, literal, object_literal,
     realm::{Intrinsics, intrinsics},
     site, to_boolean, to_string,
 };
@@ -70,28 +70,32 @@ fn encode(text: &JsString) -> Vec<u8> {
 fn encode_into(call: &Call<'_>) -> Completion {
     let text = to_string(call.borrowed(0))?;
     let target = call.argument(1);
-    let Some(Slots::TypedArray(array)) = target.as_object().map(Object::slots) else {
-        return Err(error::type_error(
-            "The \"dest\" argument must be an instance of Uint8Array.",
-        ));
+    let array = match target.as_object().map(Object::slots) {
+        Some(Slots::TypedArray(array)) if array.is_bytes() => array,
+        _ => {
+            return Err(error::type_error(
+                "The \"dest\" argument must be an instance of Uint8Array.",
+            ));
+        }
     };
     let room = array.length().unwrap_or(0);
-    let (mut read, mut written) = (0, 0);
+    let mut bytes = Vec::with_capacity(room.min(text.len()));
+    if let Units::Latin1(units) = text.units() {
+        let ascii = units.iter().take(room).take_while(|unit| unit.is_ascii());
+        bytes.extend(ascii);
+    }
+    let mut read = bytes.len();
     while let Some((point, width)) = text.code_point_at(read) {
         let character = char::from_u32(point).unwrap_or('\u{fffd}');
-        if written + character.len_utf8() > room {
+        if bytes.len() + character.len_utf8() > room {
             break;
         }
-        for byte in character.encode_utf8(&mut [0; 4]).bytes() {
-            array.set(written, &f64::from(byte).into())?;
-            written += 1;
-        }
+        bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
         read += width;
     }
-    let result = Object::new();
-    result.define(key!("read"), read.into(), Attributes::ALL);
-    result.define(key!("written"), written.into(), Attributes::ALL);
-    Ok(result.into())
+    array.write_bytes(0, &bytes);
+    let keys = literal![key!("read"), key!("written")];
+    Ok(object_literal(keys, [read.into(), bytes.len().into()]).into())
 }
 
 fn invalid_data(encoding: Encoding) -> Throw {

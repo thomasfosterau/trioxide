@@ -50,8 +50,8 @@ fn box_constructor_direct(
     if item.is_null() {
         return Ok(js::Value::Undefined);
     }
-    js::Method::member(&js::get_v_at(this, js::site!("items"))?, js::site!("push"))?
-        .call(js::only(item), "this.items.push")?;
+    js::Push::of(&js::get_v_at(this, js::site!("items"))?, js::site!("push"))?
+        .call(item.clone(), "this.items.push")?;
     js::put_value_at(
         this,
         js::site!("label"),
