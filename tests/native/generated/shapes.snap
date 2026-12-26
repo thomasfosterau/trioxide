@@ -142,7 +142,7 @@ fn main_direct(count: &js::Value) -> js::Completion<f64> {
     let results = self::list_new([]);
     {
         let mut index = 0_i64;
-        while js::is_less_than(&js::Value::number((index as f64)), count)? {
+        while js::is_less_than((index as f64), count)? {
             {
                 results
                     .push(
@@ -188,7 +188,7 @@ fn cache_get_direct(
     return Ok({
         let current = (this).box_.get();
         if current.is_nullish() {
-            let assigned = if js::is_greater_than(count, &js::Value::number(1.0))? {
+            let assigned = if js::is_greater_than(count, 1.0)? {
                 js::Mixed::Object(self::object_new(count.clone()))
             } else {
                 js::Mixed::Text(js::text!("one"))

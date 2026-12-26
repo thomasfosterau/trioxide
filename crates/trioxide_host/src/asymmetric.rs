@@ -345,10 +345,10 @@ fn limits(value: &Value) -> Completion<Option<Limits>> {
         return Ok(None);
     }
     let algorithm = |index: f64| {
-        let name = js::to_string(&js::get_v(value, &js::to_property_key(&index.into())?)?)?;
+        let name = js::to_string(&js::get_v(value, &js::to_property_key(index)?)?)?;
         Completion::Ok(Algorithm::named(name.as_ascii().unwrap_or_default()))
     };
-    let salt = js::to_number(&js::get_v(value, &js::to_property_key(&2.0.into())?)?)?;
+    let salt = js::to_number(&js::get_v(value, &js::to_property_key(2.0)?)?)?;
     let [Some(hash), Some(mask)] = [algorithm(0.0)?, algorithm(1.0)?] else {
         return Ok(None);
     };

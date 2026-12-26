@@ -47,7 +47,7 @@ fn weigh_direct(count: &js::Value) -> js::Completion<js::JsString> {
     let bag = self::bag_new()?;
     {
         let mut index = 0_i64;
-        while js::is_less_than(&js::Value::number((index as f64)), count)? {
+        while js::is_less_than((index as f64), count)? {
             {
                 self::bag_add_direct(
                     &bag,
