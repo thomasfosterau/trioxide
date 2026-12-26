@@ -67,6 +67,7 @@ enum Packed {
     },
     Exception(Flat, Flat),
     Buffer(Vec<u8>, Option<usize>),
+    ImmutableBuffer(Vec<u8>),
     Shared(Arc<SharedBlock>, Option<usize>),
     View {
         /// `None` for a `DataView`.
@@ -177,7 +178,11 @@ impl Packer {
                     Packed::Shared(block, max_length)
                 } else {
                     let (bytes, max_length) = typed_array::take_buffer(buffer);
-                    Packed::Buffer(bytes, max_length)
+                    if buffer.is_immutable() {
+                        Packed::ImmutableBuffer(bytes)
+                    } else {
+                        Packed::Buffer(bytes, max_length)
+                    }
                 }
             }
             Slots::TypedArray(_) | Slots::DataView(_) => {
@@ -374,6 +379,7 @@ impl Unpacker {
             Packed::Buffer(bytes, max_length) => {
                 note(typed_array::create_buffer(bytes, max_length))
             }
+            Packed::ImmutableBuffer(bytes) => note(typed_array::immutable_buffer(bytes)),
             Packed::Shared(block, max_length) => {
                 note(typed_array::create_shared_buffer(block, max_length))
             }

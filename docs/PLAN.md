@@ -1261,7 +1261,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the variable or a property of that name, and what it knows of properties at every call.
   TypeScript doesn't do the latter, so a program that relies on a property staying the same
   over a call keeps these objects dynamic. So do `??=`, `||=` and `&&=` of what a getter returns.
-  Closures share such a variable as a `js::Binding`, like one that holds instances.
+  Closures share such a variable as a `js::Binding`, like one that holds instances and changes.
+  Of `this` in a struct's method, and of a variable that holds an instance and never changes, a
+  function holds the instance itself (`trioxide_ecma::closure::Kept`), so an arrow function that
+  uses `this` costs no more than in a method of an object.
   A constant that starts with a literal of an object or list, or with `new`, can also be used by
   functions made before that, such as the object's own: reading it too early throws the
   `ReferenceError` that Node throws. Of a Boolean, the analysis knows whether it can only be `false`

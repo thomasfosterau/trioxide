@@ -70,7 +70,7 @@ fn counter_direct() -> js::Completion<js::Instance<Function>> {
     let count = js::Binding::new(js::Value::number(0.0));
     return Ok(
         js::Instance::new(Function {
-            captures: js::Captures::new([&count], []),
+            captures: js::Captures::new([&count], [], []),
             code: |call| {
                 let _depth = js::Depth::enter()?;
                 let [count] = call.captures();
@@ -87,7 +87,7 @@ fn early_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     let later = js::Binding::uninitialized();
     let read = js::Instance::new(Function_2 {
-        captures: js::Captures::new([&later], []),
+        captures: js::Captures::new([&later], [], []),
         code: |call| {
             let _depth = js::Depth::enter()?;
             let [later] = call.captures();

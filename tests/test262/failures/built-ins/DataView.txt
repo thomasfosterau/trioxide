@@ -5,14 +5,3 @@ prototype/byteLength/resizable-array-buffer-fixed.js | wrong
 prototype/byteOffset/detached-buffer.js | wrong
 prototype/byteOffset/resizable-array-buffer-auto.js | wrong
 prototype/byteOffset/resizable-array-buffer-fixed.js | wrong
-prototype/setBigInt64/immutable-buffer.js | wrong
-prototype/setBigUint64/immutable-buffer.js | wrong
-prototype/setFloat16/immutable-buffer.js | wrong
-prototype/setFloat32/immutable-buffer.js | wrong
-prototype/setFloat64/immutable-buffer.js | wrong
-prototype/setInt16/immutable-buffer.js | wrong
-prototype/setInt32/immutable-buffer.js | wrong
-prototype/setInt8/immutable-buffer.js | wrong
-prototype/setUint16/immutable-buffer.js | wrong
-prototype/setUint32/immutable-buffer.js | wrong
-prototype/setUint8/immutable-buffer.js | wrong

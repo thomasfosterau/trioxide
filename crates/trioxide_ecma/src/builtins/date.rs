@@ -554,8 +554,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("setYear", 1, |call| {
             let cell = this_slot(call.this)?;
-            let year = make_full_year(to_number(call.borrowed(0))?);
             let time = cell.get();
+            let year = make_full_year(to_number(call.borrowed(0))?);
             let mut parts = fields(if time.is_nan() { 0.0 } else { local_time(time) }).as_array();
             parts[0] = year;
             let time = time_clip(utc(from_parts(&parts)));
@@ -663,6 +663,10 @@ pub(super) fn set_up(realm: &Intrinsics) {
 /// `Date.parse`: the specification's format, then what V8 also accepts.
 fn parse(text: &str) -> f64 {
     let text = text.trim();
+    // There is no year -0.
+    if text.starts_with("-000000") {
+        return f64::NAN;
+    }
     time_clip(
         parse_iso(text)
             .or_else(|| parse_legacy(text))

@@ -440,9 +440,6 @@ pub struct Variable {
     is_read_early: bool,
     /// Whether it has no first value, but gets one before anything reads it.
     is_set_first: bool,
-    /// Whether each function that uses the instance in its binding holds it itself too, as it
-    /// stays the first one.
-    pub is_kept: bool,
     declared: u32,
 }
 
@@ -2508,7 +2505,6 @@ impl<'s, 'a> Draft<'s, 'a> {
                     is_only_early_in_cycle: false,
                     is_read_early: false,
                     is_set_first: false,
-                    is_kept: false,
                     is_early: false,
                     declared: declared.get(&symbol).copied().unwrap_or(0),
                 };
@@ -2738,10 +2734,7 @@ impl Analysis {
         for (symbol, variable) in &mut self.variables {
             let is_shared = match variable.storage {
                 Storage::Cell => !variable.stored().is_copied(),
-                Storage::Fixed => {
-                    variable.is_kept = matches!(variable.ty, Type::Instance(_));
-                    variable.is_kept || matches!(variable.ty, Type::Mixed(_))
-                }
+                Storage::Fixed => matches!(variable.ty, Type::Mixed(_)),
                 _ => false,
             };
             if is_shared {

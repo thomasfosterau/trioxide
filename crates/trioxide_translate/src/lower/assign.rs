@@ -219,18 +219,9 @@ impl<'a> Lowerer<'_, 'a> {
                     && !variable.is_early
                     && !self.is_hoisted(symbol) =>
             {
-                let stored = structs::stored(Type::Instance(ty));
+                let value = value.represented_as(structs::stored(Type::Instance(ty)));
                 let holding = self.holding(ty.of, "holding");
-                if let Some(own) = self.kept_name(symbol) {
-                    let value = value.represented_as(variable.ty);
-                    let ty = self.representation(variable.ty);
-                    let _ = writeln!(out, "let {own}: {ty} = {value};");
-                    let value = self.read(symbol).represented_as(stored);
-                    writeln!(out, "let {name} = js::Binding::{holding}({value});")
-                } else {
-                    let value = value.represented_as(stored);
-                    writeln!(out, "let {name} = js::Binding::{holding}({value});")
-                }
+                writeln!(out, "let {name} = js::Binding::{holding}({value});")
             }
             Storage::Shared if let Type::Mixed(of) = variable.ty => {
                 let is_declared = variable.is_early || self.is_hoisted(symbol);
