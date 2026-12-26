@@ -1,7 +1,7 @@
 //! `Temporal.PlainTime` (§4).
 
 use temporal_rs::{
-    PlainTime,
+    PlainMonthDay, PlainTime, PlainYearMonth,
     options::{Overflow, ToStringRoundingOptions},
 };
 
@@ -15,7 +15,7 @@ use crate::{Completion, Object, Value};
 pub fn to_time(item: &Value, options: &Value) -> Completion<PlainTime> {
     if item.as_object().is_none() {
         let text = string(item, "Time")?;
-        let time = check(PlainTime::from_utf8(text.as_bytes()))?;
+        let time = check(parse(&text))?;
         options::overflow(options)?;
         return Ok(time);
     }
@@ -35,6 +35,20 @@ pub fn to_time(item: &Value, options: &Value) -> Completion<PlainTime> {
         fields.time(overflow)?,
         Some(overflow),
     ))
+}
+
+/// `temporal_rs` rejects a time without `T` if a month and a day, or a year and a month, are at its
+/// start. ECMA-262 does only if they are all of it.
+fn parse(text: &str) -> temporal_rs::TemporalResult<PlainTime> {
+    PlainTime::from_utf8(text.as_bytes()).or_else(|error| {
+        let start = text.split('[').next().unwrap_or_default().as_bytes();
+        let is_ambiguous =
+            PlainMonthDay::from_utf8(start).is_ok() || PlainYearMonth::from_utf8(start).is_ok();
+        if is_ambiguous || !start.first().is_some_and(u8::is_ascii_digit) {
+            return Err(error);
+        }
+        PlainTime::from_utf8(format!("T{text}").as_bytes())
+    })
 }
 
 /// The time as `toJSON` has it.

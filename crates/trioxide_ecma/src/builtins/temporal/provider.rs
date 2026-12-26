@@ -74,7 +74,8 @@ fn with_zone<T>(id: ResolvedId, action: impl FnOnce(&TimeZone) -> T) -> Result<T
         .ok_or(TimeZoneProviderError::Range("Unknown time zone"))
 }
 
-/// Reads the rules of a time zone. A system may have it only by its main name.
+/// Reads the rules of a time zone, by its main name if the system has that: names of the same time
+/// zone are equal, but some systems have older rules for some of them.
 fn load(name: &str) -> Option<TimeZone> {
     if name == "UTC" {
         return Some(TimeZone::UTC);
@@ -88,7 +89,7 @@ fn load(name: &str) -> Option<TimeZone> {
         }
         TimeZone::get(main).ok()
     };
-    TimeZone::get(name).ok().or_else(main)
+    main().or_else(|| TimeZone::get(name).ok())
 }
 
 /// The changes of a zone's offset after or before a time, without those that only change its

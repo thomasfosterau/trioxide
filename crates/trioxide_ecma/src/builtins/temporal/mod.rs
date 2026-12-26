@@ -347,12 +347,22 @@ fn not_a_string(value: &Value, what: &str) -> Throw {
     ))
 }
 
-/// The text of a String.
+/// The text of a String. A `/` can only be in the name of a time zone, and `temporal_rs` doesn't
+/// mind if a digit or sign is after it.
 fn string(value: &Value, what: &str) -> Completion<String> {
-    match value {
-        Value::String(text) => Ok(text.to_string()),
-        value => Err(not_a_string(value, what)),
+    let Value::String(text) = value else {
+        return Err(not_a_string(value, what));
+    };
+    let text = text.to_string();
+    let is_leading = |first: char| first.is_ascii_alphabetic() || matches!(first, '.' | '_');
+    if text
+        .split('/')
+        .skip(1)
+        .any(|part| !part.starts_with(is_leading))
+    {
+        return Err(error::range_error(&format!("{what} is invalid: {text}")));
     }
+    Ok(text)
 }
 
 /// `ToPrimitive` of something that has to become a String.
