@@ -8,10 +8,12 @@
 //! that knows the class calls these directly. See [`stay_as_declared`].
 
 use oxc_ast::ast::{
-    Class, Expression, IdentifierReference, PropertyKey, StaticMemberExpression, StringLiteral,
+    Argument, CallExpression, Class, Expression, IdentifierReference, PropertyKey,
+    SimpleAssignmentTarget, StaticMemberExpression, StringLiteral,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::node::NodeId;
+use rustc_hash::FxHashSet;
 
 use super::{Direct, ModuleContext, Slot, Ty, Walker};
 
@@ -56,9 +58,15 @@ impl Walker<'_, '_, '_> {
 
 /// Whether nothing in the program could extend a class that it has as a value, or change the
 /// prototype of one in a way that [`super::opened::Writes`] don't tell.
-pub(super) fn stay_as_declared(modules: &[ModuleContext<'_, '_>]) -> bool {
-    modules.iter().filter(|it| !it.is_library).all(|module| {
+pub(super) fn stay_as_declared(
+    modules: &[ModuleContext<'_, '_>],
+    named_writes: &FxHashSet<(usize, NodeId)>,
+) -> bool {
+    let mut own = modules.iter().enumerate().filter(|(_, it)| !it.is_library);
+    own.all(|(place, module)| {
         let mut finder = Finder {
+            place,
+            named_writes,
             module,
             found: false,
         };
@@ -68,6 +76,8 @@ pub(super) fn stay_as_declared(modules: &[ModuleContext<'_, '_>]) -> bool {
 }
 
 struct Finder<'f, 'c, 'a> {
+    place: usize,
+    named_writes: &'f FxHashSet<(usize, NodeId)>,
     module: &'f ModuleContext<'c, 'a>,
     found: bool,
 }
@@ -79,6 +89,16 @@ impl Finder<'_, '_, '_> {
             let reference = self.module.scoping.get_reference(it);
             reference.symbol_id().is_none()
         })
+    }
+
+    /// Whether this is a name that isn't the program's, like `Array` or `globalThis.Array`.
+    fn is_builtin(&self, it: &Expression<'_>) -> bool {
+        match it {
+            Expression::Identifier(id) => self.is_global(id),
+            Expression::StaticMemberExpression(it) => matches!(&it.object,
+                Expression::Identifier(id) if id.name == "globalThis" && self.is_global(id)),
+            _ => false,
+        }
     }
 
     /// Whether what a class extends is a certain class. An import that isn't one of the program's
@@ -105,6 +125,17 @@ impl Finder<'_, '_, '_> {
     }
 }
 
+/// Whether a call is `Object.setPrototypeOf(this, new.target.prototype)`.
+fn gives_own_prototype(it: &CallExpression<'_>) -> bool {
+    matches!(&it.callee, Expression::StaticMemberExpression(callee)
+        if callee.property.name == "setPrototypeOf"
+            && matches!(&callee.object, Expression::Identifier(id) if id.name == "Object"))
+        && matches!(it.arguments.as_slice(),
+            [Argument::ThisExpression(_), Argument::StaticMemberExpression(given)]
+                if given.property.name == "prototype"
+                    && matches!(given.object, Expression::NewTarget(_)))
+}
+
 impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
     fn visit_class(&mut self, it: &Class<'a>) {
         if let Some(heritage) = &it.heritage {
@@ -122,9 +153,29 @@ impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
             return;
         }
         if it.property.name == "prototype" {
-            self.found |= !matches!(&it.object, Expression::Identifier(id) if self.is_global(id));
+            self.found |= !self.is_builtin(&it.object);
         }
         walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        // This is the prototype that the instance has.
+        if !gives_own_prototype(it) {
+            walk::walk_call_expression(self, it);
+        }
+    }
+
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::ComputedMemberExpression(it) = it
+            && let Expression::StaticMemberExpression(object) = &it.object
+            && object.property.name == "prototype"
+            && self.named_writes.contains(&(self.place, it.node_id.get()))
+        {
+            self.visit_expression(&object.object);
+            self.visit_expression(&it.expression);
+            return;
+        }
+        walk::walk_simple_assignment_target(self, it);
     }
 
     fn visit_property_key(&mut self, it: &PropertyKey<'a>) {

@@ -31,6 +31,7 @@ mod errors;
 mod families;
 mod functions;
 mod iterables;
+mod named_writes;
 mod narrowing;
 mod opened;
 
@@ -918,6 +919,8 @@ pub struct Context<'c, 'a> {
     /// Whether classes stay as they are where the program has them as values, which [`find`] finds
     /// out.
     pub has_plain_classes: bool,
+    /// Assignments to properties that can't be members of a class, which [`find`] finds.
+    pub named_writes: FxHashSet<(usize, NodeId)>,
 }
 
 /// What is known of the rest of a module.
@@ -1862,7 +1865,9 @@ fn static_key<'a>(
 pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
     let candidates = std::mem::take(&mut context.candidates);
     (context.candidates, context.families) = families::find(candidates, &context.modules);
-    context.has_plain_classes = class_values::stay_as_declared(&context.modules);
+    context.named_writes = named_writes::find(&context.modules, &context.candidates);
+    context.has_plain_classes =
+        class_values::stay_as_declared(&context.modules, &context.named_writes);
     let mut all = Vec::new();
     let mut found = Vec::new();
     found.resize_with(context.modules.len(), Default::default);
@@ -1943,7 +1948,7 @@ fn find_in<'a>(
     let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
     dropped.resize(context.candidates.len() + literals.forms.len(), false);
     let mut narrowed = Narrowed::default();
-    let elsewhere = opened::Writes::outside(&context.modules, modules);
+    let elsewhere = opened::Writes::outside(context, modules);
     while dropped.contains(&false) {
         let before = (dropped.clone(), doubted.clone(), opened.clone());
         let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
@@ -6306,7 +6311,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// If `is_given`, checks that what has type `ty` stays an instance in `slot`.
     fn check_fits(&mut self, ty: Ty, slot: Slot, is_given: bool) {
-        if is_given && self.is_checking && !self.fits(ty, self.slot(slot)) {
+        // What can also be something else already is an object that stands for the instance.
+        let is_object = self.kept(ty).is_none() && self.kept(self.slot(slot)).is_none();
+        if is_given && self.is_checking && !is_object && !self.fits(ty, self.slot(slot)) {
             self.drop_class(ty.class);
         }
     }
