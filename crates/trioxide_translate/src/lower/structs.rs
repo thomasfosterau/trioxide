@@ -57,6 +57,14 @@ pub(super) struct StructNames {
     variants: Vec<VariantNames>,
 }
 
+/// The class that isn't the program's that one extends, directly or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Native {
+    Nothing,
+    Error,
+    Emitter,
+}
+
 /// The names for one of the variants of the enum in a struct.
 #[derive(Debug)]
 struct VariantNames {
@@ -76,6 +84,8 @@ pub(super) struct ClassNames {
     init: String,
     /// Runs only the fields' initialisers.
     fields: String,
+    /// Runs the constructor of `EventEmitter`, for a class that extends that.
+    start: String,
     /// The variable that says whether the class is declared, if that is checked.
     declared: Option<String>,
     /// The variable for what the objects that stand for its instances have in common.
@@ -103,6 +113,7 @@ impl ClassNames {
             new: name("new"),
             init: name("init"),
             fields: name("fields"),
+            start: name("start"),
             declared: declared_name(class, items),
             objects: objects_name(&class.name, items),
         }
@@ -2053,7 +2064,7 @@ impl<'a> Lowerer<'_, 'a> {
         let faced = self.faced_struct(id);
         self.items.push_str(&faced);
         self.faced_class(it, id, 0);
-        let (signature, arguments) = self.passed_on(class, false);
+        let (signature, arguments) = self.passed_on(class, Native::Nothing);
         if let Some(constructor) = &class.constructor {
             let _ = writeln!(
                 start,
@@ -2095,18 +2106,51 @@ impl<'a> Lowerer<'_, 'a> {
         self.faced_class(it, id, number);
         let name = self.type_name(id);
         let names = &self.names.structs[id.0].classes[number];
-        let (signature, arguments) = self.passed_on(class, structure.is_error_class(number));
+        let native = if structure.is_error_class(number) {
+            Native::Error
+        } else if structure.is_emitter_class(number) {
+            Native::Emitter
+        } else {
+            Native::Nothing
+        };
+        let (signature, arguments) = self.passed_on(class, native);
         let constructor = class.constructor.map(|constructor| {
             let name = &self.names.direct[self.place][&constructor];
             format!("self::{name}(this{arguments})?;")
         });
+        if class.is_emitter
+            && let Some(heritage) = &it.heritage
+        {
+            let start = names.start.clone();
+            let emitter = self.expression(&heritage.expression);
+            // The default for all emitters is the one at this time.
+            let mut own = self.graph.0.iter().filter(|it| !it.is_library);
+            let now = if own.any(|it| it.source.contains("captureRejections")) {
+                "let _face = js::face(this);"
+            } else {
+                ""
+            };
+            let _ = write!(
+                self.items,
+                "\nfn {start}(this: &js::Instance<{name}>, options: js::Value) -> js::Completion<()> {{
+                    {now} js::start_emitter({}, this, options)
+                }}\n",
+                emitter.by_ref()
+            );
+        }
+        let names = &self.names.structs[id.0].classes[number];
         let code = match (class.parent, constructor) {
             (None, None) if class.native.is_some() => {
                 let start = self.start_error(id, "this", "argument_0", "&argument_1");
                 start + &fields
             }
+            (None, None) if class.is_emitter => {
+                format!("self::{}(this, argument_0)?; {fields}", names.start)
+            }
             // It starts with `super(…)`, which runs the initialisers too.
-            (parent, Some(constructor)) if parent.is_some() || class.native.is_some() => {
+            (parent, Some(constructor))
+                if parent.is_some() || class.native.is_some() || class.is_emitter =>
+            {
                 if !fields.is_empty() {
                     let _ = write!(
                         self.items,
@@ -2190,10 +2234,17 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Parameters like those of the constructor that `new` of a class runs, and code that passes
     /// them on after another argument.
-    fn passed_on(&self, class: &StructClass, is_error: bool) -> (String, String) {
-        if is_error && class.runs.is_none() {
-            let signature = "argument_0: js::OptionalString, argument_1: js::Value,";
-            return (signature.to_owned(), ", argument_0, argument_1".to_owned());
+    fn passed_on(&self, class: &StructClass, native: Native) -> (String, String) {
+        if class.runs.is_none() {
+            let (signature, arguments) = match native {
+                Native::Nothing => ("", ""),
+                Native::Error => (
+                    "argument_0: js::OptionalString, argument_1: js::Value,",
+                    ", argument_0, argument_1",
+                ),
+                Native::Emitter => ("argument_0: js::Value,", ", argument_0"),
+            };
+            return (signature.to_owned(), arguments.to_owned());
         }
         let (mut signature, mut arguments) = (String::new(), String::new());
         let runs = class.runs.and_then(|(place, function)| {
@@ -2300,6 +2351,11 @@ impl<'a> Lowerer<'_, 'a> {
             let (message, options) = Self::error_arguments(&self.operands(&expressions));
             let start = self.start_error(id, &arguments[0], &message, &format!("&{options}"));
             format!("{{ {start}")
+        } else if class.is_emitter {
+            let options = self.operands(&expressions).into_iter().next();
+            let options = options.map_or_else(|| undefined(Type::Any).to_owned(), |it| it.owned());
+            let start = &self.names.structs[id.0].classes[number].start;
+            format!("{{ self::{start}({}, {options})?;", arguments[0])
         } else {
             let of = (id, class.parent?);
             arguments.extend(self.constructor_arguments(call, Some(of), &it.arguments));

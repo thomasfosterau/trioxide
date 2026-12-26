@@ -29,6 +29,7 @@ mod boxing;
 mod claims;
 mod class_values;
 mod dictionaries;
+mod emitters;
 mod errors;
 mod families;
 mod functions;
@@ -82,6 +83,7 @@ pub use self::{
         INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
         object_items, own_test, plain_name, split_call,
     },
+    emitters::EMITTER,
     errors::ErrorStatement,
     families::Families,
     functions::{THIS, parameter_field},
@@ -96,8 +98,8 @@ use crate::{
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
     declared::{
-        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_primitive,
-        has_any_receiver, json_parse,
+        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_fields,
+        declared_primitive, has_any_receiver, json_parse, untyped_name,
     },
     globals::Pattern,
     integers::Range,
@@ -226,6 +228,8 @@ pub struct StructClass {
     pub parent: Option<usize>,
     /// The language's class of errors that it extends, if it does.
     pub native: Option<&'static str>,
+    /// Whether it extends the `EventEmitter` of `node:events`.
+    pub is_emitter: bool,
     /// Whether anything makes instances of it, or of one that extends it.
     pub is_used: bool,
     /// Whether anything makes instances of exactly this class.
@@ -309,7 +313,18 @@ impl Struct {
 
     /// Whether its instances can be of several classes.
     pub fn is_family(&self) -> bool {
-        self.classes.len() > 1 || self.is_error()
+        self.classes.len() > 1 || self.is_error() || self.is_emitter()
+    }
+
+    /// Whether some of its classes extend `EventEmitter`.
+    pub fn is_emitter(&self) -> bool {
+        self.classes.iter().any(|it| it.is_emitter)
+    }
+
+    /// Whether instances of a class have what `EventEmitter` gives them.
+    pub fn is_emitter_class(&self, class: usize) -> bool {
+        let line = std::iter::successors(Some(class), |class| self.classes[*class].parent);
+        line.into_iter().any(|it| self.classes[it].is_emitter)
     }
 
     /// Whether some of its classes extend one of the language's classes of errors.
@@ -716,6 +731,9 @@ pub struct Field {
     pub range: Option<Range>,
     /// The elements of what it holds, if that is always a typed array of Numbers.
     pub numbers: Option<Elements>,
+    /// What the program declares it to be, besides `undefined`. That is its type if what it is
+    /// given could be anything.
+    pub declared: Option<Primitive>,
     pub place: Place,
 }
 
@@ -1005,9 +1023,13 @@ pub struct Candidate<'a> {
     is_hidden: bool,
     /// The language's class of errors that it extends, if it does.
     native: Option<&'static str>,
+    /// Whether it extends the `EventEmitter` of `node:events`.
+    is_emitter: bool,
     /// Whether its constructor gives instances its prototype with `Object.setPrototypeOf`.
     sets_prototype: bool,
     fields: Vec<FieldSource<'a>>,
+    /// The names of fields with the types that the program declares for them.
+    declared: Vec<&'a str>,
     pub constructor: Option<&'a Function<'a>>,
     methods: Vec<(Key<'a>, &'a Function<'a>)>,
     /// Whether another module in a cycle of imports could use the class before it is declared.
@@ -1406,6 +1428,15 @@ enum Slot {
     Lacks(usize, usize),
 }
 
+/// The class that isn't the program's that one extends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Native {
+    Nothing,
+    /// One of the language's classes of errors.
+    Error(&'static str),
+    Emitter,
+}
+
 impl<'a> Candidate<'a> {
     /// The classes of the module at `place` that could be structs, going by their declarations
     /// alone. `opaque` are the variables that other modules may use as values. `is_simple_frame` says whether a method or initialiser uses nothing else of its caller than
@@ -1422,6 +1453,7 @@ impl<'a> Candidate<'a> {
         imports: &FxHashMap<SymbolId, Variable>,
         private_id: PrivateIds<'_>,
         can_extend_errors: bool,
+        is_emitter: impl Fn(SymbolId) -> bool,
         is_simple_frame: impl Fn(NodeId) -> bool,
     ) -> Vec<Self> {
         program
@@ -1442,18 +1474,21 @@ impl<'a> Candidate<'a> {
             .filter(|class| !is_decorated(class))
             .filter_map(|class| {
                 let (extends, native) = match &class.heritage {
-                    None => (None, None),
+                    None => (None, Native::Nothing),
                     Some(heritage) => {
                         let Expression::Identifier(id) = &heritage.expression else {
                             return None;
                         };
                         let reference = scoping.get_reference(id.reference_id.get()?);
                         match reference.symbol_id() {
+                            Some(symbol) if is_emitter(symbol) => (None, Native::Emitter),
                             Some(symbol) => {
                                 let imported = imports.get(&symbol).copied();
-                                (Some(imported.unwrap_or((place, symbol))), None)
+                                (Some(imported.unwrap_or((place, symbol))), Native::Nothing)
                             }
-                            None if can_extend_errors => (None, Some(native_error(&id.name)?)),
+                            None if can_extend_errors => {
+                                (None, Native::Error(native_error(&id.name)?))
+                            }
                             None => return None,
                         }
                     }
@@ -1503,20 +1538,28 @@ impl<'a> Candidate<'a> {
     fn new(
         module: usize,
         class: &'a Class<'a>,
-        (extends, native): (Option<Variable>, Option<&'static str>),
+        (extends, native): (Option<Variable>, Native),
         private_id: PrivateIds<'_>,
         scoping: &Scoping,
     ) -> Option<Self> {
         let symbol = class.id.as_ref()?.symbol_id.get()?;
+        let is_emitter = native == Native::Emitter;
+        let (native, fields) = match native {
+            Native::Nothing => (None, Vec::new()),
+            Native::Error(name) => (Some(name), vec![Self::message()]),
+            Native::Emitter => (None, Self::emitter_state().collect()),
+        };
         let mut candidate = Self {
             module,
             symbol,
             class: Some(class),
             extends,
             native,
+            is_emitter,
             sets_prototype: false,
             is_hidden: false,
-            fields: native.map(|_| Self::message()).into_iter().collect(),
+            fields,
+            declared: declared_fields(class),
             constructor: None,
             methods: Vec::new(),
             is_checked: false,
@@ -1578,8 +1621,10 @@ impl<'a> Candidate<'a> {
             class: None,
             extends: None,
             native: None,
+            is_emitter: false,
             sets_prototype: false,
             fields: Vec::new(),
+            declared: Vec::new(),
             constructor: None,
             methods: Vec::new(),
             is_checked: false,
@@ -1614,7 +1659,7 @@ impl<'a> Candidate<'a> {
         let body = self.constructor.and_then(|it| it.body.as_ref());
         let mut statements = body.map_or(&[][..], |body| &body.statements);
         let mut is_held = false;
-        if (parent.is_some() || self.native.is_some())
+        if (parent.is_some() || self.native.is_some() || self.is_emitter)
             && let Some(constructor) = self.constructor
         {
             let Some((index, _, arguments)) = super_call(constructor) else {
@@ -3137,6 +3182,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut line: Vec<usize> = families.line(class).collect();
         line.reverse();
         let is_error = families.native(candidates, class).is_some();
+        if families.emitter(candidates, class).is_some() {
+            return None;
+        }
         let mut all = Vec::new();
         for candidate in line.into_iter().map(|it| &candidates[it]) {
             for field in &candidate.fields {
@@ -4162,6 +4210,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_nested: false,
                 range: None,
                 numbers: None,
+                declared: self
+                    .declared_field(root, *key)
+                    .and_then(|(_, name)| declared_primitive(name))
+                    // The program could be known to give it something else too.
+                    .filter(|it| ty.and_then(Ty::primitive) == Some(*it)),
                 place: if matches!(key, Key::Bound(_)) {
                     Place::Bound
                 } else {
@@ -4180,6 +4233,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 module: candidate.module,
                 parent: parent.and_then(|it| members.iter().position(|other| *other == it)),
                 native: candidate.native,
+                is_emitter: candidate.is_emitter,
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
                 is_value: self.class_values.iter().any(|(_, _, it)| *it == class),
@@ -4261,6 +4315,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_nested: false,
             range: None,
             numbers: None,
+            declared: None,
             place: Place::Struct,
         };
         let names = self.names(kind);
@@ -4598,11 +4653,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 let scoping = self.context.modules[module].scoping;
                 (module, scoping.symbol_name(symbol))
             }
-            // The passes keep the names of private ones only.
             Slot::Field(root, field) if root < self.context.candidates.len() => {
-                match self.context.families.fields(root).get(field) {
-                    Some((Key::Private(_), name)) => (self.context.candidates[root].module, *name),
-                    _ => return ty,
+                let field = self.context.families.fields(root).get(field);
+                match field.and_then(|(key, _)| self.declared_field(root, *key)) {
+                    Some(declared) => declared,
+                    None => return ty,
                 }
             }
             Slot::Result(place) => {
@@ -4615,7 +4670,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(class) = self.declared_class(module, name) {
             return nullable(class);
         }
-        if ty.class.is_some() || !matches!(slot, Slot::Variable(_)) {
+        if ty.class.is_some() {
             return ty;
         }
         let declared = match declared_primitive(name) {
@@ -4625,6 +4680,33 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             None => return ty,
         };
         declared.join(Ty::UNDEFINED)
+    }
+
+    /// The name with its type of a field, and a module that declares it, if every class of the
+    /// family that has one, or one that it extends, declares the same.
+    fn declared_field(&self, root: usize, key: Key<'_>) -> Option<(usize, &'a str)> {
+        let (families, candidates) = (&self.context.families, &self.context.candidates);
+        let name = match key {
+            Key::Public(name) => name,
+            Key::Private(_) => {
+                let (_, name) = families.fields(root)[families.slot(root, key)?];
+                return Some((candidates[root].module, name));
+            }
+            _ => return None,
+        };
+        let members = families.members(root).iter();
+        let owners = members.filter(|it| candidates[**it].field(Key::Public(name)).is_some());
+        let mut declared = owners.map(|owner| {
+            families.line(*owner).find_map(|it| {
+                let mut names = candidates[it].declared.iter();
+                let own = names.find(|declared| untyped_name(declared) == name)?;
+                Some((candidates[it].module, *own))
+            })
+        });
+        let first = declared.next()??;
+        declared
+            .all(|it| it.is_some_and(|it| it.1 == first.1))
+            .then_some(first)
     }
 
     /// The class whose instances what has a name is declared to hold, if they are structs. One in any
@@ -5037,6 +5119,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Some((owner, constructor)) => self.can_pass(owner, constructor, arguments),
             None if families.native(&self.context.candidates, class).is_some() => {
                 can_give_error(arguments)
+            }
+            None if families.emitter(&self.context.candidates, class).is_some() => {
+                emitters::can_give(arguments)
             }
             None => arguments.is_empty(),
         }
@@ -5963,6 +6048,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Expression::ThisExpression(_)
             )
         {
+            return None;
+        }
+        if families.emitter(candidates, class).is_some() {
             return None;
         }
         let mut below = families.below(class);
@@ -7014,6 +7102,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         }
+        if let Some(class) = class
+            && self.context.candidates[class].is_emitter
+            && emitters::can_give(&it.arguments)
+        {
+            self.give_emitter(
+                class,
+                it.arguments.first().and_then(Argument::as_expression),
+            );
+            if self.is_checking {
+                let call = (self.module, it.node_id.get(), class);
+                self.super_calls.push(call);
+            }
+            return;
+        }
         let parent = class.and_then(|class| families.parent(class));
         let (Some(class), Some(parent)) = (class, parent) else {
             if self.is_checking {
@@ -7046,6 +7148,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let place = self.place(owner, constructor);
             self.pass_arguments(place, arguments);
             self.note_call(call, place);
+        } else if self
+            .context
+            .families
+            .emitter(&self.context.candidates, class)
+            .is_some()
+        {
+            self.give_emitter(class, arguments.first().and_then(Argument::as_expression));
         } else {
             self.give_error(class, arguments);
         }
@@ -7123,6 +7232,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.constructed.push(class);
         self.has_changed = true;
         self.known.borrow_mut().clear();
+        if self
+            .context
+            .families
+            .emitter(&self.context.candidates, class)
+            .is_some()
+            && !self.open(class)
+        {
+            self.drop_class(Some(class));
+        }
         for class in self.context.families.line(class) {
             if !self.used.contains(&class) {
                 self.used.push(class);
@@ -7362,6 +7480,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         class < candidates.len()
             && candidates[class].class.is_some()
             && families.native(candidates, class).is_none()
+            && !self.inherits_from_emitter(class, name)
             && !is_inherited(name)
             && !self.context.named_writes.may_be_inherited(name)
             && families
