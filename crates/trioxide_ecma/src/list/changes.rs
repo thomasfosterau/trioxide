@@ -1,6 +1,8 @@
 //! `splice`, `unshift`, `concat` and spread of lists.
 
-use super::{Contents, Elements, List, ListElement, OptionalNumber, relative_index};
+use super::{
+    Contents, Elements, List, ListElement, OptionalInteger, OptionalNumber, relative_index,
+};
 use crate::{
     Completion, error,
     instance::{Instance, Nullable},
@@ -97,7 +99,7 @@ impl<L: List> Instance<L> {
     /// `list.splice(start, count, …items)`.
     pub fn splice(&self, start: f64, count: f64, items: Vec<L::Element>) -> Completion<Self> {
         let is_newer = items.iter().any(|item| self.is_newer(item));
-        let mut contents = self.elements().0.borrow_mut();
+        let mut contents = self.elements().change();
         let length = contents.length();
         let start = relative_index(start, length);
         let count = relative_index(count.max(0.0), length - start);
@@ -149,7 +151,7 @@ impl<L: List> Instance<L> {
                     *length
                 }
                 ListPart::List(list) => {
-                    let contents = list.elements().0.borrow();
+                    let contents = list.elements().borrow();
                     is_dense &= contents.sparse.is_none();
                     contents.length()
                 }
@@ -166,7 +168,7 @@ impl<L: List> Instance<L> {
                         dense.extend(elements.into_iter().map(|(_, value)| value));
                     }
                     ListPart::List(list) => {
-                        dense.extend_from_slice(&list.elements().0.borrow().dense);
+                        dense.extend_from_slice(&list.elements().borrow().dense);
                     }
                 }
             }
@@ -190,7 +192,7 @@ impl<L: List> Instance<L> {
                         start += length;
                     }
                     ListPart::List(list) => {
-                        let list = list.elements().0.borrow();
+                        let list = list.elements().borrow();
                         for (index, value) in list.present() {
                             contents.set(f64::from(start + index), value.clone());
                         }
@@ -204,9 +206,32 @@ impl<L: List> Instance<L> {
     }
 }
 
-impl<L: List<Element = OptionalNumber>> Instance<L> {
+/// The elements of lists that only hold Numbers.
+pub trait NumberElement: ListElement {
+    /// `ToNumber`.
+    fn to_number(self) -> f64;
+}
+
+impl NumberElement for OptionalNumber {
+    #[inline]
+    fn to_number(self) -> f64 {
+        self.number()
+    }
+}
+
+impl NumberElement for OptionalInteger {
+    #[inline]
+    fn to_number(self) -> f64 {
+        self.number()
+    }
+}
+
+impl<L: List<Element: NumberElement>> Instance<L> {
     /// The elements as Numbers, for a function of `Math` that they are spread into.
     pub fn numbers(&self) -> Vec<f64> {
-        self.clone().iterate().map(OptionalNumber::number).collect()
+        self.clone()
+            .iterate()
+            .map(NumberElement::to_number)
+            .collect()
     }
 }

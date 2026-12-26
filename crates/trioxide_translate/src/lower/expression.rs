@@ -201,8 +201,16 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
+                let is_length = it.property.name == "length"
+                    && !it.optional
+                    && self.elements(&it.object).is_some();
                 let object = self.object_of(&it.object, it.optional);
                 let site = super::site(&it.property.name);
+                if is_length {
+                    let object = super::holder_of(&object.by_ref());
+                    let length = format!("js::get_numbers_length({object}, {site})?");
+                    return Ex::number(length).simple();
+                }
                 Ex::property(&object, &site, self.type_of(expression))
             }
             Expression::ComputedMemberExpression(it) => {
@@ -216,7 +224,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(element) = self.string_element(it) {
                     return element;
                 }
-                self.element(it)
+                self.element(it, self.type_of(expression))
             }
             Expression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -571,7 +579,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(element) = self.string_element(it) {
                     return element;
                 }
-                self.element(it)
+                self.element(it, Type::Any)
             }
             MemberExpression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -591,13 +599,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// `object[property]` of a value.
-    fn element(&mut self, it: &ComputedMemberExpression<'a>) -> Ex {
+    /// `object[property]` of a value, which is proven to be of type `ty`.
+    fn element(&mut self, it: &ComputedMemberExpression<'a>, ty: Type) -> Ex {
         let mut object = self.object_of(&it.object, it.optional);
         self.keep(&mut object, &[&it.expression]);
         let is_quiet = self.is_quiet(&it.expression) && !self.assigns(&it.expression, None);
-        let property = self.expression(&it.expression).by_ref();
-        Ex::element(&object, &property, is_quiet)
+        let index = self.expression(&it.expression);
+        let elements = self.elements(&it.object);
+        Ex::element(&object, &index, elements, ty, is_quiet)
     }
 
     fn super_property(&mut self, key: &str) -> Ex {
@@ -1954,6 +1963,17 @@ impl<'a> Lowerer<'_, 'a> {
                     (right, left)
                 };
                 let symbol = if is_negated { "!=" } else { "==" };
+                if let Some(Integer::Optional(left)) = &left.integer {
+                    let right = match &right.integer {
+                        Some(Integer::Optional(code)) if right.ty == Type::OptionalNumber => {
+                            Some(code.clone())
+                        }
+                        _ => right.whole(),
+                    };
+                    if let Some(right) = right {
+                        return Some(Ex::boolean(format!("{left} {symbol} {right}")));
+                    }
+                }
                 let (left, right) = (left.string_place(), right.string_place());
                 Some(Ex::boolean(format!("{left} {symbol} {right}")))
             }
@@ -2013,6 +2033,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_simple: true,
             is_pure: true,
             boxed: None,
+            integer: None,
             tag: None,
             path: None,
             ..bound
@@ -2219,6 +2240,7 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
 pub(super) fn returned(ty: Type, code: String) -> Ex {
     match ty {
         Type::Integer => Ex::wide(code),
+        Type::OptionalInteger => Ex::optional_integer(code),
         Type::Tag => tag_as(Type::String, code),
         Type::OptionalTag => tag_as(Type::OptionalString, code),
         Type::Number => Ex::number(code).simple(),

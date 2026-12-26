@@ -37,7 +37,9 @@ use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
     CODE, Program,
-    analysis::{Capture, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable},
+    analysis::{
+        Capture, Elements, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable,
+    },
     declared::untyped_name,
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
     patterns,
@@ -88,6 +90,21 @@ struct Unit {
     or_empty: bool,
 }
 
+/// A reference to the variable or field that holds a value, if `value`, a reference to it, is one
+/// to a copy of what is there.
+fn holder_of(value: &str) -> String {
+    let is_name = |it: &str| it.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let holder = value.strip_prefix('&').and_then(|copy| {
+        if let Some(variable) = copy.strip_suffix(".value()") {
+            return is_name(variable).then_some(variable);
+        }
+        let field = copy.strip_suffix(".get()")?;
+        let (_, name) = field.rsplit_once('.')?;
+        is_name(name).then_some(field)
+    });
+    holder.map_or_else(|| value.to_owned(), |holder| format!("&{holder}"))
+}
+
 /// Code around something that looks at a value where it is stored, which saves a copy and with
 /// it counting another reference. Nothing in it may run code of the program, which could change
 /// what is stored.
@@ -128,6 +145,8 @@ enum Integer {
     Proven(String),
     /// A literal.
     Literal(f64),
+    /// A `js::OptionalInteger`, whose integer or `undefined` the value is, or for a Number NaN.
+    Optional(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +215,7 @@ impl Ex {
             Integer::Wide(code) => format!("({code} as f64)"),
             Integer::Proven(code) => code.clone(),
             Integer::Literal(value) => number_literal(*value),
+            Integer::Optional(code) => format!("{code}.number()"),
         };
         Self {
             integer: Some(integer),
@@ -213,6 +233,7 @@ impl Ex {
             Some(Integer::Literal(value)) => {
                 format!("({}_i32)", literal_to_uint32(*value).cast_signed())
             }
+            Some(Integer::Optional(code)) => format!("{code}.to_int32()"),
             None => format!("js::number_to_int32({})", self.code),
         }
     }
@@ -227,6 +248,7 @@ impl Ex {
             Some(Integer::Literal(value)) => {
                 format!("{}_u32", literal_to_uint32(*value))
             }
+            Some(Integer::Optional(code)) => format!("{code}.to_int32().cast_unsigned()"),
             None => format!("js::number_to_uint32({})", self.code),
         }
     }
@@ -253,7 +275,10 @@ impl Ex {
         if self.ty != Type::OptionalNumber {
             return self.clone();
         }
-        let number = Self::number(self.to_number()).simple();
+        let number = match &self.integer {
+            Some(Integer::Optional(code)) => Self::integer(Integer::Optional(code.clone())),
+            _ => Self::number(self.to_number()).simple(),
+        };
         if self.is_pure { number.pure() } else { number }
     }
 
@@ -317,6 +342,10 @@ impl Ex {
                 ..Self::reference(format!("{operand}.known_text()"))
             }
             .boxed(self),
+            Type::OptionalNumber if let Some(Integer::Optional(code)) = &self.integer => Self {
+                is_pure: self.is_pure,
+                ..Self::wide(format!("{code}.integer()"))
+            },
             _ => self.defined(),
         }
     }
@@ -346,7 +375,7 @@ impl Ex {
 
     /// The property of `object` under the key that `property` is, a reference to which can be
     /// evaluated without changing any value but Numbers if `is_quiet`.
-    fn element(object: &Self, property: &str, is_quiet: bool) -> Self {
+    fn plain_element(object: &Self, property: &str, is_quiet: bool) -> Self {
         let code = match object.stored_path().filter(|_| is_quiet) {
             Some(path) => format!("{path}.get_element({property})?"),
             None => format!("js::get_element({}, {property})?", object.by_ref()),
@@ -378,6 +407,43 @@ impl Ex {
         path.or_else(|| {
             (is_place && self.ty == Type::Any).then(|| format!("js::Path::of({})", self.by_ref()))
         })
+    }
+
+    /// The element of `object` at an index, which is proven to be of type `ty`. `elements` are
+    /// those of `object`, if it is a typed array, and `is_quiet` is as for
+    /// [`plain_element`](Self::plain_element).
+    fn element(
+        object: &Self,
+        index: &Self,
+        elements: Option<Elements>,
+        ty: Type,
+        is_quiet: bool,
+    ) -> Self {
+        let value = Self::plain_element(object, &index.by_ref(), is_quiet);
+        if (index.ty, ty.defined()) != (Type::Number, Type::Number) {
+            return value.known(ty);
+        }
+        let element = if let Some(element) = elements.and_then(Elements::representation) {
+            let (holder, index) = (holder_of(&object.by_ref()), index.index());
+            let code = format!("js::get_typed_element::<{element}>({holder}, {index})?");
+            if elements.and_then(Elements::small_range).is_some() {
+                Self::optional_integer(code)
+            } else {
+                Self::optional(Type::OptionalNumber, code)
+            }
+        } else if is_quiet && object.stored_path().is_some() {
+            // The object stays where it is.
+            let code = format!("js::OptionalNumber::declared(&{})?", value.code);
+            Self::optional(Type::OptionalNumber, code)
+        } else {
+            let code = format!(
+                "js::get_number_element({}, {})?",
+                object.by_ref(),
+                index.code
+            );
+            Self::optional(Type::OptionalNumber, code)
+        };
+        element.known(ty).boxed(value)
     }
 
     fn boxed(self, value: Self) -> Self {
@@ -442,6 +508,9 @@ impl Ex {
                 format!("({code} != 0)")
             }
             Type::Number => format!("js::number_to_boolean({})", self.code),
+            Type::OptionalNumber if let Some(Integer::Optional(code)) = &self.integer => {
+                format!("{code}.is_true()")
+            }
             Type::BigInt(_) => format!("({} != 0)", self.operand()),
             ty if ty.is_optional() || matches!(ty, Type::Mixed(_)) => {
                 format!("{}.is_true()", self.operand())
@@ -462,7 +531,10 @@ impl Ex {
         match self.ty {
             Type::Number => self.code.clone(),
             Type::Boolean => format!("f64::from({})", self.code),
-            Type::OptionalNumber => format!("{}.number()", self.operand()),
+            Type::OptionalNumber => match &self.integer {
+                Some(Integer::Optional(code)) => format!("{code}.number()"),
+                _ => format!("{}.number()", self.operand()),
+            },
             _ => format!("js::to_number({})?", self.by_ref()),
         }
     }
@@ -495,6 +567,7 @@ impl Ex {
                 format!("js::Tag::of_string(&crate::TAGS, &{text})")
             }),
             (Type::Integer, _) => self.to_whole(),
+            (Type::OptionalInteger, _) => self.as_optional_integer(),
             (Type::BigInt(width), _) => self.in_width(width),
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
@@ -547,6 +620,7 @@ fn tag_of(text: &str) -> String {
 fn undefined(ty: Type) -> &'static str {
     match ty {
         Type::OptionalNumber => "js::OptionalNumber::UNDEFINED",
+        Type::OptionalInteger => "js::OptionalInteger::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
         Type::OptionalString => "js::OptionalString::UNDEFINED",
         Type::Tag | Type::OptionalTag => "js::Tag::UNDEFINED",
@@ -940,9 +1014,21 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     fn type_of(&self, expression: &Expression<'a>) -> Type {
+        let Module {
+            analysis, scoping, ..
+        } = &self.module;
+        match analysis.type_of(scoping, expression) {
+            // They are kept as any value.
+            Type::Numbers(_) => Type::Any,
+            ty => ty,
+        }
+    }
+
+    /// The elements of a typed array of Numbers that an expression evaluates to.
+    fn elements(&self, expression: &Expression<'a>) -> Option<Elements> {
         self.module
             .analysis
-            .type_of(&self.module.scoping, expression)
+            .elements(&self.module.scoping, expression)
     }
 
     fn variable(&self, symbol: SymbolId) -> Option<Variable> {
@@ -1052,6 +1138,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     ..Ex::known_whole(name)
                 },
                 Storage::Shared | Storage::Static => Ex::known_whole(format!("{name}.number()")),
+            };
+        }
+        if variable.stored() == Type::OptionalInteger {
+            return if variable.storage == Storage::Cell {
+                Ex::optional_integer(format!("{name}.get()"))
+            } else {
+                Ex {
+                    kind: Kind::Variable(Some(symbol)),
+                    is_pure,
+                    ..Ex::optional_integer(name)
+                }
             };
         }
         if matches!(variable.stored(), Type::Tag | Type::OptionalTag) {

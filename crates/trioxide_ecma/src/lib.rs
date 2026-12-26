@@ -91,6 +91,7 @@ pub use self::{
             ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes, view_number,
             with_bytes, with_bytes_mut,
         },
+        typed_element::{Clamped, Holder, get_typed_element, put_typed_element},
     },
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
@@ -142,8 +143,9 @@ pub use self::{
     },
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
-        Elements, List, ListIteration, ListKey, ListPart, OptionalBoolean, OptionalNumber,
-        OptionalString, added, array_length, is_newer, is_newer_value,
+        Elements, List, ListIteration, ListKey, ListPart, OptionalBoolean, OptionalInteger,
+        OptionalNumber, OptionalString, added, array_length, is_at_least, is_at_most, is_greater,
+        is_less, is_newer, is_newer_value,
     },
     literal::{Literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
@@ -158,7 +160,7 @@ pub use self::{
     operations::*,
     path::Path,
     realm::{define_library_global, hide_globals, host_global},
-    site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
+    site::{Site, get_number_at, get_numbers_length, get_v_at, put_number_at, put_value_at},
     string::{JsString, StaticText, StringBuilder, Units},
     table::{Collection, Table},
     tag::{Tag, name_tags},
