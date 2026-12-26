@@ -307,14 +307,20 @@ impl<'a> Lowerer<'_, 'a> {
         for index in class.fields_shown() {
             let _ = write!(keys, "js::key!({}), ", self.field_access(id, index).key);
         }
-        let parent = class.parent.map_or_else(
-            || "None".to_owned(),
-            |parent| format!("Some(&{})", self.objects(id, parent)),
-        );
+        let parent = class.parent.map(|parent| self.objects(id, parent));
         let (name, path) = (self.type_name(id), self.objects(id, number));
         let variable = path.rsplit("::").next().unwrap_or(&path).to_owned();
         let methods = self.faced_methods(it, (id, number), &name, &class_name);
         let construct = self.constructing(id, number);
+        let structure = &self.module.analysis.structs.all[id.0];
+        let parent = match (parent, &it.heritage) {
+            (Some(parent), _) => format!("js::Extends::Struct(&{parent})"),
+            (None, Some(heritage)) if structure.classes[number].is_emitter => {
+                let value = self.expression(&heritage.expression).owned();
+                format!("js::Extends::Emitter({value})")
+            }
+            _ => "js::Extends::Nothing".to_owned(),
+        };
         let structure = &self.module.analysis.structs.all[id.0];
         let mut late = String::new();
         if structure.has_late_fields() {
@@ -360,6 +366,10 @@ impl<'a> Lowerer<'_, 'a> {
             Some((place, direct))
         });
         let mut arguments = String::new();
+        let structure = &self.module.analysis.structs.all[id.0];
+        if runs.is_none() && structure.is_emitter_class(number) {
+            arguments.push_str("call.argument(0).clone()");
+        }
         if let Some((place, direct)) = runs {
             for index in 0..direct.count() {
                 let argument = self.passed_from_call(place, direct, index);

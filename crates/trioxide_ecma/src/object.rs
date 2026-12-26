@@ -431,6 +431,13 @@ pub(crate) fn validate_descriptor(
     })
 }
 
+/// What an access finds in the face of an instance.
+enum FaceFound<'o> {
+    /// A field of the instance, by its number.
+    Field(usize),
+    Other(Found<'o>),
+}
+
 /// What an access found where a property is.
 enum Found<'o> {
     Value(&'o Value),
@@ -1967,6 +1974,42 @@ impl Object {
         ))
     }
 
+    /// What `site` finds in the face of `instance`, looking only once.
+    #[inline(never)]
+    fn face_at(&self, instance: &FacedInstance, site: &Site) -> Option<FaceFound<'_>> {
+        // SAFETY: looking for a property changes none, and callers don't either while they use it.
+        let properties = unsafe { self.properties() };
+        let place = match site.find(properties.layout(), || self.chain()) {
+            Some(place) => place,
+            None => {
+                let (position, is_writable) = Self::find_field(site, properties)?;
+                Place::Own {
+                    position,
+                    is_writable,
+                }
+            }
+        };
+        let slot = match place {
+            Place::Own { position, .. } => {
+                if let Some(field) = instance.field_at(position, &site.key) {
+                    return Some(FaceFound::Field(field));
+                }
+                properties.slot_at(position)?
+            }
+            Place::Inherited {
+                holder, position, ..
+            } => {
+                // SAFETY: `find` checked the chain, so it still holds the object.
+                let holder = unsafe { &*holder };
+                // SAFETY: as above.
+                let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+                properties.slot_at(position)?
+            }
+            Place::Missing(_) | Place::Added { .. } => return None,
+        };
+        Some(FaceFound::Other(Found::of(slot)))
+    }
+
     #[cold]
     fn find_field(site: &Site, properties: &Properties) -> Option<(usize, bool)> {
         let position = properties.position(&site.key)?;
@@ -2079,9 +2122,13 @@ impl Object {
             found
         } else if self.0.header.special.get().0 & site.special.0 != 0
             // Faces of instances always have something special.
-            && let Some((instance, field, _)) = self.field_at(site)
+            && let Slots::Instance(instance) = self.slots()
         {
-            return Some(Ok(instance.read(field)));
+            match self.face_at(instance, site) {
+                Some(FaceFound::Field(field)) => return Some(Ok(instance.read(field))),
+                Some(FaceFound::Other(found)) => found,
+                None => self.find_value(site)?,
+            }
         } else {
             self.find_value(site)?
         };

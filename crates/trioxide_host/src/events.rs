@@ -7,9 +7,10 @@
 pub use js::events::observe_listeners;
 use trioxide_ecma::{self as js, Binding, Call, Completion, FunctionKind, Object, Value};
 
-/// `methods(slow, captures, most)`: `emit`, `addListener`, `prependListener` and `removeListener`.
+/// `methods(slow, captures, most, caught)`: `emit`, `addListener`, `prependListener` and `removeListener`.
 /// `slow` has them in JavaScript, `captures` is the key of whether an emitter captures rejections,
-/// and `most()` is how many listeners an emitter that doesn't say can have without a warning.
+/// `most()` is how many listeners an emitter that doesn't say can have without a warning, and
+/// `caught(emitter, promise, type, args)` handles the rejection of what a listener returned.
 pub fn methods(call: &Call<'_>) -> Completion {
     let slow = call.argument(0);
     let emit_slowly = js::get_v_at(&slow, js::site!("emit"))?;
@@ -19,10 +20,12 @@ pub fn methods(call: &Call<'_>) -> Completion {
     let captures = call.argument(1);
     let most = call.argument(2);
     let most_first = most.clone();
+    let caught = call.argument(3);
     let again = |slow: &Value, call: &Call<'_>| js::call(slow, call.this, call.arguments);
 
     let emit = js::native_closure("emit", move |call| {
-        emit(call, &captures)?.map_or_else(|| again(&emit_slowly, call), |any| Ok(any.into()))
+        emit(call, &captures, &caught)?
+            .map_or_else(|| again(&emit_slowly, call), |any| Ok(any.into()))
     });
     let on = js::native_closure("addListener", move |call| {
         if add(call, &most, false)? {
@@ -46,7 +49,7 @@ pub fn methods(call: &Call<'_>) -> Completion {
 }
 
 /// Calls the listeners of an event. Returns whether there are any, or nothing if this isn't for it.
-fn emit(call: &Call<'_>, captures: &Value) -> Completion<Option<bool>> {
+fn emit(call: &Call<'_>, captures: &Value, caught: &Value) -> Completion<Option<bool>> {
     let kind = js::to_property_key(call.borrowed(0))?;
     if kind == js::key!("error") {
         return Ok(None);
@@ -60,19 +63,28 @@ fn emit(call: &Call<'_>, captures: &Value) -> Completion<Option<bool>> {
     if list.is_undefined() {
         return Ok(Some(false));
     }
-    if is_function(&list) {
-        if js::to_boolean(&js::get_element(call.this, captures)?) {
-            return Ok(None);
+    let run = |listener: &Value| {
+        let result = js::call(listener, call.this, arguments)?;
+        // Only an object can be a promise.
+        if result.as_object().is_some() && js::to_boolean(&js::get_element(call.this, captures)?) {
+            let arguments = js::create_array_from_list(arguments.iter().cloned());
+            let given = [
+                call.this.clone(),
+                result,
+                call.argument(0),
+                arguments.into(),
+            ];
+            js::call(caught, &Value::Undefined, &given)?;
         }
-        js::call(&list, call.this, arguments)?;
+        Ok(())
+    };
+    if is_function(&list) {
+        run(&list)?;
         return Ok(Some(true));
-    }
-    if js::to_boolean(&js::get_element(call.this, captures)?) {
-        return Ok(None);
     }
     // They can change it while they run.
     for listener in js::create_list_from_array_like(&list)? {
-        js::call(&listener, call.this, arguments)?;
+        run(&listener)?;
     }
     Ok(Some(true))
 }

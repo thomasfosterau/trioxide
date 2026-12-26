@@ -250,6 +250,7 @@ const methods = {
   methods,
   kCapture,
   () => defaultMaxListeners,
+  handleRejection,
 ).map((method, index) => Object.defineProperty(method, 'length', { value: index === 0 ? 1 : 2 }));
 for (const name of Object.keys(methods)) EventEmitter.prototype[name] = methods[name];
 EventEmitter.prototype.on = EventEmitter.prototype.addListener;

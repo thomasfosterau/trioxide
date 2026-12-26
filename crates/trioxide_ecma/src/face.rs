@@ -143,6 +143,16 @@ struct Presence {
     bound: Vec<PropertyKey>,
 }
 
+/// What a class that is a struct extends.
+#[derive(Debug)]
+pub enum Extends {
+    Nothing,
+    /// Another such class.
+    Struct(&'static LocalKey<FacedClass>),
+    /// `EventEmitter`.
+    Emitter(Value),
+}
+
 /// What the faces of a class's instances have in common.
 #[derive(Debug)]
 pub struct FacedClass {
@@ -159,6 +169,8 @@ pub struct FacedClass {
     presences: RefCell<Vec<Rc<Presence>>>,
     /// The names of the methods that an instance can have a property instead of.
     replaceable: Vec<PropertyKey>,
+    /// `EventEmitter`, if the class extends that. Its constructor runs for a new face.
+    emitter: Option<Object>,
 }
 
 impl FacedClass {
@@ -175,6 +187,7 @@ impl FacedClass {
             given: Vec::new(),
             presences: RefCell::default(),
             replaceable: Vec::new(),
+            emitter: None,
         }
     }
 
@@ -248,25 +261,32 @@ impl FacedClass {
         given.find(|it| it.field == field && it.class.is_none())
     }
 
-    /// The same for a class that is a struct. `define` gives the prototype its methods, `parent`
-    /// is for the class that it extends.
+    /// The same for a class that is a struct. `define` gives the prototype its methods.
     #[must_use]
     pub fn of_struct(
         name: &str,
         length: u32,
-        parent: Option<&'static LocalKey<Self>>,
+        extends: Extends,
         fields: Vec<PropertyKey>,
         construct: Code,
         define: impl FnOnce(&Object) -> Completion<()>,
     ) -> Self {
-        let extends = parent.and_then(|it| it.with(|it| it.constructor.clone()));
-        let class = class_create(
-            &PropertyKey::from(name),
-            extends.map(Value::Object),
-            length,
-            [],
-            construct,
-        );
+        let mut emitter = None;
+        let (parent, extends) = match extends {
+            Extends::Nothing => (None, None),
+            Extends::Struct(parent) => {
+                let class = parent.with(|it| {
+                    emitter.clone_from(&it.emitter);
+                    it.constructor.clone()
+                });
+                (Some(parent), class.map(Value::Object))
+            }
+            Extends::Emitter(class) => {
+                emitter = class.as_object().cloned();
+                (None, Some(class))
+            }
+        };
+        let class = class_create(&PropertyKey::from(name), extends, length, [], construct);
         let class = class.and_then(|(constructor, prototype)| {
             define(&prototype)?;
             Ok((constructor, prototype))
@@ -275,6 +295,7 @@ impl FacedClass {
             Ok((constructor, prototype)) => Self {
                 constructor: Some(constructor),
                 parent,
+                emitter,
                 ..Self::new(prototype, fields)
             },
             Err(_) => unreachable!("a new object can have any property"),
@@ -729,7 +750,31 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
     for key in presence.iter().flat_map(|it| &it.bound) {
         bind_method(&face, key);
     }
+    if let Some(emitter) = class.with(|it| it.emitter.clone()) {
+        // It can't throw without options. The instance holds the face from now on.
+        let _started = emitter.call(&(&face).into(), &[]);
+    }
     face
+}
+
+/// Does what the constructor of `EventEmitter`, a function, does for a new instance.
+///
+/// Without options that can wait until the instance has a face, as only that shows it.
+///
+/// # Errors
+///
+/// If the options are wrong.
+pub fn start_emitter<T: Faced>(
+    emitter: &Value,
+    instance: &Instance<T>,
+    options: Value,
+) -> Completion<()> {
+    if let Value::Object(emitter) = emitter
+        && !options.is_undefined()
+    {
+        emitter.call(&face(instance).into(), &[options])?;
+    }
+    Ok(())
 }
 
 /// The instance that a value stands for, if it is one of this class.

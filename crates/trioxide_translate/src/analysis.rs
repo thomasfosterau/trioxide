@@ -15,7 +15,7 @@ mod tags;
 mod variants;
 
 pub use data_views::ViewRead;
-use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
+use std::{cell::Cell, collections::hash_map::Entry, path::Path, rc::Rc};
 
 use oxc_ast::{
     AstKind,
@@ -3129,6 +3129,15 @@ fn find_structs<'a>(
             &imports,
             &private_id,
             !changes.errors,
+            |symbol| {
+                let home = links.imports.get(&symbol);
+                home.is_some_and(|(home, symbol)| {
+                    let module = &graph.0[*home];
+                    module.is_library
+                        && module.path == Path::new("node:events")
+                        && module.scoping.symbol_name(*symbol) == structs::EMITTER
+                })
+            },
             |function| {
                 let frame = frame(function);
                 let shared = &frame.shared;

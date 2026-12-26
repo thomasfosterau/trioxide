@@ -1038,6 +1038,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   or looks at property descriptors; a class with other static members that is a value is an object. An assignment to a property with a
   calculated name is fine if no member's name starts as that one does, as in
   `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
+- So is a class that extends Node's `EventEmitter` (`structs/emitters.rs`). The emitter's methods are
+  JavaScript, get the object that stands for the instance, and keep it from then on. Its
+  constructor only runs when that object is made, unless it gets options or the program mentions
+  `captureRejections`. So an instance that nothing listens to or emits from costs no more than
+  another. A class that calls such a method by `super`, or has a field with the name of one, stays an
+  object.
 - `new` of a value that can only be one of certain classes, as in `new makers[kind](size)` with
   `const makers = { circle: Circle, square: Square }`, compares it with each of them and calls that
   class's maker directly (`new_of_value` in `lower/expression.rs`). The result is an instance of the
