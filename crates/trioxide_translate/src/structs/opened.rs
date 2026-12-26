@@ -71,6 +71,8 @@ impl<'a> Walker<'_, '_, 'a> {
             };
         candidate.class.is_some()
             && candidate.extends.is_none()
+            // Errors are more than objects with these properties.
+            && candidate.native.is_none()
             && families.root(class) == class
             && families.members(class) == [class]
             && self.properties(class).is_some()

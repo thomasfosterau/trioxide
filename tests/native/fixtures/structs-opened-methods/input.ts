@@ -31,6 +31,26 @@ class Handler {
   }
 }
 
+// An error, which has more than its properties.
+class Failure extends Error {
+  code: number;
+  constructor(message: string, code: number) {
+    super(message);
+    this.code = code;
+  }
+  valueOf(): number {
+    return this.code;
+  }
+  next(): number {
+    return this.code + 1;
+  }
+}
+
+function show(it: any): string {
+  const kind = Object.prototype.toString.call(it);
+  return `${it instanceof Error} ${kind} ${it.code} ${+it} ${it.stack.length > 5}`;
+}
+
 export function main(): void {
   const handlers: any = { render };
   const made = new Entries([{ load: true }, {}]);
@@ -41,4 +61,7 @@ export function main(): void {
   const kept: any = [handler];
   console.log(handler.handle([1, 2]), kept[0].handle([3, 4]), handler.calls);
   console.log(handler.handle === kept[0].handle, Object.keys(kept[0]).join());
+
+  const failure = new Failure('no', 1);
+  console.log(failure.next(), show(failure), failure.next(), String(failure));
 }
