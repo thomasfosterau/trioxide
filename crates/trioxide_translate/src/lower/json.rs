@@ -77,13 +77,36 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
+    /// Has the objects for instances that are errors get what `Error` gives them.
+    fn error_part(&self, id: StructId) -> String {
+        let structure = self.structure(id).0;
+        let Some(message) = structure.message().filter(|_| structure.is_error()) else {
+            return String::new();
+        };
+        let classes = 0..structure.classes.len();
+        let classes = classes.filter(|class| structure.is_error_class(*class));
+        let classes: Vec<String> = classes.map(|class| class.to_string()).collect();
+        let message = self.field_access(id, message).name;
+        format!(
+            "fn error(&self) -> Option<js::ShownError<'_>> {{
+                matches!(self.class, {}).then(|| js::ShownError {{
+                    part: &self.error,
+                    message: self.{message}.get().known_string(),
+                }})
+            }}
+            fn set_message(&self, message: js::JsString) {{ self.{message}.set(message.into()); }}",
+            classes.join(" | ")
+        )
+    }
+
     /// Has instances of a class be put in objects.
     fn box_struct(&self, id: StructId, boxing: &Boxing) -> String {
         let structure = self.structure(id).0;
         let classes = structure.classes.iter().map(|class| {
-            let extends = match class.parent {
-                Some(parent) => format!("Class({parent})"),
-                None => "Nothing".to_owned(),
+            let extends = match (class.parent, class.native) {
+                (_, Some(native)) => format!("Error({})", quote(native)),
+                (Some(parent), None) => format!("Class({parent})"),
+                (None, None) => "Nothing".to_owned(),
             };
             format!(
                 "js::BoxedClass {{ name: {}, extends: js::Parent::{extends} }},",
@@ -96,6 +119,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             ""
         };
+        let error = self.error_part(id);
         let (name, is_fixed) = (self.type_name(id), boxing.is_fixed);
         format!(
             "\nimpl js::BoxStruct for {name} {{
@@ -103,6 +127,7 @@ impl<'a> Lowerer<'_, 'a> {
                 const IS_FIXED: bool = {is_fixed};
                 {class}
                 fn carrier(&self) -> &js::Carrier {{ &self.carrier }}
+                {error}
             }}\n"
         )
     }
