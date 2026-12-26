@@ -3,9 +3,9 @@
 use std::any::Any;
 
 use crate::{
-    Attributes, Completion, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue, Site,
-    Value, array::Elements, builtins::Slots, error, get_v_at, key, realm::intrinsics, site,
-    site::symbol_site, to_length, to_object, to_property_key,
+    Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
+    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, key,
+    realm::intrinsics, site, site::symbol_site, to_length, to_object, to_property_key,
 };
 
 /// The object a property of a primitive is looked up on.
@@ -59,11 +59,16 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
 #[inline]
 pub fn get_element(value: &Value, property: &Value) -> Completion {
     if let (Value::Object(object), Value::Number(index)) = (value, property)
-        && let Some(array) = object.as_array()
         && let Some(index) = exact_index(index.get())
-        && let Some(element) = array.get(index)
     {
-        return Ok(element);
+        let element = match object.slots() {
+            Slots::Array(array) => array.get(index),
+            Slots::TypedArray(array) => array.number(index).map(Value::number),
+            _ => None,
+        };
+        if let Some(element) = element {
+            return Ok(element);
+        }
     }
     if value.is_nullish() {
         let name = match property {
@@ -74,6 +79,45 @@ pub fn get_element(value: &Value, property: &Value) -> Completion {
         return get_v(value, &PropertyKey::from(name.as_str()));
     }
     get_v(value, &to_property_key(property)?)
+}
+
+/// [`get_element`] with a Number, of a value whose elements the program declares to be Numbers.
+#[inline]
+pub fn get_number_element(value: &Value, index: f64) -> Completion<OptionalNumber> {
+    if let Value::Object(object) = value
+        && let Slots::TypedArray(array) = object.slots()
+        && let Some(index) = exact_index(index)
+        && let Some(number) = array.number(index)
+    {
+        return Ok(number.into());
+    }
+    get_other_number_element(value, index)
+}
+
+#[inline(never)]
+fn get_other_number_element(value: &Value, index: f64) -> Completion<OptionalNumber> {
+    OptionalNumber::declared(&get_element(value, &Value::number(index))?)
+}
+
+/// [`put_element`] with Numbers.
+#[inline]
+pub fn put_number_element(value: &Value, index: f64, new: f64) -> Completion<()> {
+    if set_number_element(value, index, new) {
+        return Ok(());
+    }
+    put_element(value, &Value::number(index), Value::number(new))
+}
+
+/// Sets an element of a typed array, if it has it and it is a Number.
+#[inline]
+pub(super) fn set_number_element(value: &Value, index: f64, new: f64) -> bool {
+    if let Value::Object(object) = value
+        && let Slots::TypedArray(array) = object.slots()
+        && let Some(index) = exact_index(index)
+    {
+        return array.set_number(index, new);
+    }
+    false
 }
 
 /// A Number that is an array index.
@@ -117,14 +161,17 @@ pub fn put_value(value: &Value, key: &PropertyKey, new: Value) -> Completion<()>
     }
 }
 
-/// Replaces an element of an array, if it has it.
+/// Replaces an element of an array or a typed array, if it has it.
 #[inline]
 pub(super) fn replace_element(value: &Value, property: &Value, new: &Value) -> bool {
     if let (Value::Object(object), Value::Number(index)) = (value, property)
-        && let Some(array) = object.as_array()
         && let Some(index) = exact_index(index.get())
     {
-        return array.replace(index, new);
+        return match (object.slots(), new) {
+            (Slots::Array(array), _) => array.replace(index, new),
+            (Slots::TypedArray(array), Value::Number(new)) => array.set_number(index, new.get()),
+            _ => false,
+        };
     }
     false
 }

@@ -201,8 +201,16 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
+                let is_length = it.property.name == "length"
+                    && !it.optional
+                    && self.elements(&it.object).is_some();
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let site = super::site(&it.property.name);
+                if is_length {
+                    let object = super::holder_of(&object);
+                    let length = format!("js::get_numbers_length({object}, {site})?");
+                    return Ex::number(length).simple();
+                }
                 Ex::property(&object, &site, self.type_of(expression))
             }
             Expression::ComputedMemberExpression(it) => {
@@ -218,8 +226,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
-                let property = self.expression(&it.expression).by_ref();
-                Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
+                let index = self.expression(&it.expression);
+                let elements = self.elements(&it.object);
+                Ex::element(&object.by_ref(), &index, elements, self.type_of(expression))
             }
             Expression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -1858,6 +1867,17 @@ impl<'a> Lowerer<'_, 'a> {
                     (right, left)
                 };
                 let symbol = if is_negated { "!=" } else { "==" };
+                if let Some(Integer::Optional(left)) = &left.integer {
+                    let right = match &right.integer {
+                        Some(Integer::Optional(code)) if right.ty == Type::OptionalNumber => {
+                            Some(code.clone())
+                        }
+                        _ => right.whole(),
+                    };
+                    if let Some(right) = right {
+                        return Some(Ex::boolean(format!("{left} {symbol} {right}")));
+                    }
+                }
                 let (left, right) = (left.string_place(), right.string_place());
                 Some(Ex::boolean(format!("{left} {symbol} {right}")))
             }
@@ -1917,6 +1937,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_simple: true,
             is_pure: true,
             boxed: None,
+            integer: None,
             tag: None,
             ..bound
         };
@@ -2122,6 +2143,7 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
 pub(super) fn returned(ty: Type, code: String) -> Ex {
     match ty {
         Type::Integer => Ex::wide(code),
+        Type::OptionalInteger => Ex::optional_integer(code),
         Type::Tag => tag_as(Type::String, code),
         Type::OptionalTag => tag_as(Type::OptionalString, code),
         Type::Number => Ex::number(code).simple(),
