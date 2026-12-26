@@ -221,6 +221,15 @@ fn collections_of_opened_literals() {
     }
 }
 
+/// A list keeps its type if the classes of what it holds are no structs in the end, which no output
+/// shows.
+#[test]
+fn lists_of_unused_instances() {
+    let dir = repo().join("tests/native/fixtures/structs-lists-of-unused");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    assert!(text.contains("js::Elements<js::Value>"), "{text}");
+}
+
 #[test]
 fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");

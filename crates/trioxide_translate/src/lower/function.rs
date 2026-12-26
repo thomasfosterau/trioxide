@@ -1229,7 +1229,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> {completion} {{ {code} }}\n",
             );
             let suspends = code.contains("coroutine");
-            self.starting_function(&name, public, &types, function, suspends);
+            self.starting_function(id, &name, public, &types, function, suspends);
             return;
         }
         let depth = if is_leaf(&code) {

@@ -15,9 +15,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Ex, Lowerer, expression::returned};
 use crate::{
-    analysis::{Analysis, Direct, FunctionPlace, Type, home},
+    analysis::{Analysis, Direct, FrameId, FunctionPlace, Type, home},
     module::{Graph, Module},
-    structs::StructId,
+    structs::{StructId, array_from, implied_call},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -62,6 +62,17 @@ impl<'a> Lowerer<'_, 'a> {
         if !function.is_coroutine() {
             return returned(function.result(), format!("{path}({arguments})?"));
         }
+        if let Some(coroutine) = self.generating.borrow_mut().remove(&call) {
+            let body = match coroutine {
+                Some(own) => format!("{path}_each(&{own}, {arguments})?"),
+                None => format!("{path}(&coroutine, {arguments})"),
+            };
+            return Ex::value(if self.names.recursive.contains(&place) {
+                format!("::std::boxed::Box::pin({body})")
+            } else {
+                body
+            });
+        }
         if function.is_generator() || !self.awaited.contains(&call) {
             return Ex::value(format!("{path}_start({arguments})?"));
         }
@@ -79,10 +90,66 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
+    /// Lowers the call that gives the generator which `it` is or has, if the generator needs no
+    /// object, to the generator's code, for something that goes through all of it right away. That
+    /// runs with the coroutine called `own`, or as part of the code here.
+    pub(super) fn generating(&mut self, it: &Expression<'a>, own: Option<&str>) -> Option<String> {
+        if self.module.analysis.changes.generators {
+            return None;
+        }
+        let is_generator = |call: NodeId| {
+            let called = self.called(call);
+            called.is_some_and(|(_, it)| it.is_generator() && !it.is_async_generator())
+        };
+        let implied = implied_call(it);
+        let call = match it.get_inner_expression() {
+            Expression::CallExpression(call) if is_generator(call.node_id.get()) => Some(call),
+            _ if is_generator(implied) => None,
+            _ => return None,
+        };
+        let node = call.map_or(implied, |it| it.node_id.get());
+        let own = own.map(str::to_owned);
+        self.generating.borrow_mut().insert(node, own);
+        let body = match call {
+            Some(call) => Some(self.call(call)),
+            None => self.implied_generator(it),
+        };
+        let is_missed = self.generating.borrow_mut().remove(&node).is_some();
+        body.filter(|_| !is_missed).map(|it| it.code)
+    }
+
+    /// Code for a `Vec` of all that the generator which `it` is or has yields, if that needs no
+    /// object.
+    pub(super) fn generated(&mut self, it: &Expression<'a>) -> Option<String> {
+        let channel = self.temporary("channel");
+        let body = self.generating(it, Some(&channel))?;
+        Some(format!(
+            "{{ let {channel} = js::Coroutine::default(); js::generated(&{channel}, {body})? }}"
+        ))
+    }
+
+    /// `Array.from` of such a generator.
+    pub(super) fn array_of_generated(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let iterable = array_from(it)?;
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let is_global = matches!(&member.object,
+            Expression::Identifier(id) if self.symbol(id).is_none());
+        if !is_global || self.module.analysis.changes.globals {
+            return None;
+        }
+        let values = self.generated(iterable)?;
+        Some(Ex::value(format!(
+            "js::Value::Object(js::create_array_from_list({values}))"
+        )))
+    }
+
     /// The function that starts an async one with a promise, or makes a generator for the code of
     /// one, given the types of its parameters and whether it has an `await`.
     pub(super) fn starting_function(
         &mut self,
+        id: NodeId,
         name: &str,
         public: &str,
         types: &[String],
@@ -133,6 +200,17 @@ impl<'a> Lowerer<'_, 'a> {
             }}\n",
             result.handed().owned()
         );
+        if self.names.looped.contains(&(self.place, id)) {
+            let _ = write!(
+                self.items,
+                "\n{public}fn {name}_each<'c>(coroutine: &'c js::Coroutine, {signature}) -> js::Completion<
+                    impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>
+                > {{
+                    let _depth = js::Depth::enter()?; {kept}
+                    Ok(async move {{ self::{name}(coroutine{passed}).await }})
+                }}\n",
+            );
+        }
     }
 }
 
@@ -186,15 +264,31 @@ pub(super) fn passed_on(module: &Module<'_>, function: NodeId) -> Option<StructI
     Some(called_kind(&module.analysis, value)?.1)
 }
 
-/// The async functions of the program that can await a call of themselves, directly or through
-/// others.
+/// The generators that a loop goes through.
+pub(super) fn looped(graph: &Graph<'_>) -> FxHashSet<FunctionPlace> {
+    let mut found = FxHashSet::default();
+    for (place, module) in graph.0.iter().enumerate() {
+        let analysis = &module.analysis;
+        let calls = analysis.generating.keys();
+        found.extend(calls.filter_map(|it| analysis.called(place, *it)));
+    }
+    found
+}
+
+/// The functions of the program that can await a call of themselves or go through what one yields,
+/// directly or through others.
 pub(super) fn recursive(graph: &Graph<'_>) -> FxHashSet<FunctionPlace> {
     let mut awaits: FxHashMap<FunctionPlace, Vec<FunctionPlace>> = FxHashMap::default();
     for (place, module) in graph.0.iter().enumerate() {
         let analysis = &module.analysis;
         let functions = analysis.frame_of.iter();
         let functions: FxHashMap<_, _> = functions.map(|(node, frame)| (*frame, *node)).collect();
-        for (call, frame) in &analysis.awaited {
+        let is_generator = |(call, _): &(&NodeId, &FrameId)| {
+            let called = analysis.called(place, **call);
+            called.is_some_and(|it| graph.0[it.0].analysis.direct[&it.1].is_generator())
+        };
+        let generating = analysis.generating.iter().filter(is_generator);
+        for (call, frame) in analysis.awaited.iter().chain(generating) {
             let Some(&function) = functions.get(&home(&analysis.frames, *frame)) else {
                 continue;
             };

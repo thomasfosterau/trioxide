@@ -48,6 +48,19 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Calls the `[Symbol.iterator]` of the struct that `it` gives, if it is one for sure.
+    pub(super) fn implied_generator(&mut self, it: &Expression<'a>) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        if analysis.dispatches.contains_key(&implied_call(it)) {
+            return None;
+        }
+        let object = self.expression(it);
+        if matches!(object.ty, Type::Instance(of) if of.is_nullable) {
+            return None;
+        }
+        Some(self.implied(it, &object, symbol_name(false))?.value)
+    }
+
     /// Lowers an expression that something needs the text of, or else a primitive value.
     pub(super) fn primitive(&mut self, it: &Expression<'a>) -> Ex {
         let object = self.expression(it);
