@@ -8,6 +8,7 @@ import {
   toDOMString, toUSVString,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
+import { observe_listeners } from 'native:events';
 import { is_token as isToken } from 'native:http';
 import { readableOf } from 'internal/streams/readable';
 import { TransformStream } from 'internal/streams/transform';
@@ -323,7 +324,10 @@ function checkedMethod(method) {
   return NORMALIZED.includes(upper) ? upper : method;
 }
 
-/** Aborts a controller once a signal aborts. The signal doesn't keep the controller alive. */
+/**
+ * Aborts a controller once a signal aborts. The signal keeps the controller alive only while
+ * something listens to it.
+ */
 function follow(controller, signal) {
   if (typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function') {
     throw new TypeError("Failed to construct 'Request': member signal is not of type AbortSignal.");
@@ -334,8 +338,12 @@ function follow(controller, signal) {
   }
   const own = new WeakRef(controller.signal);
   controllers.set(controller.signal, controller);
+  let listened;
+  observe_listeners(controller.signal, (type, count) => {
+    if (type === 'abort') listened = count > 0 ? own.deref() : undefined;
+  });
   signal.addEventListener('abort', () => {
-    const followed = own.deref();
+    const followed = listened ?? own.deref();
     if (followed !== undefined) controllers.get(followed).abort(signal.reason);
   }, { once: true });
 }

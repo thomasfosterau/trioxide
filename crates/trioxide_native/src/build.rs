@@ -13,7 +13,7 @@ use std::{
 use trioxide_wasm::BuildError;
 
 use crate::{
-    NativeProgram, Runtime, training,
+    NativeProgram, Runtime, parts, training,
     workspace::{self, io, package_table, runtime_manifest, write},
 };
 
@@ -313,6 +313,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/instance.rs"),
     ),
     ("items.rs", include_str!("../../trioxide_ecma/src/items.rs")),
+    ("boxed.rs", include_str!("../../trioxide_ecma/src/boxed.rs")),
     ("copy.rs", include_str!("../../trioxide_ecma/src/copy.rs")),
     ("json.rs", include_str!("../../trioxide_ecma/src/json.rs")),
     ("mixed.rs", include_str!("../../trioxide_ecma/src/mixed.rs")),
@@ -322,6 +323,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/record.rs"),
     ),
     ("table.rs", include_str!("../../trioxide_ecma/src/table.rs")),
+    (
+        "list/bigint.rs",
+        include_str!("../../trioxide_ecma/src/list/bigint.rs"),
+    ),
     (
         "list/callbacks.rs",
         include_str!("../../trioxide_ecma/src/list/callbacks.rs"),
@@ -372,6 +377,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "operations/object.rs",
         include_str!("../../trioxide_ecma/src/operations/object.rs"),
+    ),
+    (
+        "operations/operand.rs",
+        include_str!("../../trioxide_ecma/src/operations/operand.rs"),
     ),
     (
         "operations/operators.rs",
@@ -518,6 +527,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/digest.rs"),
     ),
     ("dns.rs", include_str!("../../trioxide_host/src/dns.rs")),
+    (
+        "events.rs",
+        include_str!("../../trioxide_host/src/events.rs"),
+    ),
     (
         "failure.rs",
         include_str!("../../trioxide_host/src/failure.rs"),
@@ -777,31 +790,94 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
             program.host
         );
     }
-    let app = staging.join("app");
-    let source_dir = app.join("src");
-    remove_stale(&source_dir, &program.modules)?;
+    // What every crate of the program depends on.
+    let runtime = format!(
+        "{name} = {{ path = \"../{name}\", default-features = false, features = {:?} }}\n{dependencies}",
+        program.features
+    );
+    let split = parts::split(&program.main, &program.modules);
+    let (parts, main) = match &split {
+        Some((parts, main)) => (parts.as_slice(), main),
+        None => (&[][..], &program.main),
+    };
+    remove_stale_parts(staging, parts)?;
+    let mut dependencies = runtime.clone();
+    for part in parts {
+        let modules: Vec<_> = part
+            .modules
+            .iter()
+            .map(|index| &program.modules[*index])
+            .collect();
+        let others = path_dependencies(part.dependencies.iter());
+        let manifest = format!("{runtime}{others}");
+        write_crate(
+            staging,
+            &part.name,
+            &manifest,
+            ("lib.rs", &part.root),
+            &modules,
+        )?;
+    }
+    dependencies.push_str(&path_dependencies(parts.iter().map(|part| &part.name)));
+    let modules: Vec<_> = if split.is_none() {
+        program.modules.iter().collect()
+    } else {
+        Vec::new()
+    };
+    write_crate(staging, "app", &dependencies, ("main.rs", main), &modules)
+}
+
+/// Dependencies on crates of the program.
+fn path_dependencies<'n>(names: impl Iterator<Item = &'n String>) -> String {
+    let mut dependencies = String::new();
+    for name in names {
+        let _ = writeln!(dependencies, "{name} = {{ path = \"../{name}\" }}");
+    }
+    dependencies
+}
+
+/// Writes a crate with a program's modules. `root` is its root's name and code.
+fn write_crate(
+    staging: &Path,
+    name: &str,
+    dependencies: &str,
+    root: (&str, &String),
+    modules: &[&(String, String)],
+) -> Result<(), BuildError> {
+    let dir = staging.join(name);
+    let source_dir = dir.join("src");
+    remove_stale(&source_dir, root.0, modules)?;
     write(
-        &app.join("Cargo.toml"),
-        &format!(
-            "{}\n[dependencies]\n{name} = {{ path = \"../{name}\", default-features = false, features = {:?} }}\n{dependencies}",
-            package_table("app"),
-            program.features
-        ),
+        &dir.join("Cargo.toml"),
+        &format!("{}\n[dependencies]\n{dependencies}", package_table(name)),
     )?;
-    for (path, source) in &program.modules {
+    for (path, source) in modules {
         write(&source_dir.join(path), source)?;
     }
-    write(&source_dir.join("main.rs"), &program.main)
+    write(&source_dir.join(root.0), root.1)
+}
+
+/// Removes the crates of another program that this one doesn't have.
+fn remove_stale_parts(staging: &Path, parts: &[parts::Part]) -> Result<(), BuildError> {
+    let entries = std::fs::read_dir(staging).map_err(|e| io(staging, &e))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let is_part = name.to_str().is_some_and(|name| name.starts_with("app_"));
+        if is_part && !parts.iter().any(|part| *part.name == *name) {
+            std::fs::remove_dir_all(entry.path()).map_err(|e| io(&entry.path(), &e))?;
+        }
+    }
+    Ok(())
 }
 
 /// Removes another program's modules.
-fn remove_stale(dir: &Path, modules: &[(String, String)]) -> Result<(), BuildError> {
+fn remove_stale(dir: &Path, root: &str, modules: &[&(String, String)]) -> Result<(), BuildError> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(());
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name != "main.rs" && !modules.iter().any(|(path, _)| **path == *name) {
+        if name != root && !modules.iter().any(|(path, _)| **path == *name) {
             std::fs::remove_file(entry.path()).map_err(|e| io(&entry.path(), &e))?;
         }
     }

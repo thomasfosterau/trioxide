@@ -509,6 +509,16 @@ impl<'s> Slot<'s> {
     }
 }
 
+/// Throws a `ReferenceError` for using a class called `name` that isn't declared yet.
+#[inline]
+pub fn check_declared(is_declared: bool, name: &str) -> Completion<()> {
+    if is_declared {
+        Ok(())
+    } else {
+        Err(uninitialized(name))
+    }
+}
+
 #[cold]
 pub(crate) fn uninitialized(name: &str) -> Throw {
     error::reference_error(&format!("Cannot access '{name}' before initialization"))

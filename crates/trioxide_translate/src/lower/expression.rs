@@ -45,6 +45,22 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
+        let node = expression.node_id();
+        let types = &self.module.analysis.structs.types;
+        if types.is_boxed(node) {
+            if let Expression::Identifier(it) = expression
+                && let Some(symbol) = self.symbol(it)
+                && let value = self.read(symbol)
+                && value.ty.structure().is_none()
+            {
+                // It wasn't taken out of the object.
+                return value;
+            }
+            let outer = types.open(Some(node));
+            let value = self.expression(expression);
+            self.module.analysis.structs.types.open(outer);
+            return Ex::value(format!("{}.boxed()", value.operand()));
+        }
         match expression {
             Expression::BooleanLiteral(it) => Ex::boolean(it.value.to_string()).simple().pure(),
             Expression::NullLiteral(_) => Ex::value("js::Value::Null").pure(),
@@ -223,7 +239,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    let property = self.expression(&it.expression).by_ref();
+                    let property = self.expression(&it.expression).as_operand();
                     return self.super_property(&format!("js::to_property_key({property})?"));
                 }
                 if let Some(element) = self.list_element(it) {
@@ -536,6 +552,19 @@ impl<'a> Lowerer<'_, 'a> {
         let instance = structs.types.get(&node).map(|ty| Type::Instance(*ty));
         match instance.or_else(|| structs.mixed.get(&node).copied()) {
             Some(ty) if value.ty.structure().is_some() => value.found(ty),
+            Some(Type::Instance(ty)) => {
+                let name = self.type_name(ty.of);
+                let is_place = value.kind != Kind::Owned;
+                let code = format!("js::known_unboxed::<{name}>({})", value.by_ref());
+                if is_place {
+                    Ex {
+                        ty: Type::Instance(ty),
+                        ..Ex::reference(code)
+                    }
+                } else {
+                    Ex::instance(format!("{code}.clone()"), ty)
+                }
+            }
             _ => value,
         }
     }
@@ -677,11 +706,11 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    let property = self.expression(&it.expression).by_ref();
+                    let property = self.expression(&it.expression).as_operand();
                     return self.super_callee(&format!("js::to_property_key({property})?"));
                 }
                 let object = self.object_of(&it.object, it.optional).owned();
-                let property = self.expression(&it.expression).by_ref();
+                let property = self.expression(&it.expression).as_operand();
                 format!("js::Callee::element({object}, {property})?")
             }
             Expression::PrivateFieldExpression(it) => {
@@ -710,7 +739,7 @@ impl<'a> Lowerer<'_, 'a> {
                     ChainElement::ComputedMemberExpression(member) => {
                         let object = |this: &mut Self| {
                             let object = this.object_of(&member.object, member.optional).owned();
-                            let property = this.expression(&member.expression).by_ref();
+                            let property = this.expression(&member.expression).as_operand();
                             format!("js::Callee::element({object}, {property})?")
                         };
                         Some(self.in_chain(nothing, object))
@@ -1068,7 +1097,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let mut later = vec![&member.expression];
                 later.extend(arguments);
                 self.keep(&mut object, &later);
-                let property = self.expression(&member.expression).by_ref();
+                let property = self.expression(&member.expression).as_operand();
                 Some(format!(
                     "js::Method::element({}, {property})?",
                     object.by_ref()
@@ -1358,11 +1387,26 @@ impl<'a> Lowerer<'_, 'a> {
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
         let arguments = self.constructor_arguments(it.node_id.get(), &expressions);
-        let new = match self.module.analysis.structs.made.get(&it.node_id.get()) {
+        let made = self.module.analysis.structs.made.get(&it.node_id.get());
+        let new = match made {
             Some(class) => self.class_maker(ty.of, *class),
             None => self.maker(ty.of),
         };
-        Ex::instance(format!("{new}({})?", arguments.join(", ")), ty)
+        let new = format!("{new}({})?", arguments.join(", "));
+        let class = made.copied().unwrap_or(0);
+        // There is an instance where `this` is one, so the class is declared.
+        let has_instance = self
+            .receiver_of(self.frame)
+            .is_some_and(|it| it.of == ty.of)
+            && self.structure(ty.of).0.classes.len() == 1;
+        match self.declared(ty.of, class).filter(|_| !has_instance) {
+            Some(declared) => {
+                let name = quote(&self.structure(ty.of).0.classes[class].name);
+                let check = format!("js::check_declared({declared}.get(), {name})?;");
+                Ex::instance(format!("{{ {check} {new} }}"), ty)
+            }
+            None => Ex::instance(new, ty),
+        }
     }
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
@@ -1709,7 +1753,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::ComputedMemberExpression(it) => {
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
-                let property = self.expression(&it.expression).by_ref();
+                let property = self.expression(&it.expression).as_operand();
                 Ex::boolean(format!(
                     "{js}::delete_property({}, &js::to_property_key({property})?)?",
                     object.by_ref()
@@ -1727,7 +1771,7 @@ impl<'a> Lowerer<'_, 'a> {
                     }
                     ChainElement::ComputedMemberExpression(it) => {
                         let object = this.object_of(&it.object, it.optional).owned();
-                        let property = this.expression(&it.expression).by_ref();
+                        let property = this.expression(&it.expression).as_operand();
                         format!(
                             "{js}::delete_property(&{object}, &js::to_property_key({property})?)?"
                         )
@@ -1962,6 +2006,8 @@ impl<'a> Lowerer<'_, 'a> {
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
         let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
+        let generic =
+            |name: &str| format!("js::{name}({}, {})?", left.as_operand(), right.as_operand());
         let compare = |symbol: &str, name: &str| {
             if let Some(result) = compared(symbol, left, right) {
                 result
@@ -1971,7 +2017,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let (left, right) = (left.string_place(), right.string_place());
                 Ex::boolean(format!("{left} {symbol} {right}"))
             } else {
-                Ex::boolean(runtime(name)).simple()
+                Ex::boolean(generic(name)).simple()
             }
         };
         match operator {
@@ -2018,23 +2064,27 @@ impl<'a> Lowerer<'_, 'a> {
                             path.map(|path| (path, left))
                         })
                 {
-                    let other = other.by_ref();
+                    let other = other.as_operand();
                     return Ex::boolean(format!("{not}{path}.is_strictly_equal({other})"));
                 }
                 return Ex::boolean(if is_strict {
                     format!(
                         "{not}js::is_strictly_equal({}, {})",
-                        left.by_ref(),
-                        right.by_ref()
+                        left.as_operand(),
+                        right.as_operand()
                     )
                 } else {
-                    format!("{not}{}", runtime("is_loosely_equal"))
+                    format!("{not}{}", generic("is_loosely_equal"))
                 });
             }
             Op::In => {
+                let (key, reference) = match left.ty {
+                    Type::Number => (left.code.clone(), ""),
+                    Type::String => (left.string_owned(), "&"),
+                    _ => (left.owned(), "&"),
+                };
                 return Ex::boolean(format!(
-                    "{{ let key = {}; js::has_property({}, &key)? }}",
-                    left.owned(),
+                    "{{ let key = {key}; js::has_property({}, {reference}key)? }}",
                     right.by_ref()
                 ));
             }
@@ -2064,7 +2114,10 @@ impl<'a> Lowerer<'_, 'a> {
             _ => "bitwise_xor",
         };
         if ty != Type::Number {
-            return Ex::value(runtime(name));
+            return Ex::value(match operator {
+                Op::Addition => generic(name),
+                _ => runtime(name),
+            });
         }
         if both_numbers {
             return number_operator(operator, left, right);
@@ -2408,9 +2461,7 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
         Type::BigInt(width) => Ex::bigint(width, code),
-        Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
-            Ex::optional(ty, code)
-        }
+        ty if ty.is_optional() => Ex::optional(ty, code),
         Type::String => Ex::string(code),
         Type::Instance(ty) => Ex::instance(code, ty),
         ty => Ex::of(ty, code),

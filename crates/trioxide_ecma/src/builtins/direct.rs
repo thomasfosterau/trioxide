@@ -3,8 +3,8 @@
 pub use super::object::object_names;
 use super::object::{own_enumerable, own_keys, prototype_argument, to_string_method};
 use crate::{
-    Completion, JsString, Object, Value, create_array_from_list, key, name, realm::intrinsics,
-    to_object, to_property_key, to_string,
+    Completion, JsString, Object, Operand, Value, create_array_from_list, key, name,
+    realm::intrinsics, to_object, to_property_key, to_string,
 };
 
 /// `Object.prototype`.
@@ -55,15 +55,15 @@ pub fn object_create(prototype: &Value) -> Completion {
 }
 
 /// `Object.hasOwn(value, key)`.
-pub fn object_has_own(value: &Value, key: &Value) -> Completion<bool> {
+pub fn object_has_own(value: &Value, key: impl Operand) -> Completion<bool> {
     match value {
         Value::Object(object) => has_own(object, key),
         value => has_own(&to_object(value)?, key),
     }
 }
 
-fn has_own(object: &Object, key: &Value) -> Completion<bool> {
-    if let Value::String(text) = key
+fn has_own(object: &Object, key: impl Operand) -> Completion<bool> {
+    if let Some(text) = key.text()
         && let Some(sites) = name::sites_of(text)
         && let Some(found) = object.has_own_at(&sites.get)
     {
@@ -73,12 +73,12 @@ fn has_own(object: &Object, key: &Value) -> Completion<bool> {
 }
 
 /// `Object.prototype.hasOwnProperty.call(value, key)`.
-pub fn has_own_property(value: &Value, key: &Value) -> Completion<bool> {
+pub fn has_own_property(value: &Value, key: impl Operand) -> Completion<bool> {
     if !intrinsics().function_prototype.is_as_set_up() {
         let function = intrinsics()
             .object_prototype
             .read(crate::site!("hasOwnProperty"))?;
-        let arguments = [value.clone(), key.clone()];
+        let arguments = [value.clone(), key.with(Value::clone)];
         return Ok(crate::to_boolean(&crate::invoke(
             &function,
             &key!("call"),

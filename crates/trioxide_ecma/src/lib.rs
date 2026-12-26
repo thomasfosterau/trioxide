@@ -21,6 +21,7 @@
 mod allocator;
 mod array;
 mod bigint;
+mod boxed;
 mod builtins;
 mod class;
 mod closure;
@@ -76,6 +77,9 @@ pub use trioxide_rt::math;
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
+    boxed::{
+        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, error_message, known_unboxed, unboxed,
+    },
     builtins::{
         direct::{
             has_own_property, object_create, object_entries, object_has_own, object_keys,
@@ -119,7 +123,7 @@ pub use self::{
         legacy_decorate_metadata, legacy_decorate_param,
     },
     disposable::Disposables,
-    environment::{Binding, ModuleBinding, assign_to_constant},
+    environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
         Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,
@@ -147,9 +151,9 @@ pub use self::{
     },
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
-        Elements, List, ListIteration, ListKey, ListPart, OptionalBoolean, OptionalInteger,
-        OptionalNumber, OptionalString, added, array_length, is_at_least, is_at_most, is_greater,
-        is_less, is_newer, is_newer_value,
+        Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,
+        OptionalInteger, OptionalNumber, OptionalString, added, array_length, is_at_least,
+        is_at_most, is_greater, is_less, is_newer, is_newer_value,
     },
     literal::{Literal, object_literal},
     mixed::{Mixed, is_newer_mixed},

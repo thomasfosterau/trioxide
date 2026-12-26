@@ -6,7 +6,6 @@ prototype/immutable/this-has-no-arraybufferdata-internal.js | wrong
 prototype/immutable/this-is-not-object.js | wrong
 prototype/immutable/this-is-sharedarraybuffer.js | wrong
 prototype/resize/this-is-immutable-arraybuffer-object.js | wrong
-prototype/slice/species-returns-immutable-arraybuffer.js | wrong
 prototype/sliceToImmutable/argument-coercion.js | wrong
 prototype/sliceToImmutable/modify-source-after-return.js | wrong
 prototype/sliceToImmutable/not-a-constructor.js | wrong

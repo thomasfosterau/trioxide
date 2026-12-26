@@ -24,6 +24,7 @@
 //! names them by Strings that it calculates, they are dictionaries (`dictionaries.rs`).
 
 mod awaiting;
+mod boxing;
 mod dictionaries;
 mod families;
 mod functions;
@@ -37,15 +38,17 @@ use std::{
 
 use oxc_ast::ast::{
     Argument, ArrayExpression, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression,
-    AssignmentExpression, AssignmentTarget, BinaryExpression, BindingPattern, CallExpression,
-    ChainElement, Class, ClassElement, ComputedMemberExpression, ConditionalExpression,
-    Declaration, DoWhileStatement, ExportDefaultDeclarationKind, ExportSpecifier, Expression,
-    ExpressionStatement, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function,
-    IdentifierReference, IfStatement, LogicalExpression, NewExpression, ObjectExpression,
-    ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression, Super,
-    TaggedTemplateExpression, TemplateLiteral, ThisExpression, TryStatement, UnaryExpression,
-    UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement, YieldExpression,
+    AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier,
+    AssignmentTargetPropertyProperty, BinaryExpression, BindingPattern, BindingProperty,
+    CallExpression, ChainElement, Class, ClassElement, ComputedMemberExpression,
+    ConditionalExpression, Declaration, DoWhileStatement, ExportDefaultDeclarationKind,
+    ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
+    ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression, NewExpression,
+    ObjectExpression, ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey,
+    ReturnStatement, SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression,
+    Super, TaggedTemplateExpression, TemplateLiteral, ThisExpression, ThrowStatement, TryStatement,
+    UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement,
+    YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -58,6 +61,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use self::{
+    boxing::Boxes,
     dictionaries::Turn,
     families::{Target, super_call},
     narrowing::Allowed,
@@ -74,6 +78,7 @@ pub use self::{
 };
 use crate::{
     analysis::{Direct, Elements, FunctionPlace, Type, is_decorated},
+    bigints::Width,
     bound_methods::own_method,
     declared::{Declared, DeclaredPrimitive, DeclaredShape, declared_primitive, json_parse},
     globals::Pattern,
@@ -123,6 +128,8 @@ pub struct Struct {
     pub is_shown: bool,
     /// Whether `in` looks for one of its fields by name, so that a variant says which it has.
     pub is_searched: bool,
+    /// How instances are put in objects, if they are.
+    pub boxing: Option<Boxing>,
 }
 
 /// What an object literal gives its objects.
@@ -186,6 +193,9 @@ pub struct StructClass {
     /// The fields that are public in the order that its instances get them, by their numbers, if
     /// that is always the same.
     pub properties: Option<Vec<usize>>,
+    /// Whether making an instance checks that the class is declared: another module in a cycle of
+    /// imports could do it before.
+    pub is_checked: bool,
     /// The function of its constructor, if it has one.
     pub constructor: Option<NodeId>,
     /// That of the closest class it extends otherwise.
@@ -624,6 +634,60 @@ pub enum Assigned<'a> {
     Undefined,
 }
 
+/// How instances of a struct are put in objects.
+#[derive(Debug, Clone)]
+pub struct Boxing {
+    /// Whether what the object shows can never change.
+    pub is_fixed: bool,
+}
+
+/// The expressions that evaluate to instances.
+#[derive(Debug, Default)]
+pub struct InstanceTypes {
+    all: FxHashMap<NodeId, InstanceType>,
+    /// Those whose instances are put in objects right away. So they evaluate to any value.
+    boxed: FxHashSet<NodeId>,
+    /// The one of those of which the lowering needs the instance now.
+    open: Cell<Option<NodeId>>,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "they are used as maps, together with others"
+)]
+impl InstanceTypes {
+    pub fn get(&self, node: &NodeId) -> Option<&InstanceType> {
+        self.all.get(node).filter(|_| !self.is_boxed(*node))
+    }
+
+    pub fn contains_key(&self, node: &NodeId) -> bool {
+        self.get(node).is_some()
+    }
+
+    /// The type of an instance, even if it is put in an object right away.
+    pub fn of_instance(&self, node: NodeId) -> Option<InstanceType> {
+        self.all.get(&node).copied()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &NodeId> {
+        self.all.keys()
+    }
+
+    fn insert(&mut self, node: NodeId, ty: InstanceType) {
+        self.all.insert(node, ty);
+    }
+
+    /// Whether the instance that this evaluates to is put in an object.
+    pub fn is_boxed(&self, node: NodeId) -> bool {
+        self.boxed.contains(&node) && self.open.get() != Some(node)
+    }
+
+    /// Has the expression evaluate to the instance until this is called with what it returns.
+    pub fn open(&self, node: Option<NodeId>) -> Option<NodeId> {
+        self.open.replace(node)
+    }
+}
+
 /// The results for one module.
 #[derive(Debug, Default)]
 pub struct Structs {
@@ -663,7 +727,7 @@ pub struct Structs {
     /// The classes, with their variables, that nothing uses.
     pub unused: FxHashMap<NodeId, SymbolId>,
     /// The expressions that evaluate to instances.
-    pub types: FxHashMap<NodeId, InstanceType>,
+    pub types: InstanceTypes,
     /// The expressions that evaluate to an instance or a primitive value, and those of them that
     /// the program found out not to be an instance.
     pub mixed: FxHashMap<NodeId, Type>,
@@ -721,6 +785,8 @@ pub enum InstanceTest {
     Never,
     /// Only for the classes with these numbers.
     Classes(Vec<usize>),
+    /// For values that hold an instance of the struct, of one of these classes if it has others.
+    Boxed(StructId, Option<Vec<usize>>),
     /// For whether the object of a literal has a property with this name.
     Property(String),
     /// The same, where those that have it never have `undefined` in it.
@@ -786,6 +852,8 @@ pub struct Candidate<'a> {
     fields: Vec<FieldSource<'a>>,
     pub constructor: Option<&'a Function<'a>>,
     methods: Vec<(Key<'a>, &'a Function<'a>)>,
+    /// Whether another module in a cycle of imports could use the class before it is declared.
+    pub is_checked: bool,
 }
 
 /// The name of a property, or the number of a private name, which is unique in the program.
@@ -834,7 +902,7 @@ impl Key<'_> {
 #[derive(Clone, Copy)]
 struct Property<'e, 'a> {
     object: &'e Expression<'a>,
-    key: Key<'e>,
+    key: Key<'a>,
 }
 
 impl Property<'_, '_> {
@@ -892,8 +960,9 @@ impl Kinds {
     const TEXT: Self = Self(4);
     /// Any String.
     const STRING: Self = Self(4 | 8);
+    const BIGINT: Self = Self(64);
     /// Anything.
-    const ANY: Self = Self(63);
+    const ANY: Self = Self(127);
     /// What only [`Self::ANY`] has.
     const UNKNOWN: Self = Self(16);
 
@@ -949,6 +1018,7 @@ impl Ty {
     const BOOLEAN: Self = Self::of(Kinds::BOOLEAN);
     const STRING: Self = Self::of(Kinds::STRING);
     const TEXT: Self = Self::of(Kinds::TEXT);
+    const BIGINT: Self = Self::of(Kinds::BIGINT);
     const UNDEFINED: Self = Self {
         undefined: true,
         null: false,
@@ -1013,6 +1083,10 @@ impl Ty {
             (Some(Primitive::Boolean), true) => Type::OptionalBoolean,
             (Some(Primitive::String), false) => Type::String,
             (Some(Primitive::String), true) => Type::OptionalString,
+            (None, false) if self == Self::BIGINT => Type::BigInt(Width::Unknown),
+            (None, true) if self == Self::BIGINT.join(Self::UNDEFINED) => {
+                Type::OptionalBigInt(Width::Unknown)
+            }
             (None, _) => Type::Any,
         }
     }
@@ -1074,7 +1148,19 @@ impl Ty {
             // A Number can't be mixed with a BigInt.
             _ => left.is_numeric() || right.is_numeric(),
         };
-        if is_number { Self::NUMBER } else { Self::OTHER }
+        let is_bigint = |ty: Self| ty.others == Kinds::BIGINT && ty.class.is_none() && !ty.null;
+        // The same goes for a BigInt.
+        let has_bigint = match operator {
+            Some(BinaryOperator::Addition) => is_bigint(left) && is_bigint(right),
+            _ => is_bigint(left) || is_bigint(right),
+        };
+        if is_number {
+            Self::NUMBER
+        } else if has_bigint {
+            Self::BIGINT
+        } else {
+            Self::OTHER
+        }
     }
 
     /// The candidate, if it is an instance of that or nullish.
@@ -1089,7 +1175,7 @@ impl Ty {
 
     /// Whether all that it can be besides instances is one of those.
     fn is_closed(self) -> bool {
-        !self.others.has(Kinds::UNKNOWN)
+        !self.others.has(Kinds::UNKNOWN.join(Kinds::BIGINT))
     }
 
     fn is_nullish(self) -> bool {
@@ -1216,6 +1302,7 @@ impl<'a> Candidate<'a> {
             fields: Vec::new(),
             constructor: None,
             methods: Vec::new(),
+            is_checked: false,
         };
         for element in &class.body.body {
             match element {
@@ -1265,6 +1352,7 @@ impl<'a> Candidate<'a> {
             fields: Vec::new(),
             constructor: None,
             methods: Vec::new(),
+            is_checked: false,
             ..*it
         }
     }
@@ -1658,11 +1746,13 @@ fn find_in<'a>(
         let before = (dropped.clone(), doubted.clone());
         let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
         walker.narrowed.clone_from(&narrowed);
+        walker.boxable = walker.find_boxable();
         walker.solve();
         let unions = walker.tested_unions();
         if !unions.is_empty() {
             narrowed.variables.extend(unions.variables);
             narrowed.fields.extend(unions.fields);
+            narrowed.thrown.extend(unions.thrown);
             (dropped, doubted) = before;
             continue;
         }
@@ -2015,11 +2105,13 @@ enum Lacking {
 struct Narrowed {
     variables: FxHashSet<Variable>,
     fields: FxHashSet<(usize, usize)>,
+    /// The candidates whose instances the program throws.
+    thrown: FxHashSet<usize>,
 }
 
 impl Narrowed {
     fn is_empty(&self) -> bool {
-        self.variables.is_empty() && self.fields.is_empty()
+        self.variables.is_empty() && self.fields.is_empty() && self.thrown.is_empty()
     }
 }
 
@@ -2143,6 +2235,12 @@ struct Walker<'w, 'c, 'a> {
     searched: Vec<(usize, NodeId, usize, &'a str)>,
     /// The calls of `JSON.parse` in each module.
     parses: Vec<(usize, NodeId)>,
+    /// What this finds out about instances that are used as values.
+    boxes: Boxes<'a>,
+    /// The roots of the families whose instances can be.
+    boxable: FxHashSet<usize>,
+    /// The candidate whose constructor this is in, outside of functions in there.
+    constructor: Option<usize>,
 }
 
 impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
@@ -2218,6 +2316,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             names_in: Vec::new(),
             searched: Vec::new(),
             parses: Vec::new(),
+            boxes: Boxes::default(),
+            boxable: FxHashSet::default(),
+            constructor: None,
         }
     }
 
@@ -2258,6 +2359,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         if !self.has_dropped {
+            self.check_boxed(self.modules);
+        }
+        if !self.has_dropped {
             self.check_written();
         }
     }
@@ -2292,6 +2396,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 _ => {}
             }
         }
+        let thrown = self.boxes.thrown.difference(&self.narrowed.thrown);
+        unions.thrown = thrown.copied().collect();
         unions
     }
 
@@ -3005,7 +3111,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             self.this = None;
             if let Some(constructor) = candidate.constructor {
+                self.constructor = Some(class);
                 self.run(class, constructor);
+                self.constructor = None;
             }
         }
         let mut index = 0;
@@ -3122,6 +3230,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &(module, node, class) in &self.super_calls {
             let of = (ids[&families.root(class)], number(class));
             found[module].0.super_calls.insert(node, of);
+        }
+        for &(module, node, right) in &self.boxes.tests {
+            let root = families.root(right);
+            // Nothing is one if nothing makes instances.
+            let test = ids.get(&root).map(|of| {
+                let is_family = families.members(root).len() > 1;
+                let classes = || families.below(right).map(number).collect();
+                InstanceTest::Boxed(*of, is_family.then(classes))
+            });
+            let test = test.unwrap_or(InstanceTest::Never);
+            found[module].0.tests.insert(node, test);
+        }
+        for &(module, node) in &self.boxes.nodes {
+            found[module].0.types.boxed.insert(node);
         }
         for &(module, node, left, right) in &self.tests {
             let is_known = |left: &usize| families.root(*left) == families.root(right);
@@ -3240,7 +3362,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 found[module].0.mixed.insert(node, ty);
             } else {
-                let ty = Some(ty.item_type()).filter(|ty| !ty.is_optional());
+                let ty = Some(ty.item_type())
+                    .filter(|ty| !ty.is_optional() && !matches!(ty, Type::BigInt(_)));
                 found[module].0.mixed.insert(node, ty.unwrap_or(Type::Any));
             }
         }
@@ -3327,6 +3450,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
                 properties: self.properties(class),
+                is_checked: candidate.is_checked,
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
                 runs: runs.map(|(owner, function)| self.place(owner, function)),
                 methods: methods.map(|(_, method)| method.node_id.get()).collect(),
@@ -3353,6 +3477,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_written: self.written.contains(&root),
             is_shown: self.shown.contains(&root),
             is_searched: false,
+            boxing: self.boxable.contains(&root).then(|| Boxing {
+                is_fixed: self.is_fixed(root),
+            }),
             is_captured: all.any(|it| {
                 let shares_this = &self.context.modules[it.module].shares_this;
                 it.frames().any(shares_this)
@@ -3412,6 +3539,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_captured: false,
             is_written: self.written.contains(&kind),
             is_shown: self.shown.contains(&kind),
+            boxing: None,
             is_searched: self.searched.iter().any(|(_, _, of, _)| *of == kind),
         }
     }
@@ -3773,7 +3901,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if self.is_checking {
             let holds = self.slot(slot);
             if ty.class.is_some() && !self.fits(ty, holds) {
-                self.drop_class(ty.class);
+                self.use_as_value(expression, ty);
             }
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
@@ -3798,7 +3926,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.walk(expression);
         let ty = self.ty(expression);
         if self.is_checking && ty.class.is_some() && !self.fits(ty, whole) {
-            self.drop_class(ty.class);
+            self.use_as_value(expression, ty);
         }
     }
 
@@ -3810,14 +3938,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ..self.ty(expression)
         };
         if self.is_checking && ty.class.is_some() && !self.fits(ty, whole) {
-            self.drop_class(ty.class);
+            self.use_as_value(expression, ty);
         }
     }
 
     fn public<'e>(it: &'e StaticMemberExpression<'a>) -> Property<'e, 'a> {
         Property {
             object: &it.object,
-            key: Key::Public(&it.property.name),
+            key: Key::Public(it.property.name.as_str()),
         }
     }
 
@@ -4127,6 +4255,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match expression {
             Expression::NullLiteral(_) => Ty::NULL,
             Expression::NumericLiteral(_) => Ty::NUMBER,
+            Expression::BigIntLiteral(_) => Ty::BIGINT,
             Expression::StringLiteral(it) => {
                 it.value.as_str().map_or(Ty::STRING, |text| self.text(text))
             }
@@ -4134,15 +4263,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::Identifier(id) => match self.symbol(id) {
                 Some(symbol) if self.is_tracked(symbol) => {
                     let ty = self.slot(Slot::Variable(symbol));
-                    if self.narrowed.variables.contains(&symbol) {
+                    let ty = if self.narrowed.variables.contains(&symbol) {
                         self.narrow(id.node_id.get(), ty)
                     } else {
                         ty
-                    }
+                    };
+                    self.unbox(id.node_id.get(), ty)
                 }
                 None if id.name == "undefined" => Ty::UNDEFINED,
                 None if matches!(&*id.name, "NaN" | "Infinity") => Ty::NUMBER,
-                _ => Ty::OTHER,
+                _ => self.unbox(id.node_id.get(), Ty::OTHER),
             },
             Expression::UnaryExpression(it)
                 if it.operator == UnaryOperator::Void && it.argument.is_literal() =>
@@ -4590,8 +4720,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::BinaryExpression(it) if let Some((left, right)) = self.test(it) => {
                 self.walk(&it.left);
                 if self.is_checking {
-                    let test = (self.module, it.node_id.get(), left, right);
-                    self.tests.push(test);
+                    let is_boxed = self.is_boxable(right) && self.can_be_boxed(self.ty(&it.left));
+                    if is_boxed {
+                        self.boxes
+                            .tests
+                            .push((self.module, it.node_id.get(), right));
+                    } else {
+                        let test = (self.module, it.node_id.get(), left, right);
+                        self.tests.push(test);
+                    }
                 }
             }
             Expression::AssignmentExpression(it) => self.walk_assignment(it),
@@ -4604,6 +4741,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     }
                     self.walk(object);
                 } else if !self.walk_read(it.node_id.get(), Self::public(it)) {
+                    self.note_read(it);
                     walk::walk_static_member_expression(self, it);
                 }
             }
@@ -4632,6 +4770,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
                     if !self.walk_read(it.node_id.get(), Self::public(it)) {
+                        self.note_read(it);
                         walk::walk_static_member_expression(self, it);
                     }
                 }
@@ -4641,6 +4780,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ChainElement::TSNonNullExpression(_) => walk::walk_expression(self, expression),
             },
             Expression::BinaryExpression(it) if it.operator == BinaryOperator::In => {
+                if let Expression::StringLiteral(name) = &it.left {
+                    self.boxes.read.extend(name.value.as_str());
+                }
                 self.note_name(&it.right, &it.left);
                 walk::walk_expression(self, expression);
             }
@@ -4771,6 +4913,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.walk(member.object);
             }
             UnaryOperator::Delete => {
+                if let Expression::StaticMemberExpression(member) = &it.argument {
+                    self.boxes.assigned.insert(member.property.name.as_str());
+                }
                 if let Expression::ComputedMemberExpression(member) = &it.argument {
                     self.note_name(&member.object, &member.expression);
                 }
@@ -4815,7 +4960,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         let right = *self.by_symbol.get(&self.symbol(right)?)?;
         let left = self.ty(&it.left);
-        (left.class.is_none() || self.kept(left).is_some()).then_some((left.class, right))
+        let is_boxed = || left.class.is_some_and(|class| self.is_boxable(class));
+        (left.class.is_none() || self.kept(left).is_some() || is_boxed())
+            .then_some((left.class, right))
     }
 
     /// The kind of literal whose objects an `in` with a constant name is for, and the name.
@@ -4922,7 +5069,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.note_property(it);
         let is_known = self.is_count(it) || self.is_entry(it) || self.field(it).is_some();
         if self.is_checking && !is_known {
-            self.drop_class(class);
+            if let Key::Public(name) = it.key {
+                self.boxes.read.insert(name);
+            }
+            self.use_as_value(it.object, self.ty(it.object));
         }
         true
     }
@@ -5577,6 +5727,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 };
                 let kind = self.ty(value).only();
                 match kind.map(|kind| (kind, self.form(kind))) {
+                    // The value has everything that is printed.
+                    Some((kind, _)) if self.is_boxable(kind) => self.visit_expression(value),
                     Some((kind, form))
                         if matches!(form, Form::List | Form::Object | Form::Record)
                             || form == Form::Class
@@ -5900,7 +6052,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             _ => return,
         };
         if self.is_checking {
-            self.drop_class(self.ty(object).class);
+            self.use_as_value(object, self.ty(object));
         }
     }
 
@@ -6022,6 +6174,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && self.walk_member(member)
         {
             if let Some((class, field)) = self.field(member) {
+                self.note_changed(member, class);
                 self.changed.insert((class, field));
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
                     self.unordered.push((class, field));
@@ -6132,7 +6285,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Something assigns a property that isn't a field, like `length`.
     fn assigns_other(&mut self, it: Property<'_, 'a>) {
         if self.is_checking {
-            self.drop_class(self.ty(it.object).class);
+            if let Key::Public(name) = it.key {
+                self.boxes.assigned.insert(name);
+            }
+            self.use_as_value(it.object, self.ty(it.object));
         }
     }
 
@@ -6161,6 +6317,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && self.walk_member(member)
         {
             if let Some((class, field)) = self.field(member) {
+                self.note_changed(member, class);
                 self.changed.insert((class, field));
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
                     self.unordered.push((class, field));
@@ -6197,6 +6354,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.visit_expression(object);
         }
         for it in taken {
+            self.boxes.read.insert(it.name);
             let slot = Slot::Variable((self.module, it.symbol));
             let is_tracked = self.is_tracked((self.module, it.symbol));
             let property = Property {
@@ -6286,9 +6444,52 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     fn visit_expression(&mut self, it: &Expression<'a>) {
         if self.is_checking {
-            self.drop_class(self.ty(it).class);
+            self.use_as_value(it, self.ty(it));
         }
         self.walk(it);
+    }
+
+    fn visit_throw_statement(&mut self, it: &ThrowStatement<'a>) {
+        let count = self.context.candidates.len();
+        let class = self.ty(&it.argument).only();
+        self.boxes
+            .thrown
+            .extend(class.filter(|class| *class < count));
+        walk::walk_throw_statement(self, it);
+    }
+
+    /// Something in a pattern or an update.
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::StaticMemberExpression(it) = it {
+            self.boxes.assigned.insert(it.property.name.as_str());
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    /// Whatever the pattern takes apart may hold an instance.
+    fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+        if let PropertyKey::StaticIdentifier(it) = &it.key {
+            self.boxes.read.insert(it.name.as_str());
+        }
+        walk::walk_binding_property(self, it);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        if let PropertyKey::StaticIdentifier(it) = &it.name {
+            self.boxes.read.insert(it.name.as_str());
+        }
+        walk::walk_assignment_target_property_property(self, it);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        it: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.boxes.read.insert(it.binding.name.as_str());
+        walk::walk_assignment_target_property_identifier(self, it);
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
@@ -6606,7 +6807,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
 /// A variable that a pattern gives a property.
 pub struct Taken<'e, 'a> {
-    pub name: &'e str,
+    pub name: &'a str,
     pub symbol: SymbolId,
     pub default: Option<&'e Expression<'a>>,
 }
@@ -6614,7 +6815,7 @@ pub struct Taken<'e, 'a> {
 /// What a pattern takes from an object, if that is only properties with fixed names, or elements
 /// of an array, which it gives to variables.
 pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<'e, 'a>>> {
-    let taken = |name: &'e str, pattern: &'e BindingPattern<'a>| {
+    let taken = |name: &'a str, pattern: &'e BindingPattern<'a>| {
         let (variable, default) = match pattern {
             BindingPattern::AssignmentPattern(it) => (&it.left, Some(&it.right)),
             variable => (variable, None),
@@ -6649,7 +6850,7 @@ pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<
         let PropertyKey::StaticIdentifier(key) = &property.key else {
             return None;
         };
-        taken(&key.name, &property.value)
+        taken(key.name.as_str(), &property.value)
     });
     all.collect()
 }
@@ -6743,7 +6944,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::OptionalTag
         | Type::Integer
         | Type::OptionalInteger
-        | Type::BigInt(_) => None,
+        | Type::BigInt(_)
+        | Type::OptionalBigInt(_) => None,
     };
     let captured = structs.iter().enumerate();
     let captured = captured.filter(|(_, it)| it.is_captured);

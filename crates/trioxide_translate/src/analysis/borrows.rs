@@ -390,7 +390,8 @@ impl Program {
         // What gives the fields of an instance their first values.
         let structs = &analysis.structs;
         let made = structs.made.get(&node).copied().and_then(|class| {
-            let of = structs.types.get(&node)?.of;
+            // What is thrown is put in an object.
+            let of = structs.types.of_instance(node)?.of;
             Some((of, class))
         });
         let made = made.or_else(|| structs.super_calls.get(&node).copied());

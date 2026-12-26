@@ -2,26 +2,33 @@
 //! with Numbers handled first.
 
 use super::{
-    Hint, convert::NumberText, number_to_int32, number_to_uint32, to_bigint, to_numeric,
-    to_primitive, to_string,
+    Hint, Operand, convert::NumberText, number_to_int32, number_to_uint32, operand::with_both,
+    to_bigint, to_numeric, to_primitive, to_string,
 };
 use crate::{BigInt, Completion, Value, error};
 
 /// `x + y`.
 #[inline]
-pub fn add(x: &Value, y: &Value) -> Completion {
-    match (x, y) {
-        (Value::Number(x), Value::Number(y)) => Ok(Value::number(x.get() + y.get())),
-        (Value::String(x), Value::String(y)) => {
+pub fn add<X: Operand, Y: Operand>(x: X, y: Y) -> Completion {
+    match (x.number(), y.number()) {
+        (Some(x), Some(y)) => Ok(Value::number(x + y)),
+        _ => add_others(x, y),
+    }
+}
+
+#[inline(never)]
+fn add_others<X: Operand, Y: Operand>(x: X, y: Y) -> Completion {
+    match (x.text(), y.text(), y.number()) {
+        (Some(x), Some(y), _) => {
             check_length(x.len() + y.len())?;
             Ok(Value::String(x.concat(y)))
         }
-        (Value::String(x), Value::Number(y)) => {
-            let y = NumberText::new(y.get());
+        (Some(x), _, Some(y)) => {
+            let y = NumberText::new(y);
             check_length(x.len() + y.as_bytes().len())?;
             Ok(Value::String(x.concat_ascii(y.as_bytes())))
         }
-        _ => add_slow(x, y),
+        _ => with_both(x, y, add_slow),
     }
 }
 
@@ -70,7 +77,7 @@ fn numeric(
     }
 }
 
-fn mixed_types() -> crate::Throw {
+pub(crate) fn mixed_types() -> crate::Throw {
     error::type_error("Cannot mix BigInt and other types, use explicit conversions")
 }
 
@@ -216,17 +223,18 @@ pub fn known_boolean(value: &Value) -> bool {
     }
 }
 
-/// The integer in a value that the compiler proved to be a `BigInt` in the range of `T`.
+/// The integer in a value that the compiler proved to be a `BigInt` in the range of `T`, unless a
+/// value in it broke its type.
 #[inline]
-pub fn known_bigint<T: From<KnownInteger>>(value: &Value) -> T {
+pub fn known_bigint<T: From<KnownInteger>>(value: &Value) -> Completion<T> {
     let Value::BigInt(value) = value else {
-        disproved()
+        return Err(mixed_types());
     };
-    KnownInteger(match value.small() {
+    Ok(KnownInteger(match value.small() {
         Some(small) => small.into(),
         None => value.to_i128(),
     })
-    .into()
+    .into())
 }
 
 /// An integer that fits in the type it is converted to.

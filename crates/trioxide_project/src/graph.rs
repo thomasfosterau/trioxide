@@ -17,6 +17,7 @@ use trioxide_common::{Diagnostic, ModuleId, relative_path, sloppy::is_sloppy};
 use crate::{
     ContentHash, ProjectError,
     commonjs::{self, Required, Virtual},
+    evals::name_evals,
 };
 
 /// Extensions of files trioxide compiles. Declaration files (`.d.ts`) are excluded separately.
@@ -623,6 +624,9 @@ impl ModuleGraph {
         };
         let from = file.as_deref().unwrap_or(path);
         let source = match std::fs::read_to_string(from) {
+            Ok(source) if self.packages.is_some() => {
+                name_evals(&source, source_type_of(from)).into_owned()
+            }
             Ok(source) => source,
             Err(error) => {
                 diagnostics.push(

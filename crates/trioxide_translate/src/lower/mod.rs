@@ -367,6 +367,10 @@ impl Ex {
                 is_pure: self.is_pure,
                 ..Self::wide(format!("{code}.integer()"))
             },
+            Type::OptionalBigInt(width) => Self {
+                is_pure: self.is_pure,
+                ..Self::bigint(width, format!("{operand}.integer()"))
+            },
             _ => self.defined(),
         }
     }
@@ -406,7 +410,7 @@ impl Ex {
         let is_index = property.is_whole() || matches!(property.integer, Some(Integer::Literal(_)));
         let (at, property) = match property.whole().filter(|_| is_index) {
             Some(index) => ("_at", index),
-            None => ("", property.by_ref()),
+            None => ("", property.as_operand()),
         };
         let code = match object.stored_path().filter(|_| is_quiet) {
             Some(path) => format!("{path}.get_element{at}({property})?"),
@@ -500,7 +504,7 @@ impl Ex {
             (Type::BigInt(_), _) => {
                 format!("js::Value::from(js::BigInt::from({}))", self.code)
             }
-            (Type::OptionalNumber | Type::OptionalBoolean, _) => {
+            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalBigInt(_), _) => {
                 format!("{}.value()", self.operand())
             }
             (Type::String, _) => format!("js::Value::String({})", self.string_owned()),
@@ -523,6 +527,19 @@ impl Ex {
                 format!("&{}", self.code)
             }
             _ => format!("&{}", self.owned()),
+        }
+    }
+
+    /// As a `js::Operand`: a Number, Boolean or String as it is, for a function that is generic
+    /// over them.
+    fn as_operand(&self) -> String {
+        match self.ty {
+            Type::Number | Type::Boolean => self.code.clone(),
+            Type::String if self.boxed.is_none() => match self.kind {
+                Kind::Reference => self.code.clone(),
+                _ => format!("&{}", self.operand()),
+            },
+            _ => self.by_ref(),
         }
     }
 
@@ -616,11 +633,10 @@ impl Ex {
             (Type::Mixed(_), _) => self.as_mixed(),
             (Type::OptionalNumber, Type::OptionalNumber)
             | (Type::OptionalBoolean, Type::OptionalBoolean) => self.code.clone(),
-            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString, _)
-                if self.code == "js::Value::Undefined" =>
-            {
+            (ty, _) if ty.is_optional() && self.code == "js::Value::Undefined" => {
                 undefined(ty).to_owned()
             }
+            (Type::OptionalBigInt(width), _) => self.as_optional_bigint(width),
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
@@ -660,6 +676,7 @@ fn undefined(ty: Type) -> &'static str {
         Type::OptionalInteger => "js::OptionalInteger::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
         Type::OptionalString => "js::OptionalString::UNDEFINED",
+        Type::OptionalBigInt(_) => "js::OptionalBigInt::UNDEFINED",
         Type::Tag | Type::OptionalTag => "js::Tag::UNDEFINED",
         _ => "js::Value::Undefined",
     }
@@ -781,6 +798,8 @@ struct Lowerer<'g, 'a> {
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
+    /// The variables that are constants among them.
+    constants: FxHashSet<SymbolId>,
     /// The names of items.
     item_names: crate::names::Names,
     /// Names that other modules can use.
@@ -995,6 +1014,7 @@ pub fn program(
             awaited: FxHashSet::default(),
             next_id: 0,
             items: String::new(),
+            constants: FxHashSet::default(),
             item_names,
             names: &names,
             new_names,
@@ -1592,7 +1612,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         match key.as_expression() {
             Some(expression) => {
                 let value = self.expression(expression);
-                format!("js::to_property_key({})?", value.by_ref())
+                format!("js::to_property_key({})?", value.as_operand())
             }
             None => "js::key!(\"\")".to_owned(),
         }

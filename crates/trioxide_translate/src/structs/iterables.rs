@@ -165,6 +165,9 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// The type of `String(value)` and the like.
     pub(super) fn ty_of_global_call(&self, it: &CallExpression<'a>) -> Option<Ty> {
+        if self.is_bigint_call(it) {
+            return Some(Ty::BIGINT);
+        }
         let Expression::Identifier(callee) = &it.callee else {
             return None;
         };
@@ -177,6 +180,23 @@ impl<'a> Walker<'_, '_, 'a> {
             "isNaN" | "isFinite" => Some(Ty::BOOLEAN),
             _ => None,
         }
+    }
+
+    /// Whether this is `BigInt(value)`, `BigInt.asIntN(bits, value)` or `BigInt.asUintN(bits, value)`.
+    fn is_bigint_call(&self, it: &CallExpression<'a>) -> bool {
+        let callee = match &it.callee {
+            Expression::StaticMemberExpression(member)
+                if matches!(member.property.name.as_str(), "asIntN" | "asUintN")
+                    && !member.optional =>
+            {
+                &member.object
+            }
+            callee => callee,
+        };
+        !self.context.changes.bigints
+            && !it.optional
+            && matches!(callee, Expression::Identifier(id)
+                if id.name == "BigInt" && self.symbol(id).is_none())
     }
 
     /// Goes through `String(value)` or `Number(value)`. Returns whether it is one.

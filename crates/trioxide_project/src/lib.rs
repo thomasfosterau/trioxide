@@ -11,6 +11,7 @@
 
 mod cache;
 mod commonjs;
+mod evals;
 mod graph;
 mod shake;
 mod tsconfig;

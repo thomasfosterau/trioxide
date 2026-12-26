@@ -3,7 +3,7 @@
 use crate::{
     Attributes, Completion, JsString, Object, PropertyKey, StringBuilder, Throw, Value,
     builtins::Slots, call, create_array_from_list, error, get_v_at, is_array, length_of_array_like,
-    realm::Intrinsics, site, string::Units, to_number, to_string,
+    operations::check_length, realm::Intrinsics, site, string::Units, to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -585,6 +585,7 @@ impl Serializer {
                 if !self.property(object, &key, element)? {
                     self.text.push_str("null");
                 }
+                check_length(self.text.len())?;
             }
         } else if self.allowed.is_none()
             && let Some(shape) = object.plain_shape()
