@@ -491,16 +491,24 @@ impl Project {
             return false;
         }
         let mut has_any = false;
-        let describe = [
-            json_types::describe_parsed,
-            declared_names::describe_variables,
-        ];
-        for (index, describe) in describe.into_iter().enumerate() {
+        for index in 0..2 {
+            // The first step changes where they are.
+            let classes = (index == 1).then(|| declared_names::Classes::of(self.graph.modules()));
             let oracle = &mut *self.oracle;
             let modules = self.graph.modules().iter();
             let described: Vec<_> = modules
                 .filter_map(|it| {
-                    let source = describe(oracle, it.id, &it.source, it.source_type)?;
+                    let (id, source, source_type) = (it.id, &it.source, it.source_type);
+                    let source = match &classes {
+                        None => json_types::describe_parsed(oracle, id, source, source_type)?,
+                        Some(classes) => declared_names::describe_variables(
+                            oracle,
+                            classes,
+                            id,
+                            source,
+                            source_type,
+                        )?,
+                    };
                     Some((it.path.clone(), source))
                 })
                 .collect();

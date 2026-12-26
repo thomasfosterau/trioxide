@@ -7,9 +7,10 @@
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier, BinaryExpression,
-    BindingIdentifier, BindingProperty, CallExpression, Expression, ForOfStatement,
-    ForStatementLeft, FormalParameter, IdentifierReference, LogicalExpression, ObjectProperty,
-    Program, TSNamespaceDeclaration, TSTypePredicateName, UnaryExpression, VariableDeclarator,
+    BindingIdentifier, BindingProperty, CallExpression, Class, ClassBody, ClassElement, Expression,
+    ForOfStatement, ForStatementLeft, FormalParameter, IdentifierReference, LogicalExpression,
+    ObjectProperty, PrivateIdentifier, Program, PropertyKey, TSAccessibility,
+    TSNamespaceDeclaration, TSTypePredicateName, UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -21,14 +22,102 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
-use trioxide_translate::{letter_of, typed_name};
-use trioxide_types::{Type, TypeOracle};
+use trioxide_project::Module;
+use trioxide_translate::{instance_name, letter_of, typed_name};
+use trioxide_types::{ClassId, Type, TypeOracle};
 
 use crate::originals::Originals;
+
+/// The classes whose instances nothing else can stand in for, by their names: those with private
+/// members. None if the program makes proxies, which can.
+pub(crate) struct Classes(FxHashMap<ClassId, String>);
+
+impl Classes {
+    pub(crate) fn of(modules: &[Module]) -> Self {
+        let mut finder = ClassFinder::default();
+        for module in modules {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
+            // This gives the nodes their numbers.
+            let _semantic = SemanticBuilder::new().build(&parsed.program).semantic;
+            finder.module = Some(module.id);
+            finder.visit_program(&parsed.program);
+        }
+        if finder.has_proxies {
+            finder.found.clear();
+        }
+        let counts = finder.counts;
+        finder.found.retain(|_, name| counts[&*name] == 1);
+        Self(finder.found)
+    }
+
+    /// The class of the only instances that something of this type can be, besides `null` and
+    /// `undefined`.
+    fn only(&self, ty: &Type) -> Option<&str> {
+        match ty {
+            Type::Instance(class) => self.0.get(class).map(String::as_str),
+            Type::Union(members) => {
+                let mut others = members
+                    .iter()
+                    .filter(|it| !matches!(it, Type::Undefined | Type::Null));
+                match (others.next(), others.next()) {
+                    (Some(ty), None) => self.only(ty),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ClassFinder {
+    module: Option<ModuleId>,
+    found: FxHashMap<ClassId, String>,
+    /// How many classes have each name.
+    counts: FxHashMap<String, usize>,
+    has_proxies: bool,
+}
+
+impl<'a> Visit<'a> for ClassFinder {
+    fn visit_class(&mut self, it: &Class<'a>) {
+        if let (Some(id), Some(module)) = (&it.id, self.module) {
+            let name = id.name.to_string();
+            *self.counts.entry(name.clone()).or_default() += 1;
+            if it.body.body.iter().any(is_private) {
+                let node = it.node_id.get();
+                self.found.insert(ClassId { module, node }, name);
+            }
+        }
+        walk::walk_class(self, it);
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.has_proxies |= it.name == "Proxy";
+    }
+}
+
+/// Whether no other class or object can have such a member.
+fn is_private(it: &ClassElement<'_>) -> bool {
+    let is_private =
+        |it: Option<TSAccessibility>| it.is_some_and(|it| it != TSAccessibility::Public);
+    match it {
+        ClassElement::PropertyDefinition(it) => {
+            !it.r#static && (is_private(it.accessibility) || it.key.is_private_identifier())
+        }
+        ClassElement::MethodDefinition(it) => {
+            let mut parameters = it.value.params.items.iter();
+            !it.r#static && (is_private(it.accessibility) || it.key.is_private_identifier())
+                || it.kind.is_constructor() && parameters.any(|it| is_private(it.accessibility))
+        }
+        _ => false,
+    }
+}
 
 /// The source of a module with the types of its variables in their names, if it has any.
 pub(crate) fn describe_variables(
     oracle: &mut dyn TypeOracle,
+    classes: &Classes,
     module: ModuleId,
     source: &str,
     source_type: SourceType,
@@ -36,7 +125,7 @@ pub(crate) fn describe_variables(
     if !source_type.is_typescript() {
         return None;
     }
-    describe(source, source_type, &mut |span| {
+    describe(source, source_type, Some(classes), &mut |span| {
         oracle.symbol_type_at(module, span)
     })
 }
@@ -51,7 +140,7 @@ pub(crate) fn describe_bundled(
     if !originals.has(module) {
         return None;
     }
-    describe(source, source_type, &mut |span| {
+    describe(source, source_type, None, &mut |span| {
         originals.symbol_type_at(module, span)
     })
 }
@@ -59,13 +148,14 @@ pub(crate) fn describe_bundled(
 fn describe(
     source: &str,
     source_type: SourceType,
+    classes: Option<&Classes>,
     type_at: &mut dyn FnMut(Span) -> Option<Type>,
 ) -> Option<String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
     let semantic = SemanticBuilder::new().build(&parsed.program).semantic;
     let scoping = semantic.scoping();
-    let mut finder = Finder::of(&parsed.program, scoping);
+    let finder = Finder::of(&parsed.program, scoping);
     if finder.has_namespaces {
         return None;
     }
@@ -80,33 +170,49 @@ fn describe(
             && scoping.symbol_redeclarations(symbol).is_empty()
             && !finder.doubted.contains(&symbol)
             && !finder.named.contains(name);
-        if is_known
-            && let Some(ty) = type_at(scoping.symbol_span(symbol))
-            && let Some(letter) = letter(&ty)
-            && (letter == 'b' || !finder.tested.contains(&symbol))
-        {
-            names.insert(symbol, typed_name(name, letter));
+        if is_known && let Some(ty) = type_at(scoping.symbol_span(symbol)) {
+            if let Some(class) = classes.and_then(|it| it.only(&ty)) {
+                names.insert(symbol, instance_name(name, class));
+            } else if let Some(letter) = letter(&ty)
+                && !finder.compared.contains(&symbol)
+                && (letter == 'b' || !finder.tested.contains(&symbol))
+            {
+                names.insert(symbol, typed_name(name, letter));
+            }
         }
     }
-    finder.places.sort_unstable_by_key(|(start, _)| *start);
+    let mut places = Vec::new();
+    for (start, symbol) in finder.places {
+        if let Some(typed) = names.get(&symbol) {
+            places.push((start, scoping.symbol_name(symbol).to_owned(), typed.clone()));
+        }
+    }
+    if let Some(classes) = classes {
+        for field in finder.fields.iter().filter(|it| !it.is_doubted) {
+            if let Some(ty) = field.declared.and_then(&mut *type_at)
+                && let Some(class) = classes.only(&ty)
+            {
+                let (name, typed) = (&field.name, instance_name(&field.name, class));
+                let typed = |start: &u32| (*start, format!("#{name}"), format!("#{typed}"));
+                places.extend(field.places.iter().map(typed));
+            }
+        }
+    }
+    places.sort_unstable();
     let mut out = String::new();
     let mut done = 0;
-    for (start, symbol) in finder.places {
-        let Some(typed) = names.get(&symbol) else {
-            continue;
-        };
-        let name = scoping.symbol_name(symbol);
+    for (start, name, typed) in places {
         out.push_str(&source[done..start as usize]);
         done = start as usize + name.len();
         // One with escapes.
-        if source.get(start as usize..done) != Some(name) {
+        if source.get(start as usize..done) != Some(&name) {
             return None;
         }
         if finder.shorthands.contains(&start) {
-            out.push_str(name);
+            out.push_str(&name);
             out.push_str(": ");
         }
-        out.push_str(typed);
+        out.push_str(&typed);
     }
     (done > 0).then(|| out + &source[done..])
 }
@@ -120,7 +226,9 @@ pub(crate) fn trusted_variables(program: &Program<'_>) -> Vec<Span> {
         .symbol_ids()
         .filter(|&it| {
             let flags = scoping.symbol_flags(it);
-            flags.intersects(SymbolFlags::Variable) && !finder.doubted.contains(&it)
+            flags.intersects(SymbolFlags::Variable)
+                && !finder.doubted.contains(&it)
+                && !finder.compared.contains(&it)
         })
         .map(|it| scoping.symbol_span(it))
         .collect()
@@ -144,6 +252,18 @@ fn letter(ty: &Type) -> Option<char> {
     }
 }
 
+/// A private name of a class.
+#[derive(Default)]
+struct PrivateField {
+    /// Without the `#`.
+    name: String,
+    /// Where a field that isn't static is declared.
+    declared: Option<Span>,
+    places: Vec<u32>,
+    /// Whether the program only guesses the type of what is assigned.
+    is_doubted: bool,
+}
+
 /// Finds where variables are named.
 struct Finder<'s> {
     scoping: &'s Scoping,
@@ -151,10 +271,16 @@ struct Finder<'s> {
     places: Vec<(u32, SymbolId)>,
     /// Those that name a property too.
     shorthands: FxHashSet<u32>,
-    /// The variables that the program checks the type of itself.
+    /// The variables that the program checks the type of itself, or only guesses.
     doubted: FxHashSet<SymbolId>,
+    /// Those that it compares with `null`.
+    compared: FxHashSet<SymbolId>,
     /// Those that the program tests for a falsy value, which is how many look for `null` too.
     tested: FxHashSet<SymbolId>,
+    /// The private names of classes.
+    fields: Vec<PrivateField>,
+    /// Those of the classes around, by name.
+    around: Vec<FxHashMap<String, usize>>,
     /// Names that mean something else as well.
     named: FxHashSet<String>,
     /// The parentheses that a comment before them gives another type, as `as` does.
@@ -178,7 +304,10 @@ impl<'s> Finder<'s> {
             places: Vec::new(),
             shorthands: FxHashSet::default(),
             doubted: FxHashSet::default(),
+            compared: FxHashSet::default(),
             tested: FxHashSet::default(),
+            fields: Vec::new(),
+            around: Vec::new(),
             named: FxHashSet::default(),
             casts,
             has_namespaces: false,
@@ -192,6 +321,12 @@ impl Finder<'_> {
     fn doubt(&mut self, it: &Expression<'_>) {
         if let Expression::Identifier(id) = it.get_inner_expression() {
             self.doubted.extend(self.symbol(id));
+        }
+    }
+
+    fn compare(&mut self, it: &Expression<'_>) {
+        if let Expression::Identifier(id) = it.get_inner_expression() {
+            self.compared.extend(self.symbol(id));
         }
     }
 
@@ -252,7 +387,44 @@ impl Finder<'_> {
     }
 }
 
+impl Finder<'_> {
+    fn field(&self, name: &str) -> Option<usize> {
+        let mut around = self.around.iter().rev();
+        around.find_map(|it| it.get(name).copied())
+    }
+}
+
 impl<'a> Visit<'a> for Finder<'_> {
+    fn visit_class_body(&mut self, it: &ClassBody<'a>) {
+        let mut own = FxHashMap::default();
+        for element in &it.body {
+            if let Some(PropertyKey::PrivateIdentifier(key)) = element.property_key() {
+                let name = key.name.to_string();
+                let index = *own.entry(name.clone()).or_insert_with(|| {
+                    self.fields.push(PrivateField {
+                        name,
+                        ..PrivateField::default()
+                    });
+                    self.fields.len() - 1
+                });
+                if let ClassElement::PropertyDefinition(it) = element
+                    && !it.r#static
+                {
+                    self.fields[index].declared = Some(key.span);
+                }
+            }
+        }
+        self.around.push(own);
+        walk::walk_class_body(self, it);
+        self.around.pop();
+    }
+
+    fn visit_private_identifier(&mut self, it: &PrivateIdentifier<'a>) {
+        if let Some(field) = self.field(&it.name) {
+            self.fields[field].places.push(it.span.start);
+        }
+    }
+
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
         let symbol = it.symbol_id.get();
         self.places
@@ -309,10 +481,10 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_binary_expression(&mut self, it: &BinaryExpression<'a>) {
         if it.operator.is_equality() {
             if matches!(it.right, Expression::NullLiteral(_)) {
-                self.doubt(&it.left);
+                self.compare(&it.left);
             }
             if matches!(it.left, Expression::NullLiteral(_)) {
-                self.doubt(&it.right);
+                self.compare(&it.right);
             }
         }
         walk::walk_binary_expression(self, it);
@@ -320,7 +492,7 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
         if it.operator == LogicalOperator::Coalesce {
-            self.doubt(&it.left);
+            self.compare(&it.left);
         } else {
             self.test(&it.left);
         }
@@ -369,6 +541,12 @@ impl<'a> Visit<'a> for Finder<'_> {
             && (self.is_timer(&it.right) || self.is_guessed(&it.right))
         {
             self.doubted.extend(self.symbol(id));
+        }
+        if let AssignmentTarget::PrivateFieldExpression(target) = &it.left
+            && self.is_guessed(&it.right)
+            && let Some(field) = self.field(&target.field.name)
+        {
+            self.fields[field].is_doubted = true;
         }
         walk::walk_assignment_expression(self, it);
     }

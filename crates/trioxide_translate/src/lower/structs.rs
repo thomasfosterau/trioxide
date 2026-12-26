@@ -3078,6 +3078,9 @@ impl Ex {
             _ => match &*self.code {
                 "js::Value::Undefined" => "js::Nullable::UNDEFINED".to_owned(),
                 "js::Value::Null" => "js::Nullable::NULL".to_owned(),
+                _ if self.ty == Type::Any => {
+                    format!("js::Nullable::declared({})?", self.by_ref())
+                }
                 _ => format!("js::Nullable::from_nullish({})", self.by_ref()),
             },
         }
