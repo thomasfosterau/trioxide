@@ -89,11 +89,18 @@ pub struct Module<'a> {
     pub is_library: bool,
     /// Whether its functions keep their source text.
     pub keeps_source: bool,
+    /// Whether it may run texts as code, which may have an `import()`.
+    pub runs_code: bool,
+    /// Whether the runtime has to know of each call of a function.
+    pub tracks_calls: bool,
+    /// Whether it may have an object that is loosely equal to `undefined`, as `document.all` is. Of all
+    /// hosts that programs are compiled for, only Test262's has one.
+    pub has_html_dda: bool,
     /// The module each specifier stands for.
     pub requests: FxHashMap<String, ModuleId>,
     /// The specifiers in the order they are evaluated.
     pub order: Vec<ModuleRequest>,
-    /// The specifiers of `import()`s.
+    /// What `import()`s may request.
     pub dynamic: Vec<String>,
     pub imports: FxHashMap<SymbolId, (String, ImportName)>,
     /// Imports that are functions of the runtime.
@@ -133,9 +140,11 @@ impl Module<'_> {
 
     /// Whether it loads modules while it runs.
     pub fn has_dynamic_import(&self) -> bool {
-        self.nodes
-            .iter()
-            .any(|node| matches!(node.kind(), AstKind::ImportExpression(_)))
+        !self.dynamic.is_empty()
+            || self
+                .nodes
+                .iter()
+                .any(|node| matches!(node.kind(), AstKind::ImportExpression(_)))
     }
 }
 
@@ -202,7 +211,7 @@ pub struct Parsed<'a> {
     pub stars: Vec<String>,
     /// Every specifier, in source order.
     pub specifiers: Vec<String>,
-    /// The constant specifiers of `import()`s.
+    /// What `import()`s may request.
     pub dynamic: Vec<String>,
     /// Where each specifier is first requested.
     pub spans: FxHashMap<String, Span>,
@@ -248,6 +257,10 @@ pub fn parse<'a>(
     }
     trioxide_js::keep_anonymous(allocator, program);
     let commonjs = commonjs::lower(allocator, program);
+    let replaces_eval = is_sloppy(module.source) && tail_calls::replaces_eval(module.source);
+    if replaces_eval {
+        tail_calls::name_functions(allocator, program);
+    }
     let mut scoping = trioxide_js::rebuild_scoping(program);
     let (is_changed, errors) = trioxide_js::lower_namespace_variables(allocator, program, &scoping);
     if report(
@@ -257,7 +270,7 @@ pub fn parse<'a>(
     ) {
         return None;
     }
-    let has_loops = tail_calls::lower(allocator, program, &scoping);
+    let has_loops = tail_calls::lower(allocator, program, &scoping, replaces_eval);
     if is_changed || has_loops {
         scoping = trioxide_js::rebuild_scoping(program);
     }
@@ -410,15 +423,36 @@ impl Parsed<'_> {
             self.collect_declaration(declaration, diagnostics);
         }
         for node in self.nodes.iter() {
-            if let AstKind::ImportExpression(it) = node.kind()
-                && let Some(specifier) = constant_specifier(&it.source)
-                && let specifier = requested_by(it, &specifier)
-                && !self.dynamic.contains(&specifier)
-            {
-                self.spans.entry(specifier.clone()).or_insert(it.span);
-                self.dynamic.push(specifier);
+            let (specifiers, span) = match node.kind() {
+                AstKind::ImportExpression(it) => match constant_specifier(&it.source) {
+                    Some(specifier) => (vec![requested_by(it, &specifier)], it.span),
+                    None => (self.paths(it.phase), it.span),
+                },
+                AstKind::IdentifierReference(it) if it.name == "eval" || it.name == "Function" => {
+                    (self.paths(None), it.span)
+                }
+                _ => continue,
+            };
+            for specifier in specifiers {
+                if !self.dynamic.contains(&specifier) {
+                    self.spans.entry(specifier.clone()).or_insert(span);
+                    self.dynamic.push(specifier);
+                }
             }
         }
+    }
+
+    /// What an `import()` may request whose specifier is only known at run time: any of the
+    /// program's modules that the file has the path of.
+    fn paths(&self, phase: Option<ImportPhase>) -> Vec<String> {
+        let imports = self.module.imports.iter();
+        let known = imports.filter(|(path, id)| path.starts_with('.') && id.is_some());
+        let prefix = if phase == Some(ImportPhase::Defer) {
+            DEFER
+        } else {
+            ""
+        };
+        known.map(|(path, _)| format!("{prefix}{path}")).collect()
     }
 
     fn request(

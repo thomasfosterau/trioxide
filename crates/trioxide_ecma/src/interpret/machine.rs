@@ -993,12 +993,7 @@ impl Machine {
                 Op::Import { has_options } => {
                     let options = has_options.then(|| self.pop());
                     let specifier = self.pop();
-                    let promise = crate::import_call(
-                        &specifier,
-                        options.as_ref(),
-                        &[],
-                        crate::import_module,
-                    )?;
+                    let promise = crate::module::import_registered(&specifier, options.as_ref())?;
                     self.stack.push(promise);
                 }
 

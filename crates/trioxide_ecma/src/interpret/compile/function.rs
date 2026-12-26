@@ -76,6 +76,7 @@ impl<'a> Compiler<'a, '_> {
     ) -> Code {
         let shape = Shape {
             kind: match (it.r#async, it.generator) {
+                (false, false) if self.is_sloppy(it) => FunctionKind::Sloppy,
                 (false, false) => FunctionKind::Normal,
                 (true, false) => FunctionKind::Async,
                 (false, true) => FunctionKind::Generator,
@@ -91,6 +92,12 @@ impl<'a> Compiler<'a, '_> {
             span,
         };
         self.code(shape, name, &it.params, Body::of(it))
+    }
+
+    fn is_sloppy(&self, it: &Function<'a>) -> bool {
+        let directives = it.body.as_ref().map(|it| &it.directives[..]);
+        !self.is_strict
+            && directives.is_none_or(|it| it.iter().all(|it| it.directive != "use strict"))
     }
 
     pub(super) fn plain_function(&mut self, it: &Function<'a>, name: &PropertyKey) -> u32 {

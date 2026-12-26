@@ -196,10 +196,6 @@ pub struct Module<'a> {
     /// Its path.
     pub path: &'a Path,
     /// Its source.
-    #[expect(
-        dead_code,
-        reason = "descriptive world data, not read by the interpreter yet"
-    )]
     pub source: &'a str,
     /// The AST.
     pub program: &'a Program<'a>,

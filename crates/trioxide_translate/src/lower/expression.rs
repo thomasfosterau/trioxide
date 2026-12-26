@@ -341,19 +341,50 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// `import(…)`.
-    fn import_expression(&mut self, it: &ImportExpression<'a>) -> Ex {
-        let target = |specifier: &str| {
-            let id = self.module.requests.get(specifier)?;
-            let name = &self.graph.module(*id).name;
-            let namespace = if specifier.starts_with(DEFER) {
-                "deferred_namespace"
-            } else {
-                "namespace"
-            };
-            Some(format!(
-                "&crate::{name}::MODULE, crate::{name}::{namespace}"
-            ))
+    /// How the runtime loads the module that a specifier stands for: its record, and the function
+    /// that makes its namespace object.
+    fn import_target(&self, specifier: &str) -> Option<String> {
+        let id = self.module.requests.get(specifier)?;
+        let name = &self.graph.module(*id).name;
+        let namespace = if specifier.starts_with(DEFER) {
+            "deferred_namespace"
+        } else {
+            "namespace"
         };
+        Some(format!(
+            "&crate::{name}::MODULE, crate::{name}::{namespace}"
+        ))
+    }
+
+    /// The modules that an `import()` may load, by their specifiers.
+    fn known_modules(&self, is_deferred: bool) -> String {
+        let specifiers = self.module.dynamic.iter();
+        let known: Vec<String> = specifiers
+            .filter_map(|specifier| {
+                let own = specifier.strip_prefix(DEFER);
+                let is_wanted = own.is_some() == is_deferred;
+                let own = own.unwrap_or(specifier);
+                let target = self.import_target(specifier)?;
+                is_wanted.then(|| format!("({}, {target})", quote(own)))
+            })
+            .collect();
+        known.join(", ")
+    }
+
+    /// Tells the runtime which modules code in texts may import.
+    pub(super) fn register_modules(&self) -> String {
+        let known = if self.module.runs_code {
+            self.known_modules(false)
+        } else {
+            String::new()
+        };
+        if known.is_empty() {
+            return known;
+        }
+        format!("js::register_modules(&[{known}]);\n")
+    }
+
+    fn import_expression(&mut self, it: &ImportExpression<'a>) -> Ex {
         let is_deferred = it.phase == Some(ImportPhase::Defer);
         let import = match it.phase {
             Some(ImportPhase::Defer) => "import_deferred_module",
@@ -363,7 +394,7 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(specifier) = constant_specifier(&it.source)
             && it.options.is_none()
             && it.phase != Some(ImportPhase::Source)
-            && let Some(target) = target(&requested_by(it, &specifier))
+            && let Some(target) = self.import_target(&requested_by(it, &specifier))
         {
             if specifier.starts_with(crate::library::REQUIRE) {
                 let id = self.module.requests[&specifier];
@@ -375,25 +406,14 @@ impl<'a> Lowerer<'_, 'a> {
             }
             return Ex::value(format!("js::{import}({target})?"));
         }
-        let known: Vec<String> = self
-            .module
-            .dynamic
-            .iter()
-            .filter_map(|specifier| {
-                let own = specifier.strip_prefix(DEFER);
-                let is_wanted = own.is_some() == is_deferred;
-                let own = own.unwrap_or(specifier);
-                is_wanted.then_some(format!("({}, {})", quote(own), target(specifier)?))
-            })
-            .collect();
+        let known = self.known_modules(is_deferred);
         let source = self.expression(&it.source).owned();
         let options = match &it.options {
             Some(options) => format!("Some({})", self.expression(options).by_ref()),
             None => "None".to_owned(),
         };
         Ex::value(format!(
-            "js::import_call(&{source}, {options}, &[{}], js::{import})?",
-            known.join(", ")
+            "js::import_call(&{source}, {options}, &[{known}], js::{import})?"
         ))
     }
 
@@ -2170,6 +2190,9 @@ impl<'a> Lowerer<'_, 'a> {
             BinaryOperator::Inequality => (false, true),
             _ => return None,
         };
+        if !is_strict && self.module.has_html_dda {
+            return None;
+        }
         let right_is_undefined = is_undefined(self, &it.right);
         let ty = self.type_of(&it.left);
         if (right_is_undefined || is_null(&it.right))

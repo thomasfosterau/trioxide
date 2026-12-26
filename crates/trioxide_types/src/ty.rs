@@ -442,6 +442,13 @@ impl Type {
             .any(|ty| matches!(ty, Self::Unknown | Self::Null | Self::Undefined))
     }
 
+    /// Whether the type allows functions.
+    pub fn may_be_function(&self) -> bool {
+        self.members()
+            .iter()
+            .any(|ty| matches!(ty, Self::Unknown | Self::Function(..)))
+    }
+
     /// The type without `null` and `undefined`.
     #[must_use]
     pub fn non_nullish(&self) -> Self {
