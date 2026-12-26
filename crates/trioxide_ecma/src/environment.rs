@@ -5,14 +5,15 @@
 //! [`Binding`]s, which every closure over the variable shares.
 
 use std::{
-    any::Any,
     cell::{OnceCell, RefCell},
     rc::Rc,
     thread::LocalKey,
 };
 
 use crate::{
-    Completion, Holder, JsString, PrivateName, Throw, Value, error,
+    Completion, Holder, JsString, PrivateName, Throw, Value,
+    closure::Kept,
+    error,
     heap::{self, Header},
     instance::{Cyclic, Instance, Nullable},
     mixed::Mixed,
@@ -46,10 +47,8 @@ impl Data {
 #[derive(Debug, Clone)]
 enum Held {
     Value(Value),
-    /// The instance of a class that can't lead back to the binding.
-    Instance(Rc<dyn Any>),
-    /// One that can.
-    Cyclic(Rc<dyn Cyclic>),
+    /// The instance of a class.
+    Instance(Kept),
     /// The variables of a [`Binding::scope`].
     Scope(Box<[RefCell<Option<Held>>]>),
 }
@@ -60,7 +59,7 @@ impl Held {
     fn value(&self) -> &Value {
         match self {
             Self::Value(value) => value,
-            Self::Instance(_) | Self::Cyclic(_) | Self::Scope(_) => {
+            Self::Instance(_) | Self::Scope(_) => {
                 unreachable!("the compiler keeps instances out of values")
             }
         }
@@ -71,8 +70,7 @@ impl Trace for Held {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         match self {
             Self::Value(value) => value.trace(tracer),
-            Self::Instance(_) => {}
-            Self::Cyclic(instance) => tracer.instance(instance),
+            Self::Instance(instance) => instance.trace(tracer),
             Self::Scope(_) => unreachable!("the binding traces its slots"),
         }
     }
@@ -163,7 +161,7 @@ impl Binding {
     /// Initialises or assigns a binding for instances of a class that can't lead back to it.
     pub fn hold<T: 'static>(&self, value: Nullable<T>) {
         let held = if value.is_object() {
-            Held::Instance(value.known().into_rc())
+            Held::Instance(Kept::taking(value))
         } else {
             Held::Value(value.nullish())
         };
@@ -180,7 +178,7 @@ impl Binding {
                     self.0.header.renew();
                 }
             }
-            Held::Cyclic(value.known().into_rc())
+            Held::Instance(Kept::taking_cyclic(value))
         } else {
             Held::Value(value.nullish())
         };
@@ -249,16 +247,32 @@ impl Binding {
     #[inline]
     pub fn instance<T: 'static>(&self) -> Nullable<T> {
         // SAFETY: counting a reference doesn't change any binding.
-        let instance: Rc<dyn Any> = match unsafe { self.0.value.try_borrow_unguarded() } {
-            Ok(Some(Held::Instance(instance))) => instance.clone(),
-            Ok(Some(Held::Cyclic(instance))) => instance.clone(),
-            Ok(Some(Held::Value(value))) => return Nullable::from_nullish(value),
-            Ok(None) => return Nullable::UNDEFINED,
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Instance(instance))) => instance.nullable().clone(),
+            Ok(Some(Held::Value(value))) => Nullable::from_nullish(value),
+            Ok(None) => Nullable::UNDEFINED,
             _ => disproved(),
-        };
-        match instance.downcast() {
-            Ok(instance) => Nullable::of(Instance::from_rc(instance)),
-            Err(_) => unreachable!("the compiler knows the binding's class"),
+        }
+    }
+
+    /// The instance in a binding called `name` that never changes once it holds that. Throws a
+    /// `ReferenceError` before.
+    #[inline]
+    pub fn lasting_instance_of<T: 'static>(&self, name: &str) -> Completion<&Instance<T>> {
+        // SAFETY: nothing changes the binding while the reference is used, as the compiler knows.
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Instance(instance))) => Ok(instance.instance()),
+            _ => Err(uninitialized(name)),
+        }
+    }
+
+    /// The same for a binding that the compiler knows is initialised.
+    #[inline]
+    pub fn lasting_instance<T: 'static>(&self) -> &Instance<T> {
+        // SAFETY: as in `lasting_instance_of`.
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Instance(instance))) => instance.instance(),
+            _ => disproved(),
         }
     }
 
@@ -298,7 +312,9 @@ impl Binding {
     #[cfg(feature = "interpret")]
     pub(crate) fn held<T: 'static>(&self) -> Option<Rc<T>> {
         match &*self.0.value.borrow() {
-            Some(Held::Instance(instance)) => instance.clone().downcast().ok(),
+            Some(Held::Instance(instance)) => {
+                Some(instance.if_of::<T>()?.object()?.clone().into_rc())
+            }
             _ => None,
         }
     }

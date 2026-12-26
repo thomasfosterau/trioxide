@@ -239,16 +239,67 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     ) -> String {
         let frame = &self.module.analysis.frames[frame.0];
         let captures = &frame.captures;
-        let kind = if frame.is_sloppy && kind == "Normal" {
-            "Sloppy"
-        } else {
-            kind
-        };
+        let kind = sloppy_kind(frame.is_sloppy, kind);
         format!(
             "js::function_create(js::FunctionKind::{kind}, &{key}, {}, {}, {code})",
             length(params),
             self.captures(captures)
         )
+    }
+
+    /// Whether an argument is a function that only a method of the language may ever see.
+    pub(super) fn can_visit(&self, it: &Expression<'a>) -> bool {
+        let id = match it.get_inner_expression() {
+            Expression::ArrowFunctionExpression(it) if !it.r#async => it.node_id.get(),
+            Expression::FunctionExpression(it) if !it.r#async && !it.generator => it.node_id.get(),
+            _ => return false,
+        };
+        !self.module.keeps_source && !self.module.analysis.direct.contains_key(&id)
+    }
+
+    /// Lowers a function for which [`Self::can_visit`] is true to a `js::Visitor`. If its code needs
+    /// the function's object, that is the error.
+    pub(super) fn visitor(&mut self, it: &Expression<'a>) -> Result<String, String> {
+        let (kind, frame, name, params, code) = match it.get_inner_expression() {
+            Expression::ArrowFunctionExpression(it) => {
+                let frame = self.module.analysis.frame_of[&it.node_id.get()];
+                let code = match &it.body {
+                    ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
+                    body => Code::Value(body.to_expression()),
+                };
+                let code = self.in_function(frame, Body::PLAIN, |this| {
+                    this.code(None, Some(&it.params), code)
+                });
+                ("Method", frame, bound_name(it), &it.params, code)
+            }
+            Expression::FunctionExpression(it) => {
+                let (frame, code) = self.function_code(it, false);
+                let name = it.id.as_ref().map(|id| function_name(&id.name).to_owned());
+                ("Normal", frame, name, &it.params, code)
+            }
+            _ => unreachable!("only functions can visit"),
+        };
+        let key = format!("js::key!({})", quote(name.as_deref().unwrap_or_default()));
+        let needs_object = code.contains("call.function") || code.contains("call.home_object");
+        let code = self.compiled_code(&code);
+        if needs_object {
+            return Err(self.create(frame, kind, &key, params, &code));
+        }
+        let frame = &self.module.analysis.frames[frame.0];
+        let captures = &frame.captures;
+        let kind = sloppy_kind(frame.is_sloppy, kind);
+        let lend = |of: &str, list: &str| match list {
+            "" => "&[]".to_owned(),
+            list => format!("&js::{of}([{list}])"),
+        };
+        let bindings = self.captured_bindings(captures);
+        let instances = self.captured_instances(captures).join(", ");
+        Ok(format!(
+            "js::Visitor {{ kind: js::FunctionKind::{kind}, name: &{key}, length: {}, captures: {}, values: {}, instances: &[{instances}], code: {code} }}",
+            length(params),
+            lend("lend_bindings", bindings.trim_matches(['[', ']'])),
+            lend("lend_values", &self.captured_values(captures).join(", ")),
+        ))
     }
 
     /// Lowers a function's code, which uses a variable `call`.
@@ -1397,4 +1448,13 @@ fn extended(operands: &[Ex], list: &str) -> String {
     }
     let _ = write!(code, "{list} }}");
     code
+}
+
+/// The kind of a function, where sloppy code has one of its own.
+fn sloppy_kind(is_sloppy: bool, kind: &str) -> &str {
+    if is_sloppy && kind == "Normal" {
+        "Sloppy"
+    } else {
+        kind
+    }
 }

@@ -119,6 +119,7 @@ pub use self::{
             view_number, with_bytes, with_bytes_mut,
         },
         typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
+        visit::{Visited, VisitedArray, Visitor},
     },
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
@@ -128,7 +129,7 @@ pub use self::{
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
         set_literal_prototype, show_static, super_base, super_constructor, template_object,
     },
-    closure::{Captures, Kept, Lending},
+    closure::{Captures, Kept},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
@@ -153,8 +154,8 @@ pub use self::{
     },
     function::{
         AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
-        bindings, captured, derived_constructor_result, function_create, lent, make_method,
-        native_closure, native_function, shared_closure,
+        bindings, captured, derived_constructor_result, function_create, lend_bindings,
+        lend_values, lent, make_method, native_closure, native_function, shared_closure,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
