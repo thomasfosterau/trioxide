@@ -591,6 +591,28 @@ pub fn import_call(
     }
 }
 
+thread_local! {
+    /// The modules that code in texts may import.
+    static REGISTERED: RefCell<Vec<KnownModule>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Lets the code in a module's texts import these modules. Where several modules call different ones
+/// the same, the last to run wins.
+pub fn register_modules(modules: &[KnownModule]) {
+    REGISTERED.with_borrow_mut(|registered| {
+        registered
+            .splice(..0, modules.iter().copied())
+            .for_each(drop);
+    });
+}
+
+/// `import(…)` in code from a text.
+#[cfg(feature = "interpret")]
+pub(crate) fn import_registered(specifier: &Value, options: Option<&Value>) -> Completion {
+    let known = REGISTERED.with_borrow(Clone::clone);
+    import_call(specifier, options, &known, import_module)
+}
+
 fn reject(error: Throw) -> Completion {
     async_function_start(move |_| async move { Err(error.into()) })
 }

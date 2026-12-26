@@ -1,3 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-10.6-13-a-2.js | wrong
-10.6-13-a-3.js | wrong

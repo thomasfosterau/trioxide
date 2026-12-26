@@ -60,7 +60,7 @@ export class Response {
     const options = init === null ? null : toResponseInit(init);
     const text = JSON.stringify(data);
     if (text === undefined) throw new TypeError('Value is not JSON serializable');
-    const { body } = extractBody(new TextEncoder().encode(text));
+    const { body } = extractBody(text);
     const response = createResponse(createState(), 'response');
     initialize(response, options, body, 'application/json');
     return response;
@@ -91,7 +91,7 @@ export class Response {
     if (content === null) {
       initialize(this, options, null, null);
     } else {
-      const extracted = extractBody(content);
+      const extracted = extractBody(content, false, true);
       initialize(this, options, extracted.body, extracted.type);
     }
   }

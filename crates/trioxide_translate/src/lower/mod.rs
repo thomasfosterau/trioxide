@@ -1908,6 +1908,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.hoist(&program.body, &mut evaluate, &mut instantiate);
         self.scoped_statements(&program.body, &mut evaluate);
 
+        evaluate.insert_str(0, &self.register_modules());
+
         // Most have no uses, but `undefined.#name` and those on other objects throw.
         let used = self.used_private_names.take();
         self.unused_private_names.retain(|(id, value)| {

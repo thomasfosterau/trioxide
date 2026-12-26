@@ -1125,6 +1125,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   be called directly. Its `length` still leaves the parameter out.
 - A constant that holds a function is called directly if the program does nothing but call it and
   no call can come before it is there, by other modules too if it is exported.
+- A function inside another that is both called and used as a value is two (`called_values.rs`): the
+  calls go to a Rust function, with types, and what is used as a value is a function that calls it. That
+  isn't done if it uses its own `arguments` or `this`, has defaults or a rest parameter, is reassigned, or
+  captures nothing, as an object can then call the Rust function as it is.
 - `list.map(parse)` is `list.map((text) => parse(text))` where the program shows which function
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
@@ -1482,7 +1486,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - With `serverThreads` (or `--server-threads`) a server runs on several threads: a number, or
   `"cores"`. Each has a copy of the program with a realm and an event loop of its own
   (`trioxide_ecma`'s `replicas.rs`), so reference counts need no atomic operations. Without the
-  option there is one thread, since requests can share variables.
+  option there is one thread, since requests can share variables, except for typed servers whose
+  requests provably share nothing (below).
   - The other copies start once the first one listens, and run the program again. They write nothing
     to the standard streams until they get a connection, so what the program says when it starts is
     there once. Whatever else its start does happens once in each copy.
@@ -1704,13 +1709,14 @@ Node (`examples/http-server/README.md`). Numeric functions go through `trioxide_
 linked natively, called through their scalar ABI shims. `trioxide_native` lowers the rest of the
 entry module (handlers, helpers, module state) to calls of `trioxide_node`. As with islands,
 lowering is the subset checker. Declared types are trusted for the numeric functions only, because
-the lowering checks every argument passed to them. Handlers run on one thread, so they
+the lowering checks every argument passed to them. Handlers of a copy run on one thread, so they
 interleave only at `await`, as in Node. `examples/http-server/README.md` lists what is
 supported; its test compares the binaries with Node. `serverThreads` works here too
 (`trioxide_node`'s `replicas.rs`). Requests to such a server provably share nothing if no function
 assigns a module variable, since those only hold primitives, and no request prints
-(`NativeProgram::shared`). Translated programs only get a list of variables that functions change
-(`trioxide_translate`'s `shared.rs`), which isn't a proof.
+(`NativeProgram::shared`). Then it runs on every core unless `serverThreads` says otherwise.
+Translated programs only get a list of variables that functions change (`trioxide_translate`'s
+`shared.rs`), which isn't a proof.
 
 **SvelteKit apps (experimental):** `trioxide svelte [app] [-o <dir>]` compiles a small SvelteKit
 app to one WASM module and a static site around it; `--emit=rust` prints the Rust. Like native

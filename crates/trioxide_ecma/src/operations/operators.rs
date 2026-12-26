@@ -5,7 +5,7 @@ use super::{
     Hint, Operand, convert::NumberText, number_to_int32, number_to_uint32, operand::with_both,
     to_bigint, to_numeric, to_primitive, to_string,
 };
-use crate::{BigInt, Completion, Value, error};
+use crate::{BigInt, Completion, Value, error, html_dda::emulates_undefined};
 
 /// `x + y`.
 #[inline]
@@ -218,6 +218,7 @@ pub fn typeof_operator(value: &Value) -> Value {
         Value::String(_) => crate::string!("string"),
         Value::Symbol(_) => crate::string!("symbol"),
         Value::BigInt(_) => crate::string!("bigint"),
+        Value::Object(object) if emulates_undefined(object) => crate::string!("undefined"),
         Value::Object(object) if object.is_callable() => crate::string!("function"),
         Value::Object(_) => crate::string!("object"),
     }

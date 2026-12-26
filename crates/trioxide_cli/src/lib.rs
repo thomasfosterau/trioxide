@@ -83,7 +83,8 @@ enum Command {
         environment: Option<EnvironmentArg>,
         /// How many threads answer a server's requests: a number, or `cores`. Each runs a copy of
         /// the program, so requests on different threads share no variables. Default:
-        /// `serverThreads` in the config file, else one.
+        /// `serverThreads` in the config file, else one, or `cores` if requests provably share
+        /// nothing.
         #[arg(long, value_name = "THREADS")]
         server_threads: Option<ServerThreads>,
         /// The binary to write, or the directory for a project. Default: the entry's name without
@@ -515,8 +516,8 @@ fn native(
     } else if program.is_independent() {
         renderer.project_diagnostic(&Diagnostic::new(
             Severity::Advice,
-            "requests share nothing, so `--server-threads cores` would let this server use every \
-             core without changing what it does",
+            "requests share nothing, so this server uses every core; `--server-threads 1` keeps \
+             it to one",
         ));
     }
     if global.emit == Emit::Rust {

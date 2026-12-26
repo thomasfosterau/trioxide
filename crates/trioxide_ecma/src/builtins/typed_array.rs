@@ -691,6 +691,21 @@ impl TypedArray {
         }
     }
 
+    /// Stores the elements in a range of an array of the same type, as many as there is room for.
+    fn copy_from(&self, index: usize, source: &Self, range: Range<usize>) {
+        let own = buffer(&source.view.buffer);
+        if !ptr::eq(own, buffer(&self.view.buffer))
+            && let Some(bytes) = &*own.bytes.borrow()
+        {
+            let size = source.element.size();
+            let start = source.view.offset;
+            let range = start + range.start * size..start + range.end * size;
+            self.write_bytes(index, &bytes[range]);
+        } else {
+            self.write_bytes(index, &source.part(range));
+        }
+    }
+
     fn values(&self) -> Vec<Value> {
         (0..self.length().unwrap_or(0))
             .filter_map(|index| self.get(index))
@@ -803,11 +818,16 @@ pub fn from_bytes(bytes: Vec<u8>) -> Object {
 
 /// A `Uint8Array` of its own buffer, with another prototype.
 pub fn uint8_array(bytes: Vec<u8>, prototype: Object) -> Object {
+    of_bytes(Element::Uint8, bytes, prototype)
+}
+
+/// An array of its own buffer, which holds whole elements.
+fn of_bytes(element: Element, bytes: Vec<u8>, prototype: Object) -> Object {
     let length = bytes.len();
     Object::with_slots(
         Some(prototype),
         TypedArray::slots(
-            Element::Uint8,
+            element,
             View {
                 buffer: new_buffer(bytes),
                 offset: 0,
@@ -1454,12 +1474,7 @@ fn construct(call: &Call<'_>, element: Element) -> Completion {
                 ));
             }
             if array.element == element {
-                let count = array.length().unwrap_or(0);
-                let created = allocate_array(element, prototype, count)?;
-                if let Slots::TypedArray(target) = created.slots() {
-                    target.write_bytes(0, &array.to_bytes());
-                }
-                return Ok(created.into());
+                return Ok(of_bytes(element, array.to_bytes(), prototype).into());
             }
             from_values(element, prototype, &array.values())
         }
@@ -1824,7 +1839,7 @@ fn set_up_own_methods(realm: &Intrinsics) {
             }
             let offset = crate::number_to_index(offset);
             if source.element == array.element {
-                array.write_bytes(offset, &source.to_bytes());
+                array.copy_from(offset, source, 0..count);
                 return Ok(Value::Undefined);
             }
             for (index, value) in source.values().iter().enumerate() {
@@ -1837,6 +1852,12 @@ fn set_up_own_methods(realm: &Intrinsics) {
             let start = relative_index(call.borrowed(0), length, 0)?;
             let end = relative_index(call.borrowed(1), length, length)?.max(start);
             let count = end - start;
+            // Working out the indexes can run code that detaches or shrinks the buffer.
+            if array.length() == Some(length)
+                && let Some(prototype) = usual_prototype(this_object(call), array.element)
+            {
+                return Ok(of_bytes(array.element, array.part(start..end), prototype).into());
+            }
             let created = species_create(this_object(call), array.element, count)?;
             if count == 0 {
                 return Ok(created.into());
@@ -1851,7 +1872,7 @@ fn set_up_own_methods(realm: &Intrinsics) {
                 && target.element == array.element
                 && !ptr::eq(target.view.buffer.slots(), array.view.buffer.slots())
             {
-                target.write_bytes(0, &array.part(start..end));
+                target.copy_from(0, array, start..end);
                 return Ok(created.into());
             }
             for index in start..end {

@@ -87,6 +87,7 @@ macro_rules! intrinsics {
             }
 
             $(
+                #[allow(dead_code, reason = "some are only used with optional features")]
                 pub(crate) fn $function(&self) -> Object {
                     self.$function.get().expect("set up with the realm").clone()
                 }

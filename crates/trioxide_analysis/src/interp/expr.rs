@@ -1677,6 +1677,12 @@ impl<'a> Cx<'_, '_, 'a> {
             self.may_stop();
         }
         let key = self.member_key(&object, member);
+        if matches!(&key, Key::Name(name) if name == "caller" || name == "arguments")
+            && object.ty.may_be_function()
+        {
+            // Those of strict functions are accessors that throw.
+            self.always(EffectKind::Throws);
+        }
         let mut value = self.read_prop_at(&object, &key, node, member);
         if optional && object.ty.may_be_nullish() {
             value = value.join(&Val::proven(Type::Undefined));

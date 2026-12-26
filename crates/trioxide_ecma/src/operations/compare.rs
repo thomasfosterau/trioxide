@@ -7,6 +7,7 @@ use crate::{
     BigInt, Completion, Object, Value,
     builtins::{Slots, is_has_instance},
     error,
+    html_dda::emulates_undefined,
     site::symbol_site,
 };
 
@@ -70,6 +71,7 @@ pub fn is_type(value: &Value, name: &'static str) -> bool {
         Value::String(_) => name == "string",
         Value::Symbol(_) => name == "symbol",
         Value::BigInt(_) => name == "bigint",
+        Value::Object(object) if emulates_undefined(object) => name == "undefined",
         Value::Object(object) => match name {
             "function" => object.is_callable(),
             "object" => !object.is_callable(),
@@ -94,6 +96,8 @@ fn are_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
     Ok(match (x, y) {
         (Value::String(x), Value::String(y)) => x == y,
         (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
+        (Value::Undefined | Value::Null, Value::Object(object))
+        | (Value::Object(object), Value::Undefined | Value::Null) => emulates_undefined(object),
         (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
         (Value::Number(number), Value::String(text))
         | (Value::String(text), Value::Number(number)) => {

@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 # On for the workspace's checks. A program gets only the features it uses.
-default = ["intl", "intl-dates", "intl-names", "interpret", "temporal"]
+default = ["callers", "intl", "intl-dates", "intl-names", "interpret", "temporal"]
 # `Intl` and the methods that take a locale. Their data takes megabytes.
 intl = [
     "dep:icu_casemap",
@@ -30,6 +30,7 @@ intl-dates = ["intl", "dep:icu_calendar"]
 intl-names = ["intl"]
 # `eval` and functions made of strings, which need a parser.
 interpret = [
+    "source",
     "dep:oxc_allocator",
     "dep:oxc_ast",
     "dep:oxc_parser",
@@ -38,6 +39,13 @@ interpret = [
     "dep:oxc_str",
     "dep:oxc_syntax",
 ]
+# What a sloppy function's `caller` and `arguments` are during its calls.
+callers = []
+# An object that says it is `undefined`, as a browser's `document.all` does. Only the Test262 runner has
+# one.
+html-dda = []
+# The source text of functions.
+source = []
 # `Temporal`, with the data of its calendars.
 temporal = ["dep:temporal_rs", "dep:timezone_provider"]
 

@@ -10,9 +10,9 @@
 use oxc_allocator::{Allocator, TakeIn as _};
 use oxc_ast::{
     ast::{
-        ArrowFunctionBody, Expression, Function, FunctionType, IdentifierReference, NewTarget,
-        ObjectMethodKind, ObjectMethodProperty, ObjectPropertyKind, Program, PropertyKey, Super,
-        ThisExpression,
+        ArrowFunctionBody, Expression, FormalParameters, Function, FunctionBody, FunctionType,
+        IdentifierReference, NewTarget, ObjectMethodKind, ObjectMethodProperty, ObjectPropertyKind,
+        Program, PropertyKey, Super, ThisExpression,
     },
     builder::AstBuilder,
 };
@@ -88,10 +88,7 @@ fn uses_this(it: &ObjectMethodProperty<'_>) -> Option<bool> {
     if it.kind != ObjectMethodKind::Method || it.value.generator || is_proto {
         return None;
     }
-    let mut finder = Finder {
-        uses_this: false,
-        uses_other: false,
-    };
+    let mut finder = Finder::default();
     finder.visit_formal_parameters(&it.value.params);
     if let Some(body) = &it.value.body {
         finder.visit_function_body(body);
@@ -99,7 +96,24 @@ fn uses_this(it: &ObjectMethodProperty<'_>) -> Option<bool> {
     (!finder.uses_other).then_some(finder.uses_this)
 }
 
+/// Whether the code of a function uses `this`, `arguments` or anything else that a call gives it
+/// besides its parameters.
+pub fn uses_call(params: &FormalParameters<'_>, body: &FunctionBody<'_>) -> bool {
+    let mut finder = Finder::default();
+    finder.visit_formal_parameters(params);
+    finder.visit_function_body(body);
+    finder.uses_this || finder.uses_other
+}
+
+/// The same for an arrow function without a block.
+pub fn value_uses_call(value: &Expression<'_>) -> bool {
+    let mut finder = Finder::default();
+    finder.visit_expression(value);
+    finder.uses_this || finder.uses_other
+}
+
 /// Looks for what a function has of its own and an arrow function doesn't.
+#[derive(Default)]
 struct Finder {
     uses_this: bool,
     /// Something besides `this`.

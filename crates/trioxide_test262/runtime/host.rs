@@ -16,7 +16,27 @@ use js::{Call, Completion, Message, Object, PropertyDescriptor, Realm, Value};
 
 /// Gives the current realm its `$262`.
 pub fn install() {
-    define(Realm::current());
+    let host = define(Realm::current());
+    set(&host, "IsHTMLDDA", html_dda());
+}
+
+/// Gives an object a property that can be written and deleted.
+fn set(object: &Object, name: &str, value: Value) {
+    let descriptor = PropertyDescriptor {
+        value: Some(value),
+        writable: Some(true),
+        configurable: Some(true),
+        ..PropertyDescriptor::default()
+    };
+    let defined = object.define_own_property(&name.into(), descriptor);
+    defined.expect("it is ordinary");
+}
+
+/// An object as `document.all` is. A thread has only one, so other realms get none.
+fn html_dda() -> Value {
+    let all = method("IsHTMLDDA", |_| Ok(Value::Null));
+    js::emulate_undefined(all.as_object().expect("functions are objects"));
+    all
 }
 
 /// `%AbstractModuleSource%`. No module that is compiled has a source, so its getter finds none.
@@ -29,16 +49,6 @@ fn define(realm: Realm) -> Object {
     realm.run(|| {
         let host = Object::new();
         let global = realm.global();
-        let set = |object: &Object, name: &str, value: Value| {
-            let descriptor = PropertyDescriptor {
-                value: Some(value),
-                writable: Some(true),
-                configurable: Some(true),
-                ..PropertyDescriptor::default()
-            };
-            let defined = object.define_own_property(&name.into(), descriptor);
-            defined.expect("it is ordinary");
-        };
         set(&host, "global", global.clone());
         set(
             &host,

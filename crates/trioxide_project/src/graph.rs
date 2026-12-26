@@ -6,13 +6,16 @@ use std::{
 };
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Expression, ImportExpression, Program, Statement, TSModuleReference};
+use oxc_ast::ast::{
+    AssignmentOperator, AssignmentTarget, BinaryOperator, Expression, ImportExpression, Program,
+    Statement, StringLiteral, TSModuleReference, TemplateElement, VariableDeclarator,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_resolver::{
     ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
 };
-use oxc_span::{SourceType, Span};
+use oxc_span::{GetSpan as _, SourceType, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{
     Diagnostic, IMPORT_TYPES, ModuleId, Severity, import_call_type, relative_path,
@@ -957,6 +960,7 @@ impl ModuleGraph {
                 )
             })
         }));
+        let mut has_unknown = false;
         for dynamic in &record.dynamic_imports {
             let text = dynamic.module_request.source_text(source);
             let unquoted = text
@@ -969,6 +973,30 @@ impl ModuleGraph {
                     specifier.to_string(),
                     ImportKind::Dynamic,
                 ));
+            } else {
+                has_unknown = true;
+            }
+        }
+        let has_code = source.contains("eval") || source.contains("Function(");
+        if (has_unknown || has_code) && self.packages.is_some() {
+            // The path is only known at run time. Those of the program's own modules that are in the
+            // file's texts may be it.
+            let mut paths = Paths {
+                has_unknown,
+                has_code,
+                found: Vec::new(),
+            };
+            paths.visit_program(&parsed.program);
+            if has_unknown {
+                let mut constants = Constants::default();
+                constants.visit_program(&parsed.program);
+                paths.found.append(&mut constants.paths());
+            }
+            for (span, specifier) in paths.found {
+                let is_new = requests.iter().all(|(_, other, _)| *other != specifier);
+                if is_new && self.resolve(path, &specifier, false).is_some() {
+                    requests.push((span, specifier, ImportKind::Dynamic));
+                }
             }
         }
         requests.sort_by_key(|(span, ..)| span.start);
@@ -1044,6 +1072,151 @@ impl<'a> Visit<'a> for ImportCalls {
             && let Some(kind) = import_call_type(it, specifier.value.as_str().unwrap_or_default())
         {
             self.0.insert(specifier.span, kind);
+        }
+        walk::walk_import_expression(self, it);
+    }
+}
+
+/// Finds the relative paths in a file's texts that may be loaded at run time.
+struct Paths {
+    /// Whether some `import()` has a specifier that isn't a constant, which any text may be.
+    has_unknown: bool,
+    /// Whether texts may be run as code, where they may have an `import()`.
+    has_code: bool,
+    found: Vec<(Span, String)>,
+}
+
+impl Paths {
+    fn add(&mut self, span: Span, text: Option<&str>) {
+        let Some(text) = text else {
+            return;
+        };
+        let is_path = |text: &str| text.starts_with("./") || text.starts_with("../");
+        if self.has_unknown && is_path(text) {
+            self.found.push((span, text.to_owned()));
+        }
+        if !self.has_code {
+            return;
+        }
+        for (place, _) in text.match_indices("import(") {
+            let argument = text[place + "import(".len()..].trim_start();
+            let quote = argument.chars().next().filter(|it| "'\"`".contains(*it));
+            let path = quote.and_then(|quote| argument[1..].split_once(quote));
+            if let Some((path, _)) = path.filter(|(path, _)| is_path(path)) {
+                // Each needs a span of its own.
+                let start = span.start + u32::try_from(place).unwrap_or(0);
+                let span = Span::new(start.min(span.end), span.end);
+                self.found.push((span, path.to_owned()));
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Paths {
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        self.add(it.span, it.value.as_str());
+    }
+
+    fn visit_template_element(&mut self, it: &TemplateElement<'a>) {
+        let text = it.value.cooked.as_ref();
+        self.add(it.span, text.and_then(|text| text.as_str()));
+    }
+}
+
+/// How many texts an expression may have here.
+const TEXTS: usize = 64;
+
+/// A part of a text.
+enum Piece {
+    Text(String),
+    /// The name of a variable.
+    Variable(String),
+}
+
+/// Finds the paths that a file puts together from constants for an `import()`.
+#[derive(Default)]
+struct Constants {
+    /// The texts that variables start as, by name.
+    texts: FxHashMap<String, Vec<String>>,
+    /// What each `import()` loads.
+    imports: Vec<(Span, Vec<Piece>)>,
+}
+
+impl Constants {
+    fn paths(self) -> Vec<(Span, String)> {
+        let mut found = Vec::new();
+        for (span, pieces) in &self.imports {
+            let mut texts = vec![String::new()];
+            for piece in pieces {
+                let next = match piece {
+                    Piece::Text(text) => std::slice::from_ref(text),
+                    Piece::Variable(name) => self.texts.get(name).map_or(&[][..], |it| it),
+                };
+                let whole = texts.iter();
+                let whole = whole.flat_map(|text| next.iter().map(move |it| format!("{text}{it}")));
+                texts = whole.take(TEXTS).collect();
+            }
+            texts.retain(|it| it.starts_with("./") || it.starts_with("../"));
+            // Each needs a span of its own.
+            found.extend((0..).zip(texts).map(|(index, text)| {
+                let start = (span.start + index).min(span.end);
+                (Span::new(start, span.end), text)
+            }));
+        }
+        found
+    }
+}
+
+/// Adds the parts of a text. Returns whether they are all known.
+fn pieces(it: &Expression<'_>, out: &mut Vec<Piece>) -> bool {
+    match it.without_parentheses() {
+        Expression::StringLiteral(it) => {
+            let text = it.value.as_str();
+            out.extend(text.map(|it| Piece::Text(it.to_owned())));
+            text.is_some()
+        }
+        Expression::Identifier(it) => {
+            out.push(Piece::Variable(it.name.to_string()));
+            true
+        }
+        Expression::BinaryExpression(it) if it.operator == BinaryOperator::Addition => {
+            pieces(&it.left, out) && pieces(&it.right, out)
+        }
+        Expression::AssignmentExpression(it) if it.operator == AssignmentOperator::Addition => {
+            let AssignmentTarget::AssignmentTargetIdentifier(target) = &it.left else {
+                return false;
+            };
+            out.push(Piece::Variable(target.name.to_string()));
+            pieces(&it.right, out)
+        }
+        Expression::TemplateLiteral(it) => {
+            let mut expressions = it.expressions.iter();
+            it.quasis.iter().all(|quasi| {
+                let text = quasi.value.cooked.as_ref().and_then(|it| it.as_str());
+                out.extend(text.map(|it| Piece::Text(it.to_owned())));
+                text.is_some() && expressions.next().is_none_or(|it| pieces(it, out))
+            })
+        }
+        _ => false,
+    }
+}
+
+impl<'a> Visit<'a> for Constants {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let Some(id) = it.id.get_binding_identifier()
+            && let Some(Expression::StringLiteral(text)) = &it.init
+            && let Some(text) = text.value.as_str()
+        {
+            let texts = self.texts.entry(id.name.to_string()).or_default();
+            texts.push(text.to_owned());
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
+        let mut found = Vec::new();
+        if pieces(&it.source, &mut found) && found.len() > 1 {
+            self.imports.push((it.source.span(), found));
         }
         walk::walk_import_expression(self, it);
     }

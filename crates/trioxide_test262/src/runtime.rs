@@ -44,7 +44,7 @@ publish = false
 crate-type = ["dylib"]
 
 [dependencies]
-trioxide_ecma = { path = "<crates>/trioxide_ecma" }
+trioxide_ecma = { path = "<crates>/trioxide_ecma", features = ["html-dda"] }
 
 [workspace]
 
