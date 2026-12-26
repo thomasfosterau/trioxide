@@ -137,6 +137,42 @@ mixed.other = class {
   }
 };
 
+// The function comes before what fills the `Map`, and nothing uses the table for these classes else.
+abstract class Command {
+  abstract cost(): number;
+}
+class Move extends Command {
+  constructor(private steps: number) {
+    super();
+  }
+  cost(): number {
+    return this.steps * 2;
+  }
+}
+class Turn extends Command {
+  constructor(private angle: number) {
+    super();
+  }
+  cost(): number {
+    return this.angle / 90;
+  }
+}
+const known = new Map<string, new (amount: number) => Command>();
+function parse(text: string): Command {
+  const [name, amount] = text.split(' ');
+  const Found = known.get(name!);
+  if (!Found) throw new Error(`no ${name}`);
+  return new Found(Number(amount));
+}
+known.set('move', Move);
+known.set('turn', Turn);
+
+const never = new Map<string, new (amount: number) => Command>();
+function makeNever(): number {
+  const Found = never.get('move')!;
+  return new Found(1).cost();
+}
+
 function attempt(action: () => unknown): void {
   try {
     console.log(action());
@@ -178,4 +214,7 @@ export function main(): void {
   console.log(new counted.it!().size, new counted.it!(4).size, counted.it!.made);
   const any: unknown = lookUp('circle');
   console.log(Object.keys(any as object), (any as Shape).area());
+  console.log(['move 3', 'turn 180'].map((it) => parse(it).cost()).join());
+  attempt(() => parse('jump 1'));
+  attempt(makeNever);
 }

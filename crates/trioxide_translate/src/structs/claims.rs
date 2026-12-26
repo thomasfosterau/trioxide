@@ -6,7 +6,9 @@
 //!
 //! The same goes for what `new` makes of a value that can only be one of certain classes.
 
-use oxc_ast::ast::{AssignmentExpression, AssignmentTarget, Expression, PrivateFieldExpression};
+use oxc_ast::ast::{
+    AssignmentExpression, AssignmentTarget, Expression, NewExpression, PrivateFieldExpression,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::{node::NodeId, operator::AssignmentOperator};
 use rustc_hash::FxHashMap;
@@ -154,6 +156,14 @@ impl<'a> Walker<'_, '_, 'a> {
             is_write: false,
             is_optional: false,
         })
+    }
+
+    /// Whether nothing is known so far to give a value to what `new` constructs, as in
+    /// `new (makers.get(name)!)()` before what adds to `makers`.
+    pub(super) fn constructs_nothing(&self, it: &NewExpression<'a>) -> bool {
+        let callee = self.own_ty(&it.callee);
+        (callee.is_nullish() || callee == Ty::default())
+            && !self.settled.contains(&(self.module, it.node_id.get()))
     }
 
     /// Notes the object of a private name if nothing is known to give it a value.

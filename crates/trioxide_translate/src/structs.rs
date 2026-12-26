@@ -4897,6 +4897,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The type of what `new` makes, if it isn't an instance.
     fn ty_of_object(&self, it: &NewExpression<'a>) -> Ty {
+        if self.constructs_nothing(it) {
+            return Ty::default();
+        }
         let Expression::Identifier(id) = &it.callee else {
             return Ty::OTHER;
         };
@@ -6924,6 +6927,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn walk_new(&mut self, it: &NewExpression<'a>) {
         let Some(class) = self.constructed(it) else {
+            if self.constructs_nothing(it) {
+                self.valueless.insert((self.module, it.node_id.get()));
+            }
             match self.new_collection(it) {
                 Some((kind, form)) => self.walk_new_collection(it, kind, form),
                 None if self.walk_iterating_new(it) => {}
