@@ -1441,6 +1441,28 @@ impl StringBuilder {
         self.length += units.len();
     }
 
+    /// Appends several texts of code units up to U+00FF, which are likely short.
+    #[inline]
+    pub(crate) fn push_bytes<const N: usize>(&mut self, all: &[&[u8]; N]) {
+        let added = all.iter().map(|bytes| bytes.len()).sum::<usize>();
+        if self.is_wide || self.length + added > self.capacity {
+            return self.push_bytes_anew(all);
+        }
+        if added > 0 {
+            // SAFETY: there is a block then, with room for them after the code units.
+            unsafe { write_short(all, self.start().add(self.length)) };
+            self.length += added;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_bytes_anew(&mut self, all: &[&[u8]]) {
+        for bytes in all {
+            self.push_units(Units::Latin1(bytes));
+        }
+    }
+
     /// Appends the part of a string from `start` to before `end`.
     #[inline]
     pub(crate) fn push_range(&mut self, text: &JsString, start: usize, end: usize) {
@@ -1450,7 +1472,7 @@ impl StringBuilder {
     /// Appends text.
     pub fn push_str(&mut self, text: &str) {
         if text.is_ascii() {
-            self.push_units(Units::Latin1(text.as_bytes()));
+            self.push_bytes(&[text.as_bytes()]);
         } else {
             for unit in text.encode_utf16() {
                 self.push_unit(unit);
@@ -1462,7 +1484,7 @@ impl StringBuilder {
     #[inline]
     pub fn push_unit(&mut self, unit: u16) {
         match u8::try_from(unit) {
-            Ok(unit) => self.push_units(Units::Latin1(&[unit])),
+            Ok(unit) => self.push_bytes(&[&[unit]]),
             Err(_) => self.push_units(Units::Utf16(&[unit])),
         }
     }
