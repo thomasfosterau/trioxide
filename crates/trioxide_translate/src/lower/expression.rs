@@ -2063,14 +2063,14 @@ impl<'a> Lowerer<'_, 'a> {
                             negated
                         }
                     }
-                    _ => Ex::value(format!("js::unary_minus({})?", value.by_ref())),
+                    _ => Ex::value(format!("js::unary_minus({})?", value.passing())),
                 }
             }
             UnaryOperator::BitwiseNot => {
                 let value = self.primitive(&it.argument).defined();
                 match value.ty {
                     Type::Number => Ex::integer(Integer::Signed(format!("!{}", value.to_int32()))),
-                    _ => Ex::value(format!("js::bitwise_not({})?", value.by_ref())),
+                    _ => Ex::value(format!("js::bitwise_not({})?", value.passing())),
                 }
             }
             UnaryOperator::Typeof => match (self.typeof_operand(&it.argument), &it.argument) {
@@ -2410,7 +2410,7 @@ impl<'a> Lowerer<'_, 'a> {
         let both_strings = left.ty == Type::String && right.ty == Type::String;
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
-        let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
+        let runtime = |name: &str| format!("js::{name}({}, {})?", left.passing(), right.passing());
         let generic =
             |name: &str| format!("js::{name}({}, {})?", left.as_operand(), right.as_operand());
         let compare = |symbol: &str, name: &str| {
@@ -2454,7 +2454,7 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     let test = match value.stored_path() {
                         Some(path) => format!("{not}{path}.is_text({text})"),
-                        None => format!("{not}js::is_text({}, {text})", value.by_ref()),
+                        None => format!("{not}js::is_text({}, {text})", value.passing()),
                     };
                     return Ex::boolean(test);
                 }
@@ -2494,7 +2494,7 @@ impl<'a> Lowerer<'_, 'a> {
                 ));
             }
             Op::Instanceof => {
-                let (left, right) = (left.by_ref(), right.by_ref());
+                let (left, right) = (left.passing(), right.passing());
                 let test = format!("js::instanceof_at({left}, {right}, js::instance_site!())?");
                 return Ex::boolean(test).simple();
             }
@@ -2540,7 +2540,7 @@ impl<'a> Lowerer<'_, 'a> {
         // The other operand can't be a BigInt either.
         let convert = |operand: &Ex| match operand.ty {
             Type::Number => operand.clone(),
-            _ => Ex::number(format!("js::number_operand({})?", operand.by_ref())).simple(),
+            _ => Ex::number(format!("js::number_operand({})?", operand.passing())).simple(),
         };
         if left.ty == Type::Number || right.is_pure || matches!(right.kind, Kind::Variable(_)) {
             return number_operator(operator, &convert(left), &convert(right));
