@@ -1,0 +1,6 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+AsyncFunction-construct.js | wrong
+AsyncFunction-is-subclass.js | wrong
+instance-construct-throws.js | wrong
+is-a-constructor.js | wrong
+proto-from-ctor-realm.js | wrong

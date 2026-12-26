@@ -4,10 +4,10 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
-    ChainExpression, Expression, IdentifierReference, ImportExpression, LogicalExpression,
-    NewExpression, ObjectExpression, ObjectMethodKind, ObjectPropertyKind,
-    PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
-    YieldExpression,
+    ChainExpression, ComputedMemberExpression, Expression, IdentifierReference, ImportExpression,
+    LogicalExpression, NewExpression, ObjectExpression, ObjectMethodKind, ObjectMethodProperty,
+    ObjectPropertyKind, PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral,
+    UnaryExpression, YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::{
@@ -204,19 +204,20 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
-                let is_length = it.property.name == "length"
-                    && !it.optional
-                    && self.elements(&it.object).is_some();
-                let value = self.object_of(&it.object, it.optional);
-                let object = value.by_ref();
+                let items = (it.property.name == "length" && !it.optional)
+                    .then(|| self.items(&it.object))
+                    .flatten();
+                let object = self.object_of(&it.object, it.optional);
                 let site = super::site(&it.property.name);
-                if is_length {
-                    let object = super::holder_of(&object);
-                    let length = format!("js::get_numbers_length({object}, {site})?");
+                if let Some(items) = items {
+                    let object = super::holder_of(&object.by_ref());
+                    let length = match &items.view {
+                        Some(view) => format!("{view}.length({object})?"),
+                        None => format!("js::get_numbers_length({object}, {site})?"),
+                    };
                     return Ex::number(length).simple();
                 }
-                let ty = self.type_of(expression);
-                Ex::read_property(value.read_at(&site), &object, &site, ty)
+                Ex::property(&object, &site, self.type_of(expression))
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -240,11 +241,14 @@ impl<'a> Lowerer<'_, 'a> {
                         format!("js::argument_element(call.arguments, {index}, || {object})?")
                     });
                 }
-                let mut object = self.object_of(&it.object, it.optional);
-                self.keep(&mut object, &[&it.expression]);
-                let index = self.expression(&it.expression);
-                let elements = self.elements(&it.object);
-                Ex::element(&object.by_ref(), &index, elements, self.type_of(expression))
+                let element = self.element(it, self.type_of(expression));
+                let analysis = &self.module.analysis;
+                if let Some(Integer::Optional(code)) = &element.integer
+                    && analysis.is_element_inside(&self.module.scoping, it)
+                {
+                    return Ex::integer(Integer::Wide(format!("{code}.present()?")));
+                }
+                element
             }
             Expression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -510,10 +514,10 @@ impl<'a> Lowerer<'_, 'a> {
                 ty,
             );
         }
-        Ex::value(format!(
-            "{{ let {base} = {}; if {base}.is_nullish() {{ {stop} }} {base} }}",
-            value.owned()
-        ))
+        let checked = |value: String| {
+            format!("{{ let {base} = {value}; if {base}.is_nullish() {{ {stop} }} {base} }}")
+        };
+        Ex::value(checked(value.owned())).with_path(value.as_path().map(checked))
     }
 
     pub(super) fn stop_chain(&self) -> String {
@@ -594,7 +598,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return length;
                 }
                 let object = self.object_of(&it.object, it.optional);
-                Ex::value(object.read_at(&super::site(&it.property.name)))
+                Ex::member(&object, &super::site(&it.property.name))
             }
             MemberExpression::ComputedMemberExpression(it) => {
                 if let Some(element) = self.list_element(it) {
@@ -603,10 +607,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(element) = self.string_element(it) {
                     return element;
                 }
-                let mut object = self.object_of(&it.object, it.optional);
-                self.keep(&mut object, &[&it.expression]);
-                let property = self.expression(&it.expression).by_ref();
-                Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
+                self.element(it, Type::Any)
             }
             MemberExpression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -624,6 +625,16 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::private_get({object}, &{name})?"))
             }
         }
+    }
+
+    /// `object[property]` of a value, which is proven to be of type `ty`.
+    fn element(&mut self, it: &ComputedMemberExpression<'a>, ty: Type) -> Ex {
+        let mut object = self.object_of(&it.object, it.optional);
+        self.keep(&mut object, &[&it.expression]);
+        let is_quiet = self.is_quiet(&it.expression) && !self.assigns(&it.expression, None);
+        let index = self.expression(&it.expression);
+        let items = self.items(&it.object);
+        Ex::element(&object, &index, items.as_ref(), ty, is_quiet)
     }
 
     fn super_property(&mut self, key: &str) -> Ex {
@@ -1070,7 +1081,44 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("&[{}]", value.owned())
             };
         }
-        format!("&{}", self.list(arguments))
+        self.lent(arguments)
+            .unwrap_or_else(|| format!("&{}", self.list(arguments)))
+    }
+
+    /// Arguments that are only lent to the function: a call needn't count references to what
+    /// variables here hold anyway.
+    fn lent(&mut self, arguments: &[oxc_ast::ast::Argument<'a>]) -> Option<String> {
+        let expressions: Option<Vec<&Expression<'a>>> = arguments
+            .iter()
+            .map(oxc_ast::ast::Argument::as_expression)
+            .collect();
+        let expressions = expressions?;
+        let is_variable = |this: &Self, it: &Expression<'a>| match it.without_parentheses() {
+            Expression::Identifier(id) => {
+                this.symbol(id).is_some() && this.type_of(it) == Type::Any
+            }
+            Expression::ThisExpression(_) => true,
+            _ => false,
+        };
+        if !expressions.iter().any(|it| is_variable(self, it)) {
+            return None;
+        }
+        let mut values: Vec<Ex> = expressions
+            .iter()
+            .map(|it| self.iterable(it, false))
+            .collect();
+        for (index, value) in values.iter_mut().enumerate() {
+            self.keep(value, &expressions[index + 1..]);
+        }
+        let values = values.iter().map(|value| {
+            if value.ty.structure().is_some() {
+                format!("&{}", value.owned())
+            } else {
+                value.by_ref()
+            }
+        });
+        let values = values.collect::<Vec<_>>().join(", ");
+        Some(format!("&js::Lent::new([{values}])"))
     }
 
     /// A call of a Rust function.
@@ -1408,30 +1456,49 @@ impl<'a> Lowerer<'_, 'a> {
                     _ => false,
                 }
         };
-        let is_plain = it.properties.iter().all(|property| {
-            matches!(property, ObjectPropertyKind::ObjectProperty(property)
-                if Self::static_key(&property.key).is_some()
-                    && !is_proto(&property.key, property.shorthand))
-        });
-        if is_plain {
-            let (mut keys, mut values) = (String::new(), String::new());
-            for property in &it.properties {
-                if let ObjectPropertyKind::ObjectProperty(property) = property
-                    && let Some(key) = Self::static_key(&property.key)
-                {
-                    let value = self.named(&property.value, &key).owned();
-                    let _ = write!(keys, "{key},");
-                    let _ = write!(values, "{value},");
-                }
+        // The object starts with all that comes before the first property that isn't one.
+        let is_plain = |property: &ObjectPropertyKind<'a>| match property {
+            ObjectPropertyKind::ObjectProperty(property) => {
+                Self::static_key(&property.key).is_some()
+                    && !is_proto(&property.key, property.shorthand)
             }
-            return Ex::value(format!(
-                "js::Value::Object(js::object_literal(js::literal![{keys}], [{values}]))"
-            ));
+            ObjectPropertyKind::MethodProperty(method) => {
+                Self::static_key(&method.key).is_some() && self.is_plain_method(method)
+            }
+            ObjectPropertyKind::SpreadProperty(_) => false,
+        };
+        let count = it.properties.iter().take_while(|it| is_plain(it)).count();
+        let (start, rest) = it.properties.split_at(count);
+        let (mut keys, mut values) = (String::new(), String::new());
+        for property in start {
+            let (key, value) = match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    let key = Self::static_key(&property.key).expect("is plain");
+                    let value = self.named(&property.value, &key).owned();
+                    (key, value)
+                }
+                ObjectPropertyKind::MethodProperty(method) => {
+                    let key = Self::static_key(&method.key).expect("is plain");
+                    let function = self.function(&method.value, &key, true);
+                    (key, format!("js::Value::Object({function})"))
+                }
+                ObjectPropertyKind::SpreadProperty(_) => unreachable!("isn't plain"),
+            };
+            let _ = write!(keys, "{key},");
+            let _ = write!(values, "{value},");
+        }
+        let start = if count == 0 {
+            "js::Object::new()".to_owned()
+        } else {
+            format!("js::object_literal(js::literal![{keys}], [{values}])")
+        };
+        if rest.is_empty() {
+            return Ex::value(format!("js::Value::Object({start})"));
         }
         let object = self.temporary("object");
         let key_name = self.temporary("key");
-        let mut code = format!("{{ let {object} = js::Object::new();");
-        for property in &it.properties {
+        let mut code = format!("{{ let {object} = {start};");
+        for property in rest {
             let _ = match property {
                 ObjectPropertyKind::SpreadProperty(spread) => {
                     let source = self.expression(&spread.argument).by_ref();
@@ -1456,6 +1523,14 @@ impl<'a> Lowerer<'_, 'a> {
                         )
                     }
                 }
+                ObjectPropertyKind::MethodProperty(method) if self.is_plain_method(method) => {
+                    let key = self.key(&method.key);
+                    let function = self.function(&method.value, &key_name, true);
+                    write!(
+                        code,
+                        "{{ let {key_name} = {key}; let value = {function}.into(); {object}.literal_property({key_name}, value); }}"
+                    )
+                }
                 ObjectPropertyKind::MethodProperty(method) => {
                     let define = match method.kind {
                         ObjectMethodKind::Method => "define_method",
@@ -1474,6 +1549,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let _ = write!(code, "js::Value::Object({object}) }}");
         Ex::value(code)
+    }
+
+    /// Whether a method is like any other property, as nothing in it says `super`. Such a method
+    /// needn't know its object, with which it would be a cycle.
+    fn is_plain_method(&self, it: &ObjectMethodProperty<'a>) -> bool {
+        let analysis = &self.module.analysis;
+        let frame = analysis.frame_of[&it.value.node_id.get()];
+        it.kind == ObjectMethodKind::Method && !analysis.frames[frame.0].uses_super
     }
 
     fn template(&mut self, it: &TemplateLiteral<'a>) -> Ex {
@@ -1511,7 +1594,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn unary(&mut self, it: &UnaryExpression<'a>) -> Ex {
         match it.operator {
             UnaryOperator::LogicalNot => {
-                if self.has_instance_operand(&it.argument) {
+                if self.is_split_condition(&it.argument) {
                     return Ex::boolean(format!("!{}", self.condition(&it.argument))).simple();
                 }
                 let value = self.expression(&it.argument);
@@ -1688,6 +1771,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(result) = self.bigint_binary(it) {
             return result;
         }
+        if let Some(result) = self.is_below_length(it) {
+            return result;
+        }
         let operands = self.operands(&[&it.left, &it.right]);
         let [left, right] = &operands[..] else {
             return Ex::undefined();
@@ -1727,7 +1813,11 @@ impl<'a> Lowerer<'_, 'a> {
             };
             return Some(Ex::boolean(format!("{not}{}.{test}()", value.operand())).simple());
         }
-        Some(Ex::boolean(format!("{not}js::is_type({}, {name})", value.by_ref())).simple())
+        let test = match value.stored_path() {
+            Some(path) => format!("{not}{path}.is_type({name})"),
+            None => format!("{not}js::is_type({}, {name})", value.by_ref()),
+        };
+        Some(Ex::boolean(test).simple())
     }
 
     /// Code for what `typeof` of an instance, or of what can be one, is, as a `&str`.
@@ -1827,7 +1917,10 @@ impl<'a> Lowerer<'_, 'a> {
         let left = if is_place {
             left
         } else {
-            Ex::value(left.owned())
+            Ex::value(
+                left.stored_path()
+                    .map_or_else(|| left.owned(), str::to_owned),
+            )
         };
         let method = if !is_strict {
             "is_nullish"
@@ -1896,11 +1989,32 @@ impl<'a> Lowerer<'_, 'a> {
                         .map(|text| (left, text))
                         .or_else(|| left.text.as_ref().map(|text| (right, text)))
                 {
-                    let test = format!("{not}js::is_text({}, {text})", value.by_ref());
+                    let test = match value.stored_path() {
+                        Some(path) => format!("{not}{path}.is_text({text})"),
+                        None => format!("{not}js::is_text({}, {text})", value.by_ref()),
+                    };
                     return Ex::boolean(test);
                 }
+                // The other operand runs no code, so it can come after.
+                if is_strict
+                    && let Some((path, other)) = left
+                        .stored_path()
+                        .filter(|_| right.is_pure)
+                        .map(|path| (path, right))
+                        .or_else(|| {
+                            let path = right.stored_path().filter(|_| left.is_pure);
+                            path.map(|path| (path, left))
+                        })
+                {
+                    let other = other.by_ref();
+                    return Ex::boolean(format!("{not}{path}.is_strictly_equal({other})"));
+                }
                 return Ex::boolean(if is_strict {
-                    format!("{not}{}", left.strictly_equal(right))
+                    format!(
+                        "{not}js::is_strictly_equal({}, {})",
+                        left.by_ref(),
+                        right.by_ref()
+                    )
                 } else {
                     format!("{not}{}", runtime("is_loosely_equal"))
                 });
@@ -2071,6 +2185,7 @@ impl<'a> Lowerer<'_, 'a> {
             boxed: None,
             integer: None,
             tag: None,
+            path: None,
             ..bound
         };
         let tag = left.tag.as_ref().zip(right.as_tag());

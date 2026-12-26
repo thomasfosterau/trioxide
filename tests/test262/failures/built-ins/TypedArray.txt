@@ -1,0 +1,14 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+prototype/copyWithin/immutable-buffer.js | wrong
+prototype/fill/immutable-buffer.js | wrong
+prototype/filter/speciesctor-destination-backed-by-immutable-buffer.js | wrong
+prototype/findLast/resizable-buffer.js strict | rust
+prototype/findLastIndex/resizable-buffer.js strict | rust
+prototype/map/speciesctor-destination-backed-by-immutable-buffer.js | wrong
+prototype/reverse/immutable-buffer.js | wrong
+prototype/set/immutable-buffer.js | wrong
+prototype/slice/speciesctor-destination-backed-by-immutable-buffer.js | wrong
+prototype/sort/immutable-buffer.js | wrong
+prototype/sort/sort-tonumber.js | wrong
+prototype/with/index-validated-against-current-length.js | wrong
+prototype/with/valid-typedarray-index-checked-after-coercions.js | wrong

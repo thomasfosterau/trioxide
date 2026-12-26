@@ -303,7 +303,7 @@ impl Object {
 }
 
 /// [`get_v`] of a property with a fixed name.
-#[inline(never)]
+#[inline]
 pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
     // Most are own ones. What the others need is apart, so that these save no registers for it.
     if let Value::Object(object) = value
@@ -314,22 +314,19 @@ pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
     get_v_elsewhere(value, site)
 }
 
-/// [`get_v_at`] of what a variable or field holds.
+/// [`get_v_at`] of `length`, which most often is that of an array or a String.
 #[inline]
-pub fn get_held_at(holder: impl Holder, site: &'static Site) -> Completion {
-    match holder.look(|value| own_of(value, site)) {
-        Some(own) => Ok(own),
-        None => get_v_elsewhere(&holder.held(), site),
+pub fn get_length(value: &Value) -> Completion {
+    match value {
+        Value::Object(object) if let Some(array) = object.as_array() => Ok(array.length().into()),
+        Value::String(text) => Ok(text.len().into()),
+        _ => get_other_length(value),
     }
 }
 
-/// The own property that `site` found first, if `value` is an object like that one.
 #[inline(never)]
-fn own_of(value: &Value, site: &Site) -> Option<Value> {
-    match value {
-        Value::Object(object) => object.own_at(site),
-        _ => None,
-    }
+fn get_other_length(value: &Value) -> Completion {
+    get_v_at(value, site!("length"))
 }
 
 /// The rest of [`get_v_at`].

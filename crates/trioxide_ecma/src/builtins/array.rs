@@ -8,7 +8,7 @@ use crate::{
     builtins::{Slots, callback, iterator},
     call, check_length, create_array_from_list, create_data_property_or_throw,
     delete_property_or_throw, error,
-    function::{Code, get_prototype_from_constructor},
+    function::{Code, Lent, get_prototype_from_constructor},
     get_element, get_iterator_from_method, get_v_at, invoke, is_array, is_strictly_equal, key,
     length_of_array_like,
     operations::get_method_at,
@@ -102,12 +102,11 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("filter", 1, |call| {
             let (object, length) = this_array_like(call)?;
-            let predicate = callback(call, 0)?;
+            let predicate = Visitor::new(call, &object)?;
             let result = array_species_create(&object, 0)?;
             let mut count = 0;
             for_each_present(&object, length, |index, value| {
-                let arguments = [value.clone(), index.into(), (&object).into()];
-                if to_boolean(&self::call(&predicate, call.borrowed(1), &arguments)?) {
+                if to_boolean(&predicate.visit(&value, index)?) {
                     append(&result, count, value)?;
                     count += 1;
                 }
@@ -127,12 +126,11 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("flatMap", 1, |call| {
             let (object, length) = this_array_like(call)?;
-            let mapper = callback(call, 0)?;
+            let mapper = Visitor::new(call, &object)?;
             let result = array_species_create(&object, 0)?;
             let mut count = 0;
             for_each_present(&object, length, |index, value| {
-                let arguments = [value, index.into(), (&object).into()];
-                let mapped = self::call(&mapper, call.borrowed(1), &arguments)?;
+                let mapped = mapper.visit(&value, index)?;
                 if let Value::Object(inner) = &mapped
                     && is_array(&mapped)?
                 {
@@ -150,12 +148,10 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("map", 1, |call| {
             let (object, length) = this_array_like(call)?;
-            let mapper = callback(call, 0)?;
+            let mapper = Visitor::new(call, &object)?;
             let result = array_species_create(&object, length)?;
             for_each_present(&object, length, |index, value| {
-                let arguments = [value, index.into(), (&object).into()];
-                let mapped = self::call(&mapper, call.borrowed(1), &arguments)?;
-                create_data_property_or_throw(&result, &PropertyKey::from_index(index), mapped)
+                append(&result, index, mapper.visit(&value, index)?)
             })?;
             Ok(result.into())
         }),
@@ -413,10 +409,9 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
         }),
         ("forEach", 1, |call| {
             let (object, length) = R::receiver(call)?;
-            let callback = callback(call, 0)?;
+            let visitor = Visitor::new(call, &object)?;
             for_each::<R>(&object, length, |index, value| {
-                let arguments = [value, index.into(), (&object).into()];
-                self::call(&callback, call.borrowed(1), &arguments)?;
+                visitor.visit(&value, index)?;
                 Ok(())
             })?;
             Ok(Value::Undefined)
@@ -567,6 +562,32 @@ fn this_array_like(call: &Call<'_>) -> Completion<(Object, usize)> {
     Ok((object, length))
 }
 
+/// The function that a method calls for the elements of an array.
+struct Visitor<'c> {
+    function: Value,
+    this: &'c Value,
+    array: Value,
+}
+
+impl<'c> Visitor<'c> {
+    /// The function and the `this` value that a call of a method gives for `array`.
+    fn new(call: &'c Call<'_>, array: &Object) -> Completion<Self> {
+        Ok(Self {
+            function: callback(call, 0)?,
+            this: call.borrowed(1),
+            array: array.into(),
+        })
+    }
+
+    /// Calls it.
+    #[inline]
+    fn visit(&self, value: &Value, index: usize) -> Completion {
+        let index = Value::from(index);
+        let arguments = Lent::new([value, &index, &self.array]);
+        call(&self.function, self.this, &arguments)
+    }
+}
+
 /// `Get(object, index)`.
 fn at(object: &Object, index: usize) -> Completion {
     get_element(&object.into(), &index.into())
@@ -641,6 +662,13 @@ fn with_dense<R>(object: &Object, change: impl FnOnce(&mut Vec<Option<Value>>) -
 }
 
 fn append(object: &Object, index: usize, value: Value) -> Completion<()> {
+    let value = match u32::try_from(index) {
+        Ok(index) => match object.store_element(index, value) {
+            Ok(()) => return Ok(()),
+            Err(value) => value,
+        },
+        Err(_) => value,
+    };
     create_data_property_or_throw(object, &PropertyKey::from_index(index), value)
 }
 
@@ -828,17 +856,12 @@ fn find_with<R: Receiver>(
     test: impl Fn(bool) -> bool,
 ) -> Completion<Option<usize>> {
     let (object, length) = R::receiver(call)?;
-    let predicate = callback(call, 0)?;
+    let predicate = Visitor::new(call, &object)?;
     for index in 0..length {
-        if let Some(value) = R::element(&object, index)? {
-            let arguments = [value, index.into(), (&object).into()];
-            if test(to_boolean(&self::call(
-                &predicate,
-                call.borrowed(1),
-                &arguments,
-            )?)) {
-                return Ok(Some(index));
-            }
+        if let Some(value) = R::element(&object, index)?
+            && test(to_boolean(&predicate.visit(&value, index)?))
+        {
+            return Ok(Some(index));
         }
     }
     Ok(None)
@@ -847,7 +870,7 @@ fn find_with<R: Receiver>(
 /// `FindViaPredicate`, which visits holes too.
 fn find_any<R: Receiver>(call: &Call<'_>, from: Search) -> Completion<Option<(usize, Value)>> {
     let (object, length) = R::receiver(call)?;
-    let predicate = callback(call, 0)?;
+    let predicate = Visitor::new(call, &object)?;
     for step in 0..length {
         let index = if from == Search::First {
             step
@@ -855,8 +878,7 @@ fn find_any<R: Receiver>(call: &Call<'_>, from: Search) -> Completion<Option<(us
             length - 1 - step
         };
         let value = at(&object, index)?;
-        let arguments = [value.clone(), index.into(), (&object).into()];
-        if to_boolean(&self::call(&predicate, call.borrowed(1), &arguments)?) {
+        if to_boolean(&predicate.visit(&value, index)?) {
             return Ok(Some((index, value)));
         }
     }
@@ -935,6 +957,7 @@ fn join(
 fn reduce<R: Receiver>(call: &Call<'_>, from_right: bool) -> Completion {
     let (object, length) = R::receiver(call)?;
     let reducer = callback(call, 0)?;
+    let visited = Value::from(&object);
     let mut accumulator = call.arguments.get(1).cloned();
     for step in 0..length {
         let index = if from_right { length - 1 - step } else { step };
@@ -946,7 +969,7 @@ fn reduce<R: Receiver>(call: &Call<'_>, from_right: bool) -> Completion {
             Some(accumulator) => self::call(
                 &reducer,
                 &Value::Undefined,
-                &[accumulator, value, index.into(), (&object).into()],
+                &Lent::new([&accumulator, &value, &index.into(), &visited]),
             )?,
         });
     }
@@ -983,7 +1006,7 @@ pub(super) fn sort(values: Vec<Value>, comparator: &Value) -> Completion<Vec<Val
         }
     } else {
         values = merge_sort(values, &mut |later, earlier| {
-            let arguments = [later.clone(), earlier.clone()];
+            let arguments = Lent::new([later, earlier]);
             let order = call(comparator, &Value::Undefined, &arguments)?;
             Ok(to_number(&order)? < 0.0)
         })?;

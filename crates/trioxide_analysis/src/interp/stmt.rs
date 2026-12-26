@@ -151,7 +151,7 @@ impl<'a> Cx<'_, '_, 'a> {
             Statement::LabeledStatement(statement) => {
                 let mut labels = labels;
                 labels.push(statement.label.name.as_str());
-                if is_loop(&statement.body) {
+                if takes_labels(&statement.body) {
                     self.pending_labels = labels;
                     self.statement(&statement.body);
                 } else {
@@ -902,10 +902,13 @@ impl<'a> Cx<'_, '_, 'a> {
     }
 }
 
-fn is_loop(statement: &Statement<'_>) -> bool {
+/// Whether `statement` handles the labels around it: a loop does, and another label passes them
+/// on to what it labels.
+fn takes_labels(statement: &Statement<'_>) -> bool {
     matches!(
         statement,
-        Statement::ForStatement(_)
+        Statement::LabeledStatement(_)
+            | Statement::ForStatement(_)
             | Statement::ForInStatement(_)
             | Statement::ForOfStatement(_)
             | Statement::WhileStatement(_)

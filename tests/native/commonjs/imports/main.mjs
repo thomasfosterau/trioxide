@@ -13,6 +13,7 @@ import * as spread from './spread.cjs';
 import * as chosen from './chosen.cjs';
 import * as strange from './strange.cjs';
 import answer from './value.cjs';
+import { required } from './bundled.mjs';
 import data from './data.json' with { type: 'json' };
 import two, { kind } from 'two';
 import { join } from 'two/tools';
@@ -27,6 +28,7 @@ for (const module of [assigned, defined, compiled, star, babel, object, spread, 
 }
 whole.a = 'changed';
 console.log(a, assigned.a, whole.a);
+console.log(required);
 console.log(answer, data, two, kind, join('a', 'b'));
 
 const here = dirname(fileURLToPath(import.meta.url));

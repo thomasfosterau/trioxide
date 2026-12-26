@@ -84,7 +84,7 @@ async fn delayed_direct(
                 )
             {
                 Ok(()) => {}
-                Err(js::Abrupt::Throw(error)) => return Err(js::Throw(error).into()),
+                Err(js::Abrupt::Throw(error)) => return Err(js::Throw::new(error).into()),
                 Err(js::Abrupt::Return(result)) => {
                     return Ok(result);
                 }
@@ -144,7 +144,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                             {
                                 Ok(()) => {}
                                 Err(js::Abrupt::Throw(error)) => {
-                                    return Err(js::Throw(error).into());
+                                    return Err(js::Throw::new(error).into());
                                 }
                                 Err(_) => unreachable!(),
                             }

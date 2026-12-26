@@ -2,7 +2,7 @@
 
 use super::{Hint, string_to_bigint, string_to_number, to_number, to_primitive};
 use crate::{
-    BigInt, Completion, Holder, Object, Value,
+    BigInt, Completion, Object, Value,
     builtins::{Slots, is_has_instance},
     error,
     site::symbol_site,
@@ -22,12 +22,6 @@ pub fn same_value(x: &Value, y: &Value) -> bool {
 pub fn same_value_zero(x: &Value, y: &Value) -> bool {
     is_strictly_equal(x, y)
         || matches!((x, y), (Value::Number(x), Value::Number(y)) if x.get().is_nan() && y.get().is_nan())
-}
-
-/// [`is_strictly_equal`] of what variables or fields hold.
-#[inline]
-pub fn are_strictly_equal(x: impl Holder, y: impl Holder) -> bool {
-    x.look(|x| y.look(|y| is_strictly_equal(x, y)))
 }
 
 /// `IsStrictlyEqual`: `===`.

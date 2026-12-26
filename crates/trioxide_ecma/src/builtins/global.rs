@@ -285,5 +285,5 @@ fn decode_units<U: Copy + Into<u16>>(
 
 fn uri_error() -> crate::Throw {
     let prototype = &crate::realm::intrinsics().uri_error_prototype;
-    crate::Throw(error::create(prototype, "URI malformed").into())
+    crate::Throw::new(error::create(prototype, "URI malformed").into())
 }

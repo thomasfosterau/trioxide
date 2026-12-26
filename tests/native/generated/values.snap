@@ -134,7 +134,7 @@ fn cyclic_direct() -> js::Completion<f64> {
                         [],
                         |call| {
                             let [list] = call.values();
-                            Ok(js::get_v_at(list, js::site!("length"))?)
+                            Ok(js::get_length(list)?)
                         },
                     ),
                     [&list],
@@ -209,6 +209,16 @@ fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {
                     .join(",")?,
             )
         },
+    );
+}
+fn is_date_direct(value: &js::Value) -> js::Completion<bool> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::instanceof_at(
+            value,
+            &js::global_at(js::site!("Date"))?,
+            js::instance_site!(),
+        )?,
     );
 }
 /// Creates the module's functions.

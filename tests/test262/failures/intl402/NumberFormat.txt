@@ -1,0 +1,6 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+currency-digits-nonstandard-notation.js | wrong
+intl-legacy-constructed-symbol-on-unwrap.js | wrong
+intl-legacy-constructed-symbol-property.js | wrong
+intl-legacy-constructed-symbol.js | wrong
+proto-from-ctor-realm.js | wrong

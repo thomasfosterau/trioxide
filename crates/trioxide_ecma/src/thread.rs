@@ -235,8 +235,8 @@ pub fn start_worker(
                 Err(throw) => Err(throw.into()),
             };
             // Reported as it is, unlike a rejection.
-            if let Err(Abrupt::Throw(throw)) = result {
-                host::report_uncaught(&Throw(throw));
+            if let Err(Abrupt::Throw(value)) = result {
+                host::report_uncaught(&Throw::new(value));
             }
             Ok(Value::Undefined)
         };

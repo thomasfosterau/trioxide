@@ -103,7 +103,7 @@ fn invalid_data(encoding: Encoding) -> Throw {
         "The encoded data was not valid for encoding {}",
         encoding.name()
     ));
-    if let Value::Object(object) = &error.0 {
+    if let Value::Object(object) = error.value() {
         object.define(
             key!("code"),
             "ERR_ENCODING_INVALID_ENCODED_DATA".into(),

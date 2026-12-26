@@ -321,6 +321,14 @@ pub(crate) fn validate_descriptor(
     })
 }
 
+/// What an access found where a property is.
+enum Found<'o> {
+    Value(&'o Value),
+    Getter(&'o Value),
+    /// What the language's own getter gives for a size.
+    Size(usize),
+}
+
 /// Creating objects, and what the runtime keeps in them.
 impl Object {
     /// `MakeBasicObject`, with internal slots.
@@ -496,17 +504,17 @@ impl Object {
     }
 
     /// Gives an array an element with the attributes that assignment gives, if that comes down to
-    /// storing it.
+    /// storing it. Else it gives the value back.
     #[inline]
-    pub(crate) fn store_element(&self, index: u32, value: &Value) -> bool {
+    pub(crate) fn store_element(&self, index: u32, value: Value) -> Result<(), Value> {
         let Slots::Array(array) = self.slots() else {
-            return false;
+            return Err(value);
         };
         if !self.0.extensible.get() || !array.length_writable.get() {
-            return false;
+            return Err(value);
         }
-        self.will_hold(value);
-        array.store(index, value.clone())
+        self.will_hold(&value);
+        array.store(index, value)
     }
 
     /// The names of the enumerable properties of an ordinary object, if none is an array index.
@@ -530,7 +538,7 @@ impl Object {
         if let (Some(array), PropertyKey::Index(index)) = (self.as_array(), key) {
             if let PropertyValue::Data(value) = &property.value
                 && property.attributes == Attributes::ALL
-                && array.store(*index, value.clone())
+                && array.store(*index, value.clone()).is_ok()
             {
                 return;
             }
@@ -726,6 +734,22 @@ impl Object {
             self.literal_property(key.clone(), value);
         }
         true
+    }
+
+    /// The enumerable properties, if listing them can't run any code: if it is an ordinary object
+    /// without accessors or Symbols that shares its keys.
+    pub(crate) fn plain_entries(&self) -> Option<Vec<(PropertyKey, Value)>> {
+        if !matches!(self.slots(), Slots::Ordinary) {
+            return None;
+        }
+        let (shape, values) = self.0.properties.borrow().copied()?;
+        let entries = shape.entries().iter().zip(values);
+        let enumerable = entries.filter(|((_, it), _)| it.enumerable);
+        Some(
+            enumerable
+                .map(|((key, _), value)| (key.clone(), value))
+                .collect(),
+        )
     }
 
     /// Adds a property an object literal declares.
@@ -1393,24 +1417,59 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
+        if let Some(value) = self.peek_method(site) {
+            return Some(Ok(value.clone()));
+        }
+        let getter = match self.find_value(site)? {
+            Found::Value(value) => return Some(Ok(value.clone())),
+            Found::Size(size) => return Some(Ok(size.into())),
+            Found::Getter(getter) => getter.clone(),
+        };
+        Some(match getter {
+            Value::Undefined => Ok(Value::Undefined),
+            getter => crate::call(&getter, receiver, &[]),
+        })
+    }
+
+    /// The value of a data property where it is stored, or `undefined` if there is none. `None`
+    /// if `site` can't find that.
+    ///
+    /// Nothing may change any object while the reference is used, as anything that runs or frees
+    /// can.
+    #[inline]
+    pub(crate) fn peek_at(&self, site: &Site) -> Option<&Value> {
+        if let Some(value) = self.peek_own(site) {
+            return Some(value);
+        }
+        self.peek_further(site)
+    }
+
+    #[inline(never)]
+    fn peek_further(&self, site: &Site) -> Option<&Value> {
+        match self.find_value(site)? {
+            Found::Value(value) => Some(value),
+            Found::Getter(_) | Found::Size(_) => None,
+        }
+    }
+
+    /// The value of the property in the prototype chain that `site` first found, if it is there.
+    /// Most are methods of one class.
+    #[inline]
+    fn peek_method(&self, site: &Site) -> Option<&Value> {
         if !self.is_plain(site) {
             return None;
         }
-        // SAFETY: neither looking for a property nor cloning a value changes any, and a getter
-        // runs after this was last used.
+        // SAFETY: looking for a property changes none, and callers don't either while they use it.
         let properties = unsafe { self.properties() };
-        // Most are methods of one class.
-        if let Some((holder, position)) = site.first_inherited(properties.layout(), || self.chain())
-        {
-            // SAFETY: the chain is as it was, so it still holds the object.
-            let holder = unsafe { &*holder };
-            // SAFETY: as above.
-            let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
-            if let Slot::Data(value) = properties.slot_at(position)? {
-                return Some(Ok(value.clone()));
-            }
+        let (holder, position) = site.first_inherited(properties.layout(), || self.chain())?;
+        // SAFETY: the chain is as it was, so it still holds the object.
+        let holder = unsafe { &*holder };
+        // SAFETY: as above.
+        let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+        match properties.slot_at(position)? {
+            Slot::Data(value) => Some(value),
+            Slot::Accessor(_) => None,
         }
-        self.get_at_place(site, receiver)
     }
 
     /// Whether the object or one in its prototype chain has the property.
@@ -1431,20 +1490,20 @@ impl Object {
         }
     }
 
-    /// The rest of [`get_at`](Self::get_at).
+    /// What is where `site` expects the property, or finds it now.
     #[inline(never)]
-    fn get_at_place(&self, site: &Site, receiver: &Value) -> Option<Completion> {
-        // SAFETY: as in `get_at`.
+    fn find_value(&self, site: &Site) -> Option<Found<'_>> {
+        if !self.is_plain(site) {
+            return None;
+        }
+        // SAFETY: as in `peek_method`.
         let properties = unsafe { self.properties() };
         let place = match site.find(properties.layout(), || self.chain()) {
             Some(place) => place,
             None => self.find_at(site, properties)?,
         };
-        let getter = match place {
-            Place::Own { position, .. } => match properties.slot_at(position)? {
-                Slot::Data(value) => return Some(Ok(value.clone())),
-                Slot::Accessor(accessor) => accessor.0.clone(),
-            },
+        let slot = match place {
+            Place::Own { position, .. } => properties.slot_at(position)?,
             Place::Inherited {
                 holder, position, ..
             } => {
@@ -1458,24 +1517,21 @@ impl Object {
                         } else {
                             array.element_size()
                         };
-                        return Some(Ok((array.length().unwrap_or(0) * size).into()));
+                        return Some(Found::Size(array.length().unwrap_or(0) * size));
                     }
                 }
                 // SAFETY: `find` checked the chain, so it still holds the object.
                 let holder = unsafe { &*holder };
                 // SAFETY: as above.
                 let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
-                match properties.slot_at(position)? {
-                    Slot::Data(value) => return Some(Ok(value.clone())),
-                    Slot::Accessor(accessor) => accessor.0.clone(),
-                }
+                properties.slot_at(position)?
             }
-            Place::Missing(_) => return Some(Ok(Value::Undefined)),
+            Place::Missing(_) => return Some(Found::Value(&Value::Undefined)),
             Place::Added { .. } => return None,
         };
-        Some(match getter {
-            Value::Undefined => Ok(Value::Undefined),
-            getter => crate::call(&getter, receiver, &[]),
+        Some(match slot {
+            Slot::Data(value) => Found::Value(value),
+            Slot::Accessor(accessor) => Found::Getter(&accessor.0),
         })
     }
 
@@ -1527,13 +1583,20 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn own_at(&self, site: &Site) -> Option<Value> {
+        self.peek_own(site).cloned()
+    }
+
+    /// The same, where it is stored. As for [`peek_at`](Self::peek_at), nothing may change it
+    /// while the reference is used.
+    #[inline]
+    fn peek_own(&self, site: &Site) -> Option<&Value> {
         if self.0.special.get().0 & site.special.0 != 0 {
             return None;
         }
-        // SAFETY: cloning a value changes no object.
+        // SAFETY: as in `peek_method`.
         let properties = unsafe { self.properties() };
         match properties.slot_at(site.first_own(properties.layout())?)? {
-            Slot::Data(value) => Some(value.clone()),
+            Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
         }
     }
@@ -1558,6 +1621,29 @@ impl Object {
         match self.slots() {
             Slots::TypedArray(array) => array.known_length(self),
             _ => None,
+        }
+    }
+
+    /// Whether reading its `length`, as that of a typed array, calls the language's own getter.
+    pub(crate) fn has_typed_array_length(&self) -> bool {
+        let key = crate::key!("length");
+        let mut object = self.clone();
+        loop {
+            if !matches!(object.slots(), Slots::TypedArray(_) | Slots::Ordinary) {
+                return false;
+            }
+            let found = object.0.properties.borrow().get(&key).map(|it| it.value);
+            match found {
+                Some(PropertyValue::Accessor(getter, _)) => {
+                    return typed_array::is_length_getter(&getter);
+                }
+                Some(PropertyValue::Data(..)) => return false,
+                None => {}
+            }
+            let Some(prototype) = object.0.prototype.borrow().clone() else {
+                return false;
+            };
+            object = prototype;
         }
     }
 
@@ -1826,12 +1912,13 @@ impl Object {
             properties.append(key, Attributes::ALL, Slot::Data(value));
             return Ok(true);
         }
-        if own_receiver
-            && let PropertyKey::Index(index) = key
-            && self.store_element(*index, &value)
-        {
-            return Ok(true);
-        }
+        let value = match key {
+            PropertyKey::Index(index) if own_receiver => match self.store_element(*index, value) {
+                Ok(()) => return Ok(true),
+                Err(value) => value,
+            },
+            _ => value,
+        };
         match receiver.get_own_property(key)? {
             Some(existing) => {
                 if matches!(existing.value, PropertyValue::Accessor(..))
