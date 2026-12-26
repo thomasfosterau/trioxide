@@ -4,7 +4,7 @@
 
 use std::ops::ControlFlow;
 
-use super::{Contents, Elements, List, ListElement};
+use super::{Contents, Elements, List, ListElement, MOST_HOLES};
 use crate::{
     Completion, Value, array::create_array_from_literal, builtins::array::merge_sort, error,
     instance::Instance,
@@ -34,10 +34,18 @@ impl<T: ListElement> Contents<T> {
         old.unwrap_or_default()
     }
 
-    /// Makes it at least this long.
-    fn lengthen(&mut self, length: u32) {
-        if self.length() < length {
-            self.sparse_part().length = length;
+    /// Makes it at least this long, with holes at the end.
+    pub(super) fn lengthen(&mut self, length: u32) {
+        let before = self.length();
+        if before >= length {
+            return;
+        }
+        let (end, new) = (self.dense.len(), length as usize);
+        let sparse = self.sparse_part();
+        sparse.length = length;
+        if before as usize == end && new - end <= MOST_HOLES {
+            sparse.add_holes(end..new);
+            self.dense.lengthen(new);
         }
     }
 }

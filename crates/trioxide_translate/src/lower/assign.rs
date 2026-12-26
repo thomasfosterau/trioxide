@@ -45,6 +45,8 @@ pub(super) enum Place {
     Accessor(String, Accessor),
     /// An element of a list, by a reference to that.
     ListElement(String, ElementAccess),
+    /// The `length` of a list, by a reference to that.
+    Length(String),
     Unsupported,
 }
 
@@ -112,6 +114,10 @@ impl<'a> Lowerer<'_, 'a> {
                 self.write_instance(&name, variable.storage, ty, value)
             }
             Storage::Static if let Type::Mixed(_) = variable.ty => write_mixed(&name, value),
+            Storage::Shared if let Type::Mixed(of) = variable.ty => {
+                let hold = self.holding(of, "hold_mixed");
+                format!("{name}.{hold}({});", value.as_mixed())
+            }
             _ if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) => {
                 let js_name = quote(self.js_name(symbol));
                 format!("{name}.set({js_name}, {})?;", value.owned())
@@ -174,8 +180,22 @@ impl<'a> Lowerer<'_, 'a> {
                     && !self.is_hoisted(symbol) =>
             {
                 let value = value.represented_as(structs::stored(Type::Instance(ty)));
-                let holding = self.holding(ty, "holding");
+                let holding = self.holding(ty.of, "holding");
                 writeln!(out, "let {name} = js::Binding::{holding}({value});")
+            }
+            Storage::Shared if let Type::Mixed(of) = variable.ty => {
+                let is_declared = variable.is_early || self.is_hoisted(symbol);
+                if is_declared {
+                    let hold = self.holding(of, "hold_mixed");
+                    writeln!(out, "{name}.{hold}({});", value.as_mixed())
+                } else {
+                    let holding = self.holding(of, "holding_mixed");
+                    writeln!(
+                        out,
+                        "let {name} = js::Binding::{holding}({});",
+                        value.as_mixed()
+                    )
+                }
             }
             Storage::Shared
                 if !variable.is_early && !self.is_hoisted(symbol) && !self.is_slot(symbol) =>
@@ -277,6 +297,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 if let Some(access) = self.named_access(it) {
                     return Place::ListElement(format!("({object})"), access);
+                }
+                if it.property.name == "length" && self.module.analysis.list(&it.object).is_some() {
+                    return Place::Length(format!("({object})"));
                 }
                 Place::Property(object, super::site(&it.property.name))
             }
@@ -403,7 +426,8 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(object, field) => field.get(object),
             Place::Accessor(object, accessor) => self.get_accessor(accessor, object),
             Place::ListElement(object, element) => element.get(object),
-            Place::Unsupported => Ex::undefined(),
+            // Only assigned.
+            Place::Length(_) | Place::Unsupported => Ex::undefined(),
         };
         value.known(ty)
     }
@@ -418,6 +442,10 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Place::Accessor(object, accessor) = place {
             return self.set_accessor(accessor, object, value);
+        }
+        if let Place::Length(object) = place {
+            let length = value.represented_as(Type::Number);
+            return format!("{object}.set_length({length})?;");
         }
         let owned = value.owned();
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
@@ -458,6 +486,7 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(..)
             | Place::Accessor(..)
             | Place::ListElement(..)
+            | Place::Length(_)
             | Place::Unsupported => String::new(),
         }
     }

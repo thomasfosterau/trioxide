@@ -1064,10 +1064,10 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The method of a binding that is called `name` for instances that can't be in a cycle.
-    pub(super) fn holding(&self, ty: InstanceType, name: &str) -> String {
-        let structure = self.structure(ty.of).0;
+    pub(super) fn holding(&self, of: StructId, name: &str) -> String {
+        let structure = self.structure(of).0;
         let suffix = if structure.is_cyclic { "_cyclic" } else { "" };
-        format!("{name}{suffix}::<{}>", self.type_name(ty.of))
+        format!("{name}{suffix}::<{}>", self.type_name(of))
     }
 
     /// Reads a variable that functions use and that holds instances.
@@ -1101,7 +1101,7 @@ impl<'a> Lowerer<'_, 'a> {
         if storage == Storage::Static {
             format!("{{ let value = {value}; {name}.with(|it| it.set(value)); }}")
         } else {
-            format!("{name}.{}({value});", self.holding(ty, "hold"))
+            format!("{name}.{}({value});", self.holding(ty.of, "hold"))
         }
     }
 
@@ -1934,7 +1934,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let shares_this = analysis.frames[frame.0].shared.contains(&Capture::This);
                 let mut value = self.in_function(frame, body, |this| this.named(initializer, &key));
                 if shares_this {
-                    let binding = self.holding(this, "holding");
+                    let binding = self.holding(this.of, "holding");
                     let ty = value.ty;
                     value = Ex {
                         ty,
@@ -2706,6 +2706,19 @@ impl Ex {
                 Self::boolean(format!("{place}.known_boolean()")).simple()
             }
             (Type::Mixed(_), Type::Any) => Self::value(format!("{place}.value()")),
+            // Only `null` and `undefined` are left, or nothing where this never runs.
+            (Type::Instance(of), Type::Any | Type::String | Type::Number | Type::Boolean) => {
+                let mixed = Self::value(self.as_mixed());
+                let mixed = Self {
+                    ty: Type::Mixed(of.of),
+                    ..mixed
+                };
+                let found = mixed.found(ty);
+                match ty {
+                    Type::String => Self::string(found.string_owned()),
+                    _ => found,
+                }
+            }
             _ => self,
         }
     }
