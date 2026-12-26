@@ -85,9 +85,9 @@ fn render_direct(node: &js::Mixed<Object>) -> js::Completion<js::JsString> {
         }
     }
     return Ok(
-        js::concat(
+        js::appended(
+            out,
             &[
-                js::Part::text(&out),
                 js::Part::ascii("</"),
                 js::Part::text(
                     &node
