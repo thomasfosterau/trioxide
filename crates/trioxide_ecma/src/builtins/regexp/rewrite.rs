@@ -172,8 +172,30 @@ impl Reader<'_> {
         (point <= 0x0010_ffff).then_some((point, end))
     }
 
+    /// Whether case doesn't count in the group that starts here, if it says so.
+    fn group_folds(&self) -> Option<bool> {
+        let rest = self.points.get(self.at..)?;
+        let flags = rest.strip_prefix(&b"(?".map(u32::from))?;
+        let end = flags.iter().position(|it| *it == u32::from(b':'))?;
+        let flags = &flags[..end];
+        let is_flag = |it: &u32| b"ims-".map(u32::from).contains(it);
+        let fold = flags.iter().position(|it| *it == u32::from(b'i'))?;
+        let minus = flags.iter().position(|it| *it == u32::from(b'-'));
+        flags
+            .iter()
+            .all(is_flag)
+            .then(|| minus.is_none_or(|minus| fold < minus))
+    }
+
     fn pattern(&mut self) -> Result<(), &'static str> {
+        let mut outside = Vec::new();
         while self.at < self.points.len() {
+            if self.is_at("(") {
+                outside.push(self.has_words);
+                self.has_words = self.has_words && self.group_folds().unwrap_or(true);
+            } else if self.is_at(")") {
+                self.has_words = outside.pop().unwrap_or(self.has_words);
+            }
             if self.is_at("\\") {
                 self.escape()?;
             } else if self.is_at("[") {
@@ -456,6 +478,10 @@ mod tests {
             ))
         );
         assert_eq!(rewritten(r"\w", "u"), Ok(None));
+        assert_eq!(
+            rewritten(r"(?-i:\w(?:\W))[\w]", "iu"),
+            Ok(Some(r"(?-i:\w(?:\W))[0-9A-Z_a-z\u017f\u212a]".into()))
+        );
     }
 
     #[test]

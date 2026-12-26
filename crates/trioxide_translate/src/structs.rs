@@ -7135,6 +7135,14 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         self.results = results;
     }
 
+    /// `@object.method` is called with the object for `this`, as any value.
+    fn visit_decorator(&mut self, it: &Decorator<'a>) {
+        if let Some(member) = it.expression.as_member_expression() {
+            self.drop_class(self.ty(member.object()).class);
+        }
+        walk::walk_decorator(self, it);
+    }
+
     /// Of a struct, only a constructor knows it, by the class of `this`.
     fn visit_new_target(&mut self, _: &NewTarget) {
         self.drop_class(self.this);
