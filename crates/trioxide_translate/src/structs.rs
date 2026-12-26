@@ -74,6 +74,7 @@ pub use self::{
 };
 use crate::{
     analysis::{Direct, Elements, FunctionPlace, Type, is_decorated},
+    bigints::Width,
     bound_methods::own_method,
     declared::{Declared, DeclaredPrimitive, DeclaredShape, declared_primitive, json_parse},
     globals::Pattern,
@@ -892,8 +893,9 @@ impl Kinds {
     const TEXT: Self = Self(4);
     /// Any String.
     const STRING: Self = Self(4 | 8);
+    const BIGINT: Self = Self(64);
     /// Anything.
-    const ANY: Self = Self(63);
+    const ANY: Self = Self(127);
     /// What only [`Self::ANY`] has.
     const UNKNOWN: Self = Self(16);
 
@@ -949,6 +951,7 @@ impl Ty {
     const BOOLEAN: Self = Self::of(Kinds::BOOLEAN);
     const STRING: Self = Self::of(Kinds::STRING);
     const TEXT: Self = Self::of(Kinds::TEXT);
+    const BIGINT: Self = Self::of(Kinds::BIGINT);
     const UNDEFINED: Self = Self {
         undefined: true,
         null: false,
@@ -1013,6 +1016,10 @@ impl Ty {
             (Some(Primitive::Boolean), true) => Type::OptionalBoolean,
             (Some(Primitive::String), false) => Type::String,
             (Some(Primitive::String), true) => Type::OptionalString,
+            (None, false) if self == Self::BIGINT => Type::BigInt(Width::Unknown),
+            (None, true) if self == Self::BIGINT.join(Self::UNDEFINED) => {
+                Type::OptionalBigInt(Width::Unknown)
+            }
             (None, _) => Type::Any,
         }
     }
@@ -1074,7 +1081,19 @@ impl Ty {
             // A Number can't be mixed with a BigInt.
             _ => left.is_numeric() || right.is_numeric(),
         };
-        if is_number { Self::NUMBER } else { Self::OTHER }
+        let is_bigint = |ty: Self| ty.others == Kinds::BIGINT && ty.class.is_none() && !ty.null;
+        // The same goes for a BigInt.
+        let has_bigint = match operator {
+            Some(BinaryOperator::Addition) => is_bigint(left) && is_bigint(right),
+            _ => is_bigint(left) || is_bigint(right),
+        };
+        if is_number {
+            Self::NUMBER
+        } else if has_bigint {
+            Self::BIGINT
+        } else {
+            Self::OTHER
+        }
     }
 
     /// The candidate, if it is an instance of that or nullish.
@@ -1089,7 +1108,7 @@ impl Ty {
 
     /// Whether all that it can be besides instances is one of those.
     fn is_closed(self) -> bool {
-        !self.others.has(Kinds::UNKNOWN)
+        !self.others.has(Kinds::UNKNOWN.join(Kinds::BIGINT))
     }
 
     fn is_nullish(self) -> bool {
@@ -3240,7 +3259,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 found[module].0.mixed.insert(node, ty);
             } else {
-                let ty = Some(ty.item_type()).filter(|ty| !ty.is_optional());
+                let ty = Some(ty.item_type())
+                    .filter(|ty| !ty.is_optional() && !matches!(ty, Type::BigInt(_)));
                 found[module].0.mixed.insert(node, ty.unwrap_or(Type::Any));
             }
         }
@@ -4127,6 +4147,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match expression {
             Expression::NullLiteral(_) => Ty::NULL,
             Expression::NumericLiteral(_) => Ty::NUMBER,
+            Expression::BigIntLiteral(_) => Ty::BIGINT,
             Expression::StringLiteral(it) => {
                 it.value.as_str().map_or(Ty::STRING, |text| self.text(text))
             }
@@ -6743,7 +6764,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::OptionalTag
         | Type::Integer
         | Type::OptionalInteger
-        | Type::BigInt(_) => None,
+        | Type::BigInt(_)
+        | Type::OptionalBigInt(_) => None,
     };
     let captured = structs.iter().enumerate();
     let captured = captured.filter(|(_, it)| it.is_captured);

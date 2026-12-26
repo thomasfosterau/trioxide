@@ -37,7 +37,24 @@ impl Ex {
                     _ => format!("({} as {ty})", self.operand()),
                 }
             }
-            _ => format!("js::known_bigint::<{ty}>({})", self.by_ref()),
+            Type::OptionalBigInt(own) => {
+                let code = format!("{}.operand()?", self.operand());
+                Self::bigint(own, code).in_width(width)
+            }
+            _ => format!("js::known_bigint::<{ty}>({})?", self.by_ref()),
+        }
+    }
+
+    /// The `js::OptionalBigInt` that it is, which fits in this width.
+    pub(super) fn as_optional_bigint(&self, width: Width) -> String {
+        let ty = width.representation();
+        match self.ty {
+            Type::OptionalBigInt(own) if own == width => self.code.clone(),
+            Type::OptionalBigInt(_) => {
+                format!("{}.converted(|it| it as {ty})", self.operand())
+            }
+            Type::BigInt(_) => format!("js::OptionalBigInt::of({})", self.in_width(width)),
+            _ => format!("js::OptionalBigInt::<{ty}>::declared({})?", self.by_ref()),
         }
     }
 
@@ -108,6 +125,18 @@ fn calculated(
     Some(of(width, format!("({x} {symbol} {y})")).pure_if(is_pure))
 }
 
+/// An operand of a comparison, which a Number can be too, in an integer of this width.
+fn compared(side: &Ex, width: Width) -> String {
+    match (side.ty, &side.integer) {
+        (Type::Number, Some(Integer::Literal(value))) => {
+            let value = Range::literal(*value).map_or(0, |it| it.min);
+            width.literal(value)
+        }
+        (Type::Number, _) => Ex::bigint(Width::Signed, side.to_whole()).in_width(width),
+        _ => side.in_width(width),
+    }
+}
+
 impl<'a> Lowerer<'_, 'a> {
     fn bigint_range(&self, expression: &Expression<'a>) -> Option<Range> {
         let analysis = &self.module.analysis;
@@ -128,9 +157,13 @@ impl<'a> Lowerer<'_, 'a> {
                 (variable.ty, variable.range)
             }
             Place::Field(_, field) => (field.ty, field.range),
+            Place::ListElement(_, element) => {
+                let list = &self.module.analysis.structs.all[element.list.of.0];
+                (element.element, list.fields.first()?.range)
+            }
             _ => return None,
         };
-        range.filter(|_| matches!(ty, Type::BigInt(_)))
+        range.filter(|_| matches!(ty.defined(), Type::BigInt(_)))
     }
 
     /// `left + right`, `left < right` and so on, of `BigInt`s that are integers.
@@ -189,17 +222,59 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let width = Width::of(left.join(right));
         let operands = self.operands(&sides);
-        let code = |side: &Ex| match (side.ty, &side.integer) {
-            (Type::Number, Some(Integer::Literal(value))) => {
-                let value = Range::literal(*value).map_or(0, |it| it.min);
-                width.literal(value)
-            }
-            (Type::Number, _) => Ex::bigint(Width::Signed, side.to_whole()).in_width(width),
-            _ => side.in_width(width),
-        };
+        if operands.iter().any(|it| it.ty.is_optional()) {
+            let width = Width::of_optional(left.join(right));
+            return Some(self.optional_bigint_compared(symbol?, &operands, width));
+        }
         let is_pure = operands.iter().all(|it| it.is_pure);
-        let (left, right) = (code(&operands[0]), code(&operands[1]));
+        let (left, right) = (compared(&operands[0], width), compared(&operands[1], width));
         Some(Ex::boolean(format!("{left} {} {right}", symbol?)).pure_if(is_pure))
+    }
+
+    /// `left < right` and so on, where one or both can be `undefined`, which is neither less nor
+    /// more than anything.
+    fn optional_bigint_compared(&mut self, symbol: &str, operands: &[Ex], width: Width) -> Ex {
+        let names = ["left", "right"].map(|name| self.temporary(name));
+        let mut code = String::from("{ ");
+        let mut tests = Vec::new();
+        for (name, operand) in names.iter().zip(operands) {
+            let _ = write!(
+                code,
+                "let {name} = {}; ",
+                match operand.ty {
+                    ty if ty.is_optional() => {
+                        tests.push(format!("!{name}.is_undefined()"));
+                        operand.as_optional_bigint(width)
+                    }
+                    _ => compared(operand, width),
+                }
+            );
+        }
+        let values = names.iter().zip(operands).map(|(name, operand)| {
+            let integer = if operand.ty.is_optional() {
+                ".integer()"
+            } else {
+                ""
+            };
+            format!("{name}{integer}")
+        });
+        let [left, right] = &values.collect::<Vec<_>>()[..] else {
+            unreachable!("there are two operands");
+        };
+        // Two that are `undefined` hold the same.
+        if matches!(symbol, "==" | "!=") {
+            if tests.len() == 2 {
+                let _ = write!(code, "{left} {symbol} {right} }}");
+            } else if symbol == "==" {
+                let _ = write!(code, "{} && {left} == {right} }}", tests[0]);
+            } else {
+                let _ = write!(code, "!({} && {left} == {right}) }}", tests[0]);
+            }
+        } else {
+            tests.push(format!("{left} {symbol} {right}"));
+            let _ = write!(code, "{} }}", tests.join(" && "));
+        }
+        Ex::boolean(code)
     }
 
     /// `-value` and `~value`.
@@ -303,7 +378,14 @@ impl<'a> Lowerer<'_, 'a> {
             && range.max < end
             && range.min >= if is_signed { -end } else { 0 }
         {
-            return Some(self.expression(value));
+            let value = self.expression(value);
+            let width = Width::of(range);
+            // `undefined` isn't one.
+            return Some(if value.ty.is_optional() {
+                Ex::bigint(width, value.in_width(width))
+            } else {
+                value
+            });
         }
         let low = if analysis.has_low_bits(scoping, value) {
             self.low_bits(value)

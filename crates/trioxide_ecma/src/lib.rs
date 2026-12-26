@@ -146,9 +146,9 @@ pub use self::{
     },
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
-        Elements, List, ListIteration, ListKey, ListPart, OptionalBoolean, OptionalInteger,
-        OptionalNumber, OptionalString, added, array_length, is_at_least, is_at_most, is_greater,
-        is_less, is_newer, is_newer_value,
+        Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,
+        OptionalInteger, OptionalNumber, OptionalString, added, array_length, is_at_least,
+        is_at_most, is_greater, is_less, is_newer, is_newer_value,
     },
     literal::{Literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
