@@ -106,7 +106,7 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
                 type_,
                 &[
                     js::Part::ascii("["),
-                    js::Part::text(&js::to_string(&js::get_length(value)?)?),
+                    js::Part::text(&js::owned_to_string(js::get_length(value)?)?),
                     js::Part::ascii("]"),
                 ],
             )?,
@@ -150,8 +150,8 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
                 js::Part::boolean(is_plain),
                 js::Part::ascii(" "),
                 js::Part::text(
-                    &js::to_string(
-                        &js::Method::member(&names, js::site!("join"))?
+                    &js::owned_to_string(
+                        js::Method::member(&names, js::site!("join"))?
                             .call(&[], "names.join")?,
                     )?,
                 ),

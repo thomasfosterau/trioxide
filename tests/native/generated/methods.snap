@@ -72,27 +72,25 @@ fn vector_length_direct(this: &js::Value) -> js::Completion<f64> {
 fn vector_scaled_direct(this: &js::Value, factors: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::Method::member(factors, js::site!("map"))?
-            .call(
-                &[
-                    js::Value::Object(
-                        js::function_create(
-                            js::FunctionKind::Method,
-                            &js::key!(""),
-                            1,
-                            js::captured([], [this], []),
-                            |call| {
-                                let [this] = call.values();
-                                let factor = js::to_number(&call.argument(0))?;
-                                Ok(
-                                    js::Value::number(
-                                        factor * js::get_number_at(this, js::site!("x"))?,
-                                    ),
-                                )
-                            },
-                        ),
-                    ),
-                ],
+        js::Visited::of(factors, js::site!("map"))?
+            .map(
+                &js::Visitor {
+                    kind: js::FunctionKind::Method,
+                    name: &js::key!(""),
+                    length: 1,
+                    captures: &[],
+                    values: &js::lend_values([this]),
+                    instances: &[],
+                    code: |call| {
+                        let [this] = call.values();
+                        let factor = js::to_number(&call.argument(0))?;
+                        Ok(
+                            js::Value::number(
+                                factor * js::get_number_at(this, js::site!("x"))?,
+                            ),
+                        )
+                    },
+                },
                 "factors.map",
             )?,
     );

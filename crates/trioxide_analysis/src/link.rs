@@ -7,7 +7,7 @@ use oxc_syntax::module_record::{
     ExportExportName, ExportImportName, ExportLocalName, ImportImportName,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::{ModuleId, NodeRef, SymbolRef};
+use trioxide_common::{MODULE_SOURCE, ModuleId, NodeRef, SymbolRef};
 
 use crate::world::{Module, World};
 
@@ -66,7 +66,12 @@ impl Links {
                                     name.name.as_str(),
                                     &mut FxHashSet::default(),
                                 ),
-                                ImportImportName::Source(_) => Target::Unresolved,
+                                ImportImportName::Source(_) => resolve_export(
+                                    world,
+                                    target,
+                                    MODULE_SOURCE,
+                                    &mut FxHashSet::default(),
+                                ),
                             }
                         }
                         _ => Target::External,
@@ -129,7 +134,8 @@ pub fn resolve_export(
                 resolve_export(world, target, imported.name.as_str(), visiting)
             }
             ExportImportName::All | ExportImportName::AllButDefault => Target::Namespace(target.id),
-            ExportImportName::Null | ExportImportName::Source(_) => Target::Unresolved,
+            ExportImportName::Source(_) => resolve_export(world, target, MODULE_SOURCE, visiting),
+            ExportImportName::Null => Target::Unresolved,
         };
     }
     if name == "default" {
@@ -217,7 +223,7 @@ fn follow_local(
             ImportImportName::Name(imported) => {
                 resolve_export(world, target, imported.name.as_str(), visiting)
             }
-            ImportImportName::Source(_) => Target::Unresolved,
+            ImportImportName::Source(_) => resolve_export(world, target, MODULE_SOURCE, visiting),
         };
     }
     Target::Unresolved

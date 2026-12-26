@@ -11,9 +11,12 @@ use oxc_ast::{
 };
 use oxc_semantic::Scoping;
 use oxc_span::GetSpan;
-use oxc_syntax::symbol::{SymbolFlags, SymbolId};
+use oxc_syntax::{
+    module_record::ExportImportName,
+    symbol::{SymbolFlags, SymbolId},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::{ModuleId, NodeId, SymbolRef};
+use trioxide_common::{MODULE_SOURCE, ModuleId, NodeId, SymbolRef};
 
 use crate::{
     AnalysisOptions,
@@ -466,13 +469,11 @@ fn exposed_modules(world: &World<'_>, links: &Links) -> FxHashSet<ModuleId> {
         }
         for entry in &module.record.indirect_export_entries {
             // `export * as ns from "x"`.
-            if matches!(
-                entry.import_name,
-                oxc_syntax::module_record::ExportImportName::All
-            ) && let Some(Some(target)) = entry
-                .module_request
-                .as_ref()
-                .map(|request| module.imports.get(request.name.as_str()).copied().flatten())
+            if matches!(entry.import_name, ExportImportName::All)
+                && let Some(Some(target)) = entry
+                    .module_request
+                    .as_ref()
+                    .map(|request| module.imports.get(request.name.as_str()).copied().flatten())
             {
                 pending.push(target);
             }
@@ -530,8 +531,10 @@ fn unused_exports(world: &World<'_>, links: &Links, options: &AnalysisOptions, f
     // the re-export: removing the export would make it fail to link.
     for module in &world.modules {
         for entry in &module.record.indirect_export_entries {
-            let oxc_syntax::module_record::ExportImportName::Name(name) = &entry.import_name else {
-                continue;
+            let name = match &entry.import_name {
+                ExportImportName::Name(name) => name.name.as_str(),
+                ExportImportName::Source(_) => MODULE_SOURCE,
+                _ => continue,
             };
             let Some(Some(target)) = entry
                 .module_request
@@ -543,7 +546,7 @@ fn unused_exports(world: &World<'_>, links: &Links, options: &AnalysisOptions, f
             let resolved = crate::link::resolve_export(
                 world,
                 world.module(target),
-                name.name.as_str(),
+                name,
                 &mut FxHashSet::default(),
             );
             if let Target::Symbol(symbol) = resolved {

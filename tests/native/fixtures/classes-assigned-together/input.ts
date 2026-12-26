@@ -113,7 +113,6 @@ class Named extends Error {
   constructor(a: Any) {
     super('named');
     this.message = a;
-    this.stack = 'my stack';
     this.code = 1;
   }
 }

@@ -5,6 +5,8 @@
 
 mod connection;
 mod descriptor;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod large_pages;
 #[cfg(unix)]
 mod passing;
 #[cfg(not(unix))]
@@ -274,6 +276,8 @@ fn leave() {
 }
 
 fn serve(listener: Listener, place: Arc<Place>, connected: Value) -> Value {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    large_pages::use_large_pages();
     let connected = js::bind_async_operation(connected, "TCPSERVERWRAP", false);
     let listener = Rc::new(listener);
     let task = accept(listener.clone(), connected);

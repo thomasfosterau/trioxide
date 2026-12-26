@@ -65,7 +65,7 @@ impl Deref for Table {
 
 impl Table {
     /// The entries in insertion order, including ones added meanwhile.
-    fn cursor(&self) -> Cursor {
+    pub(super) fn cursor(&self) -> Cursor {
         Cursor {
             position: self.start(),
             table: self.clone(),

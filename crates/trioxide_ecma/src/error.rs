@@ -1,9 +1,10 @@
 //! Throwing the built-in errors.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use crate::{
-    Attributes, Object, PropertyValue, Throw, Value, builtins::Slots, key, realm::intrinsics,
+    Attributes, Completion, JsString, Object, PropertyValue, Throw, Value, builtins::Slots, key,
+    realm::intrinsics,
 };
 
 /// A new error object with a message.
@@ -15,26 +16,52 @@ pub(crate) fn create(prototype: &Object, message: &str) -> Object {
 
 /// A new error object without a message of its own.
 pub(crate) fn without_message(prototype: Object) -> Object {
-    let error = Object::with_slots(Some(prototype), Slots::Error(Cell::new(false)));
-    expect_stack(&error);
-    error
+    Object::with_slots(Some(prototype), Slots::Error(RefCell::default()))
 }
 
-/// Has an error get its `stack` when something first reads that, with the name and message that
-/// it has then.
-pub(crate) fn expect_stack(error: &Object) {
-    error.define(key!("stack"), Value::Undefined, Attributes::HIDDEN);
-    if let Slots::Error(has_stack) = error.slots() {
-        has_stack.set(false);
+/// Has `Error.prototype.stack` give this for an error, and others get such a property.
+pub(crate) fn set_stack(error: &Object, text: JsString) {
+    match error.slots() {
+        Slots::Error(own) => {
+            own.replace(Some(text));
+        }
+        _ => error.define(key!("stack"), text.into(), Attributes::HIDDEN),
     }
 }
 
-/// Defines the non-standard `stack`. There are no positions to report.
-pub(crate) fn install_stack(error: &Object, header: &str) {
-    error.define(key!("stack"), stack(header).into(), Attributes::HIDDEN);
+/// What `Error.captureStackTrace` does. An error has the name and message in its `stack` that it
+/// has when something first reads that.
+pub(crate) fn capture_stack(object: &Object) -> Completion<()> {
+    match object.slots() {
+        Slots::Error(own) if object.get_own_property(&key!("stack"))?.is_none() => {
+            own.replace(None);
+        }
+        _ => {
+            let stack = current_stack(object);
+            object.define(key!("stack"), stack.into(), Attributes::HIDDEN);
+        }
+    }
+    Ok(())
 }
 
-fn stack(header: &str) -> String {
+/// What `Error.prototype.stack` gives for an object, if that is an error.
+pub(crate) fn stack_of(object: &Object) -> Option<JsString> {
+    match object.slots() {
+        Slots::Error(own) => {
+            if let Some(stack) = &*own.borrow() {
+                return Some(stack.clone());
+            }
+            let stack = JsString::from(current_stack(object));
+            own.replace(Some(stack.clone()));
+            Some(stack)
+        }
+        Slots::Boxed(boxed) => boxed.stack(object),
+        _ => None,
+    }
+}
+
+/// A `stack` that starts with `header`. There are no positions to report.
+pub(crate) fn stack(header: &str) -> String {
     format!("{header}\n    at <anonymous>")
 }
 

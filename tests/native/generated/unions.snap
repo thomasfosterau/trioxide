@@ -200,11 +200,11 @@ fn evaluate_direct(it: &js::Nullable<Object>) -> js::Completion<js::OptionalNumb
 }
 fn turned_direct(from: js::Tag, is_left: bool) -> js::Completion<js::Tag> {
     let _depth = js::Depth::enter()?;
-    let index = DIRECTIONS.with(|it| it.known("DIRECTIONS"))?.index_of(&from)
+    let index = DIRECTIONS.with(|it| it.lasting("DIRECTIONS"))?.index_of(&from)
         + (if is_left { 3.0 } else { 1.0 });
     return Ok(
         DIRECTIONS
-            .with(|it| it.known("DIRECTIONS"))?
+            .with(|it| it.lasting("DIRECTIONS"))?
             .at(js::number_remainder(index, 4.0)),
     );
 }

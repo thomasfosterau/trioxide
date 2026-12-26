@@ -10,7 +10,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Agent, createServer, request } from 'node:https';
 import { connect as connectTcp, createServer as createTcpServer } from 'node:net';
 import path from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, test as testWith } from 'node:test';
 import { connect } from 'node:tls';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -20,6 +20,10 @@ const repo = path.resolve(here, '../../..');
 const out = path.join(here, '../.out/tls');
 const run = promisify(execFile);
 const servers = [];
+
+/** So that what hangs fails instead of using up the time of the CI job. Building has no such limit. */
+const timeout = 60_000;
+const test = (name, check) => testWith(name, { timeout: 2 * timeout }, check);
 
 function openssl(...args) {
   execFileSync('openssl', args, { cwd: out, stdio: 'pipe' });
@@ -53,7 +57,10 @@ function serve(name, options = {}) {
     const { socket, httpVersion, headers, url } = request;
     response.setHeader('x-connection', [httpVersion, socket.getProtocol(), socket.alpnProtocol, socket.servername].join());
     if (url === '/redirect') response.writeHead(302, { location: '/big' });
-    response.end(url === '/big' ? 'x'.repeat(3_000_000) : JSON.stringify({ ...headers, host: '' }));
+    const body = url === '/big' ? 'x'.repeat(3_000_000) : JSON.stringify({ ...headers, host: '' });
+    // Node resets the connection ("Parse Error: Paused") if more of a request arrives while the answer
+    // waits to be sent.
+    request.on('end', () => response.end(body)).resume();
   }));
 }
 
@@ -100,8 +107,8 @@ after(() => servers.forEach((server) => {
 async function compare(ca, name = 'client', own = {}) {
   const env = { ...process.env, URLS: urls.join(' '), NODE_EXTRA_CA_CERTS: ca, NODE_NO_WARNINGS: '1', ...own };
   const [node, native] = await Promise.all([
-    run(process.execPath, [path.join(out, `${name}.js`)], { env }),
-    run(path.join(out, name), { env }),
+    run(process.execPath, [path.join(out, `${name}.js`)], { env, timeout }),
+    run(path.join(out, name), { env, timeout }),
   ]);
   assert.equal(native.stdout, node.stdout);
   return node.stdout.split('\n');
@@ -159,7 +166,8 @@ async function visit(command, args) {
     EC_CERT: read('elliptic.pem'), EC_KEY: read('elliptic.key'), OTHER_CERT: read('other.pem'),
     OTHER_KEY: read('other.key'), SELF: read('self.pem'), SELF_KEY: read('self.key'),
   };
-  const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(command, args, { env, timeout, stdio: ['ignore', 'pipe', 'inherit'] });
+  const closed = once(child, 'close');
   let stdout = '';
   child.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
   while (!stdout.includes('\n')) await once(child.stdout, 'data');
@@ -232,8 +240,9 @@ async function visit(command, args) {
   await ask('plain', { path: '/renew' });
   await ask('plain');
   await ask('plain', { path: '/quit' });
-  const [code] = await once(child, 'close');
-  return { seen, code, lines: stdout.split('\n').slice(1) };
+  const [code] = await closed;
+  // What the server says of two connections can come in either order.
+  return { seen, code, lines: stdout.split('\n').slice(1).sort() };
 }
 
 test('servers of node:https', async () => {
@@ -312,15 +321,16 @@ test('node:http2 over TLS', async () => {
   const commands = { node: [process.execPath, [path.join(out, 'http2.js')]], native: [path.join(out, 'http2'), []] };
   const visitWith = async ([server, serverArgs], [client, clientArgs]) => {
     const own = { ...process.env, ...env, NODE_NO_WARNINGS: '1' };
-    const child = spawn(server, serverArgs, { env: { ...own, SERVE: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const child = spawn(server, serverArgs, { env: { ...own, SERVE: '1' }, timeout, stdio: ['pipe', 'pipe', 'inherit'] });
+    const closed = once(child, 'close');
     let served = '';
     child.stdout.setEncoding('utf8').on('data', (chunk) => (served += chunk));
     while (!served.includes('\n')) await once(child.stdout, 'data');
     const [port, ...rest] = served.split('\n');
     assert.deepEqual(rest, ['']);
-    const { stdout } = await run(client, clientArgs, { env: { ...own, VISIT: `https://localhost:${port}` } });
+    const { stdout } = await run(client, clientArgs, { env: { ...own, VISIT: `https://localhost:${port}` }, timeout });
     child.stdin.end();
-    await once(child, 'close');
+    await closed;
     return { seen: stdout.split('\n'), served: served.split('\n').slice(1) };
   };
   const expected = await visitWith(commands.node, commands.node);

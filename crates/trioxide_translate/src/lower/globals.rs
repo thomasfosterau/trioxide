@@ -64,7 +64,7 @@ impl<'a> Lowerer<'_, 'a> {
             GlobalFunction::Number => number(value.to_number()),
             GlobalFunction::String if ty == Type::String => value,
             GlobalFunction::String if ty == Type::Number => Ex::number_text(&value.code),
-            GlobalFunction::String => Ex::string(format!("js::string_of({})?", value.by_ref())),
+            GlobalFunction::String => Ex::string(value.converted("string_of")),
             GlobalFunction::Boolean => Ex::boolean(value.condition()),
             GlobalFunction::ParseFloat => {
                 number(looking.wrap(&format!("js::parse_float({})", text())))
@@ -174,7 +174,7 @@ impl<'a> Lowerer<'_, 'a> {
         let text = self.expression(text);
         let text = match ty {
             Type::String => text.looked_ref(),
-            _ => format!("&js::to_string({})?", text.by_ref()),
+            _ => format!("&{}", text.converted("to_string")),
         };
         let pattern = self.regexp(&pattern.source, &pattern.flags);
         let code = format!("js::regexp_test!({pattern}, {text}, {is_remembered})?");

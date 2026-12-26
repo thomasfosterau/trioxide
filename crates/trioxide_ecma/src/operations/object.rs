@@ -530,6 +530,12 @@ impl<'v> Method<'v> {
         Self { function, this }
     }
 
+    /// The `this` value.
+    #[inline]
+    pub(crate) fn this(&self) -> &'v Value {
+        self.this
+    }
+
     /// `value.key`.
     #[inline]
     pub fn member(value: &'v Value, site: &'static Site) -> Completion<Self> {

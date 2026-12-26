@@ -134,12 +134,11 @@ mod tests {
     fn strings_used_often_get_the_sites_of_their_text() {
         crate::heap::start();
         let texts = [JsString::from("some name"), JsString::from("some name")];
-        for text in &texts {
-            for _ in 1..OFTEN {
-                assert!(sites_of(text).is_none());
-            }
-        }
-        let sites = texts.each_ref().map(|text| sites_of(text).unwrap());
+        // The second can take the place of the first.
+        let sites = texts.each_ref().map(|text| {
+            assert!((1..OFTEN).all(|_| sites_of(text).is_none()));
+            sites_of(text).unwrap()
+        });
         assert!(std::ptr::eq(sites[0], sites[1]));
         assert_eq!(sites[0].get.key, PropertyKey::from("some name"));
     }
