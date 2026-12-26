@@ -3270,6 +3270,14 @@ fn find_structs<'a>(
                 )
             }),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
+            takes_only_this: Box::new(move |node| {
+                let it = frame(node);
+                let outer = it.parent.map(|parent| &collector.frames[parent.0]);
+                !it.uses_call
+                    && !it.uses_super
+                    && it.captures.iter().all(|it| *it == Capture::This)
+                    && outer.is_some_and(|it| !it.is_derived_constructor)
+            }),
             primitive: Box::new(move |expression| {
                 let is_intrinsic = collector.math_is_intrinsic;
                 if matches!(expression, Expression::CallExpression(it)
