@@ -282,6 +282,7 @@ const fn hash_of(bytes: &[u8]) -> u32 {
 
 impl JsString {
     /// A clone of a string that can't have another reference.
+    #[cold]
     #[inline(never)]
     fn clone_uncounted(&self) -> Self {
         if !self.is_stacked() {
