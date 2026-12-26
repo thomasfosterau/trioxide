@@ -239,11 +239,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     ) -> String {
         let frame = &self.module.analysis.frames[frame.0];
         let captures = &frame.captures;
-        let kind = if frame.is_sloppy && kind == "Normal" {
-            "Sloppy"
-        } else {
-            kind
-        };
+        let kind = sloppy_kind(frame.is_sloppy, kind);
         format!(
             "js::function_create(js::FunctionKind::{kind}, &{key}, {}, {}, {code})",
             length(params),
@@ -289,7 +285,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if needs_object {
             return Err(self.create(frame, kind, &key, params, &code));
         }
-        let captures = &self.module.analysis.frames[frame.0].captures;
+        let frame = &self.module.analysis.frames[frame.0];
+        let captures = &frame.captures;
+        let kind = sloppy_kind(frame.is_sloppy, kind);
         let lend = |of: &str, list: &str| match list {
             "" => "&[]".to_owned(),
             list => format!("&js::{of}([{list}])"),
@@ -1450,4 +1448,13 @@ fn extended(operands: &[Ex], list: &str) -> String {
     }
     let _ = write!(code, "{list} }}");
     code
+}
+
+/// The kind of a function, where sloppy code has one of its own.
+fn sloppy_kind(is_sloppy: bool, kind: &str) -> &str {
+    if is_sloppy && kind == "Normal" {
+        "Sloppy"
+    } else {
+        kind
+    }
 }
