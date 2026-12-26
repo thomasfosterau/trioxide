@@ -121,13 +121,13 @@ impl JsonWriter {
         if self.gap.is_empty() {
             let is_first = self.text.len() == start;
             let label = if is_first { rest } else { label };
-            self.text.push_units(Units::Latin1(label));
+            self.text.push_bytes(&[label]);
         } else {
             if self.text.len() > start {
-                self.text.push_units(Units::Latin1(comma));
+                self.text.push_bytes(&[comma]);
             }
             self.new_line();
-            self.text.push_units(Units::Latin1(rest));
+            self.text.push_bytes(&[rest]);
             self.text.push_unit(0x20);
         }
     }
@@ -210,7 +210,7 @@ impl JsonWriter {
             start -= 1;
             digits[start] = b'-';
         }
-        self.text.push_units(Units::Latin1(&digits[start..]));
+        self.text.push_bytes(&[&digits[start..]]);
     }
 }
 

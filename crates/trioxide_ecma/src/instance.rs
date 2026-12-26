@@ -332,6 +332,15 @@ impl<T: Default + Clone> Field<T> {
     pub fn set(&self, value: T) {
         self.0.set(value);
     }
+
+    /// Has `update` change its value, which must not run code of the program.
+    #[inline]
+    pub(crate) fn update<R>(&self, update: impl FnOnce(&mut T) -> R) -> R {
+        let mut value = self.0.take();
+        let result = update(&mut value);
+        self.0.set(value);
+        result
+    }
 }
 
 /// A field for an instance that can lead back to the one the field is in.

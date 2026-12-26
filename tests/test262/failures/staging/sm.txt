@@ -88,7 +88,6 @@ RegExp/constructor-regexp.js | wrong
 RegExp/cross-compartment-getter.js | wrong
 RegExp/escape.js | unsupported: eval can't be compiled ahead of time
 RegExp/flags-param-handling.js | wrong
-RegExp/ignoreCase-non-latin1-to-latin1.js | wrong
 RegExp/instance-property-storage-introspection.js | wrong
 RegExp/match-local-tolength-recompilation.js | wrong
 RegExp/prototype-different-global.js | wrong

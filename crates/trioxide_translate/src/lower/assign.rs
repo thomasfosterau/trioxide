@@ -103,10 +103,16 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.name(Capture::Symbol(symbol));
         match variable.storage {
             Storage::Local
-                if variable.ty == Type::String
-                    && let Some(added) = value.added_to(&name) =>
+                if matches!(variable.ty, Type::String | Type::OptionalString)
+                    && let Some(added) = value.added_to_variable(&name) =>
             {
                 format!("js::append(&mut {name}, &[{added}])?;")
+            }
+            Storage::Local
+                if matches!(variable.ty, Type::String | Type::OptionalString)
+                    && let Some((before, after)) = value.added_around_variable(&name) =>
+            {
+                format!("js::surround(&mut {name}, &[{before}], &[{after}])?;")
             }
             Storage::Constant | Storage::Local | Storage::Fixed => {
                 format!("{name} = {};", value.represented_as(variable.stored()))
@@ -456,6 +462,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `PutValue`, as a statement.
     pub(super) fn put(&mut self, place: &Place, value: &Ex) -> String {
+        if let Some(code) = self.grow(place, value) {
+            return code;
+        }
         if let Place::Field(object, field) = place {
             return field.set(object, value);
         }
@@ -552,6 +561,20 @@ impl<'a> Lowerer<'_, 'a> {
             let right = self.expression(&it.right);
             let name = self.name(Capture::Symbol(symbol));
             let _ = writeln!(out, "{name} {symbol_text} {};", right.code);
+            return;
+        }
+        // `text = test ? text + … : …`, which can then add to it in place.
+        if let Place::Variable(symbol) = place
+            && it.operator == AssignmentOperator::Assign
+            && let Expression::ConditionalExpression(value) = it.right.without_parentheses()
+            && self.is_growing(symbol, &value.consequent, &value.alternate)
+        {
+            let test = self.condition(&value.test);
+            let consequent = self.expression(&value.consequent);
+            let consequent = self.put(&place, &consequent);
+            let alternate = self.expression(&value.alternate);
+            let alternate = self.put(&place, &alternate);
+            let _ = writeln!(out, "if {test} {{ {consequent} }} else {{ {alternate} }}");
             return;
         }
         let value = self.assigned_value(it, target, &place);
