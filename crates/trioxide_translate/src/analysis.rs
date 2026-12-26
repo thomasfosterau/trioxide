@@ -131,7 +131,7 @@ pub struct Frame {
     pub uses_this: bool,
     /// Whether it uses `arguments` or anything else a caller passes besides arguments and `this`.
     uses_call: bool,
-    /// Whether it uses `super`, for which only structs don't need the caller.
+    /// Whether it uses `super` or `new.target`, for which only structs don't need the caller.
     pub uses_super: bool,
     /// Whether it is a closure that only a list's method calls, whose code uses variables like
     /// that around it. Those of its own belong to the frame around it.
@@ -868,7 +868,7 @@ impl<'a> Collector<'_, 'a> {
         mapped
     }
 
-    /// `is_super` is whether this is for a `super`.
+    /// `is_super` is whether this is for a `super` or `new.target`.
     fn use_for(&mut self, what: Capture, is_super: bool) {
         self.own_uses.push((what, self.current));
         let frame = self.owner();
@@ -1588,7 +1588,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
     }
 
     fn visit_new_target(&mut self, _: &NewTarget) {
-        self.use_own(Capture::NewTarget);
+        self.use_for(Capture::NewTarget, true);
     }
 
     fn visit_super(&mut self, _: &Super) {

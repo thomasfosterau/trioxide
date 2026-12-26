@@ -36,6 +36,8 @@ pub(super) struct Header {
     /// Whether code units take two bytes. Then at least one is above U+00FF.
     is_wide: bool,
     ascii: Ascii,
+    /// Whether this is the one string with these code units that property keys use.
+    is_interned: bool,
 }
 
 /// The count of a text that is part of the program, which nothing changes or frees.
@@ -212,6 +214,7 @@ impl Header {
             } else {
                 Ascii::No
             },
+            is_interned: false,
         }
     }
 
@@ -230,6 +233,7 @@ impl Header {
             kind,
             is_wide,
             ascii: if is_wide { Ascii::No } else { Ascii::Unknown },
+            is_interned: false,
         }
     }
 
@@ -679,6 +683,35 @@ impl JsString {
                 (*header).hash = hash_of(bytes);
             }
             (*header).hash
+        }
+    }
+
+    /// Whether [`to_interned`](Self::to_interned) made it.
+    #[inline]
+    pub(crate) fn is_interned(&self) -> bool {
+        // SAFETY: a string's header is there for as long as the string.
+        unsafe { (*self.header()).is_interned }
+    }
+
+    /// Whether nothing else has the string.
+    #[inline]
+    pub(crate) fn is_unique(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { (*self.header()).count == 1 }
+    }
+
+    /// This string marked as interned, or a copy if it is part of the program, which nothing
+    /// may write to.
+    pub(crate) fn to_interned(&self) -> Self {
+        // SAFETY: as above, and the header that is written to is that of a counted string.
+        unsafe {
+            let text = if (*self.header()).count == UNCOUNTED {
+                Self::joining(self.len(), iter::once(self.units()))
+            } else {
+                self.clone()
+            };
+            (*text.header()).is_interned = true;
+            text
         }
     }
 

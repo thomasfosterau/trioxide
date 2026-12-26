@@ -1162,7 +1162,7 @@ impl Object {
                     if let Some(value) = array.get(*index) {
                         return Ok(Some(Property::data(value, Attributes::ALL)));
                     }
-                } else if *key == key!("length") {
+                } else if key.is_length() {
                     return Ok(Some(Property::data(
                         array.length().into(),
                         Attributes {
@@ -1251,7 +1251,7 @@ impl Object {
                     if *index >= array.length() && !array.length_writable.get() {
                         return Ok(false);
                     }
-                } else if *key == key!("length") {
+                } else if key.is_length() {
                     return self.array_set_length(array, descriptor);
                 }
             }
@@ -1404,7 +1404,26 @@ impl Object {
 
     /// `[[HasProperty]]`.
     pub fn has_property(&self, key: &PropertyKey) -> Completion<bool> {
-        let mut object = self.clone();
+        let mut object = self;
+        // Nothing runs or changes until an object needs more than a look at its properties.
+        while object.has_plain(key) {
+            // SAFETY: as above.
+            let (properties, prototype) = unsafe { (object.properties(), object.prototype()) };
+            if properties.position(key).is_some() {
+                return Ok(true);
+            }
+            match prototype {
+                Some(parent) => object = parent,
+                None => return Ok(false),
+            }
+        }
+        object.clone().has_other_property(key)
+    }
+
+    /// [`has_property`](Self::has_property) that may run code.
+    #[inline(never)]
+    fn has_other_property(self, key: &PropertyKey) -> Completion<bool> {
+        let mut object = self;
         loop {
             match object.slots() {
                 Slots::Proxy(proxy) => return proxy::has_property(proxy, key),
@@ -1418,7 +1437,7 @@ impl Object {
                 }
                 _ => {}
             }
-            if object.get_own_property(key)?.is_some() {
+            if object.has_own(key)? {
                 return Ok(true);
             }
             let Some(parent) = object.0.prototype.borrow().clone() else {
@@ -1434,7 +1453,7 @@ impl Object {
         match self.slots() {
             Slots::Ordinary => true,
             // Arrays inherit their methods from an array.
-            Slots::Array(_) => !matches!(key, PropertyKey::Index(_)) && *key != key!("length"),
+            Slots::Array(_) => !matches!(key, PropertyKey::Index(_)) && !key.is_length(),
             _ => false,
         }
     }
@@ -1573,6 +1592,20 @@ impl Object {
         // SAFETY: nothing is changing them now, or this would panic, and nothing will.
         let properties = unsafe { self.0.properties.try_borrow_unguarded() };
         properties.expect("nothing reads properties while they change")
+    }
+
+    /// The object's prototype, as it is stored.
+    ///
+    /// # Safety
+    ///
+    /// As for [`properties`](Self::properties).
+    #[inline]
+    unsafe fn prototype(&self) -> Option<&Self> {
+        // SAFETY: as there.
+        let prototype = unsafe { self.0.prototype.try_borrow_unguarded() };
+        prototype
+            .expect("nothing reads the prototype while it changes")
+            .as_ref()
     }
 
     /// What the object's prototype chain is like now.
@@ -2106,7 +2139,28 @@ impl Object {
 
     /// `[[Get]]`.
     pub fn get(&self, key: &PropertyKey, receiver: &Value) -> Completion {
-        let mut parent;
+        let mut object = self;
+        // Nothing runs or changes until there is a getter, or an object that needs more than a look
+        // at its properties.
+        while object.has_plain(key) {
+            // SAFETY: as above.
+            let (properties, prototype) = unsafe { (object.properties(), object.prototype()) };
+            match properties.slot(key) {
+                Some(Slot::Data(value)) => return Ok(value.clone()),
+                Some(Slot::Accessor(_)) => break,
+                None => {}
+            }
+            match prototype {
+                Some(parent) => object = parent,
+                None => return Ok(Value::Undefined),
+            }
+        }
+        object.clone().get_other(key, receiver)
+    }
+
+    /// [`get`](Self::get) that may run code.
+    #[inline(never)]
+    fn get_other(self, key: &PropertyKey, receiver: &Value) -> Completion {
         let mut object = self;
         loop {
             match object.slots() {
@@ -2124,12 +2178,10 @@ impl Object {
                 Own::Getter(getter) => return crate::call(&getter, receiver, &[]),
                 Own::Missing => {}
             }
-            let next = object.0.prototype.borrow().clone();
-            let Some(next) = next else {
+            let Some(parent) = object.0.prototype.borrow().clone() else {
                 return Ok(Value::Undefined);
             };
-            parent = next;
-            object = &parent;
+            object = parent;
         }
     }
 
@@ -2313,7 +2365,7 @@ impl Object {
             Slots::TypedArray(array) => (0..array.length().unwrap_or(0))
                 .map(PropertyKey::from_index)
                 .collect(),
-            _ => Vec::new(),
+            _ => return Ok(self.0.properties.borrow().keys()),
         };
         keys.extend(self.0.properties.borrow().keys());
         Ok(keys)
@@ -2390,7 +2442,7 @@ fn string_own_property(text: &JsString, key: &PropertyKey) -> Option<Property> {
                 },
             )
         }),
-        _ if *key == key!("length") => Some(Property::data(
+        _ if key.is_length() => Some(Property::data(
             length_to_number(text.len()).into(),
             Attributes::NONE,
         )),
