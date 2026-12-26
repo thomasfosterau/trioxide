@@ -3445,7 +3445,8 @@ impl Direct {
 
     /// The symbol that names a method, as errors show it.
     pub fn symbol_name(&self) -> &'static str {
-        structs::symbol_name(self.name.ends_with("[Symbol.asyncIterator]"))
+        let name = self.name.split_once(' ').map_or("", |(_, name)| name);
+        structs::symbol_in_errors(name)
     }
 
     /// The variables of its parameters.

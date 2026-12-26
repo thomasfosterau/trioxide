@@ -80,7 +80,9 @@ pub use self::{
     errors::ErrorStatement,
     families::Families,
     functions::{THIS, parameter_field},
-    iterables::{implied_call, implied_call_at, symbol_key, symbol_name},
+    iterables::{
+        implied_call, implied_call_at, symbol_function, symbol_in_errors, symbol_key, symbol_name,
+    },
     narrowing::Narrowing,
 };
 use crate::{
@@ -1466,7 +1468,12 @@ impl<'a> Candidate<'a> {
                     candidate.methods.push((key, &it.value));
                 }
                 ClassElement::MethodDefinition(it) if !it.r#static => {
-                    let (key, _) = static_key(&it.key, private_id)?;
+                    let key = static_key(&it.key, private_id).map(|(key, _)| key);
+                    // Only for objects.
+                    let key = key.or_else(|| {
+                        let (name, key) = symbol_key(&it.key, scoping)?;
+                        (name == "[Symbol.toStringTag]").then_some(Key::Public(key))
+                    })?;
                     let key = if it.kind.is_get() {
                         key.getter()
                     } else {
@@ -4367,10 +4374,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::PrivateFieldExpression(it) => self.private(it),
             Expression::ComputedMemberExpression(it) => {
                 let symbol = || {
-                    let name = iterables::symbol(&it.expression, self.here().scoping)?.1;
-                    Some(Property {
+                    let (name, key) = iterables::symbol(&it.expression, self.here().scoping)?;
+                    // Its getter is only for objects.
+                    (name != "[Symbol.toStringTag]").then_some(Property {
                         object: &it.object,
-                        key: Key::Public(name),
+                        key: Key::Public(key),
                     })
                 };
                 self.tuple_element(it).or_else(symbol)
@@ -7187,6 +7195,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         self.function = function;
         self.results = results;
         self.is_guarded = was_guarded;
+    }
+
+    fn visit_private_field_expression(&mut self, it: &PrivateFieldExpression<'a>) {
+        // A target whose object isn't known to be a struct.
+        self.checks_private(&it.field);
+        walk::walk_private_field_expression(self, it);
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
