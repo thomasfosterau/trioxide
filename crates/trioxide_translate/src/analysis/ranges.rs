@@ -683,7 +683,8 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     let next = given.and_then(|it| {
                         let next = current.join(it);
                         if self.bigints.contains(place) {
-                            return (*growths < MOST_GROWTHS).then_some(next);
+                            return (*growths < MOST_GROWTHS)
+                                .then(|| grown_bigint(current, next, *growths));
                         }
                         if self.optional.contains(place) {
                             let is_often = *growths >= STEPS[0] && next != current;
@@ -791,6 +792,28 @@ fn grown(current: Range, next: Range, growths: usize) -> Option<Range> {
             next.max
         },
     })
+}
+
+/// The same for `BigInt`s. What a mask or `BigInt.asUintN` bounds is reached at once that way, and
+/// not by one addition at a time.
+fn grown_bigint(current: Range, next: Range, growths: usize) -> Range {
+    if growths < STEPS[0] {
+        return next;
+    }
+    let ends = [u32::MAX.into(), u64::MAX.into()];
+    let up = |value: i128| ends.into_iter().find(|end| value <= *end).unwrap_or(value);
+    Range {
+        min: match next.min {
+            min if min >= current.min => min,
+            0.. => 0,
+            min => !up(!min),
+        },
+        max: if next.max > current.max {
+            up(next.max)
+        } else {
+            next.max
+        },
+    }
 }
 
 impl Analysis {

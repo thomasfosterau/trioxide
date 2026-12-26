@@ -82,11 +82,11 @@ impl Width {
 }
 
 impl Range {
-    const I64: Self = Self {
+    pub(crate) const I64: Self = Self {
         min: i64::MIN as i128,
         max: i64::MAX as i128,
     };
-    const U64: Self = Self {
+    pub(crate) const U64: Self = Self {
         min: 0,
         max: u64::MAX as i128,
     };
@@ -362,6 +362,11 @@ impl Analysis {
             {
                 ranges(Source::Field(list.of, 0))
                     .filter(|_| self.is_bigint_source(Source::Field(list.of, 0)))
+            }
+            Expression::ComputedMemberExpression(it)
+                if let Some(range) = self.typed_bigint_range(scoping, it) =>
+            {
+                Some(range)
             }
             Expression::CallExpression(it) if let Some((_, method)) = self.list_call(it) => {
                 let Expression::StaticMemberExpression(member) = &it.callee else {
