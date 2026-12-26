@@ -6,4 +6,9 @@ map 0
 class 0
 promise 0
 weak map 0
+listener 0
+followed signal 0
+abort reason 0
+event target 0
+request 0
 true

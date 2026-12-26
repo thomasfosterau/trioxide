@@ -50,6 +50,33 @@ const cycles: Record<string, () => object> = {
     weak.set(key, { key });
     return key;
   },
+  listener() {
+    const target = new EventTarget();
+    target.addEventListener('change', () => target);
+    return target;
+  },
+  'followed signal'() {
+    const { signal } = new AbortController();
+    const any = AbortSignal.any([signal]);
+    any.addEventListener('abort', () => signal);
+    return signal;
+  },
+  'abort reason'() {
+    const controller = new AbortController();
+    controller.abort({ signal: controller.signal });
+    return controller.signal;
+  },
+  'event target'() {
+    const target = new EventTarget() as EventTarget & { last?: Event };
+    const event = new Event('change');
+    target.last = event;
+    target.dispatchEvent(event);
+    return target;
+  },
+  request() {
+    const controller = new AbortController();
+    return new Request('http://localhost/', { signal: controller.signal });
+  },
 };
 
 const weak = new WeakMap<object, object>();

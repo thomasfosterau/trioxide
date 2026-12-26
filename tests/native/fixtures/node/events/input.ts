@@ -101,6 +101,29 @@ function inheritance(): void {
   console.log(EventEmitter.defaultMaxListeners, old.getMaxListeners(), old.setMaxListeners(3).getMaxListeners());
 }
 
+/** One listener, two and none, and what is told of each. */
+function counts(): void {
+  const emitter = new EventEmitter();
+  const names = (...args: unknown[]) => console.log('called', ...args);
+  const [a, b] = [names.bind(null, 'a'), names.bind(null, 'b')];
+  emitter.on('x', a).prependListener('x', b).on('y', a);
+  console.log(emitter.emit('x', 1, 2, 3), emitter.emit('none'), emitter.eventNames());
+  emitter.off('x', () => {}).off('none', a).off('x', a).off('x', b);
+  console.log(emitter.eventNames(), emitter.listenerCount('x'));
+  emitter.once('x', a).off('x', a).off('y', a);
+  console.log(emitter.eventNames(), emitter.emit('x'));
+  emitter.once('again', () => console.log('again', emitter.emit('again')));
+  emitter.emit('again');
+  emitter.on('1', a).emit(1 as never, 'number');
+  try {
+    emitter.on('throws', () => { throw new RangeError('thrown'); }).emit('throws');
+  } catch (error) {
+    console.log((error as Error).message);
+  }
+  console.log(EventEmitter.prototype.emit.name, EventEmitter.prototype.emit.length, emitter.on.name, emitter.on.length);
+  console.log(emitter.off.name, emitter.off.length, emitter.prependListener.length);
+}
+
 export async function main(): Promise<void> {
   listeners();
   removalWhileEmitting();
@@ -108,4 +131,5 @@ export async function main(): Promise<void> {
   errors();
   await promises();
   inheritance();
+  counts();
 }

@@ -513,6 +513,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ),
     ("dns.rs", include_str!("../../trioxide_host/src/dns.rs")),
     (
+        "events.rs",
+        include_str!("../../trioxide_host/src/events.rs"),
+    ),
+    (
         "failure.rs",
         include_str!("../../trioxide_host/src/failure.rs"),
     ),

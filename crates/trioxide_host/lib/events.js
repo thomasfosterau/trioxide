@@ -9,6 +9,7 @@ import {
   outOfRange,
 } from 'internal/errors';
 import { provided } from 'internal/optional';
+import { methods as nativeMethods, once_wrapper as onceWrapper } from 'native:events';
 import { inspect } from 'native:util';
 
 const kCapture = Symbol('kCapture');
@@ -114,18 +115,6 @@ function addListener(emitter, type, listener, isFirst) {
     );
   }
   return emitter;
-}
-
-function onceWrapper(emitter, type, listener) {
-  let isFired = false;
-  const wrapped = (...args) => {
-    if (isFired) return undefined;
-    emitter.removeListener(type, wrapped);
-    isFired = true;
-    return listener.apply(emitter, args);
-  };
-  wrapped.listener = listener;
-  return wrapped;
 }
 
 function removeListener(emitter, type, listener) {
@@ -256,6 +245,12 @@ const methods = {
     return this._eventsCount > 0 ? Reflect.ownKeys(this._events) : [];
   },
 };
+// The common cases of what a server does several times for each request are in Rust.
+[methods.emit, methods.addListener, methods.prependListener, methods.removeListener] = nativeMethods(
+  methods,
+  kCapture,
+  () => defaultMaxListeners,
+).map((method, index) => Object.defineProperty(method, 'length', { value: index === 0 ? 1 : 2 }));
 for (const name of Object.keys(methods)) EventEmitter.prototype[name] = methods[name];
 EventEmitter.prototype.on = EventEmitter.prototype.addListener;
 EventEmitter.prototype.off = EventEmitter.prototype.removeListener;
