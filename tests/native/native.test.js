@@ -20,7 +20,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -98,6 +98,7 @@ function strip(name) {
   const to = path.join(outDir, 'node', name);
   mkdirSync(to, { recursive: true });
   for (const file of readdirSync(from)) {
+    if (file.endsWith('.js')) copyFileSync(path.join(from, file), path.join(to, file));
     if (!/(?<!\.d)\.ts$/.test(file)) continue;
     const code = execFileSync(trioxide, ['strip', '--root', from, path.join(from, file)], { encoding: 'utf8' });
     writeFileSync(path.join(to, file.replace(/\.ts$/, '.js')), code);
