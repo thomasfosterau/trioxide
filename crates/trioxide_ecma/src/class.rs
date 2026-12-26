@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::{
-    Attributes, Binding, Call, ClassDecoration, Code, Completion, ElementInitializers, Faced,
+    Attributes, Call, Capturing, ClassDecoration, Code, Completion, ElementInitializers, Faced,
     FunctionKind, Instance, JsString, Nullable, Object, Property, PropertyDescriptor, PropertyKey,
     PropertyValue, Symbol, Throw, Value,
     builtins::Slots,
@@ -310,11 +310,11 @@ impl Trace for PrivateElement {
 
 /// The start of `ClassDefinitionEvaluation`: a class's constructor and prototype objects.
 /// `superclass` is what `extends` evaluated to.
-pub fn class_create<const N: usize>(
+pub fn class_create(
     name: &PropertyKey,
     superclass: Option<Value>,
     length: u32,
-    captures: [&Binding; N],
+    captures: impl Capturing,
     code: Code,
 ) -> Completion<(Object, Object)> {
     let intrinsics = intrinsics();

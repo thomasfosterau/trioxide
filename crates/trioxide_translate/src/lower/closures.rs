@@ -144,7 +144,7 @@ impl<'a> Lowerer<'_, 'a> {
             "js::Instance::new({name} {{ {header}
                 captures: js::Captures::new({}, [{}]),
                 code: |call, {}| {{ let _depth = js::Depth::enter()?; {code} }} }})",
-            self.captures(captures),
+            self.captured_bindings(captures),
             self.captured_values(captures).join(", "),
             signature.join(", ")
         );

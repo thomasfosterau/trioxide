@@ -220,14 +220,6 @@ impl<'a> Lowerer<'_, 'a> {
             "let ({}, {}) = js::class_create(&{key}, {superclass}, {code})?;",
             parts.constructor, parts.prototype
         );
-        if let Some(function) = constructor {
-            let frame = self.module.analysis.frame_of[&function.node_id.get()];
-            let captures = &self.module.analysis.frames[frame.0].captures;
-            let class = self.with_values(parts.constructor.clone(), captures);
-            if class != parts.constructor {
-                let _ = writeln!(out, "let {} = {class};", parts.constructor);
-            }
-        }
         if let Some(decoration) = &parts.decoration {
             let _ = writeln!(
                 out,
