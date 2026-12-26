@@ -55,9 +55,32 @@ class Counter {
     });
     return this.count;
   }
+  // One that is only called, and one that is kept.
+  both(items: number[]): () => number {
+    each(items, (item) => {
+      this.count -= item;
+      each(items, () => { this.count += this.step; });
+    });
+    return () => this.count;
+  }
+  nextly(n: number): number {
+    const next = () => this.count + n;
+    n += next();
+    return times(2, () => next()) + next();
+  }
   with(run: (counter: Counter) => void): Counter {
     run(this);
     return this;
+  }
+}
+
+class Smaller extends Counter {
+  first = 0;
+  constructor() {
+    let made = 1;
+    each([1, 2], (item) => { made += item; });
+    super(made);
+    each([3, 4], (item) => { this.first += item * this.step; });
   }
 }
 
@@ -165,6 +188,10 @@ export function main() {
   console.log(recursive(4, (depth) => depth + calls));
   const counter = new Counter(3);
   console.log(counter.all([1, 2, 3]), counter.with((it) => { it.count *= 2; }).count);
+  const read = counter.both([1, 2]);
+  console.log(read(), counter.nextly(4), counter.all([1]), read());
+  const small = new Smaller();
+  console.log(small.count, small.first, small.all([5]), small.both([1])());
   console.log(loops(3), nested(4));
   let depth = 0;
   const dive = (index: number): number => (depth++ < 40 ? times(1, (it) => dive(it + index)) : depth);

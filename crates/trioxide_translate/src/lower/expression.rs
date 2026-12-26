@@ -516,7 +516,7 @@ impl<'a> Lowerer<'_, 'a> {
         if frame.is_derived_constructor && self.receiver_of(own).is_none() {
             return Ex::value("this.this()?");
         }
-        if self.is_shared(Capture::This) {
+        if own != self.frame || self.is_shared(Capture::This) {
             return match self.receiver_of(own) {
                 Some(ty) if !frame.is_derived_constructor => Ex {
                     ty: Type::Instance(ty),
@@ -524,16 +524,6 @@ impl<'a> Lowerer<'_, 'a> {
                     ..Ex::reference("this")
                 },
                 Some(ty) => self.read_instance("this", "this", Storage::Shared, ty),
-                None => Ex::reference("this"),
-            };
-        }
-        if own != self.frame {
-            return match self.receiver_of(own) {
-                Some(ty) => Ex {
-                    ty: Type::Instance(ty),
-                    borrows: Some(Lender::Scope),
-                    ..Ex::reference("this")
-                },
                 None => Ex::reference("this"),
             };
         }

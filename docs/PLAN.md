@@ -962,7 +962,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   expression without an object: a Rust closure on the stack of the caller, which borrows what it
   uses (`trioxide_translate`'s `analysis/passed.rs`). The parameter is a `&dyn Fn` where the types of
   the function are known, else a `&dyn js::Callable`, which values are too. Numbers and booleans
-  that such functions change are in a `Cell`. A function that is passed so can call such parameters
+  that such functions change are in a `Cell`, and arrow functions borrow the `this` around them,
+  except in constructors of derived classes. A function that is passed so can call such parameters
   of the function around it. It has an object if it is async, a generator or named, if it uses its
   own `this` or `arguments`, or if a function with an object needs the parameter.
 - A call can pass such a function more arguments than it has parameters, if those are literals or

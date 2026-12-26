@@ -205,7 +205,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 let ty = self.variable(symbol).map_or(Type::Any, |it| it.ty);
                 return self.callable_type(ty);
             }
-            Capture::This if !self.is_shared(capture) => {
+            Capture::This if self.is_fixed(capture) => {
                 let receiver = self.receiver_of(self.own_frame());
                 let ty = receiver.map_or(Type::Any, Type::Instance);
                 return format!("&{}", self.representation(ty));
@@ -503,7 +503,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     fn own_this(&self) -> String {
         let frame = &self.module.analysis.frames[self.frame.0];
         // It is a parameter of a method that is called directly.
-        let has_own = frame.shared.contains(&Capture::This) && self.body.receiver.is_none();
+        let is_used = frame.lends_this || frame.shared.contains(&Capture::This);
+        let has_own = is_used && self.body.receiver.is_none();
         if has_own && self.is_fixed(Capture::This) {
             "let this = call.this;\n".to_owned()
         } else {
@@ -914,7 +915,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                         value.by_ref()
                     }
                 }
-                Capture::This if !self.is_shared(*capture) => self.this().by_ref(),
                 _ if self.is_fixed(*capture) => self.captured_name(*capture),
                 _ => format!("&{}", self.captured_name(*capture)),
             });

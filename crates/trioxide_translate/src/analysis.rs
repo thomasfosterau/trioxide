@@ -143,6 +143,8 @@ pub struct Frame {
     /// Whether it is a function inside another one, or in a constant, that is only called
     /// directly. What it captures is passed with the arguments.
     is_called: bool,
+    /// Whether functions that are only called refer to its `this`.
+    pub lends_this: bool,
     /// Its `return` statements.
     returns: Vec<NodeId>,
     /// Rust names of what it declares and captures.
@@ -800,6 +802,7 @@ impl<'a> Collector<'_, 'a> {
             uses_super: false,
             is_inlined: false,
             is_called: false,
+            lends_this: false,
             returns: Vec::new(),
             names: FxHashMap::default(),
             used: Names::default(),
@@ -1053,6 +1056,7 @@ impl<'a> Collector<'_, 'a> {
         for frame in frames.iter_mut() {
             frame.captures.clear();
             frame.shared.clear();
+            frame.lends_this = false;
         }
         for &(what, from) in &self.own_uses {
             let mut frame = home(frames, from);
@@ -1067,7 +1071,9 @@ impl<'a> Collector<'_, 'a> {
             let is_lent = what == Capture::This
                 && !frames[frame.0].is_derived_constructor
                 && passed.iter().all(|it| frames[it.0].is_called);
-            if !is_lent {
+            if is_lent {
+                frames[frame.0].lends_this = true;
+            } else {
                 add(&mut frames[frame.0].shared, what);
             }
             for frame in passed {
@@ -2141,6 +2147,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
             uses_super: false,
             is_inlined: false,
             is_called: false,
+            lends_this: false,
             returns: Vec::new(),
             names: FxHashMap::default(),
             used: Names::default(),
