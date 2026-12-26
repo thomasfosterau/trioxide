@@ -1,22 +1,30 @@
 //! Throwing the built-in errors.
 
+use std::cell::Cell;
+
 use crate::{Attributes, Object, Throw, Value, builtins::Slots, key, realm::intrinsics};
 
 /// A new error object with a message.
 pub(crate) fn create(prototype: &Object, message: &str) -> Object {
-    let error = Object::with_slots(Some(prototype.clone()), Slots::Error);
-    install_stack(&error, &header(prototype, message));
+    let error = without_message(prototype.clone());
     error.define(key!("message"), message.into(), Attributes::HIDDEN);
     error
 }
 
-fn header(prototype: &Object, message: &str) -> String {
-    let name = prototype
-        .get(&key!("name"), &prototype.into())
-        .and_then(|name| crate::to_string(&name))
-        .map(|name| name.to_string())
-        .unwrap_or_default();
-    join(&name, message)
+/// A new error object without a message of its own.
+pub(crate) fn without_message(prototype: Object) -> Object {
+    let error = Object::with_slots(Some(prototype), Slots::Error(Cell::new(false)));
+    expect_stack(&error);
+    error
+}
+
+/// Has an error get its `stack` when something first reads that, with the name and message that
+/// it has then.
+pub(crate) fn expect_stack(error: &Object) {
+    error.define(key!("stack"), Value::Undefined, Attributes::HIDDEN);
+    if let Slots::Error(has_stack) = error.slots() {
+        has_stack.set(false);
+    }
 }
 
 /// Defines the non-standard `stack`. There are no positions to report.
@@ -28,21 +36,25 @@ fn stack(header: &str) -> String {
     format!("{header}\n    at <anonymous>")
 }
 
-/// The `stack` of an error with this name and message.
-pub(crate) fn error_stack(name: &str, message: &str) -> String {
-    stack(&join(name, message))
+/// The `stack` of an error with the name and message that this has now.
+pub(crate) fn current_stack(error: &Object) -> String {
+    stack(&header(error))
 }
 
-fn join(name: &str, message: &str) -> String {
+/// What the `stack` of an error starts with.
+pub(crate) fn header(error: &Object) -> String {
+    let part = |key, default: &str| match error.get(&key, &error.into()) {
+        Ok(Value::Undefined) | Err(_) => default.to_owned(),
+        Ok(value) => crate::to_string(&value)
+            .map(|text| text.to_string())
+            .unwrap_or_default(),
+    };
+    let (name, message) = (part(key!("name"), "Error"), part(key!("message"), ""));
     match (name.is_empty(), message.is_empty()) {
-        (_, true) => name.into(),
-        (true, false) => message.into(),
+        (_, true) => name,
+        (true, false) => message,
         (false, false) => format!("{name}: {message}"),
     }
-}
-
-pub(crate) fn header_of(error: &Object, message: &str) -> String {
-    header(error, message)
 }
 
 /// Throws an `Error`.

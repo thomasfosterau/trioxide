@@ -1,0 +1,44 @@
+// Methods of instances, called where the compiler knows the type but not the value.
+interface Entry {
+  load?: boolean;
+}
+class Entries {
+  data: Entry[];
+  constructor(data: Entry[]) {
+    this.data = data;
+  }
+  loads(): boolean {
+    return this.data.some((it) => it.load === true);
+  }
+  count(): number {
+    return this.data.length;
+  }
+}
+
+function render(route: string, entries: Entries): string {
+  return `${route} ${entries.loads()}`;
+}
+
+// A private method that a getter hands out.
+class Handler {
+  calls = 0;
+  #handle([first, second]: number[]): number {
+    this.calls++;
+    return first! + second!;
+  }
+  get handle(): (values: number[]) => number {
+    return this.#handle;
+  }
+}
+
+export function main(): void {
+  const handlers: any = { render };
+  const made = new Entries([{ load: true }, {}]);
+  const name = ['ren', 'der'].join('');
+  console.log(made.count(), handlers[name]('/', made), render('/a', handlers.none ?? made));
+
+  const handler = new Handler();
+  const kept: any = [handler];
+  console.log(handler.handle([1, 2]), kept[0].handle([3, 4]), handler.calls);
+  console.log(handler.handle === kept[0].handle, Object.keys(kept[0]).join());
+}

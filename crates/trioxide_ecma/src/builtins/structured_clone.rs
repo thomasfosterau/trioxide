@@ -347,7 +347,7 @@ fn empty_error(error: &Object, value: &Value) -> Completion<Object> {
         "URIError" => &realm.uri_error_prototype,
         _ => &realm.error_prototype,
     };
-    let copy = Object::with_slots(Some(prototype.clone()), Slots::Error);
+    let copy = Object::with_slots(Some(prototype.clone()), Slots::Error(Cell::new(true)));
     if let Value::String(stack) = get_v_at(value, site!("stack"))? {
         copy.define("stack", stack.into(), Attributes::HIDDEN);
     }

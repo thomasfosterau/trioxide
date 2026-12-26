@@ -11,7 +11,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::{node::NodeId, operator::UnaryOperator};
 use rustc_hash::FxHashSet;
 
-use super::{Key, Property, Slot, Ty, Walker};
+use super::{Key, Property, Slot, Ty, Walker, errors::MESSAGE};
 
 /// What the walk through the program finds out about that.
 #[derive(Debug, Default)]
@@ -27,6 +27,8 @@ pub(super) struct Boxes<'a> {
     pub assigned: FxHashSet<&'a str>,
     /// The roots of the families whose instances change once they are made.
     changed: FxHashSet<usize>,
+    /// Those whose `message` something assigns.
+    pub messages: FxHashSet<usize>,
 }
 
 /// Whether the language or its library looks for a method with this name in any value.
@@ -44,17 +46,19 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn find_boxable(&self) -> FxHashSet<usize> {
         let (candidates, families) = (&self.context.candidates, &self.context.families);
         let thrown = self.narrowed.thrown.iter().map(|it| families.root(*it));
+        let all = 0..candidates.len();
+        let errors = all.filter(|it| candidates[*it].native.is_some());
         thrown
+            .chain(errors.map(|it| families.root(it)))
             .filter(|root| {
                 families.members(*root).iter().all(|it| {
                     let candidate = &candidates[*it];
                     let mut methods = candidate.methods.iter();
                     !self.dropped[*it]
                         && !self.opened.contains(it)
-                        && methods.all(|(key, _)| {
-                            key.property() == *key
-                                && !matches!(key, Key::Public(name) if is_special(name))
-                        })
+                        && methods.all(
+                            |(key, _)| !matches!(key.property(), Key::Public(name) if is_special(name)),
+                        )
                 })
             })
             .collect()
@@ -119,10 +123,22 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// Notes an assignment to a property of what may be any value. In a method of a class
+    /// whose instances aren't structs, `this` is none of those.
+    pub(super) fn note_assigned(&mut self, object: &Expression<'a>, name: &'a str) {
+        let is_own = self.has_own_this && matches!(object, Expression::ThisExpression(_));
+        if !is_own && self.can_be_boxed(self.ty(object)) {
+            self.boxes.assigned.insert(name);
+        }
+    }
+
     /// Notes that something assigns a field of an instance of `class`.
     pub(super) fn note_changed(&mut self, it: Property<'_, 'a>, class: usize) {
         let is_new =
             self.constructor.is_some() && matches!(it.object, Expression::ThisExpression(_));
+        if it.key == Key::Public(MESSAGE) {
+            self.boxes.messages.insert(class);
+        }
         if !is_new {
             self.boxes.changed.insert(class);
         }
@@ -152,25 +168,34 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Drops what can't be in objects because of how the program uses any values.
     pub(super) fn check_boxed(&mut self, modules: &[usize]) {
+        self.check_errors();
         if self.boxable.is_empty() {
             return;
         }
         self.look_outside(modules);
-        let families = &self.context.families;
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
         let roots: Vec<usize> = self.boxable.iter().copied().collect();
         for root in roots {
             let members = families.members(root).iter();
             let mut methods = members.flat_map(|it| &self.context.candidates[*it].methods);
-            let is_called = methods
-                .any(|(key, _)| matches!(key, Key::Public(name) if self.boxes.read.contains(name)));
+            let is_called = methods.any(|(key, _)| {
+                matches!(key.property(), Key::Public(name)
+                    if self.boxes.read.contains(name) || self.boxes.assigned.contains(name))
+            });
+            let mut members = families.members(root).iter();
+            let is_error = members.all(|it| families.native(candidates, *it).is_some());
             let mut fields = families.fields(root).iter().enumerate();
             let is_used = fields.any(|(index, (key, _))| {
                 let Key::Public(name) = key else {
                     return false;
                 };
                 // The object has only a copy of what the instance holds.
-                let is_copy = self.slot(Slot::Field(root, index)).class.is_some();
-                self.boxes.assigned.contains(name) || is_copy && self.boxes.read.contains(name)
+                let class = self.slot(Slot::Field(root, index)).class;
+                let is_copy = class.is_some_and(|class| !self.is_boxable(class));
+                // Assigning the message of an object for an error changes the instance.
+                let is_noted = *name == MESSAGE && is_error;
+                !is_noted && self.boxes.assigned.contains(name)
+                    || is_copy && self.boxes.read.contains(name)
             });
             if is_called || is_used || self.property_slots(root).is_none() {
                 // One that such code can use in more ways takes its place.

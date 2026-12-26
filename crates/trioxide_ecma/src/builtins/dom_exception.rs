@@ -47,7 +47,7 @@ thread_local! {
 }
 
 fn initialize(prototype: Object, message: JsString, name: JsString) -> Object {
-    let exception = Object::with_slots(Some(prototype), Slots::Error);
+    let exception = Object::with_slots(Some(prototype), Slots::Error(std::cell::Cell::new(true)));
     let header = match (name.to_string(), message.to_string()) {
         (name, message) if message.is_empty() => name,
         (name, message) => format!("{name}: {message}"),

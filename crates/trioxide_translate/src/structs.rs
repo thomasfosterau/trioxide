@@ -26,6 +26,7 @@
 mod awaiting;
 mod boxing;
 mod dictionaries;
+mod errors;
 mod families;
 mod functions;
 mod iterables;
@@ -45,12 +46,12 @@ use oxc_ast::ast::{
     CallExpression, ChainElement, Class, ClassElement, ComputedMemberExpression,
     ConditionalExpression, Declaration, DoWhileStatement, ExportDefaultDeclarationKind,
     ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
-    ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression, NewExpression,
-    ObjectExpression, ObjectPropertyKind, PrivateFieldExpression, PrivateInExpression, Program,
-    PropertyKey, ReturnStatement, SimpleAssignmentTarget, SpreadElement, Statement,
-    StaticMemberExpression, Super, TaggedTemplateExpression, TemplateLiteral, ThisExpression,
-    ThrowStatement, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
-    VariableDeclarator, WhileStatement, YieldExpression,
+    ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression,
+    MethodDefinition, NewExpression, ObjectExpression, ObjectPropertyKind, PrivateFieldExpression,
+    PrivateInExpression, Program, PropertyKey, ReturnStatement, SimpleAssignmentTarget,
+    SpreadElement, Statement, StaticMemberExpression, Super, TaggedTemplateExpression,
+    TemplateLiteral, ThisExpression, ThrowStatement, TryStatement, UnaryExpression,
+    UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -65,6 +66,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use self::{
     boxing::Boxes,
     dictionaries::Turn,
+    errors::can_give_error,
     families::{Target, super_call},
     narrowing::Allowed,
 };
@@ -73,6 +75,7 @@ pub use self::{
         INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
         object_items, own_test, plain_name, split_call,
     },
+    errors::ErrorStatement,
     families::Families,
     functions::parameter_field,
     iterables::{implied_call, implied_call_at, symbol_key, symbol_name},
@@ -85,7 +88,7 @@ use crate::{
     declared::{Declared, DeclaredPrimitive, DeclaredShape, declared_primitive, json_parse},
     globals::Pattern,
     integers::Range,
-    intrinsics::Changes,
+    intrinsics::{Changes, native_error},
     module::Variable,
 };
 
@@ -194,6 +197,8 @@ pub struct StructClass {
     pub node: Option<NodeId>,
     /// The one it extends, by its number.
     pub parent: Option<usize>,
+    /// The language's class of errors that it extends, if it does.
+    pub native: Option<&'static str>,
     /// Whether anything makes instances of it, or of one that extends it.
     pub is_used: bool,
     /// Whether anything makes instances of exactly this class.
@@ -219,7 +224,23 @@ pub struct StructClass {
 impl Struct {
     /// Whether its instances can be of several classes.
     pub fn is_family(&self) -> bool {
-        self.classes.len() > 1
+        self.classes.len() > 1 || self.is_error()
+    }
+
+    /// Whether some of its classes extend one of the language's classes of errors.
+    pub fn is_error(&self) -> bool {
+        self.classes.iter().any(|it| it.native.is_some())
+    }
+
+    /// Whether instances of a class have what `Error` gives them.
+    pub fn is_error_class(&self, class: usize) -> bool {
+        let line = std::iter::successors(Some(class), |class| self.classes[*class].parent);
+        line.into_iter().any(|it| self.classes[it].native.is_some())
+    }
+
+    /// The field with the message of an error.
+    pub fn message(&self) -> Option<usize> {
+        self.fields.iter().position(|it| it.name == errors::MESSAGE)
     }
 
     /// The type of the elements, for a list: instances or Numbers.
@@ -864,6 +885,10 @@ pub struct Candidate<'a> {
     extends: Option<Variable>,
     /// Whether nothing else sees an instance until the constructor is done.
     is_hidden: bool,
+    /// The language's class of errors that it extends, if it does.
+    native: Option<&'static str>,
+    /// Whether its constructor gives instances its prototype with `Object.setPrototypeOf`.
+    sets_prototype: bool,
     fields: Vec<FieldSource<'a>>,
     pub constructor: Option<&'a Function<'a>>,
     methods: Vec<(Key<'a>, &'a Function<'a>)>,
@@ -1234,6 +1259,10 @@ impl<'a> Candidate<'a> {
     /// The classes of the module at `place` that could be structs, going by their declarations
     /// alone. `opaque` are the variables that other modules may use as values. `is_simple_frame` says whether a method or initialiser uses nothing else of its caller than
     /// `this`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "they are what is known of the module"
+    )]
     pub fn all(
         place: usize,
         program: &'a Program<'a>,
@@ -1241,6 +1270,7 @@ impl<'a> Candidate<'a> {
         scoping: &Scoping,
         imports: &FxHashMap<SymbolId, Variable>,
         private_id: PrivateIds<'_>,
+        can_extend_errors: bool,
         is_simple_frame: impl Fn(NodeId) -> bool,
     ) -> Vec<Self> {
         program
@@ -1260,19 +1290,24 @@ impl<'a> Candidate<'a> {
             })
             .filter(|class| !is_decorated(class))
             .filter_map(|class| {
-                let extends = match &class.heritage {
-                    None => None,
+                let (extends, native) = match &class.heritage {
+                    None => (None, None),
                     Some(heritage) => {
                         let Expression::Identifier(id) = &heritage.expression else {
                             return None;
                         };
                         let reference = scoping.get_reference(id.reference_id.get()?);
-                        let symbol = reference.symbol_id()?;
-                        let imported = imports.get(&symbol).copied();
-                        Some(imported.unwrap_or((place, symbol)))
+                        match reference.symbol_id() {
+                            Some(symbol) => {
+                                let imported = imports.get(&symbol).copied();
+                                (Some(imported.unwrap_or((place, symbol))), None)
+                            }
+                            None if can_extend_errors => (None, Some(native_error(&id.name)?)),
+                            None => return None,
+                        }
                     }
                 };
-                Self::new(place, class, extends, private_id, scoping)
+                Self::new(place, class, (extends, native), private_id, scoping)
             })
             .filter(|it| {
                 !opaque.contains(&it.symbol)
@@ -1303,7 +1338,7 @@ impl<'a> Candidate<'a> {
     fn new(
         module: usize,
         class: &'a Class<'a>,
-        extends: Option<Variable>,
+        (extends, native): (Option<Variable>, Option<&'static str>),
         private_id: PrivateIds<'_>,
         scoping: &Scoping,
     ) -> Option<Self> {
@@ -1313,8 +1348,10 @@ impl<'a> Candidate<'a> {
             symbol,
             class: Some(class),
             extends,
+            native,
+            sets_prototype: false,
             is_hidden: false,
-            fields: Vec::new(),
+            fields: native.map(|_| Self::message()).into_iter().collect(),
             constructor: None,
             methods: Vec::new(),
             is_checked: false,
@@ -1364,6 +1401,8 @@ impl<'a> Candidate<'a> {
         Self {
             class: None,
             extends: None,
+            native: None,
+            sets_prototype: false,
             fields: Vec::new(),
             constructor: None,
             methods: Vec::new(),
@@ -1388,10 +1427,17 @@ impl<'a> Candidate<'a> {
     /// the class doesn't declare. `parent` is the class it extends. Returns whether nothing can
     /// read a private field before the instance has it, which throws, and a constructor calls
     /// that of `parent` first.
-    fn find_definite(&mut self, parent: Option<&Self>, private_id: PrivateIds<'_>) -> bool {
+    /// `is_error` is whether it extends one of the language's classes of errors, directly or not.
+    fn find_definite(
+        &mut self,
+        parent: Option<&Self>,
+        is_error: bool,
+        private_id: PrivateIds<'_>,
+        scoping: &Scoping,
+    ) -> bool {
         let body = self.constructor.and_then(|it| it.body.as_ref());
         let mut statements = body.map_or(&[][..], |body| &body.statements);
-        if parent.is_some()
+        if (parent.is_some() || self.native.is_some())
             && let Some(constructor) = self.constructor
         {
             let Some((index, _, arguments)) = super_call(constructor) else {
@@ -1415,6 +1461,20 @@ impl<'a> Candidate<'a> {
             statements = &statements[index + 1..];
         }
         let mut definite: Vec<(Key<'a>, &'a str)> = Vec::new();
+        if is_error {
+            definite.push((Key::Public(errors::MESSAGE), errors::MESSAGE));
+            let mut others = statements.iter();
+            let others = others.by_ref();
+            for it in others.filter_map(|it| ErrorStatement::of(scoping, it)) {
+                match it {
+                    ErrorStatement::Capture => {}
+                    ErrorStatement::Prototype(symbol) if symbol == self.symbol => {
+                        self.sets_prototype = true;
+                    }
+                    ErrorStatement::Prototype(_) => return false,
+                }
+            }
+        }
         let is_code = |key: Key<'_>| self.has_code(key);
         let mut is_hidden = parent.is_none_or(|it| it.is_hidden);
         for field in &self.fields {
@@ -1433,6 +1493,9 @@ impl<'a> Candidate<'a> {
             if !is_hidden {
                 break;
             }
+            if is_error && ErrorStatement::of(scoping, statement).is_some() {
+                continue;
+            }
             is_hidden = if let Statement::ExpressionStatement(it) = statement {
                 if own_method(&it.expression).is_some_and(|it| is_code(Key::Public(it))) {
                     continue;
@@ -1446,6 +1509,9 @@ impl<'a> Candidate<'a> {
         }
         self.is_hidden = is_hidden;
         for (key, name) in definite {
+            if is_error && key == Key::Public(errors::MESSAGE) {
+                continue;
+            }
             match self.fields.iter_mut().find(|field| field.key == key) {
                 Some(field) => field.is_definite = true,
                 // Assigning an undeclared private name, like that of a method, throws.
@@ -2238,6 +2304,10 @@ struct Walker<'w, 'c, 'a> {
     results: Results,
     /// Around code whose `return`s don't leave the Rust function they are in.
     is_guarded: bool,
+    /// Whether the next function is a method of a class.
+    is_method: bool,
+    /// Whether `this` is an instance of the class around it.
+    has_own_this: bool,
     is_async_generator: bool,
     /// The types of expressions, by their module and node.
     types: FxHashMap<(usize, NodeId), Ty>,
@@ -2345,6 +2415,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             function: None,
             results: Results::Value,
             is_guarded: false,
+            is_method: false,
+            has_own_this: false,
             is_async_generator: false,
             types: FxHashMap::default(),
             calls: Vec::new(),
@@ -2692,12 +2764,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let root = families.root(class);
         let mut line: Vec<usize> = families.line(class).collect();
         line.reverse();
+        let is_error = families.native(candidates, class).is_some();
         let mut all = Vec::new();
         for candidate in line.into_iter().map(|it| &candidates[it]) {
             for field in &candidate.fields {
                 let Key::Public(name) = field.key else {
                     continue;
                 };
+                // `Error` gives them that.
+                if is_error && name == errors::MESSAGE {
+                    continue;
+                }
                 let is_there = field.is_definite || field.is_declared && candidate.is_hidden;
                 if !is_there || !name.is_ascii() {
                     return None;
@@ -3526,6 +3603,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 name: candidate.name(),
                 module: candidate.module,
                 parent: parent.and_then(|it| members.iter().position(|other| *other == it)),
+                native: candidate.native,
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
                 properties: self.properties(class),
@@ -3994,7 +4072,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
                 self.doubtful.insert(slot);
-                self.drop_class(holds.class);
+                // Where any value can be, an instance is in an object.
+                let is_boxed = |class| self.is_boxable(class) && self.can_be_boxed(holds);
+                if !holds.class.is_some_and(is_boxed) {
+                    self.drop_class(holds.class);
+                }
                 if let Slot::Element(kind) | Slot::Key(kind) = slot {
                     self.drop_class(Some(kind));
                 }
@@ -4265,6 +4347,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let families = &self.context.families;
         match families.constructor(&self.context.candidates, class) {
             Some((owner, constructor)) => self.can_pass(owner, constructor, arguments),
+            None if families.native(&self.context.candidates, class).is_some() => {
+                can_give_error(arguments)
+            }
             None => arguments.is_empty(),
         }
     }
@@ -4808,6 +4893,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::BinaryExpression(it) if let Some((left, right)) = self.test(it) => {
                 self.walk(&it.left);
                 if self.is_checking {
+                    let ty = self.ty(&it.left);
+                    if self.kept(ty).is_none() && left.is_some_and(|it| !self.is_boxable(it)) {
+                        // An instance can't be something else too.
+                        self.drop_class(left);
+                    }
                     let is_boxed = self.is_boxable(right) && self.can_be_boxed(self.ty(&it.left));
                     if is_boxed {
                         self.boxes
@@ -5115,6 +5205,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             return None;
         }
+        let mut below = families.below(class);
+        if matches!(name, errors::MESSAGE | "name" | "stack" | "cause")
+            && below.any(|it| families.native(candidates, it).is_some())
+        {
+            return None;
+        }
         let mut classes = Vec::new();
         for class in families.below(class) {
             let line = families.line(class).map(|it| &candidates[it]);
@@ -5160,10 +5256,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.note_known_use(it.object);
         }
         if self.is_checking && !is_known {
+            let ty = self.ty(it.object);
             if let Key::Public(name) = it.key {
                 self.boxes.read.insert(name);
+                self.use_as_value(it.object, ty);
+            } else {
+                // It is a private method, which only objects with it hand out.
+                self.drop_class(ty.class);
             }
-            self.use_as_value(it.object, self.ty(it.object));
         }
         true
     }
@@ -6103,6 +6203,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let call = constructor.and_then(super_call);
             call.is_some_and(|(_, call, _)| call == it.node_id.get())
         });
+        if let Some(class) = class
+            && self.context.candidates[class].native.is_some()
+        {
+            if can_give_error(&it.arguments) {
+                self.give_error(class, &it.arguments);
+                if self.is_checking {
+                    let call = (self.module, it.node_id.get(), class);
+                    self.super_calls.push(call);
+                }
+            } else {
+                if self.is_checking {
+                    self.drop_class(Some(class));
+                }
+                walk::walk_arguments(self, &it.arguments);
+            }
+            return;
+        }
         let parent = class.and_then(|class| families.parent(class));
         let (Some(class), Some(parent)) = (class, parent) else {
             if self.is_checking {
@@ -6135,6 +6252,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let place = self.place(owner, constructor);
             self.pass_arguments(place, arguments);
             self.note_call(call, place);
+        } else {
+            self.give_error(class, arguments);
+        }
+    }
+
+    /// Goes through what `Error` gets for an instance of `class`.
+    fn give_error(&mut self, class: usize, arguments: &[Argument<'a>]) {
+        for argument in arguments.iter().filter_map(Argument::as_expression) {
+            self.visit_expression(argument);
+        }
+        let families = &self.context.families;
+        let root = families.root(class);
+        let is_error = families.native(&self.context.candidates, class).is_some();
+        let message = families.slot(root, Key::Public(errors::MESSAGE));
+        if let Some(message) = message.filter(|_| is_error) {
+            self.join(Slot::Field(root, message), Ty::STRING);
+            self.value(root, message, Assigned::Known(Type::String));
         }
     }
 
@@ -6181,6 +6315,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.used.push(class);
                 }
             }
+        }
+        if self.is_checking && self.has_other_prototype(class) {
+            self.drop_class(Some(class));
         }
         if self.is_checking {
             self.made.push((self.module, it.node_id.get(), class));
@@ -6283,7 +6420,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Some((class, field)) = self.field(member) {
                 self.note_changed(member, class);
                 self.changed.insert((class, field));
-                self.note_assigned(member, class, field);
+                self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
                     self.unordered.push((class, field));
                 }
@@ -6411,7 +6548,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if self.is_checking {
             let ty = self.ty(it.object);
             if let Key::Public(name) = it.key {
-                self.boxes.assigned.insert(name);
+                self.note_assigned(it.object, name);
                 self.use_as_value(it.object, ty);
             } else {
                 // It is one of a private method, which throws.
@@ -6447,7 +6584,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Some((class, field)) = self.field(member) {
                 self.note_changed(member, class);
                 self.changed.insert((class, field));
-                self.note_assigned(member, class, field);
+                self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
                     self.unordered.push((class, field));
                 }
@@ -6593,7 +6730,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         let given = self.given_target.take().unwrap_or(Ty::OTHER);
         self.note_target(it, given);
         if let SimpleAssignmentTarget::StaticMemberExpression(it) = it {
-            self.boxes.assigned.insert(it.property.name.as_str());
+            self.note_assigned(&it.object, it.property.name.as_str());
         }
         walk::walk_simple_assignment_target(self, it);
     }
@@ -6715,9 +6852,17 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         self.results = results;
     }
 
+    fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
+        self.is_method = true;
+        walk::walk_method_definition(self, it);
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, _: ScopeFlags) {
         let this = self.this.take();
+        let is_method = std::mem::take(&mut self.is_method);
+        let has_own_this = std::mem::replace(&mut self.has_own_this, is_method);
         self.enter(it);
+        self.has_own_this = has_own_this;
         self.this = this;
     }
 
@@ -6800,6 +6945,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
         self.returned(it.argument.as_ref());
+    }
+
+    fn visit_statement(&mut self, it: &Statement<'a>) {
+        if !self.walk_error_statement(it) {
+            walk::walk_statement(self, it);
+        }
     }
 
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {

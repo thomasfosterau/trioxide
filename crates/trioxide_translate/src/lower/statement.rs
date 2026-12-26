@@ -176,6 +176,8 @@ impl<'a> Lowerer<'_, 'a> {
                 self.block(it, out);
                 out.push_str("}\n");
             }
+            Statement::ExpressionStatement(_) | Statement::IfStatement(_)
+                if self.is_error_statement(statement) => {}
             Statement::ExpressionStatement(it)
                 if own_method(&it.expression).is_some()
                     && self.receiver_of(self.frame).is_some() => {}

@@ -160,7 +160,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Notes an assignment of a field, unless it is one of a constructor to its own instance.
-    pub(super) fn note_assigned(&mut self, it: Property<'_, 'a>, class: usize, field: usize) {
+    pub(super) fn note_reassigned(&mut self, it: Property<'_, 'a>, class: usize, field: usize) {
         let own = self.this.map(|class| &self.context.candidates[class]);
         let constructor = own.and_then(|it| it.constructor);
         let is_constructor = constructor.is_some_and(|it| Some(it.node_id.get()) == self.function);

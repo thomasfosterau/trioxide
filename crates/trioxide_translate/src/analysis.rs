@@ -2815,6 +2815,7 @@ fn find_structs<'a>(
             collector.scoping,
             &imports,
             &private_id,
+            !changes.errors,
             |function| {
                 let frame = frame(function);
                 let shared = &frame.shared;
@@ -2954,12 +2955,13 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
         }
     }
     for ((draft, (structs, _)), calls_of) in drafts.iter_mut().zip(found).zip(calls_of) {
-        // Any other calls are in code that never runs, whose values have no type.
-        draft
-            .direct_calls
-            .retain(|_, function| !calls_of.contains_key(function));
         // Code that doesn't know them calls those too, with any arguments.
         let exposed = &structs.exposed;
+        // Any other calls are in code that never runs, whose values have no type, or have an
+        // object that stands for the instance.
+        draft
+            .direct_calls
+            .retain(|_, it| !calls_of.contains_key(it) && !exposed.contains(it));
         for function in &draft.collector.only_for_structs {
             if !calls_of.contains_key(function) && !exposed.contains(function) {
                 draft.direct.remove(function);

@@ -29,7 +29,7 @@ use crate::{
     keys::is_name,
     members::namespace_member,
     module::constant_specifier,
-    structs::{Form, InstanceType, array_test, print_console},
+    structs::{Form, InstanceType, StructId, array_test, print_console},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -1374,10 +1374,15 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn constructor_arguments(
         &mut self,
         call: NodeId,
+        class: Option<(StructId, usize)>,
         expressions: &[&Expression<'a>],
     ) -> Vec<String> {
         let operands = self.operands(expressions);
         let Some((place, function)) = self.called(call) else {
+            if class.is_some_and(|(of, class)| self.structure(of).0.is_error_class(class)) {
+                let (message, options) = Self::error_arguments(&operands);
+                return vec![message, options];
+            }
             return Vec::new();
         };
         (0..function.count())
@@ -1396,8 +1401,9 @@ impl<'a> Lowerer<'_, 'a> {
             .iter()
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
-        let arguments = self.constructor_arguments(it.node_id.get(), &expressions);
         let made = self.module.analysis.structs.made.get(&it.node_id.get());
+        let class = made.map(|class| (ty.of, *class));
+        let arguments = self.constructor_arguments(it.node_id.get(), class, &expressions);
         let new = match made {
             Some(class) => self.class_maker(ty.of, *class),
             None => self.maker(ty.of),
