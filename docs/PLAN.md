@@ -1384,7 +1384,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   assign variables of their own. Before such a loop runs, it checks that no round uses an element
   that another one changes, and that arrays don't overlap. The thread waits for the others, so no
   other JavaScript runs meanwhile. Helpers start with the first loop that is large enough
-  (0.1 to 0.25 ms), so smaller loops and other programs stay on one thread.
+  (0.1 to 0.25 ms), so smaller loops and other programs stay on one thread, as do
+  servers once they run one copy per core.
   `TRIOXIDE_SHARE_LOOPS_FROM=1` shares every such loop, for tests.
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
