@@ -320,7 +320,7 @@ pub(crate) fn report_uncaught(throw: &Throw) {
         thread::inbox().stop();
         return;
     }
-    let is_error = matches!(value, Value::Object(object) if matches!(object.slots(), crate::builtins::Slots::Error));
+    let is_error = matches!(value, Value::Object(object) if object.is_error());
     let shown = inspect(value);
     write_error(&if is_error {
         format!("Uncaught:\n{shown}\n\nCompiled with trioxide")
@@ -400,9 +400,7 @@ fn run_microtasks() {
             return run_microtasks();
         }
         report_uncaught(&match &throw.0 {
-            Value::Object(reason) if matches!(reason.slots(), crate::builtins::Slots::Error) => {
-                throw
-            }
+            Value::Object(reason) if reason.is_error() => throw,
             reason if thread::with_owner(|_| ()).is_some() => rejection_error(reason),
             _ => throw,
         });

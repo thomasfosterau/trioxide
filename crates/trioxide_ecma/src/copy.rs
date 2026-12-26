@@ -31,6 +31,8 @@ pub struct Copies {
     /// left empty that is also further out.
     open: VecDeque<(usize, Fill)>,
     level: usize,
+    /// Whether the copies get their properties only when something looks for them.
+    is_lazy: bool,
 }
 
 impl fmt::Debug for Copies {
@@ -52,11 +54,24 @@ pub trait CopyStruct: Sized + 'static {
         Object::new()
     }
 
+    /// The object that holds the instance instead of a copy, if there can be one.
+    fn whole(_instance: &Instance<Self>) -> Option<Value> {
+        None
+    }
+
     /// Adds the properties.
     fn fill(&self, object: &Object, copies: &mut Copies);
 }
 
 impl Copies {
+    /// Copies for code that may look at everything, and later.
+    pub(crate) fn lazy() -> Self {
+        Self {
+            is_lazy: true,
+            ..Self::default()
+        }
+    }
+
     /// The copy of what an instance holds or a call is given, which has no properties yet.
     pub fn copy(&mut self, value: &impl Copied) -> Value {
         value.copied(self)
@@ -65,7 +80,11 @@ impl Copies {
     /// An object without properties that is printed as an instance of the class with this name.
     #[must_use]
     pub fn instance_of(class: &str) -> Object {
-        let prototype = Object::new();
+        Object::create(Some(Self::prototype(class, Object::new())))
+    }
+
+    /// Makes `prototype` that of a class with this name.
+    pub(crate) fn prototype(class: &str, prototype: Object) -> Object {
         let constructor = crate::function::builtin_constructor(class, 0, |_| Ok(Value::Undefined));
         constructor.define(
             crate::key!("prototype"),
@@ -77,7 +96,7 @@ impl Copies {
             constructor.into(),
             Attributes::HIDDEN,
         );
-        Object::create(Some(prototype))
+        prototype
     }
 
     /// Adds the properties to all copies. `values` is what the call is given.
@@ -96,11 +115,24 @@ impl Copies {
     }
 
     fn instance<T: CopyStruct>(&mut self, instance: &Instance<T>) -> Value {
+        if let Some(object) = T::whole(instance) {
+            return object;
+        }
         let place = std::ptr::from_ref::<T>(instance).cast();
         if let Some(object) = self.made.get(&place) {
             return object.into();
         }
-        let object = instance.empty();
+        let mut object = instance.empty();
+        if self.is_lazy {
+            if object.as_array().is_none() {
+                object = crate::boxed::inner(instance, object.parent());
+            }
+            self.made.insert(place, object.clone());
+            if object.as_array().is_some() {
+                instance.fill(&object, self);
+            }
+            return object.into();
+        }
         self.made.insert(place, object.clone());
         let (instance, copy) = (instance.clone(), object.clone());
         let fill = move |copies: &mut Self| instance.fill(&copy, copies);

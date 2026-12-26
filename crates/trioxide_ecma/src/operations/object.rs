@@ -579,7 +579,7 @@ pub fn plain_entries(value: &Value) -> Option<Vec<(PropertyKey, Value)>> {
     let Value::Object(object) = value else {
         return None;
     };
-    if !matches!(object.slots(), Slots::Ordinary) {
+    if !object.is_ordinary() {
         return None;
     }
     let keys = object.own_property_keys().ok()?;

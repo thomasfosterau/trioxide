@@ -57,7 +57,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("isError", 1, |call| {
             Ok(
-                matches!(call.argument(0), Value::Object(object) if matches!(object.slots(), Slots::Error))
+                matches!(call.argument(0), Value::Object(object) if object.is_error())
                     .into(),
             )
         }),

@@ -3993,6 +3993,9 @@ impl Analysis {
 
     /// The type of an expression's value.
     pub fn type_of(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
+        if self.structs.types.is_boxed(expression.node_id()) {
+            return Type::Any;
+        }
         if let Some(ty) = self.structs.types.get(&expression.node_id()) {
             return Type::Instance(*ty);
         }

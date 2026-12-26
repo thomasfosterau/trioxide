@@ -53,7 +53,9 @@ impl Special {
             Slots::Array(_) | Slots::String(_) => Self::LENGTH,
             Slots::TypedArray(_) => Self::NUMERIC,
             // Functions get their first properties when they are needed.
-            Slots::Function(_) | Slots::Proxy(_) | Slots::Namespace(_) => Self::ANY,
+            Slots::Function(_) | Slots::Boxed(_) | Slots::Proxy(_) | Slots::Namespace(_) => {
+                Self::ANY
+            },
             _ => Self::NONE,
         }
     }
@@ -564,11 +566,39 @@ impl Object {
         self.store(&key.into(), Property::data(value, attributes));
     }
 
-    /// Functions get their own properties when something first looks at them.
+    /// Functions get their own properties when something first looks at them, and so do objects
+    /// that hold instances.
     fn materialize(&self) {
-        if let Slots::Function(function) = self.slots() {
-            function.materialize(self);
+        match self.slots() {
+            Slots::Function(function) => function.materialize(self),
+            Slots::Boxed(boxed) => {
+                boxed.materialize(self);
+            }
+            _ => {}
         }
+    }
+
+    /// Whether it is an object that `Error` or one of its subclasses made.
+    pub(crate) fn is_error(&self) -> bool {
+        match self.slots() {
+            Slots::Error => true,
+            Slots::Boxed(boxed) => boxed.is_error(),
+            _ => false,
+        }
+    }
+
+    /// Whether it is an object without internal slots, as programs see it.
+    pub(crate) fn is_ordinary(&self) -> bool {
+        match self.slots() {
+            Slots::Ordinary => true,
+            Slots::Boxed(boxed) => !boxed.is_error(),
+            _ => false,
+        }
+    }
+
+    /// What it inherits from, if it isn't a proxy.
+    pub(crate) fn parent(&self) -> Option<Self> {
+        self.0.prototype.borrow().clone()
     }
 
     /// Notes that a built-in object has the properties that it should start with.
@@ -735,6 +765,20 @@ impl Object {
             self.0.header.renew();
         }
         self.define(key, value, Attributes::ALL);
+    }
+
+    /// Adds a property that the object has a copy of.
+    pub fn copied_property(&self, key: PropertyKey, value: Value) {
+        if matches!(self.slots(), Slots::Boxed(_)) {
+            // Assigning it wouldn't change the instance.
+            let attributes = Attributes {
+                writable: false,
+                ..Attributes::ALL
+            };
+            self.define(key, value, attributes);
+        } else {
+            self.literal_property(key, value);
+        }
     }
 
     pub(crate) fn define_on_map(&self, key: &PropertyKey, property: Property) {
@@ -1223,11 +1267,17 @@ impl Object {
 
     #[cold]
     fn becomes_plain(&self) -> bool {
-        let Slots::Function(function) = self.slots() else {
-            return false;
+        let is_final = match self.slots() {
+            Slots::Function(function) => {
+                function.materialize(self);
+                true
+            }
+            Slots::Boxed(boxed) => boxed.materialize(self),
+            _ => return false,
         };
-        function.materialize(self);
-        self.0.special.set(Special::NONE);
+        if is_final {
+            self.0.special.set(Special::NONE);
+        }
         true
     }
 
@@ -1269,6 +1319,14 @@ impl Object {
         }
     }
 
+    /// Has to be called when the program gives the object a property.
+    #[inline]
+    fn extended(&self) {
+        if let Slots::Boxed(boxed) = self.slots() {
+            boxed.extended(self);
+        }
+    }
+
     /// Adds or replaces a property without any checks.
     fn insert(&self, key: &PropertyKey, property: Property) {
         let is_accessor = matches!(property.value, PropertyValue::Accessor(..));
@@ -1287,6 +1345,7 @@ impl Object {
         };
         // Freeing the old value can run into this object again.
         drop(properties);
+        self.extended();
         drop(old);
     }
 
@@ -1583,6 +1642,7 @@ impl Object {
                 self.will_hold(&value);
                 self.changed();
                 self.0.properties.borrow_mut().add(shape, value);
+                self.extended();
                 Ok(Ok(()))
             }
             Place::Inherited {

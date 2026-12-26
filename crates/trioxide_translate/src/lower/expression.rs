@@ -45,6 +45,22 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
+        let node = expression.node_id();
+        let types = &self.module.analysis.structs.types;
+        if types.is_boxed(node) {
+            if let Expression::Identifier(it) = expression
+                && let Some(symbol) = self.symbol(it)
+                && let value = self.read(symbol)
+                && value.ty.structure().is_none()
+            {
+                // It wasn't taken out of the object.
+                return value;
+            }
+            let outer = types.open(Some(node));
+            let value = self.expression(expression);
+            self.module.analysis.structs.types.open(outer);
+            return Ex::value(format!("{}.boxed()", value.operand()));
+        }
         match expression {
             Expression::BooleanLiteral(it) => Ex::boolean(it.value.to_string()).simple().pure(),
             Expression::NullLiteral(_) => Ex::value("js::Value::Null").pure(),
@@ -542,6 +558,19 @@ impl<'a> Lowerer<'_, 'a> {
         let instance = structs.types.get(&node).map(|ty| Type::Instance(*ty));
         match instance.or_else(|| structs.mixed.get(&node).copied()) {
             Some(ty) if value.ty.structure().is_some() => value.found(ty),
+            Some(Type::Instance(ty)) => {
+                let name = self.type_name(ty.of);
+                let is_place = value.kind != Kind::Owned;
+                let code = format!("js::known_unboxed::<{name}>({})", value.by_ref());
+                if is_place {
+                    Ex {
+                        ty: Type::Instance(ty),
+                        ..Ex::reference(code)
+                    }
+                } else {
+                    Ex::instance(format!("{code}.clone()"), ty)
+                }
+            }
             _ => value,
         }
     }

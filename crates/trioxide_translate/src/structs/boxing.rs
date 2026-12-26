@@ -1,0 +1,159 @@
+//! Instances that the program uses as values, which are put in objects for that.
+//!
+//! TypeScript has no types for what is thrown, so an instance that is thrown becomes any value.
+//! The object that holds it gives it back where the program finds out its class.
+
+use oxc_ast::ast::{Expression, StaticMemberExpression};
+use oxc_syntax::node::NodeId;
+use rustc_hash::FxHashSet;
+
+use super::{Key, Property, Slot, Ty, Walker};
+
+/// What the walk through the program finds out about that.
+#[derive(Debug, Default)]
+pub(super) struct Boxes<'a> {
+    /// The candidates whose instances are thrown.
+    pub thrown: FxHashSet<usize>,
+    /// The expressions whose instances are put in objects, by module.
+    pub nodes: Vec<(usize, NodeId)>,
+    /// The `instanceof`s of any value, with the module and the class.
+    pub tests: Vec<(usize, NodeId, usize)>,
+    /// The names of the properties that are read and assigned where the object can be any value.
+    pub read: FxHashSet<&'a str>,
+    pub assigned: FxHashSet<&'a str>,
+    /// The roots of the families whose instances change once they are made.
+    changed: FxHashSet<usize>,
+}
+
+/// Whether the language or its library looks for a method with this name in any value.
+fn is_special(name: &str) -> bool {
+    name.starts_with(['[', '@'])
+        || matches!(
+            name,
+            "toJSON" | "toString" | "toLocaleString" | "valueOf" | "then" | "next" | "return"
+        )
+}
+
+impl<'a> Walker<'_, '_, 'a> {
+    /// The roots of the families whose instances can be put in objects: those of what is thrown.
+    /// What nothing knows of the class can't call code of it, except for the constructor.
+    pub(super) fn find_boxable(&self) -> FxHashSet<usize> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let thrown = self.narrowed.thrown.iter().map(|it| families.root(*it));
+        thrown
+            .filter(|root| {
+                families.members(*root).iter().all(|it| {
+                    let candidate = &candidates[*it];
+                    let mut methods = candidate.methods.iter();
+                    !self.dropped[*it]
+                        && methods.all(|(key, _)| {
+                            key.property() == *key
+                                && !matches!(key, Key::Public(name) if is_special(name))
+                        })
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn is_boxable(&self, class: usize) -> bool {
+        class < self.context.candidates.len()
+            && self.boxable.contains(&self.context.families.root(class))
+    }
+
+    /// Whether something of this type can be an object that holds an instance.
+    pub(super) fn can_be_boxed(&self, ty: Ty) -> bool {
+        self.kept(ty).is_none() && (ty.is_mixed || !ty.is_closed())
+    }
+
+    /// The type of the variable that an expression reads, if that can be any value and the
+    /// program found out the class.
+    pub(super) fn unbox(&self, expression: NodeId, ty: Ty) -> Ty {
+        if self.boxable.is_empty() || !self.can_be_boxed(ty) {
+            return ty;
+        }
+        let here = self.here();
+        let Some(facts) = here.narrowing.facts(expression) else {
+            return ty;
+        };
+        let classes = facts.is.iter().filter_map(|symbol| {
+            let imported = here.imports.get(symbol).copied();
+            let class = imported.unwrap_or((self.module, *symbol));
+            self.by_symbol.get(&class).copied()
+        });
+        let families = &self.context.families;
+        classes
+            .filter(|class| self.is_boxable(*class))
+            // The one that says most.
+            .max_by_key(|class| families.line(*class).count())
+            .map_or(ty, Ty::instance)
+    }
+
+    /// Notes that an instance is used as any value.
+    pub(super) fn use_as_value(&mut self, expression: &Expression<'a>, ty: Ty) {
+        match ty.class {
+            Some(class) if self.is_boxable(class) => {
+                if ty.only().is_some() {
+                    let node = (self.module, expression.node_id());
+                    self.boxes.nodes.push(node);
+                    if self.constructor.is_some() {
+                        self.boxes.changed.insert(self.context.families.root(class));
+                    }
+                } else if self.kept(ty).is_some() {
+                    self.drop_class(ty.class);
+                }
+                // It is in an object already otherwise.
+            }
+            class => self.drop_class(class),
+        }
+    }
+
+    pub(super) fn note_read(&mut self, it: &StaticMemberExpression<'a>) {
+        if self.is_checking && self.can_be_boxed(self.ty(&it.object)) {
+            self.boxes.read.insert(it.property.name.as_str());
+        }
+    }
+
+    /// Notes that something assigns a field of an instance of `class`.
+    pub(super) fn note_changed(&mut self, it: Property<'_, 'a>, class: usize) {
+        let is_new = self.constructor.is_some() && matches!(it.object, Expression::ThisExpression(_));
+        if !is_new {
+            self.boxes.changed.insert(class);
+        }
+    }
+
+    /// Whether nothing changes what the instances of a family show once they are made.
+    pub(super) fn is_fixed(&self, root: usize) -> bool {
+        let fields = 0..self.context.families.fields(root).len();
+        !self.boxes.changed.contains(&root)
+            && fields
+                .map(|field| self.slot(Slot::Field(root, field)))
+                .all(|ty| ty.class.is_none())
+    }
+
+    /// Drops what can't be in objects because of how the program uses any values.
+    pub(super) fn check_boxed(&mut self) {
+        let families = &self.context.families;
+        let roots: Vec<usize> = self.boxable.iter().copied().collect();
+        for root in roots {
+            let members = families.members(root).iter();
+            let mut methods = members.flat_map(|it| &self.context.candidates[*it].methods);
+            let is_called = methods.any(
+                |(key, _)| matches!(key, Key::Public(name) if self.boxes.read.contains(name)),
+            );
+            let mut fields = families.fields(root).iter().enumerate();
+            let is_used = fields.any(|(index, (key, _))| {
+                let Key::Public(name) = key else {
+                    return false;
+                };
+                // The object has only a copy of what the instance holds.
+                let is_copy = self.slot(Slot::Field(root, index)).class.is_some();
+                self.boxes.assigned.contains(name) || is_copy && self.boxes.read.contains(name)
+            });
+            if is_called || is_used || self.property_slots(root).is_none() {
+                self.drop_class(Some(root));
+            } else if self.constructed.iter().any(|it| families.root(*it) == root) {
+                self.shown.push(root);
+            }
+        }
+    }
+}

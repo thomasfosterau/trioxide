@@ -1194,6 +1194,10 @@ impl<'a> Lowerer<'_, 'a> {
         if structure.is_family() {
             let _ = write!(fields, "{public}class: u32,");
         }
+        if structure.boxing.is_some() {
+            let _ = write!(fields, "{public}carrier: js::Carrier,");
+            initial.push_str("carrier: ::std::default::Default::default(),");
+        }
         for (index, (field, rust)) in structure.fields.iter().zip(&names.fields).enumerate() {
             if field.place != Place::Struct {
                 continue;
@@ -2287,6 +2291,17 @@ impl<'a> Lowerer<'_, 'a> {
             (InstanceTest::Classes(classes), false) => {
                 format!("matches!({left}.class, {})", numbers(classes))
             }
+            (InstanceTest::Boxed(of, classes), _) => {
+                let name = self.type_name(*of);
+                let found = format!("js::unboxed::<{name}>(&{left})");
+                match classes {
+                    Some(classes) => format!(
+                        "{found}.is_some_and(|it| matches!(it.class, {}))",
+                        numbers(classes)
+                    ),
+                    None => format!("{found}.is_some()"),
+                }
+            }
             // Only `in` is for that.
             (InstanceTest::Property(_) | InstanceTest::Defined(_), _) => return None,
         }))
@@ -2328,7 +2343,7 @@ impl<'a> Lowerer<'_, 'a> {
             instance = format!("{instance}.searched({})?", quote(name.value.as_str()?));
         }
         Some(Ex::boolean(match test {
-            InstanceTest::Never => format!("{{ let _ = {instance}; false }}"),
+            InstanceTest::Never | InstanceTest::Boxed(..) => format!("{{ let _ = {instance}; false }}"),
             InstanceTest::Always => format!("{{ let _ = {instance}; true }}"),
             InstanceTest::Classes(classes) => {
                 format!("matches!({instance}.class, {})", numbers(classes))
