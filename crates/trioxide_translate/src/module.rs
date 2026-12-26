@@ -32,7 +32,7 @@ use crate::{
     bound_methods::{self, Methods},
     class_variables, commonjs, comparisons, default_exports, keys, methods,
     names::Names,
-    parameter_scopes, patterns, scripts,
+    older_fields, parameter_scopes, patterns, scripts,
     statics::is_hidden_export,
     with_statements,
 };
@@ -262,6 +262,7 @@ pub fn parse<'a>(
     methods::lower(allocator, program);
     class_variables::separate(allocator, program);
     class_variables::declare(allocator, program);
+    older_fields::restore(allocator, program);
     let methods = assigned.map_or_else(Methods::default, |assigned| {
         bound_methods::lower(allocator, program, assigned)
     });
@@ -733,7 +734,9 @@ impl<'a> Graph<'a> {
 /// The Rust module for each file: its stem, or more of its path if several share it.
 pub fn module_names(paths: &[&Path]) -> Vec<String> {
     let mut names = Names::default();
+    // Their files are at the root of a crate, whose own is one of these.
     names.unique("main".into());
+    names.unique("lib".into());
     paths
         .iter()
         .map(|path| {
@@ -747,4 +750,19 @@ pub fn module_names(paths: &[&Path]) -> Vec<String> {
             names.variable(stem)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn modules_have_other_names_than_the_roots_of_crates() {
+        let paths = ["main.js", "openai/lib/index.js", "lib.js"].map(Path::new);
+        let names = super::module_names(&paths);
+        assert!(
+            !names.iter().any(|it| it == "main" || it == "lib"),
+            "{names:?}"
+        );
+    }
 }

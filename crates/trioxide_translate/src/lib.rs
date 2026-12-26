@@ -39,6 +39,7 @@ mod methods;
 mod module;
 mod named_callbacks;
 mod names;
+mod older_fields;
 mod parameter_scopes;
 mod patterns;
 mod reads;

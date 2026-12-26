@@ -149,6 +149,13 @@ pub(crate) fn parse(text: &JsString) -> Completion {
     Parser::new(text).all()
 }
 
+/// The elements of a long array literal, which the compiler wrote as JSON.
+pub fn constants(json: &'static str) -> Vec<Value> {
+    let array = parse(&JsString::from(json)).expect("the compiler wrote it");
+    let array = array.as_object().expect("it is an array");
+    crate::operations::create_list_from_array_like(&array.into()).expect("it is an array")
+}
+
 impl Parser {
     fn new(text: &JsString) -> Self {
         Self {

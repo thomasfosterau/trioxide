@@ -11,7 +11,7 @@ use crate::{
     builtins::Slots,
     context::{self, async_context, bind_async_context, run_in},
     error,
-    function::{closure, get_prototype_from_constructor},
+    function::{closure, create_resolving_functions, get_prototype_from_constructor},
     get_v_at, hooks,
     realm::intrinsics,
     site,
@@ -329,28 +329,6 @@ pub(crate) fn is_unpatched(object: &Object) -> bool {
         && !object.plain_properties().is_changed()
         && intrinsics.promise_prototype.is_as_set_up()
         && intrinsics.promise().is_as_set_up()
-}
-
-/// `CreateResolvingFunctions`.
-pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
-    let already_resolved = Rc::new(Cell::new(false));
-    let resolve = {
-        let (promise, already_resolved) = (promise.clone(), Rc::clone(&already_resolved));
-        closure(1, move |call| {
-            if !already_resolved.replace(true) {
-                resolve_promise(&promise, call.argument(0));
-            }
-            Ok(Value::Undefined)
-        })
-    };
-    let promise = promise.clone();
-    let reject = closure(1, move |call| {
-        if !already_resolved.replace(true) {
-            reject_promise(&promise, call.argument(0));
-        }
-        Ok(Value::Undefined)
-    });
-    (resolve, reject)
 }
 
 /// `NewPromiseCapability`.

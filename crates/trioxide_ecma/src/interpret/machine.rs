@@ -1081,7 +1081,7 @@ impl Machine {
                         compiled.code.name.clone()
                     };
                     let captures = captures(compiled, &self.scopes);
-                    let (constructor, prototype) = crate::class::class_create_with(
+                    let (constructor, prototype) = crate::class::class_create(
                         &name,
                         parent,
                         compiled.code.length,
