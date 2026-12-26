@@ -1573,7 +1573,9 @@ Parallel sessions rely on this to stay safe.
   Node prints. `UNSUPPORTED` in `native.test.js` lists those that can't be compiled yet. The Rust
   of the programs in `tests/native/generated` is snapshotted, without the passes except for
   `scalars.ts`. `tests/native/http` sends the same requests, malformed ones included, over raw
-  sockets to a server in Node and to its binary, and expects the same bytes back.
+  sockets to a server in Node and to its binary, and expects the same bytes back. CI splits them
+  over several jobs. `tests/native/.cargo/config.toml` makes these programs quicker to build; on
+  `main`, CI builds them as users' are.
 - **WASM lowering fixtures**: `tests/wasm/<rule>/` (one per lowering rule, run by the
   differential suite) and `"use wasm"` variants of every hand-written island
   (`tests/islands/<case>/wasm/`), with the generated crate snapshotted in `generated.snap`;
