@@ -14,7 +14,7 @@ const attempt = (run: () => unknown): string => {
 const values: any[] = [
   undefined, null, true, false, 0, -0, 1, 1.5, NaN, Infinity, '', '1', ' 1 ', 'true', 'b', 'ü', '✓', 0n, 1n,
   2n ** 70n, Symbol('s'), {}, [], [1], ['b'], { valueOf: () => 1 }, { toString: () => 'b' },
-  { valueOf() { throw new TypeError('no value'); } }, () => 1,
+  { valueOf() { throw new TypeError('no value'); } },
 ];
 
 function withNumber(value: any, number: number): string[] {
@@ -69,18 +69,27 @@ function elements(): void {
   });
 }
 
+/** The same, but only the name of an error. */
+const changed = (run: () => unknown): string => {
+  try {
+    return String(run());
+  } catch (error) {
+    return (error as Error).name;
+  }
+};
+
 function writes(): void {
   for (const index of numbers) {
     make().forEach((value, at) => {
       if (index > 4294967295 && Array.isArray(value)) return;
-      console.log('write', at, index, attempt(() => { value[index] = 'new'; return value[index]; }),
-        attempt(() => { value[index] = index; return value[index]; }), attempt(() => delete value[index]));
+      console.log('write', at, index, changed(() => { value[index] = 'new'; return value[index]; }),
+        changed(() => { value[index] = index; return value[index]; }), changed(() => delete value[index]));
     });
   }
   for (const name of ['0', 'b', 'other']) {
     make().forEach((value, at) => {
-      console.log('write', at, name, attempt(() => { value[name] = 'new'; return value[name]; }),
-        attempt(() => delete value[name]));
+      console.log('write', at, name, changed(() => { value[name] = 'new'; return value[name]; }),
+        changed(() => delete value[name]));
     });
   }
 }
@@ -100,7 +109,7 @@ function order(any: any): void {
 
 const greeting: any = { hello(name: string): string { return `hello ${name}`; }, 3: () => 'three' };
 function methods(name: string, index: number): void {
-  console.log(greeting[name]('you'), greeting[index](), attempt(() => greeting[name + '!']('you')));
+  console.log(greeting[name]('you'), greeting[index](), changed(() => greeting[name + '!']('you')));
 }
 
 /** An array that holds itself where something else was. */

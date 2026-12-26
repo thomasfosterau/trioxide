@@ -1,6 +1,5 @@
 ---
 source: crates/trioxide_native/tests/native.rs
-assertion_line: 39
 ---
 //- main.rs
 //! Compiled from TypeScript by trioxide. Do not edit.
