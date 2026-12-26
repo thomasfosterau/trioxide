@@ -41,6 +41,8 @@ macro_rules! intrinsics {
             pub(crate) typed_arrays: OnceCell<Vec<(Object, Object)>>,
             #[cfg(feature = "intl")]
             pub(crate) intl: OnceCell<Box<builtins::intl::Prototypes>>,
+            #[cfg(feature = "temporal")]
+            pub(crate) temporal: OnceCell<Box<builtins::temporal::Prototypes>>,
             /// The library's global object, if it has globals that the program doesn't.
             host_global: OnceCell<HostGlobal>,
             pub(crate) throw_type_error: Object,
@@ -61,6 +63,8 @@ macro_rules! intrinsics {
                     typed_arrays: OnceCell::new(),
                     #[cfg(feature = "intl")]
                     intl: OnceCell::new(),
+                    #[cfg(feature = "temporal")]
+                    temporal: OnceCell::new(),
                     boolean_prototype: primitive(Slots::Boolean(false)),
                     number_prototype: primitive(Slots::Number(0.0)),
                     string_prototype: primitive(Slots::String(JsString::empty())),
@@ -114,6 +118,8 @@ macro_rules! intrinsics {
                 ];
                 let typed_arrays = self.typed_arrays.get().into_iter().flatten();
                 prototypes.extend(typed_arrays.map(|(prototype, _)| prototype));
+                #[cfg(feature = "temporal")]
+                prototypes.extend(self.temporal.get().into_iter().flat_map(|it| it.all()));
                 #[cfg(feature = "intl")]
                 prototypes.extend(self.intl.get().into_iter().flat_map(|it| it.all()));
                 prototypes

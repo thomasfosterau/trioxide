@@ -945,6 +945,14 @@ impl Inspector {
                             return self.stylize(parts.base, style);
                         }
                     }
+                    #[cfg(feature = "temporal")]
+                    Slots::Temporal(it) => {
+                        let (name, text) = it.describe();
+                        parts.base = format!("{name} {text}");
+                        if is_empty {
+                            return self.stylize(parts.base, Style::Date);
+                        }
+                    }
                     _ if object.is_error() => {
                         parts.base = self.error(object, constructor, &tag, &mut parts.keys);
                         if parts.keys.is_empty() && inherited.is_empty() {

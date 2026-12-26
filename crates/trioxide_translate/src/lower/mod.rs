@@ -16,6 +16,7 @@ mod integers;
 mod iterables;
 mod json;
 mod records;
+mod scripts;
 mod stack_texts;
 mod statement;
 mod strings;

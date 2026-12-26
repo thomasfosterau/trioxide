@@ -10,6 +10,7 @@ pub struct Features {
     intl: bool,
     dates: bool,
     names: bool,
+    temporal: bool,
 }
 
 impl Features {
@@ -46,6 +47,7 @@ impl Features {
                 "localeCompare" => own.intl = true,
                 "DateTimeFormat" => own.dates = true,
                 "DisplayNames" => own.names = true,
+                "Temporal" | "toTemporalInstant" => own.temporal = true,
                 "Intl" => {
                     own.intl = true;
                     let is_whole = !is_member_access(nodes, node);
@@ -63,6 +65,7 @@ impl Features {
             intl: self.intl || other.intl,
             dates: self.dates || other.dates,
             names: self.names || other.names,
+            temporal: self.temporal || other.temporal,
         }
     }
 
@@ -77,6 +80,9 @@ impl Features {
             if self.names {
                 list.push("intl-names");
             }
+        }
+        if self.temporal {
+            list.push("temporal");
         }
         list
     }

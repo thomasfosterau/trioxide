@@ -257,16 +257,37 @@ impl Node {
     }
 }
 
-/// `Canonicalize` without the `u` flag, of every code unit.
-pub(super) fn upper_case() -> &'static [u16] {
-    static UNITS: OnceLock<Vec<u16>> = OnceLock::new();
+/// The scripts that have no upper case. Together they are most code units.
+const UNCASED: [(u16, u16); 5] = [
+    (0x590, 0x109f),
+    (0x1100, 0x139f),
+    (0x1400, 0x1c7f),
+    (0x2e00, 0xa63f),
+    (0xabc0, 0xfaff),
+];
+
+/// `Canonicalize` without the `u` flag.
+pub(super) fn upper_case(unit: u16) -> u16 {
+    let upper = || {
+        let mut upper = char::from_u32(unit.into())?.to_uppercase();
+        let one = u16::try_from(u32::from(upper.next()?)).ok()?;
+        (upper.next().is_none() && (unit < 0x80 || one >= 0x80)).then_some(one)
+    };
+    upper().unwrap_or(unit)
+}
+
+/// The code units that `upper_case` changes, in order, with what they become.
+fn lower_case() -> &'static [(u16, u16)] {
+    static UNITS: OnceLock<Vec<(u16, u16)>> = OnceLock::new();
     UNITS.get_or_init(|| {
-        let upper = |unit: u16| {
-            let mut upper = char::from_u32(unit.into())?.to_uppercase();
-            let one = u16::try_from(u32::from(upper.next()?)).ok()?;
-            (upper.next().is_none() && (unit < 0x80 || one >= 0x80)).then_some(one)
-        };
-        (0..=LAST).map(|unit| upper(unit).unwrap_or(unit)).collect()
+        let mut units = Vec::new();
+        let mut next = 0;
+        for (from, to) in UNCASED.into_iter().chain([(LAST, LAST)]) {
+            let pairs = (next..from).map(|unit| (unit, upper_case(unit)));
+            units.extend(pairs.filter(|(unit, upper)| unit != upper));
+            next = to.saturating_add(1);
+        }
+        units
     })
 }
 
@@ -301,17 +322,24 @@ fn has_no_case(ranges: &[(u16, u16)]) -> bool {
 fn fold(mut ranges: Vec<(u16, u16)>) -> Option<Vec<(u16, u16)>> {
     fold_ascii(&mut ranges);
     if !has_no_case(&ranges) {
-        let upper = upper_case();
-        let mut has = vec![false; upper.len()];
-        for &(from, to) in &ranges {
-            for upper in &upper[usize::from(from)..=usize::from(to)] {
-                has[usize::from(*upper)] = true;
+        let known = Set::new(ranges.clone(), false).ranges;
+        let is_in = |unit: u16| {
+            let after = known.partition_point(|(from, _)| *from <= unit);
+            after > 0 && unit <= known[after - 1].1
+        };
+        let mut upper: Vec<u16> = Vec::new();
+        for (unit, one) in lower_case() {
+            if is_in(*unit) || is_in(*one) {
+                upper.push(*one);
             }
         }
-        ranges.extend((0..=LAST).filter_map(|unit| {
-            let is_in = has[usize::from(upper[usize::from(unit)])];
-            is_in.then_some((unit, unit))
-        }));
+        upper.sort_unstable();
+        upper.dedup();
+        for (unit, one) in lower_case() {
+            if upper.binary_search(one).is_ok() {
+                ranges.extend([(*unit, *unit), (*one, *one)]);
+            }
+        }
     }
     Some(ranges)
 }
@@ -565,5 +593,44 @@ impl Reader<'_> {
             number?;
         }
         number
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{LAST, Set, fold, lower_case, upper_case};
+
+    #[test]
+    fn folds_every_unit_as_upper_case_says() {
+        let upper: Vec<u16> = (0..=LAST).map(upper_case).collect();
+        let changed = (0..=LAST).filter(|unit| upper[usize::from(*unit)] != *unit);
+        assert!(changed.eq(lower_case().iter().map(|(unit, _)| *unit)));
+        // An upper case is its own, so that a letter has the same one as each of the others.
+        assert!(
+            lower_case()
+                .iter()
+                .all(|(_, one)| upper[usize::from(*one)] == *one)
+        );
+        for (from, to) in [
+            (0xe0, 0xe0),
+            (0xb5, 0xff),
+            (0x3b1, 0x3c9),
+            (0x1c4, 0x1c6),
+            (0x100, LAST),
+        ] {
+            let set = Set::new(fold(vec![(from, to)]).unwrap(), false);
+            let ones: HashSet<u16> = upper[from.into()..=to.into()].iter().copied().collect();
+            for unit in 0..=LAST {
+                let one = upper[usize::from(unit)];
+                let expected = ones.contains(&one);
+                assert_eq!(
+                    set.contains(unit),
+                    expected,
+                    "{unit:x} in {from:x} to {to:x}"
+                );
+            }
+        }
     }
 }
