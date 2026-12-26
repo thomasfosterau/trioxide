@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    num::NonZeroU16,
     path::{Path, PathBuf},
 };
 
@@ -70,6 +71,16 @@ pub struct Options {
     /// Only `trioxide native` reads it.
     pub environment: Environment,
 
+    /// On how many threads a server compiled with `trioxide native` answers requests: a number, or
+    /// `"cores"` for one on each core. Unset: one, as in Node.
+    ///
+    /// Each thread runs a copy of the program with variables of its own, and gets some of the
+    /// connections, as with `node:cluster`. What requests share through variables, such as a cache
+    /// or a counter, is then only shared by those of the same thread. The environment variable
+    /// `TRIOXIDE_THREADS` changes the number when such a server starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_threads: Option<ServerThreads>,
+
     /// Settings that apply only to the Vite dev server.
     pub dev: DevOptions,
 
@@ -101,6 +112,7 @@ impl Default for Options {
             passes: BTreeMap::new(),
             wasm: WasmOptions::default(),
             environment: Environment::default(),
+            server_threads: None,
             dev: DevOptions::default(),
             cache_dir: None,
             overrides: Vec::new(),
@@ -131,6 +143,46 @@ pub enum World {
     App,
     /// Open world: exported functions may be called with anything their types allow.
     Library,
+}
+
+/// On how many threads a server answers requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ServerThreads {
+    /// This many.
+    Count(NonZeroU16),
+    /// One on each core.
+    Every(EveryCore),
+}
+
+/// Stands for as many threads as there are cores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EveryCore {
+    /// One thread on each core that the process may use.
+    Cores,
+}
+
+impl ServerThreads {
+    /// The number of threads as generated programs take it: 0 for one on each core.
+    pub(crate) fn count(self) -> usize {
+        match self {
+            Self::Count(count) => count.get().into(),
+            Self::Every(EveryCore::Cores) => 0,
+        }
+    }
+}
+
+impl std::str::FromStr for ServerThreads {
+    type Err = String;
+
+    fn from_str(text: &str) -> std::result::Result<Self, String> {
+        if text == "cores" {
+            return Ok(Self::Every(EveryCore::Cores));
+        }
+        let count = text.parse().map(Self::Count);
+        count.map_err(|_| "expected `cores` or a number of threads".to_owned())
+    }
 }
 
 /// WebAssembly settings.

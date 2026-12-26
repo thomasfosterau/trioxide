@@ -902,6 +902,16 @@ pub struct Threads<'w> {
     pub workers: &'w [ModuleId],
 }
 
+/// How a program runs more than once.
+pub struct Copies<'p> {
+    /// The modules that processes of it can start with.
+    pub processes: &'p [ModuleId],
+    /// `node:cluster`, if it uses that.
+    pub cluster: Option<ModuleId>,
+    /// How many threads run it as a server, with 0 for one on each core.
+    pub server_threads: Option<usize>,
+}
+
 /// Declares what workers can run, and returns the function that runs a program with it.
 fn declare_workers(
     graph: &Graph<'_>,
@@ -956,11 +966,15 @@ pub fn program(
     graph: &mut Graph<'_>,
     entry: ModuleId,
     threads: Option<&Threads<'_>>,
-    processes: &[ModuleId],
-    cluster: Option<ModuleId>,
+    copies: &Copies<'_>,
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
 ) -> Result<Program, Vec<Diagnostic>> {
+    let Copies {
+        processes,
+        cluster,
+        server_threads,
+    } = *copies;
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let mut main = format!("{HEADER}{ALLOW}\nuse trioxide_ecma as js;\n\n");
@@ -969,9 +983,15 @@ pub fn program(
     }
     let texts = tag_texts(graph);
     let run = declare_workers(graph, threads, missing, &mut main);
+    // Each copy of a server runs it.
+    let start = if server_threads.is_some() {
+        "let program = |coroutine: js::Coroutine|"
+    } else {
+        &format!("{run}|coroutine|")
+    };
     let _ = write!(
         main,
-        "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
+        "\nfn main() -> ::std::process::ExitCode {{\n {start} async move {{\n"
     );
     if !texts.is_empty() {
         main.push_str("js::name_tags(&TAGS);\n");
@@ -1014,7 +1034,14 @@ pub fn program(
             writeln!(main, "{}::evaluate()?;", module.name)
         };
     }
-    main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
+    main.push_str("Ok(js::Value::Undefined)\n }");
+    if let Some(threads) = server_threads {
+        let _ = write!(
+            main,
+            ";\n js::allow_replicas({threads}, program);\n {run}program"
+        );
+    }
+    main.push_str(")\n}\n");
     main.push_str(&tag_texts(graph));
     let calls = graph.0.iter();
     let calls = calls.flat_map(|module| {

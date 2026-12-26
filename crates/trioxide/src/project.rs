@@ -18,7 +18,7 @@ use trioxide_wasm::{IslandBuilder, IslandSource};
 
 use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
-    Options, OverrideTarget, Report, Result, World,
+    Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
     declared_names, islands, json_types,
     originals::Originals,
@@ -366,6 +366,7 @@ impl Project {
             entry,
             imports: &imports[entry.index()],
             facts: &self.analysis.facts,
+            server_threads: self.options.server_threads.map(ServerThreads::count),
         })
     }
 
@@ -572,6 +573,7 @@ impl Project {
             transform: &self.native_transform,
             facts,
             environment: &self.options.environment,
+            server_threads: self.options.server_threads.map(ServerThreads::count),
         })
     }
 

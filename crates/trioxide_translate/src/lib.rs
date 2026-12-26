@@ -109,6 +109,9 @@ pub struct Input<'s> {
     pub facts: Option<&'s Facts>,
     /// What there is besides the language where it runs.
     pub environment: &'s Environment,
+    /// How many threads run copies of a server, with 0 for one on each core. `None` for the usual
+    /// one thread.
+    pub server_threads: Option<usize>,
 }
 
 /// A generated Rust program.
@@ -327,12 +330,22 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         let others = input.workers.iter().filter(|id| **id != input.entry);
         processes.extend(others);
     }
+    let server_threads = input.server_threads.filter(|_| cluster.is_none());
+    if server_threads.is_none() && input.server_threads.is_some() {
+        warnings.push(Diagnostic::warning(
+            "`serverThreads` is ignored, because the program starts copies of itself with \
+             `node:cluster`",
+        ));
+    }
     let program = lower::program(
         &mut graph,
         input.entry,
         threads.as_ref(),
-        &processes,
-        cluster,
+        &lower::Copies {
+            processes: &processes,
+            cluster,
+            server_threads,
+        },
         &cyclic,
         &missing.globals,
     )?;

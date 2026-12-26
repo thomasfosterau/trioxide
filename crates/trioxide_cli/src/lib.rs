@@ -22,7 +22,7 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use trioxide::{
     Diagnostic, Environment, EnvironmentPreset, ExplainQuery, IslandArtifact, IslandSource,
-    ModuleOutput, Options, Project, Severity, WASM_URL_PLACEHOLDER,
+    ModuleOutput, Options, Project, ServerThreads, Severity, WASM_URL_PLACEHOLDER,
 };
 use trioxide_wasm::toolchain::Toolchain;
 
@@ -77,6 +77,11 @@ enum Command {
         /// globals that web runtimes share, or nothing. Overrides `environment` in the config.
         #[arg(long, value_enum)]
         environment: Option<EnvironmentArg>,
+        /// How many threads answer a server's requests: a number, or `cores`. Each runs a copy of
+        /// the program, so requests on different threads share no variables. Default:
+        /// `serverThreads` in the config file, else one.
+        #[arg(long, value_name = "THREADS")]
+        server_threads: Option<ServerThreads>,
         /// The binary to write. Default: the entry's name without its extension.
         #[arg(long, short)]
         out: Option<PathBuf>,
@@ -372,12 +377,14 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
         Command::Native {
             entry,
             environment,
+            server_threads,
             out,
             train,
         } => native(
             global,
             entry,
             *environment,
+            *server_threads,
             train.as_deref(),
             out.as_deref(),
             renderer,
@@ -397,6 +404,7 @@ fn native(
     global: &GlobalArgs,
     entry: &Path,
     environment: Option<EnvironmentArg>,
+    server_threads: Option<ServerThreads>,
     training: Option<&str>,
     out: Option<&Path>,
     renderer: &Renderer,
@@ -406,6 +414,7 @@ fn native(
     if let Some(environment) = environment {
         options.environment = environment.into();
     }
+    options.server_threads = server_threads.or(options.server_threads);
     let mut project = Project::new(root, options)?;
     add_debug_islands(global, &mut project)?;
     let program = compiled(project.native_program(&entry)?, renderer)?;

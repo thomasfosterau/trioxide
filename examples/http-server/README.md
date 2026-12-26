@@ -22,7 +22,8 @@ It needs a Rust toolchain, and the first build downloads and compiles Tokio.
 - The server code is lowered by `crates/trioxide_native` to calls of a small runtime,
   `crates/trioxide_node`.
 - Everything runs on one thread, so handlers interleave only at `await`, as in Node, and module
-  variables need no locks.
+  variables need no locks. `--server-threads cores` runs a copy on each core, each with module
+  variables of its own: this server then counts the requests of each thread.
 
 `pnpm test` runs this server and [`test/edges.ts`](test/edges.ts) both in Node and as binaries,
 sends them the same requests and expects the same responses.

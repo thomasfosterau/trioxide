@@ -58,6 +58,7 @@ mod properties;
 mod proxy;
 mod realm;
 mod record;
+mod replicas;
 mod site;
 mod string;
 mod table;
@@ -175,6 +176,9 @@ pub use self::{
     operations::*,
     path::Path,
     realm::{define_library_global, hide_globals, host_global},
+    replicas::{
+        allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
+    },
     site::{
         InstanceSite, Site, get_length, get_number_at, get_numbers_length, get_v_at,
         has_property_at, put_number_at, put_value_at,

@@ -83,6 +83,12 @@ builds the program with counters first, runs `./load.sh`, which finds that binar
 `$TRIOXIDE_PROGRAM` and may end it however it likes, and builds it again for what ran. This needs
 `rustup component add llvm-tools`.
 
+A native server answers requests on one thread, as in Node. With `"serverThreads": "cores"`, or a
+number, or `--server-threads`, it uses several. Each thread runs a copy of the program and gets some
+of the connections, as with `node:cluster` but in one process. So variables that requests share, such
+as a cache or a counter, are shared only by requests on the same thread. `TRIOXIDE_THREADS` changes
+the number when the server starts.
+
 For native programs, `environment` says which globals and Node modules there are, so a program
 meant for somewhere else can't come to depend on Node: `"node"` (the default), `"web"`,
 `"ecmascript"`, or one of these with changes:

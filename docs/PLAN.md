@@ -1400,6 +1400,20 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   FTS5, R*Tree, stored generated columns, sessions and changesets, extensions that are C, and
   aggregates of the program in windows or with any number of arguments. A name has one function,
   whatever its number of arguments. Unlike Node this doesn't warn that the module is experimental.
+- With `serverThreads` (or `--server-threads`) a server runs on several threads: a number, or
+  `"cores"`. Each has a copy of the program with a realm and an event loop of its own
+  (`trioxide_ecma`'s `replicas.rs`), so reference counts need no atomic operations. Without the
+  option there is one thread, since requests can share variables.
+  - The other copies start once the first one listens, and run the program again. They write nothing
+    to the standard streams until they get a connection, so what the program says when it starts is
+    there once. Whatever else its start does happens once in each copy.
+  - Copies that listen on the same address share one socket (`tcp/shared.rs`). A thread of its own
+    accepts the connections and gives each to the copy with the fewest open. A connection stays with
+    its copy.
+  - `process.exit` and an error that nothing catches end the process. After `SIGINT`, `SIGQUIT` or
+    `SIGTERM`, which every copy hears of, `process.exit` ends one copy, and the process ends with
+    the last, so that no copy cuts off what others still answer.
+  - `node:cluster` turns the option off, and workers of `node:worker_threads` have no part in it.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
   has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
@@ -1563,7 +1577,8 @@ entry module (handlers, helpers, module state) to calls of `trioxide_node`. As w
 lowering is the subset checker. Declared types are trusted for the numeric functions only, because
 the lowering checks every argument passed to them. Handlers run on one thread, so they
 interleave only at `await`, as in Node. `examples/http-server/README.md` lists what is
-supported; its test compares the binaries with Node.
+supported; its test compares the binaries with Node. `serverThreads` works here too
+(`trioxide_node`'s `replicas.rs`).
 
 **SvelteKit apps (experimental):** `trioxide svelte [app] [-o <dir>]` compiles a small SvelteKit
 app to one WASM module and a static site around it; `--emit=rust` prints the Rust. Like native
@@ -1634,7 +1649,9 @@ Parallel sessions rely on this to stay safe.
   Node prints. `UNSUPPORTED` in `native.test.js` lists those that can't be compiled yet. The Rust
   of the programs in `tests/native/generated` is snapshotted, without the passes except for
   `scalars.ts`. `tests/native/http` sends the same requests, malformed ones included, over raw
-  sockets to a server in Node and to its binary, and expects the same bytes back. CI splits them
+  sockets to a server in Node and to its binary, and expects the same bytes back.
+  `tests/native/server-threads` checks how servers on several threads share connections, write and
+  end. CI splits them
   over several jobs. `tests/native/.cargo/config.toml` makes these programs quicker to build; on
   `main`, CI builds them as users' are.
 - **WASM lowering fixtures**: `tests/wasm/<rule>/` (one per lowering rule, run by the
