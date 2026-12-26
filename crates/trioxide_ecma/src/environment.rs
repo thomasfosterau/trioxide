@@ -472,8 +472,9 @@ impl ModuleBinding for LocalKey<Binding> {
 #[macro_export]
 macro_rules! module_environment {
     ($($name:ident),* $(,)?) => {
-        ::std::thread_local! {
-            $(pub static $name: $crate::Binding = $crate::Binding::uninitialized();)*
-        }
+        // One `thread_local!` each, as it recurses over the variables inside it.
+        $(::std::thread_local! {
+            pub static $name: $crate::Binding = $crate::Binding::uninitialized();
+        })*
     };
 }

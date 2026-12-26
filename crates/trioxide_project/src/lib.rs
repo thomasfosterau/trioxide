@@ -12,6 +12,7 @@
 mod cache;
 mod commonjs;
 mod graph;
+mod shake;
 mod tsconfig;
 mod workers;
 

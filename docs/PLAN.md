@@ -1412,6 +1412,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the bytes of `ArrayBuffer`s among the rest. `node:v8` reads and writes V8's format for values; what it
   says of V8 itself is zero, and it has no heap snapshots, `queryObjects` or `promiseHooks`. The active
   domain of `node:domain` is part of the async context, which an uncaught error is reported in.
+- Of the packages in `node_modules`, native programs leave out what they can't reach
+  (`trioxide_project/src/shake.rs`), by the rules of bundlers: `sideEffects` in `package.json`,
+  `/* @__PURE__ */`, and `namespace.name` only using that export. The program's own modules and
+  CommonJS files stay whole.
 - Native programs also compile the packages they import from `node_modules`, resolved as Node does, and
   JSON (`ModuleGraph::include_packages`). A `CommonJS` file becomes two ES modules
   (`trioxide_project/src/commonjs.rs`): one gives its code to the runtime, in the function that Node
