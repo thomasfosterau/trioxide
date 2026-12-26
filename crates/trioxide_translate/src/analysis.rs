@@ -600,6 +600,9 @@ pub struct Analysis {
     /// The member expressions whose value nothing changes where it is stored while the program uses
     /// it, and the `for`-`of` loops that don't change the list they go through.
     pub unchanged: FxHashSet<NodeId>,
+    /// The calls of functions of the program that run nothing but the program's own code, which
+    /// can be seen as a whole, and don't wait for anything.
+    pub quiet: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -2661,6 +2664,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 collector.nodes,
             ),
             unchanged: FxHashSet::default(),
+            quiet: FxHashSet::default(),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {

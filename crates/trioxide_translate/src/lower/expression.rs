@@ -1097,8 +1097,10 @@ impl<'a> Lowerer<'_, 'a> {
                 ("u", bits) => format!("u{}", bits.trim_start_matches(char::is_alphabetic)),
                 (_, bits) => format!("f{}", bits.trim_start_matches(char::is_alphabetic)),
             };
+            let bytes = self.view_bytes(&member.object);
+            let bytes = bytes.map(|it| format!("{it} of ")).unwrap_or_default();
             format!(
-                "js::view_read!({view}, {index}, {little_endian}, {number}, {}, {}, {source})?",
+                "js::view_read!({bytes}{view}, {index}, {little_endian}, {number}, {}, {}, {source})?",
                 read.method,
                 quote(&member.property.name)
             )
