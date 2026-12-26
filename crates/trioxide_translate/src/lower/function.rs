@@ -379,7 +379,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             if *shared == Capture::This
                 && let Some(ty) = self.receiver_of(self.frame)
             {
-                let holding = self.holding(ty, "holding");
+                let holding = self.holding(ty.of, "holding");
                 let value = format!("js::Nullable::of({value})");
                 let _ = writeln!(out, "let {name} = js::Binding::{holding}({value});");
                 continue;
@@ -455,6 +455,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 {
                     continue;
                 }
+                if item.initializer.is_none()
+                    && let Some(symbol) = id.symbol_id.get()
+                    && self.is_borrowed_parameter(symbol)
+                {
+                    self.borrowed.insert(symbol);
+                    let name = self.name(Capture::Symbol(symbol));
+                    let _ = writeln!(out, "let {name} = call.borrowed({index});");
+                    continue;
+                }
                 if let Some(default) = &item.initializer {
                     let key = format!("js::key!({})", quote(&id.name));
                     value = self.with_default(&value, default, &key);
@@ -469,6 +478,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let value = Ex::value(format!("call.rest({})", params.items.len()));
             self.bind(rest, &value, out);
         }
+    }
+
+    /// Whether a parameter can be a reference to the argument, which lasts as long as the call.
+    fn is_borrowed_parameter(&self, symbol: SymbolId) -> bool {
+        let scoping = &self.module.scoping;
+        self.variable(symbol)
+            .is_some_and(|it| it.is_held() && it.stored() == Type::Any && !it.is_checked)
+            // A generator's body runs after the call.
+            && !self.body.is_generator
+            && !scoping.symbol_is_mutated(symbol)
+            && scoping.symbol_redeclarations(symbol).is_empty()
     }
 
     /// Makes a binding that functions use before its declaration runs.
@@ -548,7 +568,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
                 }
-                (Storage::Shared, Type::Instance(_)) => {
+                (Storage::Shared, Type::Instance(_) | Type::Mixed(_)) => {
                     writeln!(out, "let {name} = js::Binding::uninitialized();")
                 }
                 (Storage::Shared, _) => {
@@ -967,7 +987,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.push("call.this".to_owned());
         }
         for index in 0..function.count() {
-            let argument = Ex::value(format!("call.argument({index})"));
+            let argument = Ex::reference(format!("call.borrowed({index})"));
             arguments.push(self.passed(function, index, &argument));
         }
         let arguments = arguments.join(", ");

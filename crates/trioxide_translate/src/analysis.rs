@@ -131,7 +131,7 @@ pub struct Frame {
     /// Whether it uses `arguments` or anything else a caller passes besides arguments and `this`.
     uses_call: bool,
     /// Whether it uses `super`, for which only structs don't need the caller.
-    uses_super: bool,
+    pub uses_super: bool,
     /// Whether it is a closure that only a list's method calls, whose code uses variables like
     /// that around it. Those of its own belong to the frame around it.
     is_inlined: bool,
@@ -2900,10 +2900,14 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
             .get(&symbol)
             .is_some_and(|variable| match variable.storage {
                 Storage::Local | Storage::Cell | Storage::Fixed => true,
-                Storage::Shared => !variable.is_checked,
+                Storage::Shared => {
+                    !variable.is_checked
+                        || always_holds_instance(symbol, scoping, nodes, assignments)
+                }
                 // The variable of an instance says itself if it has none yet.
                 Storage::Static => {
                     (!variable.is_checked
+                        || always_holds_instance(symbol, scoping, nodes, assignments)
                         || variable.is_only_early_in_cycle
                         || is_member(scoping.symbol_name(symbol)))
                         && !opaque.contains(&symbol)
@@ -4694,6 +4698,33 @@ fn private_name_text(name: &str) -> &str {
     } else {
         name
     }
+}
+
+/// Whether a variable is a constant that starts with a literal of an object or list, or with
+/// `new`. Reading it throws before that, and gives the instance after.
+fn always_holds_instance(
+    symbol: SymbolId,
+    scoping: &Scoping,
+    nodes: &AstNodes<'_>,
+    assignments: &[Assigned],
+) -> bool {
+    let [Assigned::Declarator(node)] = assignments else {
+        return false;
+    };
+    let AstKind::VariableDeclarator(declarator) = nodes.kind(*node) else {
+        return false;
+    };
+    scoping
+        .symbol_flags(symbol)
+        .intersects(SymbolFlags::ConstVariable)
+        && declarator.init.as_ref().is_some_and(|value| {
+            matches!(
+                value.get_inner_expression(),
+                Expression::ObjectExpression(_)
+                    | Expression::ArrayExpression(_)
+                    | Expression::NewExpression(_)
+            )
+        })
 }
 
 /// Whether a variable never holds `undefined` because its declaration hasn't run yet.

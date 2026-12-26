@@ -30,6 +30,18 @@ pub fn facts(
         if let Target::Symbol(target) = target {
             facts.set_import(import, target);
         }
+        let is_fixed = match target {
+            Target::Symbol(target) => !world
+                .module(target.module)
+                .semantic
+                .scoping()
+                .symbol_is_mutated(target.symbol),
+            Target::Namespace(_) | Target::Expression(_) => true,
+            Target::External | Target::Unresolved => false,
+        };
+        if is_fixed {
+            facts.set_import_fixed(import);
+        }
     }
     if !results.converged {
         // Nothing the last round computed can be trusted.

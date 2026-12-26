@@ -1,5 +1,6 @@
 //! Lowering: Rust source text for each module.
 
+mod array_views;
 mod assign;
 mod awaits;
 mod bigints;
@@ -27,9 +28,15 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan as _, Span};
 use oxc_str::JSStr;
-use oxc_syntax::{node::NodeId, number::ToJsString as _, symbol::SymbolId};
+use oxc_syntax::{
+    node::NodeId,
+    number::ToJsString as _,
+    symbol::{SymbolFlags, SymbolId},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
+
+use array_views::Items;
 
 use crate::{
     CODE, Program,
@@ -73,6 +80,9 @@ struct Ex {
     tag: Option<String>,
     /// The variable whose instance a reference points into.
     borrows: Option<SymbolId>,
+    /// Code for the value as a `js::Path`, which is where it is stored if it can be. It has to be
+    /// used before any other code of the program runs.
+    path: Option<String>,
 }
 
 /// Code for an `Option<u16>`, the code unit of `text[index]`.
@@ -169,6 +179,7 @@ impl Ex {
             unit: None,
             tag: None,
             borrows: None,
+            path: None,
         }
     }
 
@@ -343,33 +354,111 @@ impl Ex {
     }
 
     /// The property of `object` that `site` names, which is proven to be of type `ty`.
-    fn property(object: &str, site: &str, ty: Type) -> Self {
-        let value = Self::value(format!("js::get_v_at({object}, {site})?"));
+    fn property(object: &Self, site: &str, ty: Type) -> Self {
+        let value = Self::member(object, site);
         if ty != Type::Number {
             return value.known(ty);
         }
-        Self::number(format!("js::get_number_at({object}, {site})?"))
-            .simple()
-            .boxed(value)
+        let code = match object.stored_path() {
+            Some(path) => format!("{path}.number({site})?"),
+            None => format!("js::get_number_at({}, {site})?", object.by_ref()),
+        };
+        Self::number(code).simple().boxed(value)
     }
 
-    /// The element of `object` at an index, which is proven to be of type `ty`. `elements` are
-    /// those of `object`, if it is a typed array.
-    fn element(object: &str, index: &Self, elements: Option<Elements>, ty: Type) -> Self {
-        let value = Self::value(format!("js::get_element({object}, {})?", index.by_ref()));
+    /// The property of `object` that `site` names.
+    fn member(object: &Self, site: &str) -> Self {
+        if site == self::site("length") {
+            return Self::value(match object.stored_path() {
+                Some(path) => format!("{path}.length()?"),
+                None => format!("js::get_length({})?", object.by_ref()),
+            });
+        }
+        let code = match object.stored_path() {
+            Some(path) => format!("{path}.get({site})?"),
+            None => format!("js::get_v_at({}, {site})?", object.by_ref()),
+        };
+        let path = object.as_path().map(|path| format!("{path}.at({site})?"));
+        Self::value(code).with_path(path)
+    }
+
+    /// The property of `object` under the key that `property` is, a reference to which can be
+    /// evaluated without changing any value but Numbers if `is_quiet`.
+    fn plain_element(object: &Self, property: &Self, is_quiet: bool) -> Self {
+        let is_index = property.is_whole() || matches!(property.integer, Some(Integer::Literal(_)));
+        let (at, property) = match property.whole().filter(|_| is_index) {
+            Some(index) => ("_at", index),
+            None => ("", property.by_ref()),
+        };
+        let code = match object.stored_path().filter(|_| is_quiet) {
+            Some(path) => format!("{path}.get_element{at}({property})?"),
+            None => format!("js::get_element{at}({}, {property})?", object.by_ref()),
+        };
+        let path = object.as_path().filter(|_| is_quiet);
+        let path = path.map(|path| format!("{path}.element{at}({property})?"));
+        Self::value(code).with_path(path)
+    }
+
+    fn with_path(self, path: Option<String>) -> Self {
+        Self { path, ..self }
+    }
+
+    /// Code for the value as a `js::Path`, if evaluating it otherwise makes a copy.
+    fn stored_path(&self) -> Option<&str> {
+        match &self.boxed {
+            Some(value) => value.stored_path(),
+            None => self.path.as_deref(),
+        }
+    }
+
+    /// Code for the value as a `js::Path`, if it is stored somewhere.
+    fn as_path(&self) -> Option<String> {
+        if let Some(value) = &self.boxed {
+            return value.as_path();
+        }
+        let is_place = matches!(self.kind, Kind::Variable(_) | Kind::Reference);
+        let path = self.path.clone();
+        path.or_else(|| {
+            (is_place && self.ty == Type::Any).then(|| format!("js::Path::of({})", self.by_ref()))
+        })
+    }
+
+    /// The element of `object` at an index, which is proven to be of type `ty`. `items` are
+    /// those of `object`, if it is a typed array, and `is_quiet` is as for
+    /// [`plain_element`](Self::plain_element).
+    fn element(
+        object: &Self,
+        index: &Self,
+        items: Option<&Items>,
+        ty: Type,
+        is_quiet: bool,
+    ) -> Self {
+        let value = Self::plain_element(object, index, is_quiet);
         if (index.ty, ty.defined()) != (Type::Number, Type::Number) {
             return value.known(ty);
         }
+        let elements = items.map(|it| it.elements);
         let element = if let Some(element) = elements.and_then(Elements::representation) {
-            let (holder, index) = (holder_of(object), index.index());
-            let code = format!("js::get_typed_element::<{element}>({holder}, {index})?");
+            let (holder, index) = (holder_of(&object.by_ref()), index.index());
+            let code = match items.and_then(|it| it.view.as_ref()) {
+                Some(view) => format!("{view}.get({holder}, {index})?"),
+                None => format!("js::get_typed_element::<{element}>({holder}, {index})?"),
+            };
             if elements.and_then(Elements::small_range).is_some() {
                 Self::optional_integer(code)
             } else {
                 Self::optional(Type::OptionalNumber, code)
             }
+        } else if is_quiet && object.stored_path().is_some() {
+            // The object stays where it is.
+            let code = format!("js::OptionalNumber::declared(&{})?", value.code);
+            Self::optional(Type::OptionalNumber, code)
         } else {
-            let code = format!("js::get_number_element({object}, {})?", index.code);
+            let code = format!(
+                "js::get_number_element({}, {})?",
+                object.by_ref(),
+                index.code
+            );
             Self::optional(Type::OptionalNumber, code)
         };
         element.known(ty).boxed(value)
@@ -448,7 +537,10 @@ impl Ex {
             Type::Instance(ty) if ty.is_nullable => format!("{}.is_object()", self.operand()),
             Type::Instance(_) if self.is_pure => "true".to_owned(),
             Type::Instance(_) => format!("({{ let _ = {}; true }})", self.code),
-            _ => format!("js::to_boolean({})", self.by_ref()),
+            _ => match self.stored_path() {
+                Some(path) => format!("{path}.is_true()"),
+                None => format!("js::to_boolean({})", self.by_ref()),
+            },
         }
     }
 
@@ -691,6 +783,8 @@ struct Lowerer<'g, 'a> {
     destructured: Destructured,
     /// The strings whose code units the loops around here have at hand.
     views: Vec<views::View>,
+    /// The typed arrays whose elements the loops around here have at hand.
+    array_views: Vec<array_views::ArrayView>,
     /// The variables that hold a code unit for a String of at most one, and whether they are the
     /// empty String without one, and not `undefined`.
     units: FxHashMap<SymbolId, bool>,
@@ -894,6 +988,7 @@ pub fn program(
             uses_import_meta: false,
             destructured: Destructured::Nested,
             views: Vec::new(),
+            array_views: Vec::new(),
             units: FxHashMap::default(),
             borrowed: FxHashSet::default(),
         };
@@ -1114,6 +1209,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 unit: None,
                 tag: None,
                 borrows: None,
+                path: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,
@@ -1125,10 +1221,22 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Storage::Static if let ty @ Type::Mixed(_) = variable.ty => {
                 Ex::of(ty, format!("{name}.with(js::MixedVariable::get)"))
             }
+            Storage::Shared if let ty @ Type::Mixed(of) = variable.ty => {
+                let of = self.type_name(of);
+                Ex::of(ty, format!("{name}.mixed::<{of}>()"))
+            }
             Storage::Shared | Storage::Static
                 if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) =>
             {
-                Ex::value(format!("{name}.get({})?", quote(self.js_name(symbol))))
+                let key = quote(self.js_name(symbol));
+                if self.is_lasting_binding(self.module, symbol) {
+                    return Ex {
+                        is_pure: false,
+                        ..Ex::reference(format!("{name}.lasting_of({key})?"))
+                    };
+                }
+                Ex::value(format!("{name}.get({key})?"))
+                    .with_path(Some(format!("{name}.path_of({key})?")))
             }
             Storage::Shared | Storage::Static if variable.ty == Type::Number => Ex {
                 ty: Type::Number,
@@ -1137,7 +1245,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Storage::Shared | Storage::Static => {
                 let value = Ex::value(format!("{name}.value()"));
                 if variable.ty == Type::Any {
-                    return value;
+                    if self.is_lasting_binding(self.module, symbol) {
+                        return Ex::reference(format!("{name}.lasting()"));
+                    }
+                    return value.with_path(Some(format!("{name}.path()")));
                 }
                 Ex {
                     ty: variable.ty,
@@ -1216,12 +1327,39 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 self.graph.module(id).analysis.statics[&Capture::Symbol(symbol)].clone(),
             ),
         };
-        let module = &self.graph.module(id).name;
-        if self.cyclic.contains(&id) {
-            Ex::value(format!("crate::{module}::{binding}.get({})?", quote(name)))
-        } else {
-            Ex::value(format!("crate::{module}::{binding}.value()"))
+        let module = self.graph.module(id);
+        let binding = format!("crate::{}::{binding}", module.name);
+        let is_lasting = matches!(resolved, Resolved::Variable(_, symbol) if self.is_lasting_binding(module, symbol));
+        let key = quote(name);
+        match (self.cyclic.contains(&id), is_lasting) {
+            (true, true) => Ex {
+                is_pure: false,
+                ..Ex::reference(format!("{binding}.lasting_of({key})?"))
+            },
+            (true, false) => Ex::value(format!("{binding}.get({key})?"))
+                .with_path(Some(format!("{binding}.path_of({key})?"))),
+            (false, true) => Ex::reference(format!("{binding}.lasting()")),
+            (false, false) => {
+                Ex::value(format!("{binding}.value()")).with_path(Some(format!("{binding}.path()")))
+            }
         }
+    }
+
+    /// Whether a variable in a binding gets a value once, before which nothing reads it without an
+    /// error, so that code can refer to where that is stored for as long as the binding exists.
+    fn is_lasting_binding(&self, module: &Module<'_>, symbol: SymbolId) -> bool {
+        let flags = module.scoping.symbol_flags(symbol);
+        let Some(variable) = module.analysis.variables.get(&symbol) else {
+            return false;
+        };
+        // A class that was a `var` can be `undefined` first.
+        let is_early_class = flags.intersects(SymbolFlags::Class)
+            && (variable.is_checked || self.cyclic.contains(&module.id));
+        matches!(variable.storage, Storage::Shared | Storage::Static)
+            && variable.ty == Type::Any
+            && !is_early_class
+            && !flags.intersects(SymbolFlags::FunctionScopedVariable)
+            && !module.scoping.symbol_is_mutated(symbol)
     }
 
     /// Whether functions capture the value of a variable or of `this`, and not its binding.
@@ -1267,6 +1405,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 let is_reference = match capture {
                     Capture::Symbol(symbol) => {
                         self.module.analysis.by_reference.contains(symbol)
+                            || self.borrowed.contains(symbol)
                             || self
                                 .variable(*symbol)
                                 .is_some_and(|it| it.frame != self.frame)

@@ -449,7 +449,7 @@ struct TextReader<'t> {
 /// Something isn't as expected. [`json_parse`] doesn't use the error.
 #[cold]
 fn other<T>() -> Completion<T> {
-    Err(Throw(Value::Undefined))
+    Err(Throw::new(Value::Undefined))
 }
 
 impl TextReader<'_> {

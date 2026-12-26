@@ -58,17 +58,15 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
 /// `value[property]`.
 #[inline]
 pub fn get_element(value: &Value, property: &Value) -> Completion {
+    if let Some(element) = peek_element(value, property) {
+        return Ok(element.clone());
+    }
     if let (Value::Object(object), Value::Number(index)) = (value, property)
+        && let Slots::TypedArray(array) = object.slots()
         && let Some(index) = exact_index(index.get())
+        && let Some(number) = array.number(index)
     {
-        let element = match object.slots() {
-            Slots::Array(array) => array.get(index),
-            Slots::TypedArray(array) => array.number(index).map(Value::number),
-            _ => None,
-        };
-        if let Some(element) = element {
-            return Ok(element);
-        }
+        return Ok(Value::number(number));
     }
     if value.is_nullish() {
         let name = match property {
@@ -79,6 +77,42 @@ pub fn get_element(value: &Value, property: &Value) -> Completion {
         return get_v(value, &PropertyKey::from(name.as_str()));
     }
     get_v(value, &to_property_key(property)?)
+}
+
+/// The same for an index that is an integer.
+#[inline]
+pub fn get_element_at(value: &Value, index: i64) -> Completion {
+    match peek_element_at(value, index) {
+        Some(element) => Ok(element.clone()),
+        None => get_other_element_at(value, index),
+    }
+}
+
+#[inline(never)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the compiler only has integers that Numbers can be"
+)]
+fn get_other_element_at(value: &Value, index: i64) -> Completion {
+    get_element(value, &Value::number(index as f64))
+}
+
+/// [`peek_element`] for an index that is an integer.
+#[inline]
+pub(crate) fn peek_element_at(value: &Value, index: i64) -> Option<&Value> {
+    let index = u32::try_from(index).ok()?;
+    value.as_object()?.as_array()?.peek(index)
+}
+
+/// An element of an array where it is stored, if it has it. Nothing may change the array while
+/// the reference is used.
+#[inline]
+pub(crate) fn peek_element<'v>(value: &'v Value, property: &Value) -> Option<&'v Value> {
+    if let (Value::Object(object), Value::Number(index)) = (value, property) {
+        object.as_array()?.peek(exact_index(index.get())?)
+    } else {
+        None
+    }
 }
 
 /// [`get_element`] with a Number, of a value whose elements the program declares to be Numbers.
@@ -276,16 +310,17 @@ pub(crate) fn delete_property_or_throw(object: &Object, key: &PropertyKey) -> Co
 pub fn create_data_property_or_throw(
     object: &Object,
     key: &PropertyKey,
-    value: Value,
+    mut value: Value,
 ) -> Completion<()> {
     if object.is_ordinary_without(key) {
         object.store(key, Property::data(value, Attributes::ALL));
         return Ok(());
     }
-    if let PropertyKey::Index(index) = key
-        && object.store_element(*index, &value)
-    {
-        return Ok(());
+    if let PropertyKey::Index(index) = key {
+        match object.store_element(*index, value) {
+            Ok(()) => return Ok(()),
+            Err(unstored) => value = unstored,
+        }
     }
     define_property_or_throw(
         object,

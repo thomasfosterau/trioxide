@@ -1403,7 +1403,7 @@ impl Inspector {
             }
             Ok(value) => self.indented(|own| own.primitive(&value)),
             Err(error) => {
-                let message = get_v(&error.0, &key!("message")).unwrap_or_default();
+                let message = get_v(error.value(), &key!("message")).unwrap_or_default();
                 let message = crate::to_string(&message).map(|text| text.to_string());
                 let message = message.unwrap_or_default();
                 format!("<Inspection threw ({message})>")
@@ -1759,7 +1759,7 @@ fn format_as_number(
 fn format_json(value: &Value) -> Completion<String> {
     match crate::builtins::json_stringify(value) {
         Ok(json) => Ok(crate::to_string(&json)?.to_string()),
-        Err(error) => match get_v(&error.0, &key!("message")) {
+        Err(error) => match get_v(error.value(), &key!("message")) {
             Ok(Value::String(message))
                 if message
                     .to_string()

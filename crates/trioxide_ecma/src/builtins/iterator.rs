@@ -1,14 +1,17 @@
 //! `Iterator`, its helpers and the built-in iterators (ECMA-262 §27.1).
 
-use std::{cell::RefCell, fmt};
+use std::{
+    cell::{OnceCell, RefCell},
+    fmt,
+};
 
 use crate::{
     Attributes, Call, Completion, Iterator, Object, PropertyKey, Symbol, Throw, Value,
-    builtins::{Slots, callback},
+    builtins::{Slots, callback, collections::Cursor},
     call, create_array_from_list, create_iter_result_object, error,
-    function::get_prototype_from_constructor,
+    function::{self, get_prototype_from_constructor},
     get_iterator_direct, key,
-    operations::get_method_at,
+    operations::{create_entry, get_method_at},
     realm::{Intrinsics, intrinsics},
     site,
     site::symbol_site,
@@ -16,7 +19,7 @@ use crate::{
     trace::{Trace, Tracer},
 };
 
-/// The kinds of built-in iterators: each has its own prototype.
+/// The kinds of built-in iterators: each has its own prototype. The last has no steps of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Brand {
     Array,
@@ -28,21 +31,58 @@ pub(crate) enum Brand {
     WrapForValid,
 }
 
-type Next = Box<dyn FnMut() -> Completion<Option<Value>>>;
+/// What gives an iterator's values.
+enum Source {
+    Closure(Box<dyn FnMut() -> Completion<Option<Value>>>),
+    Collection(Cursor, Items),
+}
+
+/// What an iterator over a `Map` or `Set` gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Items {
+    Keys,
+    Values,
+    Entries,
+    /// The entries of a `Set`: each value twice.
+    Pairs,
+}
+
+impl Items {
+    fn of(self, (key, value): (Value, Value)) -> Value {
+        match self {
+            Self::Keys => key,
+            Self::Values => value,
+            Self::Entries | Self::Pairs => {
+                let (key, value) = self.entry((key, value));
+                create_entry(key, value)
+            }
+        }
+    }
+
+    fn entry(self, (key, value): (Value, Value)) -> (Value, Value) {
+        let value = if self == Self::Pairs {
+            key.clone()
+        } else {
+            value
+        };
+        (key, value)
+    }
+
+    fn are_entries(self) -> bool {
+        matches!(self, Self::Entries | Self::Pairs)
+    }
+}
 
 /// A built-in iterator's internal slots.
 pub(crate) struct BuiltinIterator {
     brand: Brand,
     /// `None` once it is done.
-    next: RefCell<Option<Next>>,
+    source: RefCell<Option<Source>>,
     /// What `return` closes.
     underlying: Vec<Value>,
-    /// The values left, for `console.log`.
-    preview: Option<Preview>,
+    /// What it gives, if it is over a `Map` or `Set`.
+    items: Option<Items>,
 }
-
-/// Whether a `Map` or `Set` iterator gives entries, and what gives those left.
-type Preview = (bool, Box<dyn Fn() -> Vec<Value>>);
 
 impl BuiltinIterator {
     /// The values left of an iterator over a `Map` or `Set`, and which it is.
@@ -52,19 +92,60 @@ impl BuiltinIterator {
         } else {
             "Set"
         };
-        let (is_entries, preview) = self.preview.as_ref()?;
-        let is_done = self.next.try_borrow().is_ok_and(|next| next.is_none());
-        Some((
-            name,
-            *is_entries,
-            if is_done { Vec::new() } else { preview() },
-        ))
+        let is_entries = self.items?.are_entries();
+        let values = match &*self.source.borrow() {
+            Some(Source::Collection(cursor, items)) => {
+                let mut cursor = cursor.fork();
+                std::iter::from_fn(|| cursor.next().map(|entry| items.of(entry))).collect()
+            }
+            _ => Vec::new(),
+        };
+        Some((name, is_entries, values))
+    }
+
+    /// Whether a function is the original `next` of such iterators.
+    pub(crate) fn is_original_next(&self, function: &Object) -> bool {
+        self.brand.is_original_next(function)
+    }
+
+    /// The next value, or `None` when it is done.
+    pub(crate) fn advance(&self) -> Completion<Option<Value>> {
+        let Ok(mut slot) = self.source.try_borrow_mut() else {
+            return Err(error::type_error("Generator is already running"));
+        };
+        let value = match &mut *slot {
+            Some(Source::Closure(next)) => next(),
+            Some(Source::Collection(cursor, items)) => Ok(cursor.next().map(|it| items.of(it))),
+            None => Ok(None),
+        };
+        if !matches!(value, Ok(Some(_))) {
+            *slot = None;
+        }
+        value
+    }
+
+    /// Whether it gives the entries of a `Map` or `Set`.
+    pub(crate) fn has_entries(&self) -> bool {
+        self.items.is_some_and(Items::are_entries)
+    }
+
+    /// The next entry of one that [has them](Self::has_entries), without an array for it.
+    pub(crate) fn advance_entry(&self) -> Option<(Value, Value)> {
+        let mut slot = self.source.borrow_mut();
+        let entry = match &mut *slot {
+            Some(Source::Collection(cursor, items)) => cursor.next().map(|it| items.entry(it)),
+            _ => None,
+        };
+        if entry.is_none() {
+            *slot = None;
+        }
+        entry
     }
 }
 
 impl Trace for BuiltinIterator {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        // `next` and `preview` can't be looked into.
+        // `source` can't be looked into.
         self.underlying.trace(tracer);
     }
 }
@@ -83,19 +164,10 @@ pub(crate) fn create(
     create_over(brand, Vec::new(), next)
 }
 
-/// [`create`], for an iterator that `console.log` can look into.
-pub(crate) fn create_with_preview(
-    brand: Brand,
-    is_entries: bool,
-    preview: impl Fn() -> Vec<Value> + 'static,
-    next: impl FnMut() -> Completion<Option<Value>> + 'static,
-) -> Value {
-    build(
-        brand,
-        Vec::new(),
-        Some((is_entries, Box::new(preview))),
-        next,
-    )
+/// An iterator over a `Map` or `Set`.
+pub(crate) fn over_collection(brand: Brand, cursor: Cursor, items: Items) -> Value {
+    let source = Source::Collection(cursor, items);
+    build(brand, Vec::new(), Some(items), source)
 }
 
 fn create_over(
@@ -103,15 +175,10 @@ fn create_over(
     underlying: Vec<Value>,
     next: impl FnMut() -> Completion<Option<Value>> + 'static,
 ) -> Value {
-    build(brand, underlying, None, next)
+    build(brand, underlying, None, Source::Closure(Box::new(next)))
 }
 
-fn build(
-    brand: Brand,
-    underlying: Vec<Value>,
-    preview: Option<Preview>,
-    next: impl FnMut() -> Completion<Option<Value>> + 'static,
-) -> Value {
+fn build(brand: Brand, underlying: Vec<Value>, items: Option<Items>, source: Source) -> Value {
     let intrinsics = intrinsics();
     let prototype = match brand {
         Brand::Array => &intrinsics.array_iterator_prototype,
@@ -126,9 +193,9 @@ fn build(
         Some(prototype.clone()),
         Slots::Iterator(Box::new(BuiltinIterator {
             brand,
-            next: RefCell::new(Some(Box::new(next))),
+            source: RefCell::new(Some(source)),
             underlying,
-            preview,
+            items,
         })),
     )
     .into()
@@ -142,54 +209,48 @@ fn this_iterator(this: &Value, brand: Brand) -> Completion<&BuiltinIterator> {
 }
 
 fn step(iterator: &BuiltinIterator) -> Completion {
-    let Ok(mut slot) = iterator.next.try_borrow_mut() else {
-        return Err(error::type_error("Generator is already running"));
-    };
-    let value = match &mut *slot {
-        Some(next) => next(),
-        None => Ok(None),
-    };
-    if !matches!(value, Ok(Some(_))) {
-        *slot = None;
-    }
-    let value = value?;
+    let value = iterator.advance()?;
     let done = value.is_none();
     Ok(create_iter_result_object(value.into(), done))
 }
 
-fn array_next(call: &Call<'_>) -> Completion {
-    step(this_iterator(call.this, Brand::Array)?)
-}
+thread_local!(static ORIGINAL_NEXT: [OnceCell<Object>; Brand::Helper as usize + 1] =
+    const { [const { OnceCell::new() }; Brand::Helper as usize + 1] });
 
-thread_local!(static ORIGINAL_NEXT: std::cell::OnceCell<Object> = const { std::cell::OnceCell::new() });
+impl Brand {
+    /// Whether a function is the original `next` of iterators of this kind.
+    pub(crate) fn is_original_next(self, function: &Object) -> bool {
+        ORIGINAL_NEXT.with(|all| all.get(self as usize)?.get().map(|next| next == function))
+            == Some(true)
+    }
 
-/// Whether a function is the array iterator's original `next`.
-pub(crate) fn is_original_next(function: &Object) -> bool {
-    ORIGINAL_NEXT.with(|next| next.get() == Some(function))
+    /// Defines `next` of such iterators.
+    fn define_next(self, prototype: &Object, code: function::Code) {
+        let next = function::builtin("next", 0, code);
+        prototype.define(key!("next"), (&next).into(), Attributes::HIDDEN);
+        ORIGINAL_NEXT.with(|all| all[self as usize].set(next).expect("set up once"));
+    }
 }
 
 pub(super) fn set_up(realm: &Intrinsics) {
-    let next = crate::function::builtin("next", 0, array_next);
-    realm
-        .array_iterator_prototype
-        .define(key!("next"), (&next).into(), Attributes::HIDDEN);
-    ORIGINAL_NEXT.with(|original| original.set(next).expect("set up once"));
-    realm
-        .string_iterator_prototype
-        .methods(&[("next", 0, |call| {
-            step(this_iterator(call.this, Brand::String)?)
-        })]);
-    realm.map_iterator_prototype.methods(&[("next", 0, |call| {
+    Brand::Array.define_next(&realm.array_iterator_prototype, |call| {
+        step(this_iterator(call.this, Brand::Array)?)
+    });
+    Brand::String.define_next(&realm.string_iterator_prototype, |call| {
+        step(this_iterator(call.this, Brand::String)?)
+    });
+    Brand::Map.define_next(&realm.map_iterator_prototype, |call| {
         step(this_iterator(call.this, Brand::Map)?)
-    })]);
-    realm.set_iterator_prototype.methods(&[("next", 0, |call| {
+    });
+    Brand::Set.define_next(&realm.set_iterator_prototype, |call| {
         step(this_iterator(call.this, Brand::Set)?)
-    })]);
-    realm
-        .regexp_string_iterator_prototype
-        .methods(&[("next", 0, |call| {
-            step(this_iterator(call.this, Brand::RegExpString)?)
-        })]);
+    });
+    Brand::RegExpString.define_next(&realm.regexp_string_iterator_prototype, |call| {
+        step(this_iterator(call.this, Brand::RegExpString)?)
+    });
+    Brand::Helper.define_next(&realm.iterator_helper_prototype, |call| {
+        step(this_iterator(call.this, Brand::Helper)?)
+    });
     for (prototype, tag) in [
         (
             &realm.regexp_string_iterator_prototype,
@@ -203,13 +264,11 @@ pub(super) fn set_up(realm: &Intrinsics) {
     ] {
         prototype.to_string_tag(tag);
     }
-    realm.iterator_helper_prototype.methods(&[
-        ("next", 0, |call| {
-            step(this_iterator(call.this, Brand::Helper)?)
-        }),
-        ("return", 0, |call| {
+    realm
+        .iterator_helper_prototype
+        .methods(&[("return", 0, |call| {
             let iterator = this_iterator(call.this, Brand::Helper)?;
-            let Ok(mut slot) = iterator.next.try_borrow_mut() else {
+            let Ok(mut slot) = iterator.source.try_borrow_mut() else {
                 return Err(error::type_error("Generator is already running"));
             };
             if slot.take().is_some() {
@@ -219,8 +278,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 }
             }
             Ok(create_iter_result_object(Value::Undefined, true))
-        }),
-    ]);
+        })]);
     realm.wrap_for_valid_iterator_prototype.methods(&[
         ("next", 0, |call| {
             let iterator = this_iterator(call.this, Brand::WrapForValid)?;

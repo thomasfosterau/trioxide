@@ -87,10 +87,7 @@ fn first_direct(list: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     {
         let mut i = js::OptionalNumber::from(0.0);
-        while js::is_less_than(
-            &js::Value::number(i.number()),
-            &js::get_v_at(list, js::site!("length"))?,
-        )? {
+        while js::is_less_than(&js::Value::number(i.number()), &js::get_length(list)?)? {
             {
                 let item = js::get_element(list, &js::Value::number(i.number()))?;
                 if js::to_boolean(&item) {
@@ -126,7 +123,7 @@ fn kind_direct(name: &js::Value) -> js::Completion<js::OptionalNumber> {
     Ok(js::OptionalNumber::UNDEFINED)
 }
 fn forward(call: &js::Call<'_>) -> js::Completion {
-    let target = call.argument(0);
+    let target = call.borrowed(0);
     return Ok({
         let left = js::argument_at(
             call.arguments,

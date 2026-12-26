@@ -15,7 +15,9 @@ use crate::{
     Completion, Holder, PrivateName, Throw, Value, error,
     heap::{self, Header},
     instance::{Cyclic, Instance, Nullable},
+    mixed::Mixed,
     operations::disproved,
+    path::Path,
     trace::{Reference, Trace, Tracer},
 };
 
@@ -204,14 +206,60 @@ impl Binding {
         binding
     }
 
+    /// Initialises or assigns a binding for a union of primitive values and such instances.
+    pub fn hold_mixed<T: 'static>(&self, value: Mixed<T>) {
+        match value {
+            Mixed::Object(instance) => self.hold(Nullable::of(instance)),
+            value => self.hold_primitive(value.value()),
+        }
+    }
+
+    /// The same for instances that can lead back to the binding.
+    pub fn hold_mixed_cyclic<T: Cyclic>(&self, value: Mixed<T>) {
+        match value {
+            Mixed::Object(instance) => self.hold_cyclic(Nullable::of(instance)),
+            value => self.hold_primitive(value.value()),
+        }
+    }
+
+    fn hold_primitive(&self, value: Value) {
+        let _old = self.0.put(Held::Value(value));
+    }
+
+    /// A binding that starts with a value of a union, as `hold_mixed` holds it.
+    pub fn holding_mixed<T: 'static>(value: Mixed<T>) -> Self {
+        let binding = Self::uninitialized();
+        binding.hold_mixed(value);
+        binding
+    }
+
+    /// A binding that starts with a value of a union, as `hold_mixed_cyclic` holds it.
+    pub fn holding_mixed_cyclic<T: Cyclic>(value: Mixed<T>) -> Self {
+        let binding = Self::uninitialized();
+        binding.hold_mixed_cyclic(value);
+        binding
+    }
+
+    /// The value of a binding for a union, or `undefined` before it has one.
+    #[inline]
+    pub fn mixed<T: 'static>(&self) -> Mixed<T> {
+        // SAFETY: cloning a value doesn't change any binding.
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Value(value))) => value.clone().into(),
+            _ => self.instance().into(),
+        }
+    }
+
     /// The value of a binding for instances, or `undefined` before it has one.
+    #[inline]
     pub fn instance<T: 'static>(&self) -> Nullable<T> {
-        let instance: Rc<dyn Any> = match &*self.0.value.borrow() {
-            None => return Nullable::UNDEFINED,
-            Some(Held::Value(value)) => return Nullable::from_nullish(value),
-            Some(Held::Instance(instance)) => instance.clone(),
-            Some(Held::Cyclic(instance)) => instance.clone(),
-            Some(Held::Scope(_)) => disproved(),
+        // SAFETY: counting a reference doesn't change any binding.
+        let instance: Rc<dyn Any> = match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Instance(instance))) => instance.clone(),
+            Ok(Some(Held::Cyclic(instance))) => instance.clone(),
+            Ok(Some(Held::Value(value))) => return Nullable::from_nullish(value),
+            Ok(None) => return Nullable::UNDEFINED,
+            _ => disproved(),
         };
         match instance.downcast() {
             Ok(instance) => Nullable::of(Instance::from_rc(instance)),
@@ -236,6 +284,7 @@ impl Binding {
     }
 
     /// `GetBindingValue`: throws a `ReferenceError` before initialisation.
+    #[inline]
     pub fn get(&self, name: &str) -> Completion {
         checked(&self.0.value, name)
     }
@@ -244,6 +293,38 @@ impl Binding {
     #[inline]
     pub fn value(&self) -> Value {
         known(&self.0.value)
+    }
+
+    /// The start of a chain of property reads at the value, which the compiler knows is
+    /// initialised.
+    #[inline]
+    pub fn path(&self) -> Path<'_> {
+        Path::At(self.lasting())
+    }
+
+    /// The same, but throws a `ReferenceError` before initialisation.
+    #[inline]
+    pub fn path_of(&self, name: &str) -> Completion<Path<'_>> {
+        self.lasting_of(name).map(Path::At)
+    }
+
+    /// The value of a binding that is initialised, and never changes after that.
+    #[inline]
+    pub fn lasting(&self) -> &Value {
+        self.peek().unwrap_or(&Value::Undefined)
+    }
+
+    /// The same, but throws a `ReferenceError` before initialisation.
+    #[inline]
+    pub fn lasting_of(&self, name: &str) -> Completion<&Value> {
+        self.peek().ok_or_else(|| uninitialized(name))
+    }
+
+    /// The value where it is stored, once it is initialised. Nothing may change the binding
+    /// while the reference is used.
+    #[inline]
+    fn peek(&self) -> Option<&Value> {
+        peek(&self.0.value)
     }
 
     /// The Number that the compiler knows it holds.
@@ -329,6 +410,15 @@ fn known(value: &RefCell<Option<Held>>) -> Value {
     }
 }
 
+/// See [`Binding::peek`].
+#[inline]
+fn peek(value: &RefCell<Option<Held>>) -> Option<&Value> {
+    // SAFETY: callers keep to what `Binding::peek` asks.
+    let held = unsafe { value.try_borrow_unguarded() };
+    let held = held.expect("nothing reads a binding while it changes");
+    held.as_ref().map(Held::value)
+}
+
 /// See [`Binding::number`].
 #[inline]
 fn known_number(value: &RefCell<Option<Held>>) -> f64 {
@@ -354,7 +444,31 @@ pub struct Slot<'s> {
     value: &'s RefCell<Option<Held>>,
 }
 
-impl Slot<'_> {
+impl<'s> Slot<'s> {
+    /// See [`Binding::path`].
+    #[inline]
+    pub fn path(self) -> Path<'s> {
+        Path::At(self.lasting())
+    }
+
+    /// See [`Binding::path_of`].
+    #[inline]
+    pub fn path_of(self, name: &str) -> Completion<Path<'s>> {
+        self.lasting_of(name).map(Path::At)
+    }
+
+    /// See [`Binding::lasting`].
+    #[inline]
+    pub fn lasting(self) -> &'s Value {
+        peek(self.value).unwrap_or(&Value::Undefined)
+    }
+
+    /// See [`Binding::lasting_of`].
+    #[inline]
+    pub fn lasting_of(self, name: &str) -> Completion<&'s Value> {
+        peek(self.value).ok_or_else(|| uninitialized(name))
+    }
+
     /// See [`Binding::initialize`].
     pub fn initialize(self, value: Value) {
         self.scope.will_initialize(&value);
@@ -415,6 +529,14 @@ pub trait ModuleBinding {
     fn check(&'static self, name: &str) -> Completion<()>;
     /// See [`Binding::value`].
     fn value(&'static self) -> Value;
+    /// See [`Binding::path`].
+    fn path(&'static self) -> Path<'static>;
+    /// See [`Binding::path_of`].
+    fn path_of(&'static self, name: &str) -> Completion<Path<'static>>;
+    /// See [`Binding::lasting`].
+    fn lasting(&'static self) -> &'static Value;
+    /// See [`Binding::lasting_of`].
+    fn lasting_of(&'static self, name: &str) -> Completion<&'static Value>;
     /// See [`Binding::number`].
     fn number(&'static self) -> f64;
     /// See [`Binding::set_number`].
@@ -463,6 +585,26 @@ impl ModuleBinding for LocalKey<Binding> {
         self.with(Binding::value)
     }
 
+    #[inline]
+    fn path(&'static self) -> Path<'static> {
+        Path::At(self.lasting())
+    }
+
+    #[inline]
+    fn path_of(&'static self, name: &str) -> Completion<Path<'static>> {
+        self.lasting_of(name).map(Path::At)
+    }
+
+    #[inline]
+    fn lasting(&'static self) -> &'static Value {
+        peek_static(self).unwrap_or(&Value::Undefined)
+    }
+
+    #[inline]
+    fn lasting_of(&'static self, name: &str) -> Completion<&'static Value> {
+        peek_static(self).ok_or_else(|| uninitialized(name))
+    }
+
     fn set(&'static self, name: &str, value: Value) -> Completion<()> {
         self.with(|binding| binding.set(name, value))
     }
@@ -484,11 +626,21 @@ impl ModuleBinding for LocalKey<Binding> {
     }
 }
 
+/// The value of a module's binding where it is stored, once it is initialised. Nothing may change
+/// the binding while the reference is used.
+#[inline]
+fn peek_static(binding: &'static LocalKey<Binding>) -> Option<&'static Value> {
+    let value = binding.with(|binding| binding.peek().map(std::ptr::from_ref));
+    // SAFETY: the binding lives as long as its thread runs the program, and callers don't change
+    // it.
+    value.map(|value| unsafe { &*value })
+}
+
 /// Declares a module's top-level bindings.
 #[macro_export]
 macro_rules! module_environment {
     ($($name:ident),* $(,)?) => {
-        // One `thread_local!` each, as it recurses over the variables inside it.
+        // Each on its own, as `thread_local!` recurses for every other it declares.
         $(::std::thread_local! {
             pub static $name: $crate::Binding = $crate::Binding::uninitialized();
         })*

@@ -13,9 +13,9 @@ use std::{fmt::Write as _, path::Path};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BindingPattern,
-    CallExpression, Class, ClassElement, Expression, Function, IdentifierReference, NewTarget,
-    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, Program, PropertyKey, ReturnStatement,
-    Statement, ThisExpression, VariableDeclarator,
+    CallExpression, Class, ClassElement, Expression, Function, IdentifierReference,
+    ImportSpecifier, NewTarget, ObjectExpression, ObjectMethodKind, ObjectPropertyKind, Program,
+    PropertyKey, ReturnStatement, Statement, ThisExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -315,7 +315,9 @@ fn scan(program: &Program<'_>, require: FxHashSet<ReferenceId>, is_commonjs: boo
     let mut scanner = Scanner {
         is_commonjs,
         require,
+        makers: FxHashSet::from_iter(["createRequire".to_owned()]),
         created: FxHashSet::default(),
+        givers: FxHashSet::default(),
         variables: FxHashMap::default(),
         found: Found::default(),
     };
@@ -327,8 +329,12 @@ struct Scanner {
     is_commonjs: bool,
     /// The uses of the wrapper's `require`.
     require: FxHashSet<ReferenceId>,
+    /// What the file calls `createRequire`.
+    makers: FxHashSet<String>,
     /// The variables with functions that `createRequire` made.
     created: FxHashSet<String>,
+    /// The functions that return one of those, as bundlers write to make it when it is needed.
+    givers: FxHashSet<String>,
     /// The variables that hold a required module, for Babel's `export *`.
     variables: FxHashMap<String, String>,
     found: Found,
@@ -446,9 +452,16 @@ impl Scanner {
                 "resolve" => self.is_require(&it.object),
                 _ => false,
             },
-            Expression::CallExpression(it) => callee_name(it) == Some("createRequire"),
+            Expression::CallExpression(it) => self.is_created(it),
             _ => false,
         }
+    }
+
+    /// Whether a call gives a function that `createRequire` made.
+    fn is_created(&self, call: &CallExpression<'_>) -> bool {
+        callee_name(call).is_some_and(|name| self.makers.contains(name))
+            || matches!(call.callee.get_inner_expression(), Expression::Identifier(it)
+                if self.givers.contains(&*it.name))
     }
 
     fn is_require_name(&self, it: &IdentifierReference<'_>) -> bool {
@@ -546,12 +559,36 @@ impl<'a> Visit<'a> for CopyFinder {
 }
 
 impl<'a> Visit<'a> for Scanner {
+    fn visit_import_specifier(&mut self, it: &ImportSpecifier<'a>) {
+        if it.imported.name() == "createRequire" {
+            self.makers.insert(it.local.name.to_string());
+        }
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        walk::walk_function(self, it, flags);
+        let returned = it.body.iter().flat_map(|body| &body.statements);
+        let mut returned = returned.filter_map(|statement| match statement {
+            Statement::ReturnStatement(it) => it.argument.as_ref(),
+            _ => None,
+        });
+        if let Some(id) = &it.id
+            && returned.any(|it| match it.get_inner_expression() {
+                Expression::Identifier(it) => self.created.contains(&*it.name),
+                Expression::CallExpression(it) => self.is_created(it),
+                _ => false,
+            })
+        {
+            self.givers.insert(id.name.to_string());
+        }
+    }
+
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         if let BindingPattern::BindingIdentifier(id) = &it.id
             && let Some(init) = &it.init
         {
             if let Expression::CallExpression(call) = init.get_inner_expression()
-                && callee_name(call) == Some("createRequire")
+                && self.is_created(call)
             {
                 self.created.insert(id.name.to_string());
             } else if let Some(specifier) = self.required(init) {

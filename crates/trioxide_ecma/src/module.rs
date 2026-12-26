@@ -144,7 +144,7 @@ pub async fn evaluate_module(coroutine: &Coroutine, module: Module) -> Statement
                 set_status(
                     other,
                     if depends_on(other, current, &mut Vec::new()) {
-                        ModuleStatus::Evaluated(Err(Throw(value.clone())))
+                        ModuleStatus::Evaluated(Err(Throw::new(value.clone())))
                     } else {
                         ModuleStatus::Linked
                     },
@@ -178,7 +178,7 @@ pub fn require_module(module: Module, namespace: fn() -> Value) -> Completion {
     async_function_start(move |coroutine| async move {
         let evaluated = evaluate_module(&coroutine, module).await;
         kept.replace(Some(match evaluated {
-            Err(crate::Abrupt::Throw(value)) => Err(Throw(value)),
+            Err(crate::Abrupt::Throw(value)) => Err(Throw::new(value)),
             _ => Ok(()),
         }));
         Ok(Value::Undefined)
@@ -268,7 +268,7 @@ pub(crate) fn find_file(modules: ProcessModules, path: &str) -> Completion<Modul
         let error = crate::error::error(&format!(
             "Cannot find module '{path}': it isn't part of the compiled program"
         ));
-        if let Value::Object(object) = &error.0 {
+        if let Value::Object(object) = error.value() {
             object.define("code", "MODULE_NOT_FOUND".into(), Attributes::ALL);
             let stack = crate::create_array_from_list([]);
             object.define("requireStack", stack.into(), Attributes::ALL);

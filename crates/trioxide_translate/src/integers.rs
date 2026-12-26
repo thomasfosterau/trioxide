@@ -9,8 +9,8 @@ use crate::{
     structs::StructId,
 };
 use oxc_ast::ast::{
-    AssignmentExpression, BinaryExpression, CallExpression, Expression, SimpleAssignmentTarget,
-    UpdateExpression,
+    AssignmentExpression, BinaryExpression, CallExpression, ComputedMemberExpression, Expression,
+    SimpleAssignmentTarget, UpdateExpression,
 };
 use oxc_semantic::Scoping;
 use oxc_syntax::{
@@ -213,12 +213,21 @@ impl Analysis {
         ranges: Ranges<'_>,
     ) -> Option<Range> {
         let (text, _) = self.string_call(scoping, it)?;
-        let index = match it
-            .arguments
-            .first()?
-            .as_expression()?
-            .get_inner_expression()
-        {
+        let index = it.arguments.first()?.as_expression()?;
+        let is_inside = self.is_not_negative(scoping, index, ranges)?
+            && self.type_of(scoping, text) == Type::String;
+        is_inside.then_some(Range::UNIT)
+    }
+
+    /// Whether the value of the variable that gives an index of [`Analysis::inside`] is known not to
+    /// be negative.
+    fn is_not_negative(
+        &self,
+        scoping: &Scoping,
+        index: &Expression<'_>,
+        ranges: Ranges<'_>,
+    ) -> Option<bool> {
+        let index = match index.get_inner_expression() {
             // Its value is the one before.
             Expression::UpdateExpression(it) => match &it.argument {
                 SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => id,
@@ -231,9 +240,28 @@ impl Analysis {
             .get_reference(index.reference_id.get()?)
             .symbol_id()?;
         self.variables.get(&symbol)?;
-        let is_inside = ranges(Source::Variable(symbol))?.min >= 0
-            && self.type_of(scoping, text) == Type::String;
-        is_inside.then_some(Range::UNIT)
+        Some(ranges(Source::Variable(symbol))?.min >= 0)
+    }
+
+    /// Whether this is an element of a typed array of small integers, with an index that is inside
+    /// the array.
+    pub fn is_element_inside(&self, scoping: &Scoping, it: &ComputedMemberExpression<'_>) -> bool {
+        self.element_range(scoping, it, &|source| self.source_range(source))
+            .is_some()
+    }
+
+    /// The range of such an element.
+    fn element_range(
+        &self,
+        scoping: &Scoping,
+        it: &ComputedMemberExpression<'_>,
+        ranges: Ranges<'_>,
+    ) -> Option<Range> {
+        let is_inside = self.inside.contains(&it.node_id.get())
+            && self.is_not_negative(scoping, &it.expression, ranges)?;
+        is_inside
+            .then(|| self.typed_element_range(scoping, it))
+            .flatten()
     }
 
     /// The variable, field or call whose value an expression is.
@@ -328,6 +356,7 @@ impl Analysis {
             {
                 self.typed_element_range(scoping, it)?
             }
+            Expression::ComputedMemberExpression(it) => self.element_range(scoping, it, ranges)?,
             Expression::UnaryExpression(it) => match it.operator {
                 UnaryOperator::BitwiseNot if self.is_number(scoping, &it.argument) => Range::I32,
                 UnaryOperator::UnaryNegation if is_literal(&it.argument) => {
