@@ -95,6 +95,10 @@ cache or a counter, are shared only by requests on the same thread. Trioxide nam
 functions change; there can be other shared state that it doesn't find. `TRIOXIDE_THREADS` changes the
 number when a server on several threads starts.
 
+On Linux (x86-64), a server moves its code to pages of 2 MiB when it starts to listen, which takes a few
+milliseconds and some memory and makes large servers faster. Profilers then can't name its functions;
+`TRIOXIDE_LARGE_PAGES=0` leaves the code where it is.
+
 `--target workers` compiles a Cloudflare Worker to a Rust project for
 [workers-rs](https://github.com/cloudflare/workers-rs), in `worker` or where `-o` says. The entry
 exports its handlers by default, and Durable Objects and other entrypoints by name, as Workers do. `wrangler dev` and `wrangler deploy` build the

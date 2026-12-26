@@ -817,6 +817,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/tcp/descriptor.rs"),
     ),
     (
+        "tcp/large_pages.rs",
+        include_str!("../../trioxide_host/src/tcp/large_pages.rs"),
+    ),
+    (
         "tcp/no_passing.rs",
         include_str!("../../trioxide_host/src/tcp/no_passing.rs"),
     ),
