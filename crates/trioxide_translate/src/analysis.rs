@@ -21,10 +21,11 @@ use oxc_ast::{
         BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
         ClassElement, ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement,
         ForOfStatement, FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
-        PrivateFieldExpression, PrivateIdentifier, PropertyDefinition, ReturnStatement,
-        SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, Super, SwitchCase,
-        SwitchStatement, TaggedTemplateExpression, ThisExpression, UnaryExpression,
-        UpdateExpression, VariableDeclarationKind, VariableDeclarator, YieldExpression,
+        ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier, PropertyDefinition,
+        ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
+        Super, SwitchCase, SwitchStatement, TaggedTemplateExpression, ThisExpression,
+        UnaryExpression, UpdateExpression, VariableDeclarationKind, VariableDeclarator,
+        YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -39,6 +40,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    bigints::Width,
     bounds,
     declared::declared_primitive,
     facts::Known,
@@ -158,6 +160,7 @@ impl Type {
                 | Self::Boolean
                 | Self::OptionalNumber
                 | Self::OptionalBoolean
+                | Self::BigInt(_)
         )
     }
 }
@@ -212,6 +215,10 @@ pub enum Type {
     OptionalString,
     /// An instance of a class that is a Rust struct.
     Instance(InstanceType),
+    /// A `BigInt` that a Rust integer of this width holds. While types are inferred, any `BigInt`.
+    BigInt(Width),
+    /// An instance of this struct, `null`, `undefined`, a Boolean, a Number or a String.
+    Mixed(StructId),
     /// Any ECMAScript language value.
     Any,
     /// How what only holds texts that are literals keeps a String. No value has this type.
@@ -227,6 +234,7 @@ impl Type {
         match (self, other) {
             (Self::Unknown, ty) | (ty, Self::Unknown) => ty,
             (a, b) if a == b => a,
+            (Self::BigInt(_), Self::BigInt(_)) => Self::BigInt(Width::Unknown),
             (Self::Undefined, ty) | (ty, Self::Undefined) => ty.or_undefined(),
             (a, b) if a.is_optional() && a == b.or_undefined() => a,
             (a, b) if b.is_optional() && b == a.or_undefined() => b,
@@ -243,7 +251,17 @@ impl Type {
             Self::String | Self::OptionalString | Self::Tag | Self::OptionalTag => {
                 Self::OptionalString
             }
-            Self::Instance(_) | Self::Any | Self::Integer => Self::Any,
+            Self::Instance(_) | Self::Mixed(_) | Self::BigInt(_) | Self::Any | Self::Integer => {
+                Self::Any
+            }
+        }
+    }
+
+    /// The struct of the instances that it has.
+    pub fn structure(self) -> Option<StructId> {
+        match self {
+            Self::Instance(InstanceType { of, .. }) | Self::Mixed(of) => Some(of),
+            _ => None,
         }
     }
 
@@ -292,6 +310,11 @@ pub struct Variable {
     pub range: Option<Range>,
     /// Whether it only ever holds texts that are literals in the program, or `undefined`.
     pub is_tag: bool,
+    /// Whether only code of other modules in a cycle of imports could use it uninitialised.
+    /// That throws, so no program does it that works.
+    is_only_early_in_cycle: bool,
+    /// Whether a function could read this `var` while it is still `undefined`.
+    is_read_early: bool,
     declared: u32,
 }
 
@@ -304,7 +327,9 @@ impl Variable {
     /// The type of what the Rust variable holds.
     pub fn stored(self) -> Type {
         match self.storage {
-            Storage::Local | Storage::Cell if self.range.is_some() => Type::Integer,
+            Storage::Local | Storage::Cell if self.range.is_some() && self.ty == Type::Number => {
+                Type::Integer
+            }
             Storage::Local | Storage::Cell if self.is_tag => tag_type(self.ty),
             _ => self.ty,
         }
@@ -357,6 +382,8 @@ pub struct Direct {
     /// Whether it is a value without an object, which calls find in variables, fields and so on.
     is_value: bool,
     is_async: bool,
+    /// What it returns is always the generator, whose code comes later.
+    is_generator: bool,
 }
 
 /// A function of the module at this place in the [`Graph`].
@@ -404,6 +431,8 @@ pub struct Analysis {
     pub math_is_intrinsic: bool,
     /// What the program can change of the language.
     pub changes: Changes,
+    /// Whether it is known how large integers get, so that `BigInt`s have a width.
+    has_ranges: bool,
     /// The constants that hold a regular expression that is only used for `test`.
     pub patterns: FxHashMap<SymbolId, Pattern>,
     /// The constants whose array can be on the stack.
@@ -1300,14 +1329,17 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     continue;
                 };
                 let name = match &method.key {
-                    oxc_ast::ast::PropertyKey::StaticIdentifier(name) => Some(&name.name),
+                    oxc_ast::ast::PropertyKey::StaticIdentifier(name) => Some(name.name.as_str()),
                     oxc_ast::ast::PropertyKey::PrivateIdentifier(name) => {
                         self.only_for_structs.push(method.value.node_id.get());
-                        Some(&name.name)
+                        Some(name.name.as_str())
                     }
-                    _ => None,
+                    key => {
+                        self.only_for_structs.push(method.value.node_id.get());
+                        structs::symbol_key(key, self.scoping).map(|(name, _)| name)
+                    }
                 };
-                if method.kind.is_get() || method.kind.is_set() {
+                if method.kind.is_get() || method.kind.is_set() || method.value.generator {
                     self.only_for_structs.push(method.value.node_id.get());
                 }
                 if !method.kind.is_constructor()
@@ -1465,22 +1497,22 @@ fn accessor_storage(node: NodeId) -> String {
 impl<'a> Collector<'_, 'a> {
     /// Notes a function that could be called directly, if nothing in it needs its object.
     fn may_be_direct(&mut self, it: &Function<'a>, name: String, symbol: Option<SymbolId>) {
-        if it.generator {
-            return;
-        }
         let (Some(parameters), Some(body)) = (plain_parameters(&it.params), &it.body) else {
             return;
         };
         let frame = self.frame_of[&it.node_id.get()];
         let mut return_statements = std::mem::take(&mut self.frames[frame.0].returns);
         return_statements.sort_unstable();
-        let can_complete = !always_leaves(&body.statements);
+        let can_complete = !it.generator && !always_leaves(&body.statements);
         let direct = Direct {
             name,
             symbol,
             parameters,
             needs_object: symbol.is_none(),
-            returns: if can_complete {
+            returns: if it.generator {
+                return_statements.clear();
+                Type::Any
+            } else if can_complete {
                 Type::Undefined
             } else {
                 Type::Unknown
@@ -1493,6 +1525,7 @@ impl<'a> Collector<'_, 'a> {
             callback: None,
             is_value: false,
             is_async: it.r#async,
+            is_generator: it.generator,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
@@ -1562,6 +1595,7 @@ impl<'a> Collector<'_, 'a> {
             callback: None,
             is_value: false,
             is_async: false,
+            is_generator: false,
         };
         Some((frame, direct))
     }
@@ -1898,14 +1932,17 @@ impl<'s, 'a> Draft<'s, 'a> {
     }
 
     /// Has those functions inside others that need an object not be called directly, and returns
-    /// them.
+    /// them. Generator functions never have both, as those have a `prototype` of their own.
     fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> Vec<NodeId> {
         let frame_of = &self.collector.frame_of;
         let frames = &self.collector.frames;
         let dropped: Vec<NodeId> = self
             .direct
             .iter()
-            .filter(|(id, it)| frames[frame_of[*id].0].is_called && needs_object(it))
+            .filter(|(id, it)| {
+                let is_function = it.is_generator && it.symbol.is_some();
+                (is_function || frames[frame_of[*id].0].is_called) && needs_object(it)
+            })
             .map(|(id, _)| *id)
             .collect();
         for function in &dropped {
@@ -2061,61 +2098,69 @@ impl<'s, 'a> Draft<'s, 'a> {
             frame
         };
 
-        // When each function declaration could first run.
-        let mut first_use: FxHashMap<SymbolId, u32> = collector
-            .hoisted_in_same_frame
-            .iter()
-            .map(|symbol| {
-                let ordinal = if is_cyclic && exported.contains(symbol) {
-                    0
-                } else {
-                    u32::MAX
-                };
-                (*symbol, ordinal)
-            })
-            .collect();
-        // A function can run no earlier than the first statement after it that calls anything.
-        // Other modules can call those of a cyclic one before. Only for top-level variables.
-        let quiet = if is_cyclic {
-            Vec::new()
-        } else {
-            collector.quiet.clone()
-        };
-        let first_run = |created: u32| {
-            quiet.iter().fold(
-                created,
-                |runs, &(start, end)| {
-                    if start <= runs { runs.max(end) } else { runs }
-                },
-            )
-        };
-        loop {
-            let mut changed = false;
-            for reference in references {
-                let Some(&current) = first_use.get(&reference.symbol) else {
-                    continue;
-                };
-                let from = home(frames, reference.frame);
-                let home = frame_of_symbol(reference.symbol);
-                let used = if from == home {
-                    reference.ordinal
-                } else {
-                    let function = &frames[outermost(frames, from, home).0];
-                    match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
-                        Some(&first) => first,
-                        None if home == PROGRAM => first_run(function.created),
-                        None => function.created,
+        // When each function declaration could first run, and other functions of the top level.
+        let first_uses = |is_cyclic: bool| {
+            let mut first_use: FxHashMap<SymbolId, u32> = collector
+                .hoisted_in_same_frame
+                .iter()
+                .map(|symbol| {
+                    let ordinal = if is_cyclic && exported.contains(symbol) {
+                        0
+                    } else {
+                        u32::MAX
+                    };
+                    (*symbol, ordinal)
+                })
+                .collect();
+            // A function can run no earlier than the first statement after it that calls anything.
+            // Other modules can call those of a cyclic one before. Only for top-level variables.
+            let quiet = if is_cyclic {
+                &[][..]
+            } else {
+                &collector.quiet[..]
+            };
+            let first_run = |created: u32| {
+                quiet.iter().fold(
+                    created,
+                    |runs, &(start, end)| {
+                        if start <= runs { runs.max(end) } else { runs }
+                    },
+                )
+            };
+            loop {
+                let mut changed = false;
+                for reference in references {
+                    let Some(&current) = first_use.get(&reference.symbol) else {
+                        continue;
+                    };
+                    let from = home(frames, reference.frame);
+                    let home = frame_of_symbol(reference.symbol);
+                    let used = if from == home && home == PROGRAM {
+                        // A quiet statement only keeps it.
+                        first_run(reference.ordinal)
+                    } else if from == home {
+                        reference.ordinal
+                    } else {
+                        let function = &frames[outermost(frames, from, home).0];
+                        match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
+                            Some(&first) => first,
+                            None if home == PROGRAM => first_run(function.created),
+                            None => function.created,
+                        }
+                    };
+                    if used < current {
+                        first_use.insert(reference.symbol, used);
+                        changed = true;
                     }
-                };
-                if used < current {
-                    first_use.insert(reference.symbol, used);
-                    changed = true;
+                }
+                if !changed {
+                    break;
                 }
             }
-            if !changed {
-                break;
-            }
-        }
+            (first_use, first_run)
+        };
+        let (first_use, first_run) = first_uses(is_cyclic);
+        let without_cycle = is_cyclic.then(|| first_uses(false));
 
         let mut variables: FxHashMap<SymbolId, Variable> = scoping
             .symbol_ids()
@@ -2137,6 +2182,8 @@ impl<'s, 'a> Draft<'s, 'a> {
                     is_checked: false,
                     range: None,
                     is_tag: false,
+                    is_only_early_in_cycle: false,
+                    is_read_early: false,
                     is_early: false,
                     declared: declared.get(&symbol).copied().unwrap_or(0),
                 };
@@ -2162,6 +2209,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 if has_dead_zone && (reference.ordinal < variable.declared || !reference.is_ordered)
                 {
                     variable.is_checked = true;
+                    variable.is_only_early_in_cycle = false;
                     variable.is_early = true;
                 }
                 continue;
@@ -2216,7 +2264,20 @@ impl<'s, 'a> Draft<'s, 'a> {
                     function.created
                 }
             };
+            variable.is_read_early |= is_variable && runs < variable.declared;
             if has_dead_zone && (runs < variable.declared || !reference.is_ordered) {
+                let is_only_in_cycle = reference.is_ordered
+                    && variable.frame == PROGRAM
+                    && without_cycle
+                        .as_ref()
+                        .is_some_and(|(first_use, first_run)| {
+                            let hoisted = function.hoisted.and_then(|it| first_use.get(&it));
+                            let runs =
+                                hoisted.map_or_else(|| first_run(function.created), |it| *it);
+                            runs >= variable.declared
+                        });
+                variable.is_only_early_in_cycle =
+                    is_only_in_cycle && (!variable.is_checked || variable.is_only_early_in_cycle);
                 variable.is_checked = true;
                 variable.is_early = true;
             }
@@ -2305,6 +2366,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             items: Names::default(),
             math_is_intrinsic: collector.math_is_intrinsic,
             changes: Changes::default(),
+            has_ranges: false,
             patterns: FxHashMap::default(),
             arrays: stack::arrays(&collector),
             views: data_views::find(&collector),
@@ -2345,7 +2407,7 @@ impl Analysis {
         for variable in self.variables.values_mut() {
             let is_shared = match variable.storage {
                 Storage::Cell => !variable.stored().is_copied(),
-                Storage::Fixed => matches!(variable.ty, Type::Instance(_)),
+                Storage::Fixed => matches!(variable.ty, Type::Instance(_) | Type::Mixed(_)),
                 _ => false,
             };
             if is_shared {
@@ -2356,7 +2418,11 @@ impl Analysis {
         for symbol in functions.flat_map(|direct| &direct.parameters) {
             if matches!(
                 self.variables[symbol].stored(),
-                Type::Any | Type::String | Type::OptionalString | Type::Instance(_)
+                Type::Any
+                    | Type::String
+                    | Type::OptionalString
+                    | Type::Instance(_)
+                    | Type::Mixed(_)
             ) && !scoping.symbol_is_mutated(*symbol)
                 && scoping.symbol_redeclarations(*symbol).is_empty()
             {
@@ -2456,7 +2522,8 @@ fn find_structs<'a>(
         candidates.extend(found.into_iter().filter(|it| {
             let variable = &variables[&it.symbol];
             let constructor = it.constructor.map(|it| it.node_id.get());
-            !variable.is_checked && constructor.is_none_or(|it| draft.direct.contains_key(&it))
+            let is_initialised = !variable.is_checked || variable.is_only_early_in_cycle;
+            is_initialised && constructor.is_none_or(|it| draft.direct.contains_key(&it))
         }));
         modules.push(structs::ModuleContext {
             program: module.program,
@@ -2485,6 +2552,7 @@ fn find_structs<'a>(
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
             }),
+            narrowing: structs::Narrowing::find(module.program, collector.scoping),
             private_id: Box::new(private_id),
             first_private: first,
         });
@@ -2513,7 +2581,7 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
         references,
         ..
     } = collector;
-    let exported = &links.exported;
+    let opaque = &links.opaque;
     // Uses of others before their declaration are checked.
     let early: FxHashSet<SymbolId> = references
         .iter()
@@ -2542,10 +2610,12 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
             .is_some_and(|variable| match variable.storage {
                 Storage::Local | Storage::Cell | Storage::Fixed => true,
                 Storage::Shared => !variable.is_checked,
-                // The variable of a static member says itself if it has no instance yet.
+                // The variable of an instance says itself if it has none yet.
                 Storage::Static => {
-                    (!variable.is_checked || is_member(scoping.symbol_name(symbol)))
-                        && !exported.contains(&symbol)
+                    (!variable.is_checked
+                        || variable.is_only_early_in_cycle
+                        || is_member(scoping.symbol_name(symbol)))
+                        && !opaque.contains(&symbol)
                 }
                 Storage::Constant => false,
             })
@@ -2603,12 +2673,12 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
         }
         for (symbol, ty) in &structs.variables {
             if let Some(variable) = draft.variables.get_mut(symbol) {
-                variable.ty = Type::Instance(*ty);
+                variable.ty = *ty;
             }
         }
         for (function, ty) in &structs.returns {
             if let Some(direct) = draft.direct.get_mut(function) {
-                direct.returns = Type::Instance(*ty);
+                direct.returns = *ty;
             }
         }
     }
@@ -2749,7 +2819,10 @@ fn is_quiet(scoping: &Scoping, statement: &Statement<'_>) -> bool {
                 .is_none_or(|it| is_class(&it.expression))
             && class.body.body.iter().all(|element| match element {
                 ClassElement::MethodDefinition(it) => !it.key.is_computed(),
-                ClassElement::PropertyDefinition(it) => !it.key.is_computed() && !it.r#static,
+                ClassElement::PropertyDefinition(it) => {
+                    let value = it.value.as_ref().filter(|_| it.r#static);
+                    !it.key.is_computed() && value.is_none_or(|it| is_quiet_value(scoping, it))
+                }
                 ClassElement::TSIndexSignature(_) => true,
                 ClassElement::StaticBlock(_) | ClassElement::AccessorProperty(_) => false,
             })
@@ -2761,7 +2834,7 @@ fn is_quiet(scoping: &Scoping, statement: &Statement<'_>) -> bool {
                     && it
                         .init
                         .as_ref()
-                        .is_none_or(|init| init.is_literal() || init.is_function())
+                        .is_none_or(|init| is_quiet_value(scoping, init))
             })
     };
     match statement {
@@ -2774,8 +2847,83 @@ fn is_quiet(scoping: &Scoping, statement: &Statement<'_>) -> bool {
             oxc_ast::ast::Declaration::VariableDeclaration(it) => is_quiet_variable(it),
             _ => false,
         },
+        Statement::ExpressionStatement(it) => is_quiet_namespace(scoping, &it.expression),
         _ => false,
     }
+}
+
+/// Whether evaluating an expression runs no code of the program, and can't throw.
+fn is_quiet_value(scoping: &Scoping, it: &Expression<'_>) -> bool {
+    match it {
+        Expression::ObjectExpression(it) => it.properties.iter().all(|property| {
+            matches!(property, ObjectPropertyKind::ObjectProperty(it)
+                if !it.key.is_computed() && is_quiet_value(scoping, &it.value))
+        }),
+        Expression::ArrayExpression(it) => it.elements.iter().all(|element| {
+            let value = element.as_expression();
+            value.is_some_and(|it| is_quiet_value(scoping, it))
+        }),
+        Expression::Identifier(it) => {
+            let symbol = it.reference_id.get();
+            let symbol = symbol.and_then(|it| scoping.get_reference(it).symbol_id());
+            symbol.is_some_and(|it| scoping.symbol_flags(it).is_function())
+        }
+        it => it.is_literal() || it.is_function(),
+    }
+}
+
+/// Whether this is what TypeScript makes of a namespace that has nothing but functions:
+/// `(function(N) { function f() { … } N.f = f; })(N || (N = {}))`.
+fn is_quiet_namespace(scoping: &Scoping, it: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = it else {
+        return false;
+    };
+    let Expression::FunctionExpression(function) = call.callee.get_inner_expression() else {
+        return false;
+    };
+    let [BindingPattern::BindingIdentifier(parameter)] = &function
+        .params
+        .items
+        .iter()
+        .map(|it| &it.pattern)
+        .collect::<Vec<_>>()[..]
+    else {
+        return false;
+    };
+    let [Argument::LogicalExpression(argument)] = &call.arguments[..] else {
+        return false;
+    };
+    let Expression::AssignmentExpression(new) = argument.right.get_inner_expression() else {
+        return false;
+    };
+    // An object that this makes has no setters.
+    let is_new = argument.operator == LogicalOperator::Or
+        && matches!(&argument.left, Expression::Identifier(id)
+        if id.reference_id.get().is_some_and(|it| {
+            let symbol = scoping.get_reference(it).symbol_id();
+            symbol.is_some_and(|it| {
+                let flags = scoping.symbol_flags(it);
+                !flags.is_class() && !flags.is_function()
+            })
+        }))
+        && matches!(new.left, AssignmentTarget::AssignmentTargetIdentifier(_))
+        && matches!(&new.right, Expression::ObjectExpression(it) if it.properties.is_empty());
+    let is_export = |it: &Statement<'_>| {
+        let Statement::ExpressionStatement(it) = it else {
+            return matches!(it, Statement::FunctionDeclaration(_));
+        };
+        matches!(&it.expression, Expression::AssignmentExpression(it)
+            if it.operator.is_assign()
+                && is_quiet_value(scoping, &it.right)
+                && matches!(&it.left, AssignmentTarget::StaticMemberExpression(member)
+                    if matches!(&member.object, Expression::Identifier(id)
+                        if id.name == parameter.name)))
+    };
+    let body = function.body.as_ref();
+    is_new
+        && !function.r#async
+        && !function.generator
+        && body.is_some_and(|body| body.statements.iter().all(is_export))
 }
 
 /// The parameters of a function whose parameters are all just names.
@@ -2821,11 +2969,17 @@ impl Direct {
 
     /// The type of what the Rust function returns.
     pub fn result(&self) -> Type {
-        match self.range {
-            Some(_) => Type::Integer,
-            None if self.is_tag => tag_type(self.returns),
-            None => self.returns,
+        match (self.range, self.returns) {
+            (Some(_), Type::Number) => Type::Integer,
+            _ if self.is_tag => tag_type(self.returns),
+            _ => self.returns,
         }
+    }
+
+    /// Whether the Rust function has a variable for what it returns, which code that is in a
+    /// closure sets before the function leaves it.
+    pub fn keeps_result(&self) -> bool {
+        !self.is_callback() && !self.is_value() && !self.is_generator()
     }
 
     /// What its caller does with what it returns.
@@ -2841,12 +2995,31 @@ impl Direct {
 
     /// Whether it is an async function. What it returns is then what its promise is for.
     pub fn is_async(&self) -> bool {
-        self.is_async
+        self.is_async && !self.is_generator
+    }
+
+    pub fn is_generator(&self) -> bool {
+        self.is_generator
+    }
+
+    /// Whether it is an async generator.
+    pub fn is_async_generator(&self) -> bool {
+        self.is_async && self.is_generator
+    }
+
+    /// Whether its code can suspend, and another function starts it.
+    pub fn is_coroutine(&self) -> bool {
+        self.is_async || self.is_generator
     }
 
     /// The class of a method.
     pub fn class_name(&self) -> &str {
         self.name.split(' ').next().unwrap_or_default()
+    }
+
+    /// The symbol that names a method, as errors show it.
+    pub fn symbol_name(&self) -> &'static str {
+        structs::symbol_name(self.name.ends_with("[Symbol.asyncIterator]"))
     }
 
     /// The variables of its parameters.
@@ -2957,7 +3130,7 @@ fn update_results(analyses: &mut [Analysis], place: usize) -> bool {
     for it in calls.values_mut().chain(targets) {
         let function = &analyses[it.module].direct[&it.function];
         let returns = function.returns;
-        it.is_async = function.is_async;
+        it.is_async = function.is_async();
         has_changed |= it.returns != returns;
         it.returns = returns;
     }
@@ -3130,7 +3303,7 @@ impl Analysis {
                         }
                         Storage::Constant => false,
                     };
-                    can_be_typed && !matches!(variable.ty, Type::Instance(_))
+                    can_be_typed && variable.ty.structure().is_none()
                 }) && (self.known.symbol(**symbol) != Type::Any
                     || declared_type(scoping, **symbol).is_some()
                     || !assignments
@@ -3146,9 +3319,8 @@ impl Analysis {
                 .variables
                 .get(&reference.symbol)
                 .is_some_and(|variable| {
-                    // Functions that use it are called later.
                     let is_same = home(&collector.frames, reference.frame) == variable.frame;
-                    is_same && reference.ordinal < variable.declared
+                    variable.is_read_early || is_same && reference.ordinal < variable.declared
                 })
             {
                 candidates.retain(|symbol| *symbol != reference.symbol);
@@ -3213,7 +3385,12 @@ impl Analysis {
                             }
                             _ => Type::Any,
                         },
-                        Assigned::Update(_) if matches!(current, Type::Number | Type::Unknown) => {
+                        Assigned::Update(_)
+                            if matches!(
+                                current,
+                                Type::Number | Type::BigInt(_) | Type::Unknown
+                            ) =>
+                        {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
@@ -3252,7 +3429,9 @@ impl Analysis {
             let results: Vec<(NodeId, Type)> = self
                 .direct
                 .iter()
-                .filter(|(_, function)| !matches!(function.returns, Type::Any | Type::Instance(_)))
+                .filter(|(_, function)| {
+                    function.returns != Type::Any && function.returns.structure().is_none()
+                })
                 .map(|(id, function)| {
                     let ty = |node: &NodeId| match nodes.kind(*node) {
                         AstKind::ReturnStatement(statement) => statement
@@ -3280,7 +3459,7 @@ impl Analysis {
             }
             for &(of, field, value) in &parts.field_values {
                 let current = self.structs.all[of.0].fields[field].ty;
-                if matches!(current, Type::Any | Type::Instance(_)) {
+                if current == Type::Any || current.structure().is_some() {
                     continue;
                 }
                 let ty = current.join(match value {
@@ -3293,7 +3472,7 @@ impl Analysis {
                             .map_or(Type::Any, |operator| binary_type(operator, current, right))
                     }
                     structs::Assigned::Update(_) => match current {
-                        Type::Number | Type::Unknown => current,
+                        Type::Number | Type::BigInt(_) | Type::Unknown => current,
                         _ => Type::Any,
                     },
                     structs::Assigned::Property(object, name) => self
@@ -3478,14 +3657,29 @@ impl Analysis {
         if let Some(ty) = self.structs.types.get(&expression.node_id()) {
             return Type::Instance(*ty);
         }
+        if self.structs.class_names.contains_key(&expression.node_id()) {
+            return Type::String;
+        }
+        if let Some(ty) = self.structs.mixed.get(&expression.node_id()) {
+            return *ty;
+        }
         match self.type_of_syntax(scoping, expression) {
             Type::Any => self.known.node(expression.node_id()),
             // The program may have found out that it isn't `undefined`.
             ty if ty.is_optional() && self.known.node(expression.node_id()) == ty.defined() => {
                 ty.defined()
             }
+            Type::BigInt(_) if self.has_ranges => self
+                .bigint_range(scoping, expression)
+                .map_or(Type::Any, |range| Type::BigInt(Width::of(range))),
             ty => ty,
         }
+    }
+
+    /// The type of what a call or getter gives that calls functions directly.
+    pub fn type_of_called(&self, call: NodeId) -> Option<Type> {
+        let (ty, is_async) = self.called_function(call)?;
+        (!is_async).then_some(ty)
     }
 
     /// The call that an `await` is of, if that calls an async function directly.
@@ -3515,7 +3709,7 @@ impl Analysis {
             return Some((function.returns, function.is_async));
         }
         let function = self.direct.get(self.direct_calls.get(&call)?)?;
-        Some((function.returns, function.is_async))
+        Some((function.returns, function.is_async()))
     }
 
     fn type_of_syntax(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
@@ -3527,6 +3721,7 @@ impl Analysis {
                 Type::Number
             }
             Expression::NumericLiteral(_) => Type::Number,
+            Expression::BigIntLiteral(_) => Type::BigInt(Width::Unknown),
             Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Type::String,
             Expression::BooleanLiteral(_) | Expression::PrivateInExpression(_) => Type::Boolean,
             Expression::Identifier(id) => self.type_of_reference(scoping, id),
@@ -3557,7 +3752,7 @@ impl Analysis {
             Expression::UpdateExpression(it) => match &it.argument {
                 SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                     match self.type_of_reference(scoping, id) {
-                        ty @ (Type::Number | Type::Unknown) => ty,
+                        ty @ (Type::Number | Type::BigInt(_) | Type::Unknown) => ty,
                         _ => self.known.node(id.node_id.get()),
                     }
                 }
@@ -3580,7 +3775,7 @@ impl Analysis {
                 }
                 // Awaiting a primitive value gives that.
                 None => match ty(&it.argument) {
-                    Type::Instance(_) => Type::Any,
+                    Type::Instance(_) | Type::Mixed(_) => Type::Any,
                     ty => ty,
                 },
             },
@@ -3627,6 +3822,7 @@ impl Analysis {
                 Type::Boolean
             }
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
+            it if self.bigint_call(scoping, it).is_some() => Type::BigInt(Width::Unknown),
             it if let Some(function) = self.built_in(scoping, it) => function.returns,
             it if self.to_fixed(scoping, it).is_some() => Type::String,
             it if let Some((list, method)) = self.list_call(it) => {
@@ -4148,6 +4344,8 @@ fn has_string_methods(ty: Type) -> bool {
 fn numeric_type(left: Type, right: Type) -> Type {
     match (left.defined(), right.defined()) {
         (Type::Number, _) | (_, Type::Number) => Type::Number,
+        // They can't be mixed with others.
+        (Type::BigInt(_), _) | (_, Type::BigInt(_)) => Type::BigInt(Width::Unknown),
         (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
         _ => Type::Any,
     }
@@ -4159,7 +4357,10 @@ pub fn binary_type(operator: BinaryOperator, left: Type, right: Type) -> Type {
         BinaryOperator::Addition => match (left.defined(), right.defined()) {
             (Type::Number, Type::Number) => Type::Number,
             (Type::String, _) | (_, Type::String) => Type::String,
-            (Type::Unknown | Type::Number, Type::Unknown | Type::Number) => Type::Unknown,
+            (Type::BigInt(_), Type::BigInt(_)) => Type::BigInt(Width::Unknown),
+            (Type::Unknown | Type::Number, Type::Unknown | Type::Number)
+            | (Type::Unknown, Type::BigInt(_))
+            | (Type::BigInt(_), Type::Unknown) => Type::Unknown,
             _ => Type::Any,
         },
         BinaryOperator::ShiftRightZeroFill => Type::Number,

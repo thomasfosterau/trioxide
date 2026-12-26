@@ -19,120 +19,90 @@ fn main() -> ::std::process::ExitCode {
 use trioxide_ecma as js;
 use js::ModuleBinding as _;
 js::module_environment! {
-    COUNT, DELAYED, NAMESPACE
+    NAMESPACE
 }
-fn count(call: &js::Call<'_>) -> js::Completion {
-    let limit = js::to_number(&call.argument(0))?;
-    js::generator_start(
-        call,
-        {
-            let call = call.to_owned();
-            move |coroutine| async move {
-                let call = call.borrow();
-                {
-                    let mut index = js::OptionalNumber::from(0.0);
-                    while index.number() < limit {
-                        {
-                            let skip = coroutine.yield_value(index.value()).await?;
-                            index = js::OptionalNumber::declared(
-                                &js::add(
-                                    &index.value(),
-                                    &{
-                                        let left = skip.clone();
-                                        if left.is_nullish() {
-                                            js::Value::number(0.0)
-                                        } else {
-                                            left
-                                        }
-                                    },
-                                )?,
-                            )?;
-                        }
-                        index = js::OptionalNumber::from(index.number() + 1.0);
-                    }
-                }
-                return Ok(js::string!("done"));
+async fn count_direct(
+    coroutine: &js::Coroutine,
+    limit: i64,
+) -> js::StatementCompletion<js::Value> {
+    {
+        let mut index = js::OptionalNumber::from(0.0);
+        while index.number() < (limit as f64) {
+            {
+                let skip = coroutine.yield_value(index.value()).await?;
+                index = js::OptionalNumber::declared(
+                    &js::add(
+                        &index.value(),
+                        &{
+                            let left = skip.clone();
+                            if left.is_nullish() { js::Value::number(0.0) } else { left }
+                        },
+                    )?,
+                )?;
             }
-        },
-    )
+            index = js::OptionalNumber::from(index.number() + 1.0);
+        }
+    }
+    return Ok(js::string!("done"));
 }
-fn delayed(call: &js::Call<'_>) -> js::Completion {
-    let values = call.argument(0);
-    js::async_generator_start(
-        call,
-        {
-            let call = call.to_owned();
-            move |coroutine| async move {
-                let call = call.borrow();
-                {
-                    let mut iterator = js::get_iterator(&values, "values")?;
-                    while let Some(value_2) = iterator.step_value()? {
-                        match iterator
-                            .close_after(
-                                async {
-                                    let value = js::OptionalNumber::declared(&value_2)?;
-                                    coroutine
-                                        .async_yield_value(
-                                            coroutine
-                                                .await_value(
-                                                    js::Method::member(
-                                                            &js::global_at(js::site!("Promise"))?,
-                                                            js::site!("resolve"),
-                                                        )?
-                                                        .call(
-                                                            &[js::Value::number(value.number() * 2.0)],
-                                                            "Promise.resolve",
-                                                        )?,
-                                                )
-                                                .await?,
-                                        )
-                                        .await?;
-                                    Ok::<(), js::Abrupt>(())
-                                }
-                                    .await,
+fn count_direct_start(argument_0: i64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::generator(move |coroutine| async move {
+        Ok(self::count_direct(&coroutine, argument_0).await?)
+    })
+}
+async fn delayed_direct(
+    coroutine: &js::Coroutine,
+    values: &js::Value,
+) -> js::StatementCompletion<js::Value> {
+    {
+        let mut iterator = js::get_iterator(values, "values")?;
+        while let Some(value_2) = iterator.step_value()? {
+            match iterator
+                .close_after(
+                    async {
+                        let value = js::OptionalNumber::declared(&value_2)?;
+                        coroutine
+                            .async_yield_value(
+                                coroutine
+                                    .await_value(
+                                        js::Method::member(
+                                                &js::global_at(js::site!("Promise"))?,
+                                                js::site!("resolve"),
+                                            )?
+                                            .call(
+                                                &[js::Value::number(value.number() * 2.0)],
+                                                "Promise.resolve",
+                                            )?,
+                                    )
+                                    .await?,
                             )
-                        {
-                            Ok(()) => {}
-                            Err(js::Abrupt::Throw(error)) => {
-                                return Err(js::Throw(error).into());
-                            }
-                            Err(js::Abrupt::Return(result)) => {
-                                return Ok(result);
-                            }
-                            Err(_) => unreachable!(),
-                        }
+                            .await?;
+                        Ok::<(), js::Abrupt>(())
                     }
+                        .await,
+                )
+            {
+                Ok(()) => {}
+                Err(js::Abrupt::Throw(error)) => return Err(js::Throw(error).into()),
+                Err(js::Abrupt::Return(result)) => {
+                    return Ok(result);
                 }
-                Ok(js::Value::Undefined)
+                Err(_) => unreachable!(),
             }
-        },
-    )
+        }
+    }
+    Ok(js::Value::Undefined)
+}
+fn delayed_direct_start(argument_0: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let argument_0 = argument_0.clone();
+    js::async_generator(move |coroutine| async move {
+        Ok(self::delayed_direct(&coroutine, &argument_0).await?)
+    })
 }
 /// Creates the module's functions.
-pub fn instantiate() {
-    COUNT
-        .initialize(
-            js::function_create(
-                    js::FunctionKind::Generator,
-                    &js::key!("count"),
-                    1,
-                    [],
-                    count,
-                )
-                .into(),
-        );
-    DELAYED
-        .initialize(
-            js::function_create(
-                    js::FunctionKind::AsyncGenerator,
-                    &js::key!("delayed"),
-                    1,
-                    [],
-                    delayed,
-                )
-                .into(),
-        );
-}
+pub fn instantiate() {}
 /// Runs the module.
 pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
     let collect = js::Value::Object(
@@ -148,16 +118,8 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                     let all = js::Value::Object(js::create_array_from_list([]));
                     {
                         let mut iterator = js::get_async_iterator(
-                            &js::call_function(
-                                &DELAYED.value(),
-                                &[
-                                    js::call_function(
-                                        &COUNT.value(),
-                                        &[js::Value::number(3.0)],
-                                        "count",
-                                    )?,
-                                ],
-                                "delayed",
+                            &self::delayed_direct_start(
+                                &self::count_direct_start(3_i64)?,
                             )?,
                             "delayed(...)",
                         )?;

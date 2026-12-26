@@ -65,6 +65,9 @@ impl<'t> Part<'t> {
     #[inline]
     pub fn between(text: &'t JsString, start: Option<f64>, end: Option<f64>) -> Self {
         let (start, end) = between(text, start, end);
+        if end - start == text.len() {
+            return Self(Content::Text(text));
+        }
         Self(Content::Units(text.units().range(start, end)))
     }
 
@@ -149,10 +152,13 @@ pub fn append(text: &mut JsString, parts: &[Part<'_>]) -> Completion<()> {
 }
 
 fn copied(parts: &[Part<'_>], length: usize) -> JsString {
-    match parts {
-        [Part(Content::Text(text))] => JsString::clone(text),
-        _ => JsString::joining(length, parts.iter().map(Part::units)),
+    // Often nothing is before the last one.
+    if let [.., Part(Content::Text(text))] = parts
+        && text.len() == length
+    {
+        return JsString::clone(text);
     }
+    JsString::joining(length, parts.iter().map(Part::units))
 }
 
 /// `ToString` of what `+` adds to a String.

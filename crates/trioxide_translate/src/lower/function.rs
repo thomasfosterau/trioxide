@@ -17,6 +17,7 @@ use crate::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
         Variable,
     },
+    bound_methods::bound_name,
     class_variables::had_no_dead_zone,
     names::Names,
     stack::is_leaf,
@@ -160,10 +161,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             this.code(None, Some(&it.params), code)
         });
         let kind = if it.r#async { "Async" } else { "Method" };
+        let name = bound_name(it).map(|name| format!("js::key!({})", quote(&name)));
         self.create(
             frame,
             kind,
-            key,
+            name.as_deref().unwrap_or(key),
             &it.params,
             &format!("|call| {{ {code} }}"),
         )
@@ -220,6 +222,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 {
                     if !is_left {
                         run.push_str("Ok(js::Nullable::UNDEFINED)");
+                    }
+                } else if matches!(self.body.returns, Type::Mixed(_)) {
+                    if !is_left {
+                        run.push_str("Ok(js::Mixed::Undefined)");
                     }
                 } else if self.body.returns.is_optional() || self.body.returns == Type::OptionalTag
                 {
@@ -491,7 +497,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 // One for instances is empty until its first declaration, which runs before
                 // anything uses it.
                 (Storage::Constant | Storage::Cell | Storage::Fixed, _)
-                | (Storage::Static, Type::Instance(_)) => Ok(()),
+                | (Storage::Static, Type::Instance(_) | Type::Mixed(_)) => Ok(()),
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
                 }
@@ -505,6 +511,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     writeln!(out, "let mut {name} = js::Tag::UNDEFINED;")
                 }
                 (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
+                (Storage::Local, Type::BigInt(_)) => writeln!(out, "let mut {name} = 0;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
                 (Storage::Local, ty) if ty.is_optional() => {
                     writeln!(out, "let mut {name} = {};", super::undefined(ty))
@@ -513,7 +520,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     writeln!(out, "let mut {name} = js::JsString::empty();")
                 }
                 // Its first declaration always runs before anything uses it.
-                (Storage::Local, ty @ Type::Instance(_)) => {
+                (Storage::Local, ty @ (Type::Instance(_) | Type::Mixed(_))) => {
                     writeln!(out, "let mut {name}: {};", self.representation(ty))
                 }
                 (Storage::Local, _) => writeln!(out, "let mut {name} = js::Value::Undefined;"),
@@ -694,6 +701,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
+                (Type::Mixed(to), Type::Mixed(from)) if to == from => argument.by_ref(),
                 (Type::Instance(to), Type::Instance(_)) if argument.kind != Kind::Owned => {
                     let convert = if to.is_nullable {
                         "as_nullable"
@@ -705,7 +713,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                     argument.string_ref()
                 }
-                (Type::Instance(_) | Type::OptionalString, _) => {
+                (Type::Instance(_) | Type::Mixed(_) | Type::OptionalString, _) => {
                     format!("&{}", argument.represented_as(ty))
                 }
                 (Type::String, _) => format!("js::known_string({})", argument.by_ref()),
@@ -763,7 +771,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let frame = analysis.frame_of[&id];
         let body = Body {
             returns: function.result(),
-            is_async: function.is_async(),
+            is_async: function.is_async() || function.is_async_generator(),
+            is_generator: function.is_generator(),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             ..Body::PLAIN
@@ -825,7 +834,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 this.declare(symbol, &value, &mut out);
                 signature.push(format!("{name}: {representation}"));
             }
-            out.push_str(&this.code(None, None, code));
+            let code = this.code(None, None, code);
+            if code.contains("returned = Some(") {
+                let ty = this.representation(function.result());
+                let _ = write!(out, "let mut returned: ::std::option::Option<{ty}> = None;");
+            }
+            out.push_str(&code);
             out
         });
         let name = self.names.direct[self.place][&id].clone();
@@ -839,14 +853,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         } else {
             ""
         };
-        if function.is_async() {
+        if function.is_coroutine() {
             let signature = signature.join(", ");
+            // One that is told to return completes with that.
+            let completion = if function.is_generator() {
+                "js::StatementCompletion<js::Value>".to_owned()
+            } else {
+                format!("js::Completion{returns}")
+            };
             let _ = write!(
                 self.items,
-                "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> js::Completion{returns} {{ {code} }}\n",
+                "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> {completion} {{ {code} }}\n",
             );
             let suspends = code.contains("coroutine");
-            self.starting_function(&name, public, &types, function.result(), suspends);
+            self.starting_function(&name, public, &types, function, suspends);
             return;
         }
         let depth = if is_leaf(&code) {
@@ -891,7 +911,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.push(self.passed(function, index, &argument));
         }
         let arguments = arguments.join(", ");
-        if function.is_async() {
+        if function.is_coroutine() {
             return format!("js::Depth::replace(|| self::{name}_start({arguments}))");
         }
         let call = format!("js::Depth::replace(|| self::{name}({arguments}))");
@@ -979,7 +999,7 @@ pub(super) fn direct_names(
     let (mut direct, mut new) = (FxHashMap::default(), FxHashMap::default());
     for (id, function) in functions {
         let name = names.variable(&format!("{}_direct", function.name));
-        if function.is_async() {
+        if function.is_coroutine() {
             names.variable(&format!("{name}_start"));
         }
         direct.insert(*id, name);

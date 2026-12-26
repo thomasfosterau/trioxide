@@ -34,39 +34,59 @@ js::module_environment! {
     NAMESPACE
 }
 struct List {
-    elements: js::Elements<js::Value>,
+    elements: js::Elements<js::Nullable<List_2>>,
 }
 impl js::List for List {
-    type Element = js::Value;
-    fn holding(elements: js::Elements<js::Value>) -> Self {
+    type Element = js::Nullable<List_2>;
+    fn holding(elements: js::Elements<js::Nullable<List_2>>) -> Self {
         List { elements }
     }
-    fn elements(&self) -> &js::Elements<js::Value> {
+    fn elements(&self) -> &js::Elements<js::Nullable<List_2>> {
         &self.elements
     }
 }
-fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+fn list_new<const N: usize>(elements: [js::Nullable<List_2>; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn search_direct(rows: &js::Instance<List>, wanted: js::Tag) -> js::Completion {
+struct List_2 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_2 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn search_direct(
+    rows: &js::Instance<List>,
+    wanted: js::Tag,
+) -> js::Completion<js::Nullable<List_2>> {
     let _depth = js::Depth::enter()?;
+    let mut returned: ::std::option::Option<js::Nullable<List_2>> = None;
     {
         let mut iterator = rows.clone().iterate();
         'l1: while let Some(value) = iterator.next() {
             let row = value;
             {
-                let mut iterator_2 = js::iterate(&row, "row")?;
-                while let Some(value_2) = iterator_2.step_value()? {
-                    let cell = js::into_string(value_2.clone());
+                let mut iterator_2 = row.clone().iterate("row")?;
+                while let Some(value_2) = iterator_2.next() {
+                    let cell = value_2;
                     let completion = (|| -> js::StatementCompletion {
                         match (|| -> js::StatementCompletion {
-                            if cell.is("") {
+                            if cell == const { js::Tag::of(&crate::TAGS, "") } {
                                 return Err(js::Abrupt::Continue(1));
                             }
-                            if cell == wanted.text(&crate::TAGS).known_string() {
-                                return Err(js::Abrupt::Return(row.clone()));
+                            if cell == wanted {
+                                returned = Some(row.clone());
+                                return Err(js::Abrupt::Return(js::Value::Undefined));
                             }
-                            if cell.is("stop") {
+                            if cell == const { js::Tag::of(&crate::TAGS, "stop") } {
                                 return Err(js::Abrupt::Break(1));
                             }
                             Ok(())
@@ -118,7 +138,12 @@ fn search_direct(rows: &js::Instance<List>, wanted: js::Tag) -> js::Completion {
                                 &js::global_at(js::site!("console"))?,
                                 js::site!("log"),
                             )?
-                            .call(&[js::Value::String(cell.clone())], "console.log")?;
+                            .call(
+                                &[
+                                    js::Value::String(cell.text(&crate::TAGS).known_string()),
+                                ],
+                                "console.log",
+                            )?;
                     }
                     match completion {
                         Ok(()) => {}
@@ -126,16 +151,12 @@ fn search_direct(rows: &js::Instance<List>, wanted: js::Tag) -> js::Completion {
                             return Err(js::Throw(error).into());
                         }
                         Err(js::Abrupt::Return(result)) => {
-                            let result = result;
-                            iterator_2.close()?;
-                            return Ok(result);
+                            return Ok(returned.take().unwrap());
                         }
                         Err(js::Abrupt::Break(1)) => {
-                            iterator_2.close()?;
                             break 'l1;
                         }
                         Err(js::Abrupt::Continue(1)) => {
-                            iterator_2.close()?;
                             continue 'l1;
                         }
                         Err(_) => unreachable!(),
@@ -144,7 +165,7 @@ fn search_direct(rows: &js::Instance<List>, wanted: js::Tag) -> js::Completion {
             }
         }
     }
-    return Ok(js::Value::Null);
+    return Ok(js::Nullable::NULL);
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -152,24 +173,24 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     {
         let discriminant = 'chain2: {
-            js::OptionalNumber::declared(
-                &js::get_v_at(
-                    &{
+            js::OptionalNumber::from(
+                f64::from(
+                    ({
                         let base = self::search_direct(
                             &self::list_new([
-                                js::Value::Object(
-                                    js::create_array_from_list([js::string!("a")]),
+                                js::Nullable::of(
+                                    self::list_new_2([const { js::Tag::of(&crate::TAGS, "a") }]),
                                 ),
-                                js::Value::Object(
-                                    js::create_array_from_list([
-                                        js::string!(""),
-                                        js::string!("x"),
+                                js::Nullable::of(
+                                    self::list_new_2([
+                                        const { js::Tag::of(&crate::TAGS, "") },
+                                        const { js::Tag::of(&crate::TAGS, "x") },
                                     ]),
                                 ),
-                                js::Value::Object(
-                                    js::create_array_from_list([
-                                        js::string!("b"),
-                                        js::string!("c"),
+                                js::Nullable::of(
+                                    self::list_new_2([
+                                        const { js::Tag::of(&crate::TAGS, "b") },
+                                        const { js::Tag::of(&crate::TAGS, "c") },
                                     ]),
                                 ),
                             ]),
@@ -178,11 +199,11 @@ pub fn evaluate() -> js::Completion<()> {
                         if base.is_nullish() {
                             break 'chain2 js::OptionalNumber::UNDEFINED;
                         }
-                        base
-                    },
-                    js::site!("length"),
-                )?,
-            )?
+                        base.known()
+                    })
+                        .length(),
+                ),
+            )
         };
         's1: {
             let case = if discriminant == 1.0 {

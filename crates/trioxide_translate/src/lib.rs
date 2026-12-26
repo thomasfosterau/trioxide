@@ -14,29 +14,35 @@
 //! What can't be compiled ahead of time (`eval`, `with`) is an error with its position.
 
 mod analysis;
+mod bigints;
 mod block_functions;
+mod bound_methods;
 mod bounds;
 mod class_variables;
 mod commonjs;
 mod declared;
+mod default_exports;
 mod environment;
 mod facts;
 mod features;
 mod globals;
 mod integers;
 mod intrinsics;
+mod keys;
 mod library;
 mod lower;
 mod module;
 mod named_callbacks;
 mod names;
 mod patterns;
+mod reads;
+mod rests;
 mod stack;
 mod statics;
 mod strings;
 mod structs;
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_span::SourceType;
@@ -53,6 +59,7 @@ use crate::{
     intrinsics::Changes,
     library::Library,
     module::{ExportEntry, Graph, Module, Parsed},
+    rests::Rests,
     statics::Statics,
 };
 pub use crate::{
@@ -119,17 +126,37 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let mut parsed: FxHashMap<ModuleId, Parsed<'_>> = FxHashMap::default();
     let transform = input.transform;
     for module in input.modules {
-        let result = module::parse(&allocator, *module, transform, true, &mut diagnostics);
+        let none = FxHashSet::default();
+        let result = module::parse(
+            &allocator,
+            *module,
+            transform,
+            true,
+            Some(&none),
+            &mut diagnostics,
+        );
         parsed.extend(result.map(|result| (module.id, result)));
     }
     let changes = parsed
         .values()
-        .map(|it| Changes::of(it.program, &it.scoping))
+        .map(|it| Changes::of(it.program, &it.scoping, &it.nodes))
         .fold(Changes::default(), Changes::join);
+    let assigned = parsed.values().flat_map(|it| &it.methods.assigned);
+    let assigned: FxHashSet<String> = assigned.cloned().collect();
     for module in input.modules {
-        if changes.arrays && parsed.get(&module.id).is_some_and(|it| it.has_swaps) {
+        let Some(found) = parsed.get(&module.id) else {
+            continue;
+        };
+        if changes.arrays && found.has_swaps || !assigned.is_disjoint(&found.methods.bound) {
             // What it has to say about the module was said the first time.
-            let result = module::parse(&allocator, *module, transform, false, &mut Vec::new());
+            let result = module::parse(
+                &allocator,
+                *module,
+                transform,
+                !changes.arrays,
+                Some(&assigned),
+                &mut Vec::new(),
+            );
             parsed.extend(result.map(|result| (module.id, result)));
         }
     }
@@ -213,9 +240,12 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     graph.resolve_required();
     let mut links = graph.links(&cyclic);
     let statics = Statics::find(&graph, &links);
+    let rests = Rests::find(&graph, &links);
     let mut changed = Vec::new();
-    for place in statics.modules() {
+    let moved: BTreeSet<usize> = statics.modules().chain(rests.modules()).collect();
+    for place in moved {
         let (program, imports) = statics.moved(&allocator, &graph, &links, place);
+        rests.lower(&allocator, program, &graph.0[place], &links[place], place);
         let (source, syntax) = &sources[place];
         let syntax = module::Syntax {
             program,

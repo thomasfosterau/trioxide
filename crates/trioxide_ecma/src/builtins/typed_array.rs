@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    Attributes, BigInt, Call, Completion, Object, PropertyKey, Symbol, Value,
+    Attributes, BigInt, Call, Completion, ListKey, Object, PropertyKey, Symbol, Value,
     builtins::{
         Slots, array, callback, create_from_constructor, incompatible_receiver,
         shared_memory::SharedBlock,
@@ -154,17 +154,8 @@ impl View {
 
     /// The bytes of an element, unless they are shared or out of bounds.
     #[inline]
-    fn bytes_at<const N: usize>(&self, index: f64) -> Option<[u8; N]> {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "checks that the cast is exact"
-        )]
-        let start = index as u32;
-        #[expect(clippy::float_cmp, reason = "as above")]
-        if f64::from(start) != index {
-            return None;
-        }
+    fn bytes_at<const N: usize>(&self, index: impl ListKey) -> Option<[u8; N]> {
+        let start = index.index()?;
         let bytes = buffer(&self.buffer).bytes.borrow();
         let bytes = bytes.as_ref()?.get(self.offset..)?;
         let bytes = match self.length {
@@ -1533,6 +1524,40 @@ impl<'v> ViewMethod<'v> {
         }
         Method::member(value, site).map(Self::Other)
     }
+}
+
+/// The bytes at `index` in a `DataView` whose methods are the built-in ones, if they are there.
+#[inline]
+pub fn view_bytes<const N: usize>(value: &Value, index: impl ListKey) -> Option<[u8; N]> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    let Slots::DataView(view) = object.slots() else {
+        return None;
+    };
+    let bytes = view.bytes_at(index)?;
+    object
+        .has_only_inherited(&intrinsics().data_view_prototype)
+        .then_some(bytes)
+}
+
+/// `value.getInt32(index, is_little_endian)` or another method that reads a Rust number, whose
+/// type and the method's names follow.
+#[macro_export]
+macro_rules! view_read {
+    ($value:expr, $index:expr, $is_little_endian:expr, $number:ident, $read:ident, $method:literal, $code:literal) => {
+        match ($value, $index, $is_little_endian) {
+            (value, index, is_little_endian) => match $crate::view_bytes(value, index) {
+                Some(bytes) if is_little_endian => Ok($number::from_le_bytes(bytes).into()),
+                Some(bytes) => Ok($number::from_be_bytes(bytes).into()),
+                None => {
+                    $crate::ViewMethod::member(value, $crate::site!($method)).and_then(|method| {
+                        method.$read($crate::ListKey::number(index), is_little_endian, $code)
+                    })
+                }
+            },
+        }
+    };
 }
 
 macro_rules! view_methods {

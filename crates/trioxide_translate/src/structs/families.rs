@@ -59,7 +59,14 @@ pub fn find<'a>(
                 }
             };
             let private_id = &modules[candidate.module].private_id;
-            if candidate.find_definite(parent.map(|it| &candidates[it]), private_id)
+            let has_definite =
+                candidate.find_definite(parent.map(|it| &candidates[it]), private_id);
+            candidate.add_assigned(|key| {
+                let mut ancestors = parent.into_iter().flat_map(|it| families.line(it));
+                ancestors
+                    .any(|it| candidates[it].has_code(key) || candidates[it].field(key).is_some())
+            });
+            if has_definite
                 && candidate.has_plain_keys()
                 && parent.is_none_or(|it| families.fits(&candidates, it, &candidate))
             {

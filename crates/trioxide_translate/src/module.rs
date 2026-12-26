@@ -14,7 +14,10 @@ use oxc_ast::{
 use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder};
 use oxc_span::{GetSpan as _, Span};
-use oxc_syntax::{node::NodeId, symbol::SymbolId};
+use oxc_syntax::{
+    node::NodeId,
+    symbol::{SymbolFlags, SymbolId},
+};
 use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{
@@ -23,8 +26,14 @@ use trioxide_common::{
 };
 
 use crate::{
-    CODE, SourceModule, analysis::Analysis, block_functions, class_variables, commonjs,
-    names::Names, patterns, statics::is_hidden_export,
+    CODE, SourceModule,
+    analysis::Analysis,
+    block_functions,
+    bound_methods::{self, Methods},
+    class_variables, commonjs, default_exports, keys,
+    names::Names,
+    patterns,
+    statics::is_hidden_export,
 };
 
 /// What a name of a module refers to.
@@ -93,6 +102,13 @@ pub struct Module<'a> {
 }
 
 impl Module<'_> {
+    /// Whether nothing can see a variable before its declaration runs: a function has its value from
+    /// the start, and using others but `var`s throws.
+    fn has_no_early_value(&self, symbol: SymbolId) -> bool {
+        let flags = self.scoping.symbol_flags(symbol);
+        flags.is_function() || !flags.intersects(SymbolFlags::FunctionScopedVariable)
+    }
+
     /// Whether it loads modules while it runs.
     pub fn has_dynamic_import(&self) -> bool {
         self.nodes
@@ -122,7 +138,8 @@ pub struct Links {
     /// Those of them that may be used other than through [`Links::imports`].
     pub opaque: FxHashSet<SymbolId>,
     /// The variables that its imports stand for, where those are initialised before any code
-    /// that uses the import runs.
+    /// that uses the import runs. In a cycle of imports code could run before that, and throws, so
+    /// no program does it that works.
     pub imports: FxHashMap<SymbolId, Variable>,
     /// Whether other modules may run code of this one before it is evaluated.
     pub is_cyclic: bool,
@@ -135,6 +152,8 @@ pub struct Parsed<'a> {
     pub is_library: bool,
     /// Whether arrays that are only made to be taken apart were replaced.
     pub has_swaps: bool,
+    /// The methods that it binds and assigns.
+    pub methods: Methods,
     pub program: &'a Program<'a>,
     pub scoping: Scoping,
     pub nodes: AstNodes<'a>,
@@ -157,12 +176,14 @@ pub struct Parsed<'a> {
     pub has_export_assignment: bool,
 }
 
-/// Parses a module and removes its TypeScript. `can_swap` is as for [`patterns::lower`].
+/// Parses a module and removes its TypeScript. `can_swap` is as for [`patterns::lower`],
+/// and `assigned` as for [`bound_methods::lower`], if that may change the module.
 pub fn parse<'a>(
     allocator: &'a Allocator,
     module: SourceModule<'a>,
     options: &TransformOptions,
     can_swap: bool,
+    assigned: Option<&FxHashSet<String>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Parsed<'a>> {
     let parsed = Parser::new(allocator, module.source, module.source_type)
@@ -210,7 +231,14 @@ pub fn parse<'a>(
     ) {
         return None;
     }
+    keys::unquote(allocator, program);
     class_variables::declare(allocator, program);
+    let methods = assigned.map_or_else(Methods::default, |assigned| {
+        bound_methods::lower(allocator, program, assigned)
+    });
+    if !commonjs.has_export_assignment {
+        default_exports::name(allocator, program);
+    }
     let has_swaps = patterns::lower(allocator, program, can_swap);
     let syntax = Syntax {
         program,
@@ -219,7 +247,8 @@ pub fn parse<'a>(
         has_swaps,
         is_moved: false,
     };
-    analyse(module, syntax, diagnostics)
+    let parsed = analyse(module, syntax, diagnostics)?;
+    Some(Parsed { methods, ..parsed })
 }
 
 /// The syntax of a module after all changes.
@@ -265,6 +294,7 @@ pub fn analyse<'a>(
         module,
         is_library: false,
         has_swaps: syntax.has_swaps,
+        methods: Methods::default(),
         program,
         scoping,
         nodes,
@@ -526,7 +556,8 @@ impl<'a> Graph<'a> {
                 };
                 let home = places[&id];
                 links[home].exported.insert(symbol);
-                if is_direct && !links[place].is_cyclic && !links[home].is_cyclic {
+                let is_initialised = !links[place].is_cyclic && !links[home].is_cyclic;
+                if is_direct && (is_initialised || self.0[home].has_no_early_value(symbol)) {
                     links[place].imports.insert(*local, (home, symbol));
                 } else {
                     links[home].opaque.insert(symbol);

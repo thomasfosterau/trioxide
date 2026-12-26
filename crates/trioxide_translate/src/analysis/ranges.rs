@@ -1,18 +1,27 @@
 //! Finds the variables, fields and results of functions that only ever hold integers, in the whole
-//! program at once: what one of them can be depends on what the others can.
+//! program at once: what one of them can be depends on what the others can. Those that hold
+//! `BigInt`s which no Rust integer is large enough for keep them as any other value.
 
 use std::rc::Rc;
 
 use oxc_ast::{
     AstKind,
-    ast::{Argument, AssignmentExpression, Expression, UpdateExpression},
+    ast::{
+        Argument, AssignmentExpression, BinaryExpression, Expression, ForStatement,
+        UpdateExpression,
+    },
 };
-use oxc_semantic::{AstNodes, SymbolFlags};
-use oxc_syntax::{node::NodeId, operator::AssignmentOperator, symbol::SymbolId};
-use rustc_hash::FxHashMap;
+use oxc_semantic::{AstNodes, Scoping, SymbolFlags};
+use oxc_syntax::{
+    node::NodeId,
+    operator::{AssignmentOperator, BinaryOperator, UpdateOperator},
+    symbol::SymbolId,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Analysis, Assigned, Parts, Storage, Type};
+use super::{Analysis, Assigned, Parts, Storage, Type, update_results};
 use crate::{
+    bigints::Width,
     integers::{EXACT, LARGEST, Range, Source, is_literal},
     structs::{self, Form, ListMethod, StructId},
 };
@@ -23,7 +32,13 @@ const STEPS: [usize; 3] = [4, 8, 12];
 /// How often what the places are given is calculated again after that.
 const NARROWINGS: usize = 3;
 
-/// Something that keeps a Number, or gives one.
+/// The same for a `BigInt`, which can double each time.
+const MOST_GROWTHS: usize = 40;
+
+/// A program never runs more additions than this in a loop: that would take months.
+const MOST_STEPS: i128 = 1 << 53;
+
+/// Something that keeps a Number or `BigInt`, or gives one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Place {
     /// A variable of the module at this place in the program.
@@ -44,10 +59,21 @@ enum How<'r, 'a> {
     /// `+=` and so on.
     Compound(&'r AssignmentExpression<'a>),
     Update(&'r UpdateExpression<'a>),
+    /// What `for` changes a variable by, which nothing else changes, while a test says that it is
+    /// on one side of the other operand.
+    Loop(Step<'r, 'a>, &'r BinaryExpression<'a>),
     /// What another place holds.
     Copy(Place),
     Within(Range),
     Unknown,
+}
+
+/// What is added to a `BigInt`.
+#[derive(Clone, Copy)]
+struct Step<'r, 'a> {
+    /// `1n` if there is none.
+    by: Option<&'r Expression<'a>>,
+    is_subtracted: bool,
 }
 
 impl<'a> How<'_, 'a> {
@@ -77,6 +103,8 @@ struct Ranges<'r, 's, 'a> {
     parts: &'r [Parts<'s, 'a>],
     given: FxHashMap<Place, Vec<Given<'r, 'a>>>,
     found: FxHashMap<Place, Range>,
+    /// The places that hold `BigInt`s.
+    bigints: FxHashSet<Place>,
 }
 
 /// Gives the variables, fields and functions the ranges of those that can be an `i64`.
@@ -90,6 +118,7 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
         parts,
         given: FxHashMap::default(),
         found: FxHashMap::default(),
+        bigints: FxHashSet::default(),
     };
     ranges.collect();
     loop {
@@ -107,22 +136,50 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
             ranges.found.remove(&place);
         }
     }
-    let ranges = ranges.found;
+    let Ranges { found, bigints, .. } = ranges;
     let structs = Rc::make_mut(&mut all);
-    for (place, range) in ranges {
+    for (place, range) in found {
+        let bigint = Type::BigInt(Width::of(range));
+        let is_bigint = bigints.contains(&place);
+        let keep = |ty: &mut Type, of: &mut Option<Range>| {
+            *of = Some(range);
+            if is_bigint {
+                *ty = bigint;
+            }
+        };
         match place {
             Place::Variable(module, symbol) => {
                 if let Some(variable) = analyses[module].variables.get_mut(&symbol) {
-                    variable.range = Some(range);
+                    keep(&mut variable.ty, &mut variable.range);
                 }
             }
-            Place::Field(of, index) => structs[of].fields[index].range = Some(range),
+            Place::Field(of, index) => {
+                let field = &mut structs[of].fields[index];
+                keep(&mut field.ty, &mut field.range);
+            }
             Place::Result(module, function) => {
                 if let Some(function) = analyses[module].direct.get_mut(&function) {
-                    function.range = Some(range);
+                    keep(&mut function.returns, &mut function.range);
                 }
             }
         }
+    }
+    let settle = |ty: &mut Type| {
+        if *ty == Type::BigInt(Width::Unknown) {
+            *ty = Type::Any;
+        }
+    };
+    for field in structs.iter_mut().flat_map(|it| &mut it.fields) {
+        settle(&mut field.ty);
+    }
+    for analysis in analyses.iter_mut() {
+        for variable in analysis.variables.values_mut() {
+            settle(&mut variable.ty);
+        }
+        for function in analysis.direct.values_mut() {
+            settle(&mut function.returns);
+        }
+        analysis.has_ranges = true;
     }
     for place in 0..analyses.len() {
         let mut calls = std::mem::take(&mut analyses[place].imported_calls);
@@ -131,20 +188,22 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
         }
         analyses[place].imported_calls = calls;
         analyses[place].structs.all = Rc::clone(&all);
+        update_results(analyses, place);
     }
 }
 
-impl Ranges<'_, '_, '_> {
+impl<'r, 'a> Ranges<'r, '_, 'a> {
     /// Finds the places that only hold Numbers, and all that gives them one.
     fn collect(&mut self) {
         let (analyses, parts) = (self.analyses, self.parts);
+        let is_followed = |ty| matches!(ty, Type::Number | Type::BigInt(_));
         let modules = || analyses.iter().zip(parts).enumerate();
         for (module, (analysis, parts)) in modules() {
             let collector = &parts.collector;
             for (symbol, assigned) in &collector.assigned {
                 let flags = collector.scoping.symbol_flags(*symbol);
                 let is_candidate = analysis.variables.get(symbol).is_some_and(|it| {
-                    it.ty == Type::Number
+                    is_followed(it.ty)
                         && !it.is_checked
                         && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
                             || collector.parameters.contains(symbol))
@@ -153,18 +212,24 @@ impl Ranges<'_, '_, '_> {
                     continue;
                 }
                 let mut given = Vec::new();
+                let is_bigint = analysis.variables[symbol].ty != Type::Number;
                 for how in assigned {
-                    analysis.add_given(collector.nodes, *symbol, how, &mut given);
+                    // Only its declaration and this change it.
+                    let step = (is_bigint && assigned.len() == 2)
+                        .then(|| loop_step(collector.scoping, collector.nodes, *symbol, how));
+                    match step.flatten() {
+                        Some(step) => given.push(step),
+                        None => analysis.add_given(collector.nodes, *symbol, how, &mut given),
+                    }
                 }
                 let given = given.into_iter().map(|how| Given(module, how));
-                self.given
-                    .insert(Place::Variable(module, *symbol), given.collect());
+                self.add(Place::Variable(module, *symbol), is_bigint, given.collect());
             }
             for (id, function) in &analysis.direct {
-                if function.returns != Type::Number
+                if !is_followed(function.returns)
                     || function.is_callback()
                     || function.is_value()
-                    || function.is_async()
+                    || function.is_coroutine()
                 {
                     continue;
                 }
@@ -176,8 +241,11 @@ impl Ranges<'_, '_, '_> {
                     };
                     Given(module, value.map_or(How::Unknown, How::Value))
                 });
-                self.given
-                    .insert(Place::Result(module, *id), returned.collect());
+                self.add(
+                    Place::Result(module, *id),
+                    function.returns != Type::Number,
+                    returned.collect(),
+                );
             }
         }
         let structs = analyses.first().map(|it| &it.structs.all);
@@ -186,8 +254,9 @@ impl Ranges<'_, '_, '_> {
                 continue;
             }
             for (index, field) in structure.fields.iter().enumerate() {
-                if field.ty == Type::Number {
-                    self.given.insert(Place::Field(of, index), Vec::new());
+                if is_followed(field.ty) {
+                    let is_bigint = field.ty != Type::Number;
+                    self.add(Place::Field(of, index), is_bigint, Vec::new());
                 }
             }
         }
@@ -202,6 +271,15 @@ impl Ranges<'_, '_, '_> {
                     {
                         given.push(Given(module, How::argument(nodes, *call, index)));
                     }
+                }
+            }
+            // A call of one of several can only return a `BigInt` as any other value.
+            for it in analysis.dispatches.values().flatten().map(|(_, it)| it) {
+                let place = Place::Result(it.module, it.function);
+                if self.bigints.contains(&place)
+                    && let Some(given) = self.given.get_mut(&place)
+                {
+                    given.push(Given(module, How::Unknown));
                 }
             }
             for &(of, index, value) in &parts.field_values {
@@ -232,20 +310,35 @@ impl Ranges<'_, '_, '_> {
             .collect();
     }
 
+    fn add(&mut self, place: Place, is_bigint: bool, given: Vec<Given<'r, 'a>>) {
+        if is_bigint {
+            self.bigints.insert(place);
+        }
+        self.given.insert(place, given);
+    }
+
+    /// What is known of the range of a variable and so on in a module.
+    fn source(&self, module: usize, source: Source) -> Option<Range> {
+        let place = match source {
+            Source::Variable(symbol) => Place::Variable(module, symbol),
+            Source::Field(StructId(of), index) => Place::Field(of, index),
+            Source::Call(call) => {
+                let (module, function) = self.analyses[module].called(module, call)?;
+                Place::Result(module, function)
+            }
+        };
+        self.found.get(&place).copied()
+    }
+
     fn of(&self, module: usize, expression: &Expression<'_>) -> Option<Range> {
-        let analysis = &self.analyses[module];
         let scoping = self.parts[module].collector.scoping;
-        analysis.range_in(scoping, expression, &|source| {
-            let place = match source {
-                Source::Variable(symbol) => Place::Variable(module, symbol),
-                Source::Field(StructId(of), index) => Place::Field(of, index),
-                Source::Call(call) => {
-                    let (module, function) = analysis.called(module, call)?;
-                    Place::Result(module, function)
-                }
-            };
-            self.found.get(&place).copied()
-        })
+        self.analyses[module].range_in(scoping, expression, &|it| self.source(module, it))
+    }
+
+    /// The same for one that gives `BigInt`s.
+    fn of_bigint(&self, module: usize, expression: &Expression<'_>) -> Option<Range> {
+        let scoping = self.parts[module].collector.scoping;
+        self.analyses[module].bigint_range_in(scoping, expression, &|it| self.source(module, it))
     }
 
     fn or_proven(&self, module: usize, expression: &Expression<'_>) -> Option<Range> {
@@ -256,6 +349,9 @@ impl Ranges<'_, '_, '_> {
 
     /// The range of everything a place is given, or nothing if an `i64` can't hold it.
     fn given(&self, place: Place) -> Option<Range> {
+        if self.bigints.contains(&place) {
+            return self.given_bigints(place);
+        }
         let current = self.found[&place];
         self.given[&place]
             .iter()
@@ -265,22 +361,151 @@ impl Ranges<'_, '_, '_> {
                     How::Value(it) => self.or_proven(module, it)?,
                     How::Compound(it) => {
                         let operator = it.operator.to_binary_operator()?;
-                        let right = self.or_proven(module, &it.right)?;
+                        let right = self.or_proven(module, &it.right);
                         analysis.compound_range(it, operator, current, right)?.1
                     }
                     How::Update(it) => analysis.update_range(it, current).1.rounded()?,
                     How::Copy(place) => *self.found.get(&place)?,
                     How::Within(range) => range,
-                    How::Unknown => return None,
+                    How::Loop(..) | How::Unknown => return None,
                 };
                 Some(range.join(given))
             })
+    }
+
+    /// The same for one that holds `BigInt`s, of which an `i128` holds everything that is
+    /// followed.
+    ///
+    /// Sums would never stop growing here. So the range of what else it is given is extended by
+    /// as much as all additions that a program has the time for can change it.
+    fn given_bigints(&self, place: Place) -> Option<Range> {
+        let current = self.found[&place];
+        let mut range = Range::EMPTY;
+        let mut steps = Vec::new();
+        let mut ends = Vec::new();
+        for &Given(module, how) in &self.given[&place] {
+            range = range.join(match how {
+                How::Value(it) => match self.step_of(place, module, it) {
+                    Some(step) => {
+                        steps.push(self.stepped(module, step)?);
+                        continue;
+                    }
+                    None => self.of_bigint(module, it)?,
+                },
+                How::Compound(it) => {
+                    let operator = it.operator.to_binary_operator()?;
+                    if let BinaryOperator::Addition | BinaryOperator::Subtraction = operator {
+                        let step = Step {
+                            by: Some(&it.right),
+                            is_subtracted: operator == BinaryOperator::Subtraction,
+                        };
+                        steps.push(self.stepped(module, step)?);
+                        continue;
+                    }
+                    let right = self.of_bigint(module, &it.right)?;
+                    Range::of_bigints(operator, current, right)?
+                }
+                How::Update(it) => {
+                    steps.push(self.stepped(module, Step::of(it))?);
+                    continue;
+                }
+                How::Loop(step, test) => {
+                    let step = self.stepped(module, step)?;
+                    match self.end(module, test, step) {
+                        Some(end) => ends.push(end),
+                        None => steps.push(step),
+                    }
+                    continue;
+                }
+                How::Copy(place) => *self.found.get(&place)?,
+                How::Within(range) => range,
+                How::Unknown => return None,
+            });
+        }
+        if range.is_empty() {
+            return Some(range);
+        }
+        let first = range;
+        for step in steps.into_iter().filter(|it| !it.is_empty()) {
+            let extended = Range {
+                min: first.min + step.min.min(0).checked_mul(MOST_STEPS)?,
+                max: first.max + step.max.max(0).checked_mul(MOST_STEPS)?,
+            };
+            range = range.join(extended.followed()?);
+        }
+        ends.iter()
+            .fold(range, |range, end| range.join(*end))
+            .followed()
+    }
+
+    /// The range of what a step adds.
+    fn stepped(&self, module: usize, step: Step<'_, '_>) -> Option<Range> {
+        let by = match step.by {
+            Some(by) => self.of_bigint(module, by)?,
+            None => Range::only(1),
+        };
+        if step.is_subtracted {
+            Range::of_negated(oxc_syntax::operator::UnaryOperator::UnaryNegation, by)
+        } else {
+            Some(by)
+        }
+    }
+
+    /// `e` if the value given to the variable `x` is `x + e` or `x - e`.
+    fn step_of(
+        &self,
+        place: Place,
+        module: usize,
+        value: &'r Expression<'a>,
+    ) -> Option<Step<'r, 'a>> {
+        let Expression::BinaryExpression(it) = value else {
+            return None;
+        };
+        let scoping = self.parts[module].collector.scoping;
+        let is_itself = |it: &Expression<'_>| {
+            matches!(self.analyses[module].source(scoping, it), Some(Source::Variable(symbol))
+                if place == Place::Variable(module, symbol))
+        };
+        let (by, is_subtracted) = match it.operator {
+            BinaryOperator::Addition if is_itself(&it.left) => (&it.right, false),
+            BinaryOperator::Addition if is_itself(&it.right) => (&it.left, false),
+            BinaryOperator::Subtraction if is_itself(&it.left) => (&it.right, true),
+            _ => return None,
+        };
+        Some(Step {
+            by: Some(by),
+            is_subtracted,
+        })
+    }
+
+    /// What a variable that a loop changes by `step` as long as `test` is true can get to be.
+    fn end(&self, module: usize, test: &BinaryExpression<'_>, step: Range) -> Option<Range> {
+        let end = &test.right;
+        let end = self
+            .of_bigint(module, end)
+            .or_else(|| self.or_proven(module, end))?;
+        if step.is_empty() || end.is_empty() {
+            return Some(Range::EMPTY);
+        }
+        // Until the test, it is at most what passed the one before, and one more step.
+        let last = match test.operator {
+            BinaryOperator::LessThan if step.min >= 0 => end.max + step.max - 1,
+            BinaryOperator::LessEqualThan if step.min >= 0 => end.max + step.max,
+            BinaryOperator::GreaterThan if step.max <= 0 => end.min + step.min + 1,
+            BinaryOperator::GreaterEqualThan if step.max <= 0 => end.min + step.min,
+            _ => return None,
+        };
+        Some(Range::only(last))
     }
 
     /// Whether a place is worth keeping as an integer: it counts, or is given what is one. That a
     /// variable is only given literals says little of what else is calculated with it, unless
     /// other code gives it those.
     fn is_natural(&self, place: Place) -> bool {
+        // Any other form of a `BigInt` is slower.
+        if self.bigints.contains(&place) {
+            return true;
+        }
         // A function that only returns Numbers it was given as such would have to convert them.
         let is_result = match place {
             Place::Field(..) => return true,
@@ -320,7 +545,13 @@ impl Ranges<'_, '_, '_> {
                         continue;
                     };
                     let given = self.given(*place);
-                    let next = given.and_then(|it| grown(current, current.join(it), *growths));
+                    let next = given.and_then(|it| {
+                        let next = current.join(it);
+                        if self.bigints.contains(place) {
+                            return (*growths < MOST_GROWTHS).then_some(next);
+                        }
+                        grown(current, next, *growths)
+                    });
                     changed |= next != Some(current);
                     match next {
                         Some(next) => {
@@ -351,6 +582,52 @@ impl Ranges<'_, '_, '_> {
             return;
         }
     }
+}
+
+impl<'a> Step<'_, 'a> {
+    fn of(it: &UpdateExpression<'a>) -> Self {
+        Self {
+            by: None,
+            is_subtracted: it.operator == UpdateOperator::Decrement,
+        }
+    }
+}
+
+/// How a `for` loop changes its variable, if `how` is that and its test compares the variable.
+fn loop_step<'r, 'a>(
+    scoping: &Scoping,
+    nodes: &AstNodes<'a>,
+    symbol: SymbolId,
+    how: &Assigned,
+) -> Option<How<'r, 'a>> {
+    let (Assigned::Update(node) | Assigned::Assignment(node)) = how else {
+        return None;
+    };
+    let step = match nodes.kind(*node) {
+        AstKind::UpdateExpression(it) => Step::of(it),
+        AstKind::AssignmentExpression(it) => Step {
+            by: Some(&it.right),
+            is_subtracted: match it.operator.to_binary_operator()? {
+                BinaryOperator::Addition => false,
+                BinaryOperator::Subtraction => true,
+                _ => return None,
+            },
+        },
+        _ => return None,
+    };
+    let AstKind::ForStatement(ForStatement {
+        test: Some(Expression::BinaryExpression(test)),
+        update: Some(update),
+        ..
+    }) = nodes.parent_kind(*node)
+    else {
+        return None;
+    };
+    let Expression::Identifier(id) = &test.left else {
+        return None;
+    };
+    let tested = scoping.get_reference(id.reference_id.get()?).symbol_id();
+    (update.node_id() == *node && tested == Some(symbol)).then_some(How::Loop(step, test))
 }
 
 /// `next`, further in the directions in which it has grown often.

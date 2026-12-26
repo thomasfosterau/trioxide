@@ -111,25 +111,7 @@ pub fn evaluate() -> js::Completion<()> {
             )),
         )?;
         let mut fields_2 = ::std::vec::Vec::new();
-        fields_2
-            .push(
-                js::FieldDefinition::new(
-                    js::key!("items"),
-                    Some({
-                        let initializer = js::function_create(
-                            js::FunctionKind::Method,
-                            &js::key!(""),
-                            0,
-                            [],
-                            |call| {
-                                Ok(js::Value::Object(js::create_array_from_list([])))
-                            },
-                        );
-                        js::make_method(&initializer, &prototype_2);
-                        initializer
-                    }),
-                ),
-            );
+        fields_2.push(js::FieldDefinition::new(js::key!("items"), None).empty_array());
         fields_2.push(js::FieldDefinition::new(js::key!("label"), None));
         js::set_class_elements(&constructor_2, fields_2, ::std::vec::Vec::new());
         BOX.initialize((&constructor_2).into());

@@ -107,6 +107,7 @@ fn translated_programs() {
         "spread",
         "values",
         "unions",
+        "mixed",
     ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();
         snapshot(&dir, name, &program_text(&program));

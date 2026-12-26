@@ -68,6 +68,12 @@ fn initialize(name: &str, ty: Type, value: &Ex) -> String {
     format!("{name}.initialize({});", held_as(ty, value))
 }
 
+/// Assigns or initialises a static that holds a `js::Mixed`.
+fn write_mixed(name: &str, value: &Ex) -> String {
+    let value = value.as_mixed();
+    format!("{{ let value = {value}; {name}.with(|it| it.set(value)); }}")
+}
+
 impl<'a> Lowerer<'_, 'a> {
     /// Assigns a variable: `PutValue` of an environment reference.
     pub(super) fn write(&mut self, symbol: SymbolId, value: &Ex) -> String {
@@ -105,6 +111,7 @@ impl<'a> Lowerer<'_, 'a> {
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 self.write_instance(&name, variable.storage, ty, value)
             }
+            Storage::Static if let Type::Mixed(_) = variable.ty => write_mixed(&name, value),
             _ if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) => {
                 let js_name = quote(self.js_name(symbol));
                 format!("{name}.set({js_name}, {})?;", value.owned())
@@ -143,7 +150,8 @@ impl<'a> Lowerer<'_, 'a> {
                 // Rust can't tell of what a `null` is.
                 let is_nullish =
                     value.starts_with("js::Nullable::") && !value.starts_with("js::Nullable::of");
-                let ty = if is_nullish {
+                let is_mixed = matches!(variable.ty, Type::Mixed(_));
+                let ty = if is_nullish || is_mixed {
                     format!(": {}", self.representation(variable.ty))
                 } else {
                     String::new()
@@ -179,6 +187,9 @@ impl<'a> Lowerer<'_, 'a> {
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 let write = self.write_instance(&name, variable.storage, ty, value);
                 writeln!(out, "{write}")
+            }
+            Storage::Static if let Type::Mixed(_) = variable.ty => {
+                writeln!(out, "{}", write_mixed(&name, value))
             }
             Storage::Shared | Storage::Static => {
                 writeln!(out, "{}", initialize(&name, variable.ty, value))
@@ -347,7 +358,8 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> String {
         let mut value = self.expression(expression);
         self.keep(&mut value, later);
-        if matches!(value.ty, Type::Any | Type::Instance(_)) && value.kind != Kind::Owned
+        if matches!(value.ty, Type::Any | Type::Instance(_) | Type::Mixed(_))
+            && value.kind != Kind::Owned
             || value.ty.is_copied() && value.is_pure
         {
             return value.by_ref();
@@ -487,6 +499,11 @@ impl<'a> Lowerer<'_, 'a> {
         let right = self.expression(&it.right);
         if let Some(all) = self.place_range(place)
             && let Some(value) = self.whole_compound(it, all, &left, &right)
+        {
+            return value;
+        }
+        if let Some(all) = self.bigint_place_range(place)
+            && let Some(value) = self.bigint_compound(operator, &it.right, all, &left, &right)
         {
             return value;
         }
@@ -662,6 +679,7 @@ impl<'a> Lowerer<'_, 'a> {
         let place = self.place(it.node_id.get(), &it.argument, &[], true, &mut code);
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
+            && variable.ty == Type::Number
             && let (Storage::Local, Some(all)) = (variable.storage, variable.range)
         {
             return self.update_whole(it, symbol, all, is_used);
@@ -686,6 +704,9 @@ impl<'a> Lowerer<'_, 'a> {
             && current.is_whole()
         {
             return self.update_whole_place(it, &place, &current, all, is_used, code);
+        }
+        if let Some(all) = self.bigint_place_range(&place) {
+            return self.update_bigint(it, &place, &current, all, is_used, code);
         }
         if current.ty == Type::Number {
             return self.update_number(&place, &current, it, is_used, code);
