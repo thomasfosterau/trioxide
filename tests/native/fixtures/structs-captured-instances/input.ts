@@ -96,7 +96,7 @@ function perIteration(): string {
   return reads.map((read) => read()).join(" ");
 }
 
-export async function main(): Promise<string[]> {
+export async function main(): Promise<void> {
   const out: string[] = [];
   const tally = new Tally().add(2);
   tally.hook();
@@ -112,5 +112,5 @@ export async function main(): Promise<string[]> {
   link.next = null;
   out.push(read(), named(link, link)());
   out.push(changing().join(), early(), perIteration());
-  return out;
+  console.log(out.join("\n"));
 }
