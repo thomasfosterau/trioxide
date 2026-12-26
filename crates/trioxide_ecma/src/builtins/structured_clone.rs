@@ -209,10 +209,7 @@ impl Cloner {
             return Ok(copy.into());
         }
         // As in Node, only plain objects and those of its own classes can be marked.
-        if HAS_UNCLONEABLE.get()
-            && object.is_ordinary()
-            && is_marked(object, true)
-        {
+        if HAS_UNCLONEABLE.get() && object.is_ordinary() && is_marked(object, true) {
             return Err(data_clone_error("Cannot clone object of unsupported type."));
         }
         if let Some(steps) = steps_of(object) {

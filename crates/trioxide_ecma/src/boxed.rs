@@ -109,7 +109,9 @@ impl ErrorPart {
 
     fn define(&self, object: &Object, class: &str, message: &JsString) {
         let name = self.name.borrow();
-        let name = name.as_ref().map_or_else(|| class.into(), JsString::to_string);
+        let name = name
+            .as_ref()
+            .map_or_else(|| class.into(), JsString::to_string);
         let first = self.message.borrow();
         let stack = first.as_ref().map(ToString::to_string);
         let stack = error_stack(&name, &stack.unwrap_or_default());
@@ -225,7 +227,11 @@ impl Boxed {
         }
         self.state.set(State::Filling);
         let is_final = self.instance.fill(object);
-        self.state.set(if is_final { State::Final } else { State::Filled });
+        self.state.set(if is_final {
+            State::Final
+        } else {
+            State::Filled
+        });
         is_final
     }
 

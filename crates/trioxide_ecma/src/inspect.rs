@@ -1795,9 +1795,7 @@ fn format_string(value: &Value, options: &Options) -> Completion<String> {
 fn has_builtin_to_string(object: &Object) -> bool {
     let method = get_v_at(&object.into(), site!("toString")).unwrap_or_default();
     match method.as_callable().map(Object::slots) {
-        Some(Slots::Function(function)) => {
-            function.kind().is_none() && !object.is_error()
-        }
+        Some(Slots::Function(function)) => function.kind().is_none() && !object.is_error(),
         _ => true,
     }
 }

@@ -3,8 +3,12 @@
 //! TypeScript has no types for what is thrown, so an instance that is thrown becomes any value.
 //! The object that holds it gives it back where the program finds out its class.
 
-use oxc_ast::ast::{Expression, StaticMemberExpression};
-use oxc_syntax::node::NodeId;
+use oxc_ast::ast::{
+    AssignmentTargetPropertyIdentifier, AssignmentTargetPropertyProperty, BindingProperty,
+    Expression, PropertyKey, SimpleAssignmentTarget, StaticMemberExpression, UnaryExpression,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::{node::NodeId, operator::UnaryOperator};
 use rustc_hash::FxHashSet;
 
 use super::{Key, Property, Slot, Ty, Walker};
@@ -115,7 +119,8 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Notes that something assigns a field of an instance of `class`.
     pub(super) fn note_changed(&mut self, it: Property<'_, 'a>, class: usize) {
-        let is_new = self.constructor.is_some() && matches!(it.object, Expression::ThisExpression(_));
+        let is_new =
+            self.constructor.is_some() && matches!(it.object, Expression::ThisExpression(_));
         if !is_new {
             self.boxes.changed.insert(class);
         }
@@ -130,16 +135,32 @@ impl<'a> Walker<'_, '_, 'a> {
                 .all(|ty| ty.class.is_none())
     }
 
+    /// Adds what the modules that this doesn't go through do with properties, whose values can
+    /// come from here without an import.
+    fn look_outside(&mut self, modules: &[usize]) {
+        let mut names = Names::default();
+        for (place, module) in self.context.modules.iter().enumerate() {
+            if !modules.contains(&place) {
+                names.visit_program(module.program);
+            }
+        }
+        self.boxes.read.extend(names.read);
+        self.boxes.assigned.extend(names.assigned);
+    }
+
     /// Drops what can't be in objects because of how the program uses any values.
-    pub(super) fn check_boxed(&mut self) {
+    pub(super) fn check_boxed(&mut self, modules: &[usize]) {
+        if self.boxable.is_empty() {
+            return;
+        }
+        self.look_outside(modules);
         let families = &self.context.families;
         let roots: Vec<usize> = self.boxable.iter().copied().collect();
         for root in roots {
             let members = families.members(root).iter();
             let mut methods = members.flat_map(|it| &self.context.candidates[*it].methods);
-            let is_called = methods.any(
-                |(key, _)| matches!(key, Key::Public(name) if self.boxes.read.contains(name)),
-            );
+            let is_called = methods
+                .any(|(key, _)| matches!(key, Key::Public(name) if self.boxes.read.contains(name)));
             let mut fields = families.fields(root).iter().enumerate();
             let is_used = fields.any(|(index, (key, _))| {
                 let Key::Public(name) = key else {
@@ -155,5 +176,64 @@ impl<'a> Walker<'_, '_, 'a> {
                 self.shown.push(root);
             }
         }
+    }
+}
+
+/// The names of the properties that code reads and assigns, other than those of `this`.
+#[derive(Default)]
+struct Names<'a> {
+    read: FxHashSet<&'a str>,
+    assigned: FxHashSet<&'a str>,
+}
+
+impl<'a> Visit<'a> for Names<'a> {
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if !matches!(it.object, Expression::ThisExpression(_)) {
+            self.read.insert(it.property.name.as_str());
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::StaticMemberExpression(it) = it
+            && !matches!(it.object, Expression::ThisExpression(_))
+        {
+            self.assigned.insert(it.property.name.as_str());
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::Delete
+            && let Expression::StaticMemberExpression(member) = &it.argument
+        {
+            self.assigned.insert(member.property.name.as_str());
+        }
+        walk::walk_unary_expression(self, it);
+    }
+
+    fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+        if let PropertyKey::StaticIdentifier(it) = &it.key {
+            self.read.insert(it.name.as_str());
+        }
+        walk::walk_binding_property(self, it);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        if let PropertyKey::StaticIdentifier(it) = &it.name {
+            self.read.insert(it.name.as_str());
+        }
+        walk::walk_assignment_target_property_property(self, it);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        it: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.read.insert(it.binding.name.as_str());
+        walk::walk_assignment_target_property_identifier(self, it);
     }
 }

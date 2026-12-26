@@ -76,6 +76,9 @@ pub use trioxide_rt::math;
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
+    boxed::{
+        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, error_message, known_unboxed, unboxed,
+    },
     builtins::{
         direct::{
             has_own_property, object_create, object_entries, object_has_own, object_keys,
@@ -109,9 +112,6 @@ pub use self::{
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
-    boxed::{
-        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, error_message, known_unboxed, unboxed,
-    },
     copy::{Copied, Copies, CopyStruct},
     coroutine::{
         Coroutine, async_function_run, async_function_start, async_generator,

@@ -97,6 +97,9 @@ impl StructNames {
         if structure.is_family() {
             fields.unique("class".to_owned());
         }
+        if structure.boxing.is_some() {
+            fields.unique("carrier".to_owned());
+        }
         if !structure.variants.is_empty() {
             fields.unique(VARIANT.to_owned());
         }
@@ -2343,7 +2346,9 @@ impl<'a> Lowerer<'_, 'a> {
             instance = format!("{instance}.searched({})?", quote(name.value.as_str()?));
         }
         Some(Ex::boolean(match test {
-            InstanceTest::Never | InstanceTest::Boxed(..) => format!("{{ let _ = {instance}; false }}"),
+            InstanceTest::Never | InstanceTest::Boxed(..) => {
+                format!("{{ let _ = {instance}; false }}")
+            }
             InstanceTest::Always => format!("{{ let _ = {instance}; true }}"),
             InstanceTest::Classes(classes) => {
                 format!("matches!({instance}.class, {})", numbers(classes))

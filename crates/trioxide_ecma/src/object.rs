@@ -55,7 +55,7 @@ impl Special {
             // Functions get their first properties when they are needed.
             Slots::Function(_) | Slots::Boxed(_) | Slots::Proxy(_) | Slots::Namespace(_) => {
                 Self::ANY
-            },
+            }
             _ => Self::NONE,
         }
     }

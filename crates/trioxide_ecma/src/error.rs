@@ -21,11 +21,7 @@ fn header(prototype: &Object, message: &str) -> String {
 
 /// Defines the non-standard `stack`. There are no positions to report.
 pub(crate) fn install_stack(error: &Object, header: &str) {
-    error.define(
-        key!("stack"),
-        stack(header).into(),
-        Attributes::HIDDEN,
-    );
+    error.define(key!("stack"), stack(header).into(), Attributes::HIDDEN);
 }
 
 fn stack(header: &str) -> String {

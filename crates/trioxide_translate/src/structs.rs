@@ -38,15 +38,17 @@ use std::{
 
 use oxc_ast::ast::{
     Argument, ArrayExpression, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression,
-    AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier, AssignmentTargetPropertyProperty, BinaryExpression, BindingPattern, BindingProperty, CallExpression,
-    ChainElement, Class, ClassElement, ComputedMemberExpression, ConditionalExpression,
-    Declaration, DoWhileStatement, ExportDefaultDeclarationKind, ExportSpecifier, Expression,
-    ExpressionStatement, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function,
-    IdentifierReference, IfStatement, LogicalExpression, NewExpression, ObjectExpression,
-    ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression, Super,
-    TaggedTemplateExpression, TemplateLiteral, ThisExpression, ThrowStatement, TryStatement, UnaryExpression,
-    UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement, YieldExpression,
+    AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier,
+    AssignmentTargetPropertyProperty, BinaryExpression, BindingPattern, BindingProperty,
+    CallExpression, ChainElement, Class, ClassElement, ComputedMemberExpression,
+    ConditionalExpression, Declaration, DoWhileStatement, ExportDefaultDeclarationKind,
+    ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
+    ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression, NewExpression,
+    ObjectExpression, ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey,
+    ReturnStatement, SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression,
+    Super, TaggedTemplateExpression, TemplateLiteral, ThisExpression, ThrowStatement, TryStatement,
+    UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement,
+    YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -2320,7 +2322,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         if !self.has_dropped {
-            self.check_boxed();
+            self.check_boxed(self.modules);
         }
         if !self.has_dropped {
             self.check_written();
@@ -4679,7 +4681,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if self.is_checking {
                     let is_boxed = self.is_boxable(right) && self.can_be_boxed(self.ty(&it.left));
                     if is_boxed {
-                        self.boxes.tests.push((self.module, it.node_id.get(), right));
+                        self.boxes
+                            .tests
+                            .push((self.module, it.node_id.get(), right));
                     } else {
                         let test = (self.module, it.node_id.get(), left, right);
                         self.tests.push(test);
@@ -6407,7 +6411,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     fn visit_throw_statement(&mut self, it: &ThrowStatement<'a>) {
         let count = self.context.candidates.len();
         let class = self.ty(&it.argument).only();
-        self.boxes.thrown.extend(class.filter(|class| *class < count));
+        self.boxes
+            .thrown
+            .extend(class.filter(|class| *class < count));
         walk::walk_throw_statement(self, it);
     }
 

@@ -56,10 +56,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(Value::Undefined)
         }),
         ("isError", 1, |call| {
-            Ok(
-                matches!(call.argument(0), Value::Object(object) if object.is_error())
-                    .into(),
-            )
+            Ok(matches!(call.argument(0), Value::Object(object) if object.is_error()).into())
         }),
     ]);
     prototype.methods(&[("toString", 0, |call| {
