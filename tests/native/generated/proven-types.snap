@@ -106,19 +106,20 @@ pub fn evaluate() -> js::Completion<()> {
         js::Nullable::of(self::account_new_2(const { js::Tag::of(&crate::TAGS, "b") })?),
     ]);
     {
-        let mut iterator = accounts.clone().iterate();
+        let list = &accounts;
+        let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
-            let account_2 = value.known();
+            let account_2 = value.known_ref();
             {
                 let mut turn = 0_i64;
                 while turn < i64::from(accounts.length()) {
                     {
-                        self::account_deposit_direct(&account_2, turn)?;
+                        self::account_deposit_direct(account_2, turn)?;
                     }
                     turn += 1;
                 }
             }
-            self::account_visit_direct(&account_2)?;
+            self::account_visit_direct(account_2)?;
         }
     }
     let lied = js::Method::member(

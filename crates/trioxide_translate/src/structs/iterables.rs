@@ -48,7 +48,12 @@ pub fn symbol_name(is_async: bool) -> &'static str {
 /// What stands for the call of a method that using the value of `expression` implies. No node of
 /// the source has it.
 pub fn implied_call(expression: &Expression<'_>) -> NodeId {
-    NodeId::from_usize(u32::MAX as usize - 1 - expression.node_id().index())
+    implied_call_at(expression.node_id())
+}
+
+/// The same for the node of the expression.
+pub fn implied_call_at(expression: NodeId) -> NodeId {
+    NodeId::from_usize(u32::MAX as usize - 1 - expression.index())
 }
 
 /// Whether `name(iterable)` or `object.name(iterable)` only goes through its first argument.

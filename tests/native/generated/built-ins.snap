@@ -49,19 +49,17 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
             if js::regexp_test!(
                 "^\\w+$", "", & js::to_string(& name.clone().value()) ?, false
             )? {
-                js::Method::member(&names, js::site!("push"))?
+                js::Push::of(&names, js::site!("push"))?
                     .call(
-                        &[
-                            js::Value::String(
-                                js::known_string(
-                                        &js::regexp_replace_in!(
-                                            "_(\\w)", "g", "replace", & name.clone().value(), &
-                                            js::string!("$1"), false, "name.replace"
-                                        )?,
-                                    )
-                                    .clone(),
-                            ),
-                        ],
+                        js::Value::String(
+                            js::known_string(
+                                    &js::regexp_replace_in!(
+                                        "_(\\w)", "g", "replace", & name.clone().value(), &
+                                        js::string!("$1"), false, "name.replace"
+                                    )?,
+                                )
+                                .clone(),
+                        ),
                         "names.push",
                     )?;
             }

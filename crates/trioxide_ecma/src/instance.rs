@@ -282,6 +282,15 @@ fn look_at<T, R>(cell: &Cell<T>, look: impl FnOnce(&T) -> R) -> R {
     look(unsafe { &*cell.as_ptr() })
 }
 
+/// What a cell holds, which nothing may change while this is used. The compiler proves that where
+/// it reads a field so.
+#[inline]
+fn peek_at<T>(cell: &Cell<T>) -> &T {
+    // SAFETY: the cell belongs to this thread, and the compiler found that nothing which runs
+    // while this is used changes the field.
+    unsafe { &*cell.as_ptr() }
+}
+
 /// A copy of what a cell holds. Making one of a value never runs code of the program.
 #[inline]
 fn copy_of<T: Clone>(cell: &Cell<T>) -> T {
@@ -303,6 +312,12 @@ impl<T: Default + Clone> Field<T> {
     #[inline]
     pub fn get(&self) -> T {
         copy_of(&self.0)
+    }
+
+    /// A reference to its value, which nothing may change while that is used.
+    #[inline]
+    pub fn peek(&self) -> &T {
+        peek_at(&self.0)
     }
 
     /// What `look` gets of its value, without a copy of that. It must not run code that could
@@ -341,6 +356,12 @@ impl<T> Link<T> {
         copy_of(&self.0)
     }
 
+    /// A reference to its value, which nothing may change while that is used.
+    #[inline]
+    pub fn peek(&self) -> &Nullable<T> {
+        peek_at(&self.0)
+    }
+
     /// [`Field::look`].
     #[inline]
     pub fn look<R>(&self, look: impl FnOnce(&Nullable<T>) -> Completion<R>) -> Completion<R> {
@@ -363,6 +384,12 @@ impl ValueLink {
     #[inline]
     pub fn get(&self) -> Value {
         copy_of(&self.0)
+    }
+
+    /// [`Field::peek`].
+    #[inline]
+    pub fn peek(&self) -> &Value {
+        peek_at(&self.0)
     }
 }
 
@@ -412,6 +439,12 @@ impl<T> MixedLink<T> {
     #[inline]
     pub fn get(&self) -> Mixed<T> {
         copy_of(&self.0)
+    }
+
+    /// [`Field::peek`].
+    #[inline]
+    pub fn peek(&self) -> &Mixed<T> {
+        peek_at(&self.0)
     }
 }
 

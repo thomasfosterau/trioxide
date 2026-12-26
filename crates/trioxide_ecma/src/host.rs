@@ -25,8 +25,8 @@ use crate::{
     site, thread, to_number, to_string,
 };
 
-/// Stack space for the program: enough for the deepest recursion calls may reach
-/// (`function::MAX_DEPTH`). Only what is used is ever backed by memory.
+/// Stack space for the program: far more than calls can use (`heap::FULL`), as not everything that
+/// recurses checks that. Only what is used is ever backed by memory.
 const STACK_SIZE: usize = 1 << 30;
 
 type Task = Box<dyn FnOnce() -> Completion>;

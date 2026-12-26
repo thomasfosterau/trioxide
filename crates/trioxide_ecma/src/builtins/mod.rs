@@ -45,7 +45,10 @@ use std::{
 
 use rustc_hash::FxHashMap;
 
-pub(crate) use self::function::{is_apply, is_has_instance};
+pub(crate) use self::{
+    array::push,
+    function::{is_apply, is_call, is_has_instance},
+};
 use crate::{
     BigInt, Binding, Call, Completion, JsString, Object, PropertyKey, Symbol, Value,
     array::Array,

@@ -51,6 +51,10 @@ const LIMIT_VARIABLE: &str = "TRIOXIDE_COLLECT_EVERY";
 /// referred to.
 const DEEP: usize = 1 << 24;
 
+/// How much stack calls can use. Node's have less than 1 MiB, but frames of compiled programs can
+/// be larger. What endless recursion touches stays in memory, so this isn't all there is.
+const FULL: usize = 1 << 25;
+
 /// What the collector keeps in each node.
 #[derive(Debug)]
 pub struct Header {
@@ -229,6 +233,8 @@ impl Heap {
 thread_local! {
     /// Stack addresses below this are deep. 0 where the stack's start isn't known.
     static DEEP_BELOW: Cell<usize> = const { Cell::new(0) };
+    /// The same for those where calls have no room.
+    static FULL_BELOW: Cell<usize> = const { Cell::new(0) };
     /// What is left to free, while something frees it.
     static FREEING: RefCell<Option<Vec<Freed>>> = const { RefCell::new(None) };
     static BIRTHS: Cell<u64> = const { Cell::new(0) };
@@ -337,13 +343,21 @@ fn stack_address() -> usize {
 
 /// Notes where the stack starts. For the start of a program.
 pub(crate) fn set_stack_start() {
-    DEEP_BELOW.set(stack_address().saturating_sub(DEEP));
+    let start = stack_address();
+    DEEP_BELOW.set(start.saturating_sub(DEEP));
+    FULL_BELOW.set(start.saturating_sub(FULL));
 }
 
 /// Whether objects have to be freed with [`free_later`].
 #[inline]
 pub(crate) fn is_stack_deep() -> bool {
     stack_address() < DEEP_BELOW.get()
+}
+
+/// Whether calls have used the stack that they can.
+#[inline]
+pub(crate) fn is_stack_full() -> bool {
+    stack_address() < FULL_BELOW.get()
 }
 
 /// What [`free_later`] frees.

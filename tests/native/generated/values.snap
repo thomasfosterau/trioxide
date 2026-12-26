@@ -123,25 +123,23 @@ fn cyclic_direct() -> js::Completion<f64> {
     let list = js::Value::Object(
         js::create_array_from_list([js::Value::number(1.0), js::Value::Null]),
     );
-    js::Method::member(&list, js::site!("push"))?
+    js::Push::of(&list, js::site!("push"))?
         .call(
-            &[
-                js::Value::Object(
-                    js::with_values(
-                        js::function_create(
-                            js::FunctionKind::Method,
-                            &js::key!(""),
-                            0,
-                            [],
-                            |call| {
-                                let [list] = call.values();
-                                Ok(js::get_length(list)?)
-                            },
-                        ),
-                        [&list],
+            js::Value::Object(
+                js::with_values(
+                    js::function_create(
+                        js::FunctionKind::Method,
+                        &js::key!(""),
+                        0,
+                        [],
+                        |call| {
+                            let [list] = call.values();
+                            Ok(js::get_length(list)?)
+                        },
                     ),
+                    [&list],
                 ),
-            ],
+            ),
             "list.push",
         )?;
     return Ok(js::known_number(&js::Method::element(&list, 2.0)?.call(&[], "list[2]")?));
@@ -207,6 +205,16 @@ fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {
                     .join(",")?,
             )
         },
+    );
+}
+fn is_date_direct(value: &js::Value) -> js::Completion<bool> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::instanceof_at(
+            value,
+            &js::global_at(js::site!("Date"))?,
+            js::instance_site!(),
+        )?,
     );
 }
 /// Creates the module's functions.

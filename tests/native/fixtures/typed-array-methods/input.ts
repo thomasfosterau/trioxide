@@ -89,6 +89,10 @@ function shrinking(): void {
     const [array, buffer] = resizable();
     return array.slice(0, convertedTo(4, () => buffer.resize(2)));
   });
+  show("slice", () => {
+    const [array, buffer] = resizable();
+    return array.slice(convertedTo(3, () => buffer.resize(2)));
+  });
   show("atomics", () => {
     const [array, buffer] = resizable();
     return Atomics.add(array, 3, convertedTo(1, () => buffer.resize(4))) + Atomics.load(array, 3);

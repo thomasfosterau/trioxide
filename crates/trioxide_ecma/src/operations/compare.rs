@@ -246,11 +246,33 @@ pub(crate) fn is_regexp(value: &Value) -> Completion<bool> {
 }
 
 /// `value instanceof target` (`InstanceofOperator`).
+pub fn instanceof_at(
+    value: &Value,
+    target: &Value,
+    site: &'static crate::InstanceSite,
+) -> Completion<bool> {
+    if let Value::Object(function) = target
+        && let Some(is_instance) = function.has_instance_at(value, site)
+    {
+        return Ok(is_instance);
+    }
+    instanceof_operator(value, target)
+}
+
+/// [`instanceof_at`] without a place in the program.
 pub fn instanceof_operator(value: &Value, target: &Value) -> Completion<bool> {
-    if !matches!(target, Value::Object(_)) {
+    let Value::Object(function) = target else {
         return Err(error::type_error(
-            "Right-hand side of 'instanceof' is not callable",
+            "Right-hand side of 'instanceof' is not an object",
         ));
+    };
+    if let Some(prototype) = function.instance_prototype() {
+        let Value::Object(object) = value else {
+            return Ok(false);
+        };
+        if let Some(is_instance) = object.inherits(&prototype, 32) {
+            return Ok(is_instance);
+        }
     }
     let handler = super::get_method_at(target, symbol_site!(has_instance))?;
     if !handler.is_undefined() && !is_has_instance(&handler) {
@@ -279,11 +301,16 @@ pub(crate) fn ordinary_has_instance(constructor: &Value, value: &Value) -> Compl
     let Value::Object(object) = value else {
         return Ok(false);
     };
-    let Value::Object(prototype) = function.get(&crate::key!("prototype"), constructor)? else {
-        return Err(error::type_error(
-            "Function has non-object prototype in instanceof check",
-        ));
+    let prototype = crate::get_v_at(constructor, crate::site!("prototype"))?;
+    let Value::Object(prototype) = prototype else {
+        return Err(error::type_error(&format!(
+            "Function has non-object prototype '{}' in instanceof check",
+            error::describe(&prototype).trim_matches('"')
+        )));
     };
+    if let Some(is_instance) = object.inherits(&prototype, 32) {
+        return Ok(is_instance);
+    }
     let mut parent: Option<Object> = object.get_prototype_of()?;
     while let Some(object) = parent {
         if object == prototype {
