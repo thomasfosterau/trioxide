@@ -203,7 +203,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Statement::ThrowStatement(it) => {
                 let value = self.expression(&it.argument).owned();
-                let _ = writeln!(out, "return Err(js::Throw({value}).into());");
+                let _ = writeln!(out, "return Err(js::Throw::new({value}).into());");
             }
             Statement::BreakStatement(it) => {
                 let label = it.label.as_ref().map(|label| label.name.as_str());
@@ -1171,7 +1171,7 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = match catch {
                 Some((error, code)) => writeln!(
                     out,
-                    "if let Err(js::Throw({error})) = {completion} {{ {code} }}"
+                    "if let Err(throw) = {completion} {{ let {error} = throw.into_value(); {code} }}"
                 ),
                 None => writeln!(out, "{completion}?;"),
             };
@@ -1184,7 +1184,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             None => write!(
                 out,
-                "Err(js::Abrupt::Throw(error)) => return Err(js::Throw(error).into()),"
+                "Err(js::Abrupt::Throw(error)) => return Err(js::Throw::new(error).into()),"
             ),
         };
         if exits.returns || self.body.is_generator {

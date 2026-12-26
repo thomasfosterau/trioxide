@@ -357,7 +357,7 @@ impl Iterator {
     pub fn close_after(&self, completion: StatementCompletion) -> StatementCompletion {
         match completion {
             Ok(()) => Ok(()),
-            Err(Abrupt::Throw(value)) => Err(self.close_after_throw(Throw(value)).into()),
+            Err(Abrupt::Throw(value)) => Err(self.close_after_throw(Throw::new(value)).into()),
             Err(abrupt) => {
                 self.close()?;
                 Err(abrupt)

@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-    Abrupt, Call, Completion, Depth, Object, StatementCompletion, Throw, Value,
+    Abrupt, Call, Completion, Depth, Object, StatementCompletion, Value,
     builtins::Slots,
     context, create_iter_result_object, error, function_result, get_v_at, hooks,
     promise::{self, Capability},
@@ -348,7 +348,7 @@ where
     fn step(body: &Rc<Suspended>, promise: &Object, with: Completion) {
         match body.resume(with.map_err(Into::into)) {
             Step::Completed(Ok(value)) => promise::resolve_promise(promise, value),
-            Step::Completed(Err(Throw(reason))) => promise::reject_promise(promise, reason),
+            Step::Completed(Err(throw)) => promise::reject_promise(promise, throw.into_value()),
             Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
                 let (body, promise) = (Rc::clone(body), promise.clone());
                 let outer = promise.clone();
@@ -371,7 +371,7 @@ pub fn async_function_run(body: impl Future<Output = Completion>) -> Completion 
     let promise = promise::new_promise();
     match pin!(body).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(Ok(value)) => promise::resolve_promise(&promise, value),
-        Poll::Ready(Err(Throw(reason))) => promise::reject_promise(&promise, reason),
+        Poll::Ready(Err(throw)) => promise::reject_promise(&promise, throw.into_value()),
         Poll::Pending => unreachable!("the body has no `await`"),
     }
     Ok(promise.into())
@@ -548,11 +548,11 @@ pub(crate) fn async_generator_enqueue(
             }
         }
         _ => {
-            let Throw(reason) = error::type_error(&format!(
+            let throw = error::type_error(&format!(
                 "next method called on incompatible receiver {}",
                 error::describe(generator)
             ));
-            capability.reject(reason)?;
+            capability.reject(throw.into_value())?;
         }
     }
     Ok(result)
@@ -630,6 +630,6 @@ fn async_generator_complete(generator: &AsyncGenerator, result: Completion<(Valu
     };
     let _ = match result {
         Ok((value, done)) => capability.resolve(create_iter_result_object(value, done)),
-        Err(Throw(reason)) => capability.reject(reason),
+        Err(throw) => capability.reject(throw.into_value()),
     };
 }

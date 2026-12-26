@@ -135,7 +135,7 @@ fn cyclic_direct() -> js::Completion<f64> {
                             [],
                             |call| {
                                 let [list] = call.values();
-                                Ok(js::get_v_at(list, js::site!("length"))?)
+                                Ok(js::get_length(list)?)
                             },
                         ),
                         [&list],

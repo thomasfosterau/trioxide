@@ -199,7 +199,7 @@ pub(crate) fn take_unhandled_rejection() -> Option<(Object, Throw, Value)> {
         .iter()
         .find_map(|(promise, context)| match &*slots(promise).state.borrow() {
             State::Rejected(reason) if !slots(promise).handled.get() => {
-                Some((promise.clone(), Throw(reason.clone()), context.clone()))
+                Some((promise.clone(), Throw::new(reason.clone()), context.clone()))
             }
             _ => None,
         })
@@ -245,10 +245,9 @@ fn settle(promise: &Object, outcome: &Completion) {
     let slots = slots(promise);
     let state = match outcome {
         Ok(value) => State::Fulfilled(value.clone()),
-        Err(Throw(reason)) => State::Rejected(reason.clone()),
+        Err(throw) => State::Rejected(throw.value().clone()),
     };
-    let (Ok(value) | Err(Throw(value))) = outcome;
-    promise.will_hold(value);
+    promise.will_hold(outcome.as_ref().unwrap_or_else(Throw::value));
     let State::Pending(reactions) = slots.state.replace(state) else {
         unreachable!("promises settle once");
     };
@@ -267,7 +266,7 @@ pub(crate) fn fulfill_promise(promise: &Object, value: Value) {
 
 /// `RejectPromise`.
 pub(crate) fn reject_promise(promise: &Object, reason: Value) {
-    settle(promise, &Err(Throw(reason)));
+    settle(promise, &Err(Throw::new(reason)));
 }
 
 /// What a promise's resolve function does the first time.
@@ -276,12 +275,12 @@ pub(crate) fn resolve_promise(promise: &Object, resolution: Value) {
         return fulfill_promise(promise, resolution);
     };
     if thenable == promise {
-        let Throw(reason) = error::type_error("Chaining cycle detected for promise #<Promise>");
-        return reject_promise(promise, reason);
+        let throw = error::type_error("Chaining cycle detected for promise #<Promise>");
+        return reject_promise(promise, throw.into_value());
     }
     let then = match get_v_at(&resolution, site!("then")) {
         Ok(then) => then,
-        Err(Throw(reason)) => return reject_promise(promise, reason),
+        Err(throw) => return reject_promise(promise, throw.into_value()),
     };
     if then.as_callable().is_none() {
         return fulfill_promise(promise, resolution);
@@ -316,8 +315,8 @@ pub(crate) fn resolve_promise(promise: &Object, resolution: Value) {
 /// What a `NewPromiseResolveThenableJob` does.
 fn call_then(promise: &Object, thenable: &Value, then: &Value) {
     let (resolve, reject) = create_resolving_functions(promise);
-    if let Err(Throw(reason)) = crate::call(then, thenable, &[resolve.into(), (&reject).into()]) {
-        let _ = reject.call(&Value::Undefined, &[reason]);
+    if let Err(throw) = crate::call(then, thenable, &[resolve.into(), (&reject).into()]) {
+        let _ = reject.call(&Value::Undefined, &[throw.into_value()]);
     }
 }
 
@@ -430,7 +429,7 @@ fn perform_then(promise: &Object, reaction: Reaction) {
             return;
         }
         State::Fulfilled(value) => Ok(value.clone()),
-        State::Rejected(reason) => Err(Throw(reason.clone())),
+        State::Rejected(reason) => Err(Throw::new(reason.clone())),
     };
     slots.handled.set(true);
     enqueue_reaction(reaction, outcome);
@@ -496,7 +495,7 @@ fn run_reaction(reaction: Reaction, outcome: Completion) {
         Handler::Adopt(promise, context) => {
             return run_in(context, || match outcome {
                 Ok(value) => resolve_promise(&promise, value),
-                Err(Throw(reason)) => reject_promise(&promise, reason),
+                Err(throw) => reject_promise(&promise, throw.into_value()),
             });
         }
         Handler::Functions(on_fulfilled, on_rejected) => (on_fulfilled, on_rejected),
@@ -509,7 +508,7 @@ fn run_reaction(reaction: Reaction, outcome: Completion) {
     let result = if handler.is_undefined() {
         outcome
     } else {
-        let (Ok(argument) | Err(Throw(argument))) = outcome;
+        let argument = outcome.unwrap_or_else(Throw::into_value);
         crate::call(&handler, &Value::Undefined, &[argument])
     };
     let Some(capability) = reaction.capability else {
@@ -517,7 +516,7 @@ fn run_reaction(reaction: Reaction, outcome: Completion) {
     };
     let _ = match result {
         Ok(value) => capability.resolve(value),
-        Err(Throw(reason)) => capability.reject(reason),
+        Err(throw) => capability.reject(throw.into_value()),
     };
 }
 
@@ -538,12 +537,12 @@ pub(crate) fn construct(executor: &Value, new_target: Option<&Object>) -> Comple
     let promise = Object::with_slots(Some(prototype), Slots::Promise(Promise::default()));
     hooks::tell_new_promise(&promise, None);
     let (resolve, reject) = create_resolving_functions(&promise);
-    if let Err(Throw(reason)) = crate::call(
+    if let Err(throw) = crate::call(
         executor,
         &Value::Undefined,
         &[resolve.into(), (&reject).into()],
     ) {
-        reject.call(&Value::Undefined, &[reason])?;
+        reject.call(&Value::Undefined, &[throw.into_value()])?;
     }
     Ok(promise.into())
 }
