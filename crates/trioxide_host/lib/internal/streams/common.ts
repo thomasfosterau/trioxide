@@ -135,8 +135,80 @@ export class Queue {
   }
 }
 
+/** What a `ReadableStream` keeps for itself. */
+export class ReadableRecord {
+  object = undefined;
+  controller = undefined;
+  isDisturbed = false;
+  reader = undefined;
+  state = 'readable';
+  storedError = undefined;
+  closing = undefined;
+}
+
+/** What a reader of either kind keeps for itself. */
+export class ReaderRecord {
+  constructor(object, stream, isBYOB) {
+    this.object = object;
+    this.stream = stream;
+    this.closed = Promise.withResolvers();
+    this.requests = [];
+    this.isBYOB = Boolean(isBYOB);
+  }
+}
+
+/** A read that settles a promise. */
+export class ReadRequest {
+  constructor(resolve, reject) {
+    this.resolve = resolve;
+    this.reject = reject;
+  }
+
+  chunk(value) {
+    this.resolve({ value, done: false });
+  }
+
+  close(value) {
+    this.resolve({ value, done: true });
+  }
+
+  error(error) {
+    this.reject(error);
+  }
+}
+
+/** What the controllers of streams of values and of bytes have in common. */
+export class ControllerRecord {
+  object = undefined;
+  queue = new Queue();
+  isStarted = false;
+  isPulling = false;
+  pullsAgain = false;
+  isClosing = false;
+  /** What says how large a chunk is. */
+  size = undefined;
+
+  constructor(stream, algorithms, highWaterMark, isByteStream) {
+    this.stream = stream;
+    this.algorithms = algorithms;
+    this.highWaterMark = Number(highWaterMark);
+    this.isByteStream = Boolean(isByteStream);
+  }
+
+  /** Gives the first chunk to `request`, or lets it wait. */
+  pull(request) {
+    throw invalidState(`Unable to pull ${request}`);
+  }
+
+  /** Forgets the buffers to fill. */
+  reset() {}
+
+  /** Keeps no buffer for a reader that is gone. */
+  release() {}
+}
+
 /** `EnqueueValueWithSize`. */
-export function enqueueWithSize(queue, value, size) {
+export function enqueueWithSize(queue: Queue, value, size) {
   const own = +size;
   if (Number.isNaN(own) || own < 0 || own === Infinity) {
     throw invalidValue(RangeError, 'argument', 'size', own);

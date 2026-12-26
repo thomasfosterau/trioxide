@@ -3,7 +3,7 @@
 import { codedError, invalidArgumentType } from 'internal/errors';
 import { inspect as show } from 'native:util';
 import {
-  INTERNAL, Queue, custom, defineInterface, defineTransfer, enqueueWithSize, extractHighWaterMark, extractSize,
+  ControllerRecord, INTERNAL, ReadRequest, ReadableRecord, ReaderRecord, custom, defineInterface, defineTransfer, enqueueWithSize, extractHighWaterMark, extractSize,
   illegalConstructor, invalidState, invalidThis, invalidValue, optionalObject, optionsObject,
   promiseCallback, setHandled, showAs, startCallback,
 } from 'internal/streams/common';
@@ -32,7 +32,7 @@ export class ReadableStream {
     }
     const underlying = optionalObject(source, 'source');
     const queuing = strategy === null ? {} : optionalObject(strategy, 'strategy');
-    const own = createRecord();
+    const own = new ReadableRecord();
     this.#own = own;
     own.object = this;
     const { type } = underlying;
@@ -156,23 +156,11 @@ function algorithmsOf(source) {
   return { start, pull, cancel: promiseCallback(source, 'cancel', 'source', 1) };
 }
 
-function createRecord() {
-  return {
-    object: undefined,
-    controller: undefined,
-    isDisturbed: false,
-    reader: undefined,
-    state: 'readable',
-    storedError: undefined,
-    closing: undefined,
-  };
-}
-
 const NOTHING = async () => {};
 
 /** `CreateReadableStream`. */
 export function createReadable(pull, cancel, highWaterMark = 1, size = () => 1, start = () => {}) {
-  const stream = createRecord();
+  const stream = new ReadableRecord();
   new ReadableStream(INTERNAL, stream);
   setUpController(stream, { start, pull, cancel }, highWaterMark, size);
   return stream;
@@ -180,7 +168,7 @@ export function createReadable(pull, cancel, highWaterMark = 1, size = () => 1, 
 
 /** `CreateReadableByteStream`. */
 export function createReadableBytes(pull, cancel = NOTHING, highWaterMark = 0) {
-  const stream = createRecord();
+  const stream = new ReadableRecord();
   new ReadableStream(INTERNAL, stream);
   bytes.setUp(stream, { start: () => {}, pull, cancel }, highWaterMark, undefined);
   return stream;
@@ -477,36 +465,37 @@ export function tee(stream, clonesForSecond) {
 }
 
 /** `ReadableStreamCancel`. */
-export function cancelStream(stream, reason) {
+export function cancelStream(stream: ReadableRecord, reason) {
   stream.isDisturbed = true;
   if (stream.state === 'closed') return Promise.resolve();
   if (stream.state === 'errored') return Promise.reject(stream.storedError);
   closeStream(stream);
-  const { controller, reader } = stream;
+  const controller: ControllerRecord = stream.controller;
+  const reader: ReaderRecord | undefined = stream.reader;
   if (reader?.isBYOB) for (const request of reader.requests.splice(0)) request.close(undefined);
   controller.queue.clear();
-  controller.reset?.();
+  controller.reset();
   const canceled = controller.algorithms.cancel(reason);
   controller.algorithms = undefined;
   return canceled.then(() => {});
 }
 
 /** `ReadableStreamClose`. */
-export function closeStream(stream) {
+export function closeStream(stream: ReadableRecord) {
   stream.state = 'closed';
   stream.closing?.resolve();
-  const { reader } = stream;
+  const reader: ReaderRecord | undefined = stream.reader;
   if (reader === undefined) return;
   reader.closed.resolve();
   if (!reader.isBYOB) for (const request of reader.requests.splice(0)) request.close();
 }
 
 /** `ReadableStreamError`. */
-export function errorStream(stream, error) {
+export function errorStream(stream: ReadableRecord, error) {
   stream.state = 'errored';
   stream.storedError = error;
   stream.closing?.reject(error);
-  const { reader } = stream;
+  const reader: ReaderRecord | undefined = stream.reader;
   if (reader === undefined) return;
   setHandled(reader.closed.promise);
   reader.closed.reject(error);
@@ -527,8 +516,8 @@ export function whenClosed(object) {
 let readerOf;
 let byobReaderOf;
 
-function initialize(object, stream, isBYOB) {
-  const reader = { object, stream, closed: Promise.withResolvers(), requests: [], isBYOB };
+function initialize(object, stream: ReadableRecord, isBYOB) {
+  const reader = new ReaderRecord(object, stream, isBYOB);
   stream.reader = reader;
   if (stream.state === 'closed') reader.closed.resolve();
   if (stream.state === 'errored') {
@@ -539,13 +528,13 @@ function initialize(object, stream, isBYOB) {
 }
 
 /** Releases a reader's lock. Its reads that still wait fail. */
-export function release(reader) {
-  const { stream } = reader;
+export function release(reader: ReaderRecord) {
+  const stream: ReadableRecord = reader.stream;
   const error = invalidState('Reader released');
   if (stream.state !== 'readable') reader.closed = Promise.withResolvers();
   setHandled(reader.closed.promise);
   reader.closed.reject(error);
-  stream.controller.release?.();
+  stream.controller.release();
   stream.reader = undefined;
   reader.stream = undefined;
   if (reader.requests.length > 0) {
@@ -555,7 +544,8 @@ export function release(reader) {
 }
 
 /** `ReadableStreamDefaultReaderRead`. */
-export function read({ stream }, request) {
+export function read(reader: ReaderRecord, request) {
+  const stream: ReadableRecord = reader.stream;
   stream.isDisturbed = true;
   if (stream.state === 'closed') request.close();
   else if (stream.state === 'errored') request.error(stream.storedError);
@@ -570,12 +560,7 @@ function cancelReader(reader, name, reason) {
 
 function resolvers() {
   const { promise, resolve, reject } = Promise.withResolvers();
-  const request = {
-    chunk: (value) => resolve({ value, done: false }),
-    close: (value) => resolve({ value, done: true }),
-    error: reject,
-  };
-  return { promise, request };
+  return { promise, request: new ReadRequest(resolve, reject) };
 }
 
 function showReader(name, reader, depth, options, inspect) {
@@ -732,13 +717,13 @@ export class ReadableStreamDefaultController {
   }
 
   close() {
-    const controller = controllerOf(this);
+    const controller: ValueController = controllerOf(this);
     if (!canCloseOrEnqueue(controller)) throw invalidState('Controller is already closed');
     closeController(controller);
   }
 
   enqueue(chunk = undefined) {
-    const controller = controllerOf(this);
+    const controller: ValueController = controllerOf(this);
     if (!canCloseOrEnqueue(controller)) throw invalidState('Controller is already closed');
     enqueue(controller, chunk);
   }
@@ -754,43 +739,39 @@ export class ReadableStreamDefaultController {
 }
 defineInterface(ReadableStreamDefaultController, ['desiredSize', 'close', 'enqueue', 'error']);
 
-function setUpController(stream, algorithms, highWaterMark, size) {
-  const controller = {
-    object: undefined,
-    stream,
-    isByteStream: false,
-    queue: new Queue(),
-    algorithms,
-    size,
-    highWaterMark,
-    isStarted: false,
-    isPulling: false,
-    pullsAgain: false,
-    isClosing: false,
-    pull(request) {
-      const { queue } = controller;
-      if (queue.length === 0) {
-        stream.reader.requests.push(request);
-        pullIfNeeded(controller);
-        return;
-      }
-      const chunk = queue.shift();
-      if (controller.isClosing && queue.length === 0) {
-        controller.algorithms = undefined;
-        closeStream(stream);
-      } else {
-        pullIfNeeded(controller);
-      }
-      request.chunk(chunk);
-    },
-  };
+class ValueController extends ControllerRecord {
+  constructor(stream, algorithms, highWaterMark, size) {
+    super(stream, algorithms, highWaterMark, false);
+    this.size = size;
+  }
+
+  pull(request) {
+    if (this.queue.length === 0) {
+      const reader: ReaderRecord = this.stream.reader;
+      reader.requests.push(request);
+      pullIfNeeded(this);
+      return;
+    }
+    const chunk = this.queue.shift();
+    if (this.isClosing && this.queue.length === 0) {
+      this.algorithms = undefined;
+      closeStream(this.stream);
+    } else {
+      pullIfNeeded(this);
+    }
+    request.chunk(chunk);
+  }
+}
+
+function setUpController(stream: ReadableRecord, algorithms, highWaterMark, size) {
+  const controller = new ValueController(stream, algorithms, highWaterMark, size);
   controller.object = new ReadableStreamDefaultController(INTERNAL, controller);
   stream.controller = controller;
   start(controller, pullIfNeeded);
 }
 
 /** Starts either kind of controller. */
-export function start(controller, pullIfNeeded) {
+export function start(controller: ControllerRecord, pullIfNeeded) {
   const result = controller.algorithms.start(controller.object);
   new Promise((resolve) => resolve(result)).then(
     () => {
@@ -802,7 +783,7 @@ export function start(controller, pullIfNeeded) {
 }
 
 /** Asks the source of either kind of controller for more. */
-export function pullFrom(controller, pullIfNeeded) {
+export function pullFrom(controller: ControllerRecord, pullIfNeeded) {
   if (controller.isPulling) {
     controller.pullsAgain = true;
     return;
@@ -820,26 +801,30 @@ export function pullFrom(controller, pullIfNeeded) {
   );
 }
 
-function pullIfNeeded(controller) {
+function pullIfNeeded(controller: ControllerRecord) {
   if (shouldPull(controller)) pullFrom(controller, pullIfNeeded);
 }
 
-function shouldPull(controller) {
+function shouldPull(controller: ControllerRecord) {
   if (!canCloseOrEnqueue(controller) || !controller.isStarted) return false;
-  return controller.stream.reader?.requests.length > 0 || desiredSize(controller) > 0;
+  const stream: ReadableRecord = controller.stream;
+  const reader: ReaderRecord | undefined = stream.reader;
+  return reader?.requests.length > 0 || desiredSize(controller) > 0;
 }
 
 /** Whether the stream has no room for more. */
-export function hasBackpressure(controller) {
+export function hasBackpressure(controller: ControllerRecord) {
   return !shouldPull(controller);
 }
 
-export function canCloseOrEnqueue(controller) {
-  return !controller.isClosing && controller.stream.state === 'readable';
+export function canCloseOrEnqueue(controller: ControllerRecord) {
+  const stream: ReadableRecord = controller.stream;
+  return !controller.isClosing && stream.state === 'readable';
 }
 
-export function desiredSize(controller) {
-  switch (controller.stream.state) {
+export function desiredSize(controller: ControllerRecord) {
+  const stream: ReadableRecord = controller.stream;
+  switch (stream.state) {
     case 'errored':
       return null;
     case 'closed':
@@ -850,7 +835,7 @@ export function desiredSize(controller) {
 }
 
 /** Closes either kind of controller, if it isn't closed. */
-export function closeController(controller) {
+export function closeController(controller: ControllerRecord) {
   if (controller.isByteStream) {
     bytes.close(controller);
     return;
@@ -864,13 +849,14 @@ export function closeController(controller) {
 }
 
 /** Gives either kind of controller a chunk, if it isn't closed. */
-export function enqueue(controller, chunk) {
+export function enqueue(controller: ControllerRecord, chunk) {
   if (controller.isByteStream) {
     bytes.enqueue(controller, chunk);
     return;
   }
   if (!canCloseOrEnqueue(controller)) return;
-  const { reader } = controller.stream;
+  const stream: ReadableRecord = controller.stream;
+  const reader: ReaderRecord | undefined = stream.reader;
   if (reader?.requests.length > 0) {
     reader.requests.shift().chunk(chunk);
   } else {
@@ -885,9 +871,9 @@ export function enqueue(controller, chunk) {
 }
 
 /** Makes either kind of stream fail, if it is still readable. */
-export function controllerError(controller, error) {
+export function controllerError(controller: ControllerRecord, error) {
   if (controller.stream.state !== 'readable') return;
-  controller.reset?.();
+  controller.reset();
   controller.queue.clear();
   controller.algorithms = undefined;
   errorStream(controller.stream, error);
