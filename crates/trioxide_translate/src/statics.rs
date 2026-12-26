@@ -15,8 +15,9 @@ use oxc_ast::{
         FormalParameterKind, FormalParameters, Function, FunctionBody, FunctionType,
         IdentifierReference, ImportDeclarationSpecifier, ImportOrExportKind, ModuleDeclaration,
         ModuleExportName, NewExpression, ObjectPropertyKind, PrivateIdentifier, Program,
-        PropertyKey, SequenceExpression, SimpleAssignmentTarget, Statement, StringLiteral, Super,
-        ThisExpression, VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
+        PropertyKey, SequenceExpression, SimpleAssignmentTarget, Statement, StaticBlock,
+        StringLiteral, Super, ThisExpression, VariableDeclaration, VariableDeclarationKind,
+        VariableDeclarator,
     },
     builder::AstBuilder,
 };
@@ -94,6 +95,8 @@ struct ClassInfo {
     assigned: FxHashSet<String>,
     /// The fields that other modules read.
     shared: FxHashSet<String>,
+    /// Whether it has a static block.
+    has_block: bool,
 }
 
 impl ClassInfo {
@@ -254,7 +257,7 @@ impl Statics {
         modules.extend(
             classes
                 .iter()
-                .filter(|(_, info)| !info.members.is_empty())
+                .filter(|(_, info)| !info.members.is_empty() || info.has_block)
                 .map(|((place, _), _)| *place),
         );
         Self { classes, modules }
@@ -395,7 +398,11 @@ fn info(
                 (member_name(&it.key)?, Member::Field, parameters)
             }
             ClassElement::AccessorProperty(it) if it.r#static => return None,
-            ClassElement::StaticBlock(_) => return None,
+            ClassElement::StaticBlock(it) if has_var(it) => return None,
+            ClassElement::StaticBlock(_) => {
+                info.has_block = true;
+                continue;
+            }
             _ => continue,
         };
         info.functions
@@ -405,6 +412,24 @@ fn info(
         }
     }
     Some(info)
+}
+
+/// Whether a static block declares a variable that would be one of the whole module without it.
+fn has_var(it: &StaticBlock<'_>) -> bool {
+    struct Finder(bool);
+
+    impl<'a> Visit<'a> for Finder {
+        fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+            self.0 |= it.kind.is_var();
+            walk::walk_variable_declaration(self, it);
+        }
+
+        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+    }
+
+    let mut finder = Finder(false);
+    walk::walk_static_block(&mut finder, it);
+    finder.0
 }
 
 /// Finds out whether a function uses its `this`.
@@ -644,6 +669,11 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
                         self.visit_expression(value);
                     }
                 }
+                ClassElement::StaticBlock(it) => {
+                    self.this = own;
+                    self.within = own;
+                    self.visit_static_block(it);
+                }
                 element => {
                     self.this = None;
                     walk::walk_class_element(self, element);
@@ -809,6 +839,11 @@ impl<'a> Mover<'_, 'a> {
                     if info.shared.contains(&name) && info.has_reader(&name) {
                         after.push(self.reader(&variable));
                     }
+                }
+                ClassElement::StaticBlock(mut it) => {
+                    is_first = false;
+                    let body = it.body.take_in(&self.ast);
+                    after.push(Statement::new_block_statement(it.span, body, &self.ast));
                 }
                 element => rest.push(element),
             }
@@ -1032,6 +1067,11 @@ impl<'a> VisitMut<'a> for Mover<'_, 'a> {
                     if let Some(value) = &mut it.value {
                         self.visit_expression(value);
                     }
+                }
+                ClassElement::StaticBlock(it) => {
+                    self.this = own;
+                    self.within = own;
+                    self.visit_static_block(it);
                 }
                 element => {
                     self.this = None;

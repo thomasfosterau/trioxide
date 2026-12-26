@@ -826,7 +826,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 this.declare(symbol, &value, &mut out);
                 signature.push(format!("{name}: {representation}"));
             }
-            out.push_str(&this.code(None, None, code));
+            let code = this.code(None, None, code);
+            if code.contains("returned = Some(") {
+                let ty = this.representation(function.result());
+                let _ = write!(out, "let mut returned: ::std::option::Option<{ty}> = None;");
+            }
+            out.push_str(&code);
             out
         });
         let name = self.names.direct[self.place][&id].clone();

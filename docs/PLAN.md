@@ -994,7 +994,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   object. A class can have `[Symbol.iterator]()` and `[Symbol.asyncIterator]()` too
   (`structs/iterables.rs` and `lower/iterables.rs`). `for`-`of`, `...`, `yield*`, destructuring,
   `new Map`, `new Set`, `Array.from`, `Object.fromEntries` and `Promise.all` call them directly,
-  and go through what they return as JavaScript does.
+  and go through what they return as JavaScript does, except that no object is made for each
+  result of a generator whose `next` is the original one. That holds for all generators.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
   the class has that and it returns a String, Number or Boolean.
@@ -1016,7 +1017,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `C.count` is then a variable called `C.count`, which no other can be, and `this` in static code
   is `C`. Other modules import the functions, and read a field through a function that returns it.
   Fields are `undefined` before the class gives them a value, not in a dead zone: a variable
-  whose type says otherwise throws.
+  whose type says otherwise throws. A static block without `var` is a block after the class.
+- A `return` within `try` or another part of a function that is a Rust closure or `async` block
+  leaves its value in a variable of the function, `returned`, if the function is called directly
+  and its result is not just a `js::Value`. So such a function can return an instance too.
+- A property name in quotes that is an identifier (`"x": 1`, `["x"]`) is that identifier
+  (`trioxide_translate::keys`), as minifiers and generated code write either.
 - A parameter's default value moves into the body (`x = 1` becomes `x = .default === undefined ? 1
   : .default`), if no later parameter is mentioned in it, and the function can then
   be called directly. Its `length` still leaves the parameter out.

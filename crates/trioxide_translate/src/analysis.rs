@@ -2838,6 +2838,12 @@ impl Direct {
         }
     }
 
+    /// Whether the Rust function has a variable for what it returns, which code that is in a
+    /// closure sets before the function leaves it.
+    pub fn keeps_result(&self) -> bool {
+        !self.is_callback() && !self.is_value() && !self.is_generator()
+    }
+
     /// What its caller does with what it returns.
     pub fn results(&self) -> Results {
         let results = self.callback.and_then(|(method, _)| method.callback());

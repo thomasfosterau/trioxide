@@ -25,6 +25,7 @@ mod features;
 mod globals;
 mod integers;
 mod intrinsics;
+mod keys;
 mod library;
 mod lower;
 mod module;

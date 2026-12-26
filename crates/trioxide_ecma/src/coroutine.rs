@@ -5,7 +5,7 @@
 //! return `Pending`, and resuming polls the future again with a completion.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     fmt,
     future::{Future, poll_fn},
@@ -396,6 +396,44 @@ where
 {
     let prototype = intrinsics().generator_prototype.clone();
     Ok(Object::with_slots(Some(prototype), Slots::Generator(Suspended::new(body))).into())
+}
+
+/// What [`generator_next`] found out.
+pub(crate) enum Next {
+    Value(Value),
+    Done,
+    /// The object that a `yield*` got.
+    Result(Value),
+}
+
+/// The same as [`generator_resume`] for `generator.next()`, without an object for the result.
+pub(crate) fn generator_next(generator: &Suspended) -> Completion<Next> {
+    if generator.is_running() {
+        return Err(error::type_error("Generator is already running"));
+    }
+    if generator.is_completed() {
+        return Ok(Next::Done);
+    }
+    let _depth = Depth::enter()?;
+    match generator.resume(Ok(Value::Undefined)) {
+        Step::Completed(result) => result.map(|_| Next::Done),
+        Step::Suspended(Suspension::Yield(value)) => Ok(Next::Value(value)),
+        Step::Suspended(Suspension::YieldResult(result)) => Ok(Next::Result(result)),
+        Step::Suspended(Suspension::Await(_) | Suspension::Turn) => {
+            unreachable!("generators can't await")
+        }
+    }
+}
+
+thread_local!(static ORIGINAL_NEXT: OnceCell<Object> = const { OnceCell::new() });
+
+/// Whether a function is the generators' original `next`.
+pub(crate) fn is_original_next(function: &Object) -> bool {
+    ORIGINAL_NEXT.with(|next| next.get() == Some(function))
+}
+
+pub(crate) fn set_original_next(function: Object) {
+    ORIGINAL_NEXT.with(|original| original.set(function).expect("set up once"));
 }
 
 /// `GeneratorResume` and `GeneratorResumeAbrupt`.

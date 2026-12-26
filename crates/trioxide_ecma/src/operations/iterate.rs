@@ -5,8 +5,15 @@ use rustc_hash::FxHashSet;
 use super::{call, get_v, to_boolean};
 use crate::{
     Abrupt, Attributes, Completion, Object, PropertyKey, StatementCompletion, Symbol, Throw, Value,
-    builtins::Slots, error, function::native_closure, get_v_at, literal, object_literal,
-    operations::get_method_at, realm::intrinsics, site, site::symbol_site,
+    builtins::Slots,
+    coroutine::{self, Next},
+    error,
+    function::native_closure,
+    get_v_at, literal, object_literal,
+    operations::get_method_at,
+    realm::intrinsics,
+    site,
+    site::symbol_site,
 };
 
 /// An Iterator Record.
@@ -17,6 +24,8 @@ pub struct Iterator {
     next: Value,
     /// `[[Done]]`: it finished or threw, so it must not be closed.
     pub done: bool,
+    /// Whether `iterator` is a generator and `next` its original method.
+    is_generator: bool,
     /// An array being iterated by its own unpatched iterator, and the next index.
     array: Option<(Object, u32)>,
 }
@@ -39,6 +48,7 @@ pub fn get_iterator(value: &Value, name: &str) -> Completion<Iterator> {
             iterator: Value::Undefined,
             next: Value::Undefined,
             done: false,
+            is_generator: false,
             array: Some((object.clone(), 0)),
         });
     }
@@ -121,10 +131,13 @@ fn with_iterator(symbol: Symbol, iterator: Value) -> Value {
 /// `GetIteratorDirect`.
 pub(crate) fn get_iterator_direct(iterator: Value) -> Completion<Iterator> {
     let next = get_v_at(&iterator, site!("next"))?;
+    let is_generator = matches!((&iterator, &next), (Value::Object(iterator), Value::Object(next))
+        if matches!(iterator.slots(), Slots::Generator(_)) && coroutine::is_original_next(next));
     Ok(Iterator {
         iterator,
         next,
         done: false,
+        is_generator,
         array: None,
     })
 }
@@ -188,7 +201,18 @@ impl Iterator {
             return value.map(Some);
         }
         let step = || -> Completion<Option<Value>> {
-            let result = self.call_next(&[])?;
+            let result = if self.is_generator
+                && let Value::Object(generator) = &self.iterator
+                && let Slots::Generator(generator) = generator.slots()
+            {
+                match coroutine::generator_next(generator)? {
+                    Next::Value(value) => return Ok(Some(value)),
+                    Next::Done => return Ok(None),
+                    Next::Result(result) => result,
+                }
+            } else {
+                self.call_next(&[])?
+            };
             if !matches!(result, Value::Object(_)) {
                 return Err(not_an_object(&result));
             }

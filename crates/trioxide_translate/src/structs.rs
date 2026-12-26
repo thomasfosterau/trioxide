@@ -4884,7 +4884,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             (Results::Value, _) => {}
         }
         let own = self.function.map(|function| (self.module, function));
-        let function = own.filter(|_| !self.is_guarded);
+        // A direct function keeps the result while it leaves statements that are closures.
+        let function = own.filter(|place| {
+            let direct = self.direct(*place);
+            !self.is_guarded || direct.is_some_and(Direct::keeps_result)
+        });
         match (function, argument) {
             (Some(function), Some(argument)) => self.flow(argument, Slot::Result(function)),
             (Some(function), None) => self.join(Slot::Result(function), Ty::UNDEFINED),

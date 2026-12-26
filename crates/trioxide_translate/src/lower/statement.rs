@@ -171,6 +171,11 @@ impl<'a> Lowerer<'_, 'a> {
             Statement::ReturnStatement(it) => {
                 let mut value = match &it.argument {
                     Some(argument) => self.result(argument, out),
+                    None if self.is_in_boundary() && self.keeps_result() => {
+                        let value = Ex::undefined().represented_as(self.body.returns);
+                        let _ = write!(out, "returned = Some({value});");
+                        "js::Value::Undefined".to_owned()
+                    }
                     None if self.is_in_boundary() => "js::Value::Undefined".to_owned(),
                     None => Ex::undefined().represented_as(self.body.returns),
                 };
@@ -1061,8 +1066,11 @@ impl<'a> Lowerer<'_, 'a> {
                 kind: Kind::Variable(None),
                 ..Ex::value("result")
             };
-            // A boundary keeps a `js::Value`.
+            // A boundary keeps a `js::Value`, or the function what it returns.
             let result = match self.body.returns {
+                _ if self.keeps_result() && !self.is_in_boundary() => {
+                    "returned.take().unwrap()".to_owned()
+                }
                 ty if !matches!(ty, Type::Any | Type::Instance(_)) && !self.is_in_boundary() => {
                     result.represented_as(self.body.returns)
                 }
@@ -1082,6 +1090,13 @@ impl<'a> Lowerer<'_, 'a> {
             out.push('}');
         }
         out.push_str("Err(_) => unreachable!(), }\n");
+    }
+
+    /// Whether the variable `returned` holds what the function returns while it leaves boundaries.
+    pub(super) fn keeps_result(&self) -> bool {
+        self.body.is_direct
+            && !self.body.is_generator
+            && !matches!(self.body.returns, Type::Any | Type::Unknown)
     }
 
     pub(super) fn is_in_boundary(&self) -> bool {
