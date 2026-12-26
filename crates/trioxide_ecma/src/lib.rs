@@ -140,7 +140,7 @@ pub use self::{
     },
     items::Items,
     json::{
-        JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
+        JsonKind, JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
         json_stringify,
     },
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},

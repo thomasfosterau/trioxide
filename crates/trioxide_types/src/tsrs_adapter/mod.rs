@@ -49,8 +49,8 @@ use self::{
     spanmap::SpanMap,
 };
 use crate::{
-    CheckerQueries, OracleInput, SharedTypeQueries, Signature, SourceText, TsTypeFlags, Type,
-    TypeOracle,
+    CheckerQueries, Declaration, OracleInput, SharedTypeQueries, Signature, SourceText,
+    TsTypeFlags, Type, TypeOracle,
 };
 
 /// When the oracle discards its incrementally updated program and builds a fresh one.
@@ -580,7 +580,6 @@ impl QueryCx<'_> {
             checker,
             globals: self.globals,
             resolve,
-            path: None,
         }
     }
 
@@ -801,7 +800,7 @@ impl TypeOracle for TsrsOracle {
         })
     }
 
-    fn declared_type_at(&mut self, module: ModuleId, span: Span, depth: usize) -> Option<Type> {
+    fn declaration_at(&mut self, module: ModuleId, span: Span) -> Option<Declaration> {
         self.with_checker(module, span, |checker, node, cx| {
             // A type without arguments has the span of its name, whose own type is unknown.
             let node = node
@@ -810,7 +809,7 @@ impl TypeOracle for TsrsOracle {
                 .unwrap_or(node);
             let ty = checker.get_type_at_location(node);
             let resolve = |declaration| cx.resolve(declaration);
-            Some(cx.converter(checker, &resolve).convert_deep(ty, depth))
+            cx.converter(checker, &resolve).declaration(ty)
         })
     }
 

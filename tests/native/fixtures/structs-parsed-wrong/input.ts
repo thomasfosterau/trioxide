@@ -37,6 +37,41 @@ const texts: unknown[] = [
   null,
 ];
 
+/** The same for unions, in a type that contains itself. */
+interface Node {
+  label: string | { text: string };
+  size: number | boolean | number[];
+  children: (Node | string)[];
+  hidden?: false | { since: number };
+}
+
+function labels(text: string): string {
+  try {
+    const { label, size, children, hidden } = JSON.parse(text) as Node;
+    const own = typeof label === 'string' ? label : label.text;
+    let last = '';
+    for (const child of children) last += typeof child === 'string' ? child : child.children.length;
+    return `${own} ${typeof size === 'object' ? size.length : size} ${last} ${hidden ? hidden.since : 'shown'}`;
+  } catch (error) {
+    return `${(error as Error).name}: ${(error as Error).message}`;
+  }
+}
+
+const node = { label: 'a', size: 1, children: [] };
+const nodes: unknown[] = [
+  node,
+  { ...node, label: 5 },
+  { ...node, label: { text: 5 } },
+  { ...node, label: ['a'] },
+  { ...node, size: 'big' },
+  { ...node, size: null },
+  { ...node, hidden: { since: 2 } },
+  { ...node, hidden: true },
+  { ...node, size: [1, false] },
+  { ...node, children: [{ ...node, children: ['b', { ...node, children: [true] }] }] },
+];
+
 export function main(): void {
   for (const text of texts) console.log(total(JSON.stringify(text)));
+  for (const text of nodes) console.log(labels(JSON.stringify(text)));
 }
