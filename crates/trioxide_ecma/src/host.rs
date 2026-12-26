@@ -972,14 +972,15 @@ pub(crate) fn queue_task(task: impl FnOnce() + 'static) {
     });
 }
 
-/// Runs `task` after so many milliseconds, unless the program has ended by then.
+/// Runs `task` after so many milliseconds and never earlier, unless the program has ended by then.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "saturates"
 )]
 pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
-    let delay = delay.ceil() as u64;
+    // `elapsed` may be a part of a millisecond behind.
+    let due = (now() + delay).ceil() as u64;
     let callback = crate::function::closure(0, move |_| {
         task();
         Ok(Value::Undefined)
@@ -990,7 +991,7 @@ pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
         let object = Object::create(None);
         FIELDS.with(|fields| set_timer_field(&object, &fields.call, call.into()));
         let timer = Timer {
-            due: own.now.get().max(elapsed()).saturating_add(delay),
+            due,
             order: id,
             is_referenced: false,
             object,
@@ -998,7 +999,7 @@ pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
         own.timers.borrow_mut().insert(id, timer);
         id
     });
-    let _ = embedded(|embedder| embedder.set_timer(id, delay));
+    let _ = embedded(|embedder| embedder.set_timer(id, delay.ceil() as u64));
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "a built-in function")]

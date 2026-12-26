@@ -196,15 +196,18 @@ fn create_function(_: &crate::Call<'_>, _: FunctionKind) -> Completion {
 
 /// `target.bind(this, ...arguments)`.
 pub(crate) fn bind(target: &Object, this: Value, arguments: Box<[Value]>) -> Completion<Object> {
-    let (name, length) = match target.slots() {
+    let (length, name) = match target.slots() {
         Slots::Function(function)
             if let Some((name, length)) = function.first_name_and_length() =>
         {
-            (name, f64::from(length))
+            let length = f64::from(length) - crate::value::length_to_number(arguments.len());
+            (length.max(0.0), name)
         }
-        _ => name_and_length(target)?,
+        _ => {
+            let (length, name) = length_and_name(target, arguments.len())?;
+            (length, name.unwrap_or_else(JsString::empty))
+        }
     };
-    let length = (length - crate::value::length_to_number(arguments.len())).max(0.0);
     Ok(Object::with_slots(
         target.get_prototype_of()?,
         Slots::BoundFunction(Box::new(BoundFunction {
@@ -216,19 +219,30 @@ pub(crate) fn bind(target: &Object, this: Value, arguments: Box<[Value]>) -> Com
     ))
 }
 
-/// The `name` and `length` that a function bound to `target` starts from.
-fn name_and_length(target: &Object) -> Completion<(JsString, f64)> {
+/// `CopyNameAndLength`: the length for a function that calls `target` with `bound_count` more
+/// arguments, and the name of `target` if that is a string.
+pub(super) fn length_and_name(
+    target: &Object,
+    bound_count: usize,
+) -> Completion<(f64, Option<JsString>)> {
     let of = Value::Object(target.clone());
     let mut length = 0.0;
     if target.get_own_property(&key!("length"))?.is_some()
         && let Value::Number(own) = get_v_at(&of, site!("length"))?
-        && !own.get().is_nan()
     {
-        length = own.get().trunc();
+        length = if own.get().is_infinite() {
+            own.get().max(0.0)
+        } else {
+            let own = if own.get().is_nan() {
+                0.0
+            } else {
+                own.get().trunc()
+            };
+            (own - crate::value::length_to_number(bound_count)).max(0.0)
+        };
     }
-    let name = match get_v_at(&of, site!("name"))? {
-        Value::String(name) => name,
-        _ => JsString::empty(),
-    };
-    Ok((name, length))
+    Ok(match get_v_at(&of, site!("name"))? {
+        Value::String(name) => (length, Some(name)),
+        _ => (length, None),
+    })
 }
