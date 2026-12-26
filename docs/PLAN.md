@@ -1398,6 +1398,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   The declared type of a constructor parameter that is a field too (`private size: number`) is in a
   directive as well (`"trioxide:property …"`), since renaming the parameter would rename the field.
   `trioxide_translate` renames it once the field has its own declaration.
+  Those of other fields are in one of the class's methods
+  (`"trioxide:fields total$trioxide_n …"`). A field whose values could
+  be anything, as when untyped code could call the method that assigns it, is then a Number, String,
+  Boolean or instance as declared, and other values throw when they are assigned. This doesn't apply
+  to names of properties that some code of the program compares with `null`, tests for a falsy
+  value, takes the `typeof` of or gives a value with `as` (`trioxide/src/declared_properties.rs`).
 - Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
   (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
   variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or

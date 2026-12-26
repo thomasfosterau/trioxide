@@ -98,8 +98,8 @@ use crate::{
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
     declared::{
-        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_primitive,
-        has_any_receiver, json_parse,
+        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_fields,
+        declared_primitive, has_any_receiver, json_parse, untyped_name,
     },
     globals::Pattern,
     integers::Range,
@@ -731,6 +731,9 @@ pub struct Field {
     pub range: Option<Range>,
     /// The elements of what it holds, if that is always a typed array of Numbers.
     pub numbers: Option<Elements>,
+    /// What the program declares it to be, besides `undefined`. That is its type if what it is
+    /// given could be anything.
+    pub declared: Option<Primitive>,
     pub place: Place,
 }
 
@@ -1025,6 +1028,8 @@ pub struct Candidate<'a> {
     /// Whether its constructor gives instances its prototype with `Object.setPrototypeOf`.
     sets_prototype: bool,
     fields: Vec<FieldSource<'a>>,
+    /// The names of fields with the types that the program declares for them.
+    declared: Vec<&'a str>,
     pub constructor: Option<&'a Function<'a>>,
     methods: Vec<(Key<'a>, &'a Function<'a>)>,
     /// Whether another module in a cycle of imports could use the class before it is declared.
@@ -1554,6 +1559,7 @@ impl<'a> Candidate<'a> {
             sets_prototype: false,
             is_hidden: false,
             fields,
+            declared: declared_fields(class),
             constructor: None,
             methods: Vec::new(),
             is_checked: false,
@@ -1618,6 +1624,7 @@ impl<'a> Candidate<'a> {
             is_emitter: false,
             sets_prototype: false,
             fields: Vec::new(),
+            declared: Vec::new(),
             constructor: None,
             methods: Vec::new(),
             is_checked: false,
@@ -4183,6 +4190,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_nested: false,
                 range: None,
                 numbers: None,
+                declared: self
+                    .declared_field(root, *key)
+                    .and_then(|(_, name)| declared_primitive(name)),
                 place: if matches!(key, Key::Bound(_)) {
                     Place::Bound
                 } else {
@@ -4283,6 +4293,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_nested: false,
             range: None,
             numbers: None,
+            declared: None,
             place: Place::Struct,
         };
         let names = self.names(kind);
@@ -4620,11 +4631,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 let scoping = self.context.modules[module].scoping;
                 (module, scoping.symbol_name(symbol))
             }
-            // The passes keep the names of private ones only.
             Slot::Field(root, field) if root < self.context.candidates.len() => {
-                match self.context.families.fields(root).get(field) {
-                    Some((Key::Private(_), name)) => (self.context.candidates[root].module, *name),
-                    _ => return ty,
+                let field = self.context.families.fields(root).get(field);
+                match field.and_then(|(key, _)| self.declared_field(root, *key)) {
+                    Some(declared) => declared,
+                    None => return ty,
                 }
             }
             Slot::Result(place) => {
@@ -4637,7 +4648,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(class) = self.declared_class(module, name) {
             return nullable(class);
         }
-        if ty.class.is_some() || !matches!(slot, Slot::Variable(_)) {
+        if ty.class.is_some() {
             return ty;
         }
         let declared = match declared_primitive(name) {
@@ -4647,6 +4658,33 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             None => return ty,
         };
         declared.join(Ty::UNDEFINED)
+    }
+
+    /// The name with its type of a field, and a module that declares it, if every class of the
+    /// family that has one, or one that it extends, declares the same.
+    fn declared_field(&self, root: usize, key: Key<'_>) -> Option<(usize, &'a str)> {
+        let (families, candidates) = (&self.context.families, &self.context.candidates);
+        let name = match key {
+            Key::Public(name) => name,
+            Key::Private(_) => {
+                let (_, name) = families.fields(root)[families.slot(root, key)?];
+                return Some((candidates[root].module, name));
+            }
+            _ => return None,
+        };
+        let members = families.members(root).iter();
+        let owners = members.filter(|it| candidates[**it].field(Key::Public(name)).is_some());
+        let mut declared = owners.map(|owner| {
+            families.line(*owner).find_map(|it| {
+                let mut names = candidates[it].declared.iter();
+                let own = names.find(|declared| untyped_name(declared) == name)?;
+                Some((candidates[it].module, *own))
+            })
+        });
+        let first = declared.next()??;
+        declared
+            .all(|it| it.is_some_and(|it| it.1 == first.1))
+            .then_some(first)
     }
 
     /// The class whose instances what has a name is declared to hold, if they are structs. One in any
