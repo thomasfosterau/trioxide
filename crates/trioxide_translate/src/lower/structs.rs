@@ -21,6 +21,7 @@ use super::{
 };
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
+    declared::untyped_name,
     integers::Range,
     names::Names,
     patterns,
@@ -2029,7 +2030,7 @@ impl<'a> Lowerer<'_, 'a> {
         let (name, new) = (&names.name, &names.new);
         let (declaration, initial) = self.declare_struct(id);
         self.items.push_str(&declaration);
-        let mut start = self.instance_fields(it, id);
+        let mut start = self.instance_fields(it, id, class);
         // What the fields call takes `this` by reference, as it is in methods.
         if ["(this,", "(this)", " this,", " this)"]
             .iter()
@@ -2078,7 +2079,7 @@ impl<'a> Lowerer<'_, 'a> {
         if !class.is_used {
             return;
         }
-        let fields = self.instance_fields(it, id);
+        let fields = self.instance_fields(it, id, class);
         self.struct_methods(it, id, class);
         self.faced_class(it, id, number);
         let name = self.type_name(id);
@@ -2196,7 +2197,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Code that gives the fields of `this` the values that a class's declarations have.
-    fn instance_fields(&mut self, it: &Class<'a>, id: StructId) -> String {
+    fn instance_fields(&mut self, it: &Class<'a>, id: StructId, class: &StructClass) -> String {
         let analysis = &self.module.analysis;
         let structure = &analysis.structs.all[id.0];
         let this = InstanceType {
@@ -2204,9 +2205,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_nullable: false,
         };
         let mut out = String::new();
-        let node = Some(it.node_id.get());
-        let class = structure.classes.iter().find(|it| it.node == node);
-        if let Some(above) = class.and_then(|it| it.begins(structure)) {
+        if let Some(above) = class.begins(structure) {
             let _ = writeln!(out, "this.late.begin({above});");
         }
         for element in &it.body.body {
@@ -2216,7 +2215,8 @@ impl<'a> Lowerer<'_, 'a> {
                         Some((key.name.to_string(), key.name.to_string()))
                     }
                     PropertyKey::PrivateIdentifier(key) => {
-                        Some((analysis.private_field(key), format!("#{}", key.name)))
+                        let name = format!("#{}", untyped_name(&key.name));
+                        Some((analysis.private_field(key), name))
                     }
                     _ => None,
                 }
@@ -2224,7 +2224,7 @@ impl<'a> Lowerer<'_, 'a> {
             {
                 let Some(initializer) = &property.value else {
                     // A method that `super(…)` called could have assigned it.
-                    if class.is_some_and(|it| it.resets.contains(&index)) {
+                    if class.resets.contains(&index) {
                         let code = self.field_access(id, index).set("this", &Ex::undefined());
                         let _ = writeln!(out, "{code}");
                     }
@@ -3113,6 +3113,9 @@ impl Ex {
             _ => match &*self.code {
                 "js::Value::Undefined" => "js::Nullable::UNDEFINED".to_owned(),
                 "js::Value::Null" => "js::Nullable::NULL".to_owned(),
+                _ if self.ty == Type::Any => {
+                    format!("js::Nullable::declared({})?", self.by_ref())
+                }
                 _ => format!("js::Nullable::from_nullish({})", self.by_ref()),
             },
         }

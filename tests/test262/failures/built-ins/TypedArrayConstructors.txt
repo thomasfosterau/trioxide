@@ -24,9 +24,7 @@ internals/GetOwnProperty/BigInt/detached-buffer-realm.js | wrong
 internals/GetOwnProperty/detached-buffer-realm.js | wrong
 internals/GetOwnProperty/immutable-buffer.js | wrong
 internals/HasProperty/BigInt/detached-buffer-realm.js | wrong
-internals/HasProperty/BigInt/infinity-with-detached-buffer.js | unsupported: with can't be compiled to Rust
 internals/HasProperty/detached-buffer-realm.js | wrong
-internals/HasProperty/infinity-with-detached-buffer.js | unsupported: with can't be compiled to Rust
 internals/Set/BigInt/detached-buffer-realm.js | wrong
 internals/Set/detached-buffer-realm.js | wrong
 internals/Set/immutable-buffer-key-is-canonical-non-strict.js | wrong

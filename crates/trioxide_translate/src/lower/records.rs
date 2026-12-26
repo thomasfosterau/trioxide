@@ -327,8 +327,8 @@ impl<'a> Lowerer<'_, 'a> {
         let mut code = format!("{}, {}, ", quote(source), quote(flags));
         if let Some(matcher) = matcher {
             let shown = format!("/{source}/{flags}").replace(['\n', '\r'], " ");
-            let _ = write!(self.items, "\n#[doc = {}]\n{matcher}", quote(&shown));
-            let _ = write!(code, "Some({name})");
+            let _ = write!(self.items, "\n#[doc = {}]\n{}", quote(&shown), matcher.item);
+            let _ = write!(code, "Some({})", matcher.value);
         } else {
             code.push_str("None");
         }

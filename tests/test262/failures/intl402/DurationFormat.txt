@@ -62,6 +62,9 @@ prototype/format/style-digital-largenumber-en.js | wrong
 prototype/format/style-long-en.js | wrong
 prototype/format/style-narrow-en.js | wrong
 prototype/format/style-short-en.js | wrong
+prototype/format/taint-temporal-duration-prototype.js | wrong
+prototype/format/temporal-duration-object-arg.js | wrong
+prototype/format/temporal-duration-string-arg.js | wrong
 prototype/format/throw-invoked-as-func.js | wrong
 prototype/formatToParts/branding.js | wrong
 prototype/formatToParts/formatToParts-style-default-en.js | wrong
@@ -85,6 +88,9 @@ prototype/formatToParts/negative-duration-with-leading-zero-style-narrow-en.js |
 prototype/formatToParts/negative-duration-with-leading-zero-style-short-en.js | wrong
 prototype/formatToParts/not-a-constructor.js | wrong
 prototype/formatToParts/prop-desc.js | wrong
+prototype/formatToParts/taint-temporal-duration-prototype.js | wrong
+prototype/formatToParts/temporal-duration-object-arg.js | wrong
+prototype/formatToParts/temporal-duration-string-arg.js | wrong
 prototype/formatToParts/throw-invoked-as-func.js | wrong
 prototype/prototype_attributes.js | wrong
 prototype/resolvedOptions/length.js | wrong

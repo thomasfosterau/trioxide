@@ -32,7 +32,7 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
 
 | | |
 |---|---|
-| `unsupported` | trioxide says it can't compile the program: `eval`, `with`; or the runner lacks `trioxide_host` |
+| `unsupported` | trioxide says it can't compile the program, as with `eval`; or the runner lacks `trioxide_host` |
 | `rejected` | trioxide says a correct program is wrong |
 | `accepted` | trioxide compiles what should be a syntax error |
 | `panic` | trioxide panics |
@@ -48,9 +48,9 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
   the rest of the program.
 - The runtime is optimised, and built once as a shared library. The programs aren't optimised by
   `rustc`, but do go through trioxide's own passes and analyses.
-- trioxide has modules and `CommonJS` files but no scripts. A test in strict code becomes a module if
-  that means the same, and otherwise the test is put in a function, as a `CommonJS` file is. Tests of
-  what only scripts do, such as `var` making a property of the global object, fail.
+- A test in strict code becomes a module if that means the same, and any other is compiled as a
+  script, which no file of a program is otherwise: its `var`s and functions are properties of the
+  global object. `let`s, `const`s and classes are only seen by the code of the test itself.
 - A test passes once its code has run to the end, or has called `$DONE` if it is `async`. A promise
   that is rejected without a handler ends a program in Node, but Test262 doesn't mind.
 - `$262` has `global` and `detachArrayBuffer`. Its other functions throw: they need `eval`,

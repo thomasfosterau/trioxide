@@ -55,6 +55,15 @@ export function main() {
   const self = ([s, t = s + 1, u = s + t]: number[]) => s + t + u;
   console.log(self([1]), self([1, 5]));
   console.log((() => { let r; [r = 5, ...[r]] = [undefined, 7] as any; return r; })());
+  // A target's object comes after its key and before its value.
+  const order: string[] = [];
+  const next = (name: string, value: any) => (order.push(name), value);
+  const into: any = {};
+  ({ [next("key", "a")]: next("target", into)[next("property", "p")] = next("default", 1) } = {
+    get a() { return next("get", undefined); },
+  } as any);
+  ({ [next("key 2", "a")]: next("target 2", into).q, ...next("rest", into).r } = { a: 1, b: 2 } as any);
+  console.log(order.join(), into);
   var { v1, v2 = v1 } = { v1: 4 } as any;
   console.log(v1, v2);
 }

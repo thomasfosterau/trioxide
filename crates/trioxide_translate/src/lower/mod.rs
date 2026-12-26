@@ -16,11 +16,13 @@ mod integers;
 mod iterables;
 mod json;
 mod records;
+mod scripts;
 mod stack_texts;
 mod statement;
 mod strings;
 mod structs;
 mod views;
+mod with_names;
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -49,6 +51,7 @@ use crate::{
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
     patterns,
     statics::{function_name, is_member},
+    with_statements::ScopedName,
 };
 
 const HEADER: &str = "//! Compiled from TypeScript by trioxide. Do not edit.\n";
@@ -89,6 +92,8 @@ struct Ex {
     path: Option<String>,
     /// Whether it is the array of what an argument like `...values` passes.
     is_spread: bool,
+    /// Whether it points into something that is freed at the end of the Rust statement.
+    is_fleeting: bool,
 }
 
 /// What holds something that a reference points into.
@@ -212,6 +217,7 @@ impl Ex {
             borrows: None,
             path: None,
             is_spread: false,
+            is_fleeting: false,
         }
     }
 
@@ -455,7 +461,7 @@ impl Ex {
         }
     }
 
-    /// Code for the value as a `js::Path`, if it is stored somewhere.
+    /// Code for the value as a `js::Path`, if it is stored somewhere and stays there.
     fn as_path(&self) -> Option<String> {
         if let Some(value) = &self.boxed {
             return value.as_path();
@@ -463,7 +469,8 @@ impl Ex {
         let is_place = matches!(self.kind, Kind::Variable(_) | Kind::Reference);
         let path = self.path.clone();
         path.or_else(|| {
-            (is_place && self.ty == Type::Any).then(|| format!("js::Path::of({})", self.by_ref()))
+            (is_place && !self.is_fleeting && self.ty == Type::Any)
+                .then(|| format!("js::Path::of({})", self.by_ref()))
         })
     }
 
@@ -1308,6 +1315,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 borrows: None,
                 path: None,
                 is_spread: false,
+                is_fleeting: false,
             },
             Storage::Cell | Storage::StaticCell => Ex {
                 ty: variable.ty,
@@ -1871,6 +1879,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// How V8 names a callee in "… is not a function".
     fn describe(&self, expression: &Expression<'a>) -> String {
+        // Before a name, and before what is in brackets.
+        let (dot, chain) = match expression.as_member_expression() {
+            Some(it) if it.optional() => ("?.", "?."),
+            _ => (".", ""),
+        };
         match expression {
             Expression::Identifier(id) if patterns::is_source(&id.name) => self
                 .symbol(id)
@@ -1891,6 +1904,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     it.expressions.iter().map(|it| self.describe(it)).collect();
                 format!("({})", parts.join(" , "))
             }
+            Expression::StaticMemberExpression(it) if let Some(name) = ScopedName::of(it) => {
+                name.name.to_owned()
+            }
             Expression::StaticMemberExpression(it) => {
                 let object = self.describe(&it.object);
                 let written = self.text(it.property.span);
@@ -1899,27 +1915,31 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     && !written.starts_with(['"', '\'', '`'])
                     && self.text(it.span).ends_with(']');
                 if is_variable {
-                    format!("{object}[{written}]")
+                    format!("{object}{chain}[{written}]")
                 } else {
-                    format!("{object}.{}", it.property.name)
+                    format!("{object}{dot}{}", it.property.name)
                 }
             }
             Expression::PrivateFieldExpression(it) => {
                 format!(
-                    "{}.#{}",
+                    "{}{chain}[#{}]",
                     self.describe(&it.object),
-                    function_name(&it.field.name)
+                    untyped_name(function_name(&it.field.name))
                 )
             }
             Expression::ComputedMemberExpression(it) => {
                 let property = match &it.expression {
                     Expression::StringLiteral(text) => {
-                        return format!("{}.{}", self.describe(&it.object), text.value.display());
+                        return format!(
+                            "{}{dot}{}",
+                            self.describe(&it.object),
+                            text.value.display()
+                        );
                     }
                     Expression::NumericLiteral(_) => self.text(it.expression.span()).to_owned(),
                     property => self.describe(property),
                 };
-                format!("{}[{property}]", self.describe(&it.object))
+                format!("{}{chain}[{property}]", self.describe(&it.object))
             }
             Expression::CallExpression(it) => format!("{}(...)", self.describe(&it.callee)),
             _ => "(intermediate value)".to_owned(),
