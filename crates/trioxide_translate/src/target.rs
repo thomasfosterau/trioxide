@@ -20,7 +20,15 @@ pub enum Target {
 /// The globals that the engine provides in a Worker, and the modules that define them.
 const WORKERS: &[(&str, &str)] = &[
     ("Crypto", "global:internal/workers/crypto"),
+    ("FixedLengthStream", "global:internal/workers/globals"),
     ("HTMLRewriter", "global:internal/workers/globals"),
+    ("IdentityTransformStream", "global:internal/workers/globals"),
+    ("WebSocket", "global:internal/workers/globals"),
+    ("WebSocketPair", "global:internal/workers/globals"),
+    (
+        "WebSocketRequestResponsePair",
+        "global:internal/workers/globals",
+    ),
     ("caches", "global:internal/workers/globals"),
     ("crypto", "global:internal/workers/crypto"),
     ("fetch", "global:internal/workers/fetch"),

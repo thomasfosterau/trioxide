@@ -6,6 +6,7 @@ import { node } from "./node.js";
 import { objects } from "./objects.js";
 import { requests } from "./requests.js";
 import { runtime } from "./runtime.js";
+import { sockets } from "./sockets.js";
 import { streams } from "./streams.js";
 
 const routes: Record<string, Route> = {
@@ -16,10 +17,12 @@ const routes: Record<string, Route> = {
   ...objects,
   ...requests,
   ...runtime,
+  ...sockets,
   ...streams,
 };
 
 export { Accounts, Counter } from "./objects.js";
+export { Room } from "./sockets.js";
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {

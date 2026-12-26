@@ -10,8 +10,9 @@ import { isUnusable } from 'internal/fetch/body';
 import { FormData, isFormData } from 'internal/fetch/formdata';
 import { HeaderList, Headers, createHeaders, fill, headersOf } from 'internal/fetch/headers';
 import { Request, createRequest, requestOf } from 'internal/fetch/request';
-import { Response, createResponse, createState, responseOf } from 'internal/fetch/response';
+import { Response, createResponse, createState, responseOf, setExtension } from 'internal/fetch/response';
 import { ReadableStream, readableOf } from 'internal/streams/readable';
+import { WritableStream } from 'internal/streams/writable';
 import { BASES, RpcTarget } from 'internal/workers/bases';
 import {
   apply, construct, create_array, create_class, create_function, create_object, engine, entries, get, has,
@@ -66,7 +67,8 @@ export function toProgram(value, seen = undefined) {
     case 'Headers': return createHeaders(toHeaderList(value), 'none');
     case 'Request': return toRequest(value);
     case 'Response': return toResponse(value);
-    case 'ReadableStream': return toStream(value, undefined);
+    case 'ReadableStream': return remember(value, () => toStream(value, undefined));
+    case 'WritableStream': return remember(value, () => toWritableStream(value));
     case 'Blob': return toBlob(value);
     case 'File': {
       const options = { type: get(value, 'type'), lastModified: get(value, 'lastModified') };
@@ -175,7 +177,28 @@ function toResponse(response) {
     urls: url === undefined ? [] : get(response, 'redirected') ? [url, url] : [url],
     body: body === null ? null : { stream: toStream(body, 'bytes'), source: null, length: null },
   });
+  const socket = get(response, 'webSocket');
+  if (socket != null) state.webSocket = toProgram(socket);
   return createResponse(state, 'immutable');
+}
+
+setExtension(({ cf, encodeBody, webSocket }, status) => {
+  if (webSocket && status !== 101) {
+    throw new RangeError('Responses with a WebSocket must have status code 101.');
+  }
+  if (!webSocket && (status < 200 || status > 599)) {
+    throw new RangeError('Responses may only be constructed with status codes in the range 200 to 599, inclusive.');
+  }
+  return { cf, encodeBody, webSocket };
+});
+for (const [name, missing] of [['webSocket', null], ['cf', undefined]]) {
+  Object.defineProperty(Response.prototype, name, {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return responseOf(this)[name] ?? missing;
+    },
+  });
 }
 
 /** A stream that reads from one of the engine's once something reads from it. */
@@ -197,6 +220,22 @@ function toStream(object, type) {
       await toPromise(invoke(reader ?? object, 'cancel', toEngine(reason)));
     },
   }, { highWaterMark: 0 });
+  handles.set(stream, object);
+  return stream;
+}
+
+/** A stream that writes to one of the engine's. */
+function toWritableStream(object) {
+  let writer;
+  const use = (name, ...args) => {
+    writer ??= invoke(object, 'getWriter');
+    return toPromise(invoke(writer, name, ...args.map((value) => toEngine(value))));
+  };
+  const stream = new WritableStream({
+    write: (chunk) => use('write', chunk),
+    close: () => use('close'),
+    abort: (reason) => use('abort', reason),
+  });
   handles.set(stream, object);
   return stream;
 }
@@ -239,23 +278,26 @@ function toFormData(object) {
   return form;
 }
 
-/** A number for each of the engine's objects that has a proxy, and the proxies by that. The program
- * can compare them or have them as keys. */
+/** A number for each of the engine's objects that isn't copied, and the program's object by that. */
 const numbers = make('WeakMap');
-const proxies = new Map();
-const unused = new FinalizationRegistry((number) => proxies.delete(number));
+const objects = new Map();
+const unused = new FinalizationRegistry((number) => objects.delete(number));
 let last = 0;
 
-export function toProxy(object, isCallable) {
-  const known = proxies.get(invoke(numbers, 'get', object))?.deref();
+/** What `create` returns for one of the engine's objects, the same one as long as the program has
+ * it, so that it can be compared or a key. */
+function remember(object, create) {
+  const known = objects.get(invoke(numbers, 'get', object))?.deref();
   if (known !== undefined) return known;
-  const proxy = createProxy(object, isCallable);
+  const own = create();
   last += 1;
   invoke(numbers, 'set', object, last);
-  proxies.set(last, new WeakRef(proxy));
-  unused.register(proxy, last);
-  return proxy;
+  objects.set(last, new WeakRef(own));
+  unused.register(own, last);
+  return own;
 }
+
+export const toProxy = (object, isCallable) => remember(object, () => createProxy(object, isCallable));
 
 function createProxy(object, isCallable) {
   // A proxy can be called if its target can.
@@ -486,6 +528,9 @@ export function fromResponse(response) {
   const init = ['status', status, 'headers', fromHeaderList(state.headers)];
   // Otherwise it is the usual one for the status.
   if (statusText !== '') init.push('statusText', statusText);
+  for (const name of ['cf', 'encodeBody', 'webSocket']) {
+    if (state[name] != null) init.push(name, toEngine(state[name]));
+  }
   return make('Response', body, create_object(init));
 }
 

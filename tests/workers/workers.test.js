@@ -89,6 +89,11 @@ const REQUESTS = [
   '/entrypoint/fetch',
   '/entrypoint/exports',
   '/stub',
+  '/socket',
+  '/socket/client',
+  '/socket/status',
+  '/stream/fixed',
+  ['/stream/identity', { method: 'POST', body: 'unchanged' }],
 ];
 
 function multipart() {
@@ -170,9 +175,13 @@ function run(manifest) {
             QUEUE: { type: 'queue', name: 'messages' },
             OTHER: { type: 'worker', worker: 'other' },
             COUNTER: { type: 'durable-object', worker: 'worker', exportName: 'Counter' },
+            ROOM: { type: 'durable-object', worker: 'worker', exportName: 'Room' },
             ACCOUNTS: { type: 'worker', worker: 'worker', exportName: 'Accounts' },
           },
-          exports: { Counter: { type: 'durable-object', storage: 'sqlite' } },
+          exports: {
+            Counter: { type: 'durable-object', storage: 'sqlite' },
+            Room: { type: 'durable-object', storage: 'sqlite' },
+          },
           triggers: [{ type: 'queue', name: 'messages', maxBatchTimeout: 0.05 }],
         },
         dev: { outboundService: { type: 'fetcher', handler: upstream } },
@@ -219,6 +228,65 @@ for (const request of REQUESTS) {
     assert.deepEqual(actual, expected);
   });
 }
+
+/** A client of a WebSocket, and what it hears. */
+async function connect(worker, url) {
+  const { status, headers, webSocket } = await worker.dispatchFetch(`https://worker.example${url}`, {
+    headers: { upgrade: 'websocket' },
+  });
+  assert.ok(webSocket, `${url} answered ${status} without a socket`);
+  const heard = [status, headers.get('x-socket')];
+  let wake;
+  const hear = (line) => {
+    heard.push(line);
+    wake?.();
+  };
+  webSocket.addEventListener('message', ({ data }) => hear(typeof data === 'string' ? data : [...new Uint8Array(data)]));
+  webSocket.addEventListener('close', ({ code, reason }) => hear(`closed ${code} ${reason}`));
+  webSocket.accept();
+  return {
+    heard,
+    webSocket,
+    async until(count) {
+      while (heard.length < count) {
+        await new Promise((resolve, reject) => {
+          wake = resolve;
+          setTimeout(reject, 5000, new Error(`heard only ${JSON.stringify(heard)}`)).unref();
+        });
+      }
+    },
+  };
+}
+
+/** Has both do something and compares what that returns. */
+async function compare(action) {
+  const [expected, actual] = await Promise.all([action(original), action(compiled)]);
+  assert.deepEqual(actual, expected);
+}
+
+test('a WebSocket', () => compare(async (worker) => {
+  const { heard, until, webSocket } = await connect(worker, '/socket');
+  webSocket.send('hello');
+  webSocket.send(Uint8Array.of(1, 2, 3));
+  await until(4);
+  webSocket.send('bye');
+  await until(6);
+  return heard;
+}));
+
+test('WebSockets of a Durable Object', () => compare(async (worker) => {
+  const ada = await connect(worker, '/socket/room?name=ada');
+  const bob = await connect(worker, '/socket/room?name=bob');
+  ada.webSocket.send('hello');
+  await Promise.all([ada.until(3), bob.until(3)]);
+  bob.webSocket.send(new Uint8Array(10));
+  await Promise.all([ada.until(4), bob.until(4)]);
+  bob.webSocket.send('ping');
+  await bob.until(5);
+  bob.webSocket.close(4000, 'enough');
+  await ada.until(5);
+  return [ada.heard, bob.heard.slice(0, 5)];
+}));
 
 test('an error that nothing catches', async () => {
   // Miniflare answers with the error and its stack.

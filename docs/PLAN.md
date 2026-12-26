@@ -1437,10 +1437,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   exports has a counterpart of the engine's, which extends workerd's own class (`DurableObject`,
   `WorkerEntrypoint`, `WorkflowEntrypoint` or `RpcTarget`), as calls between Workers need that. Its
   methods and accessors are those of the program's class and all that it extends, and call an
-  instance of the program's. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
-  `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` other
-  than those of `cloudflare:workers` in `lib/internal/workers/module.js`, `FixedLengthStream` and the like, BYOB readers of the engine's
-  streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
+  instance of the program's. `fetch`, `caches`, `crypto`, `HTMLRewriter`,
+  `WebSocket`, `FixedLengthStream` and `navigator` are the engine's too. Missing are imports from `cloudflare:` other
+  than those of `cloudflare:workers` in `lib/internal/workers/module.js`, BYOB readers of the
+  engine's streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
   processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and

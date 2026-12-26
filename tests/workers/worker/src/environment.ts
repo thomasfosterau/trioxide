@@ -1,4 +1,5 @@
 import type { Accounts, Counter } from "./objects.js";
+import type { Room } from "./sockets.js";
 
 /** What the Worker is configured with. */
 export interface Env {
@@ -10,6 +11,7 @@ export interface Env {
   QUEUE: Queue<Message>;
   OTHER: Fetcher;
   COUNTER: DurableObjectNamespace<Counter>;
+  ROOM: DurableObjectNamespace<Room>;
   ACCOUNTS: Service<Accounts>;
 }
 
