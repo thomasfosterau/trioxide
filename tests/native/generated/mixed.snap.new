@@ -1,0 +1,134 @@
+---
+source: crates/trioxide_native/tests/native.rs
+assertion_line: 39
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod mixed;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
+        mixed::instantiate();
+        mixed::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 6] = [
+    js::StaticText::new("b"),
+    js::StaticText::new("number"),
+    js::StaticText::new("one"),
+    js::StaticText::new("p"),
+    js::StaticText::new("string"),
+    js::StaticText::new("text "),
+];
+
+//- mixed.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct Object {
+    tag: js::Tag,
+    children: js::Nested<js::Instance<List>>,
+}
+fn object_new(
+    argument_0: js::Tag,
+    argument_1: js::Instance<List>,
+) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        tag: argument_0,
+        children: js::Nested::new(argument_1),
+    })
+}
+struct List {
+    elements: js::Elements<js::Mixed<Object>>,
+}
+impl js::List for List {
+    type Element = js::Mixed<Object>;
+    fn holding(elements: js::Elements<js::Mixed<Object>>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Mixed<Object>> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Mixed<Object>; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn render_direct(node: &js::Mixed<Object>) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    if node.is_text() {
+        return Ok(node.known_text().clone());
+    }
+    if node.is_number() {
+        return Ok(js::concat(&[js::Part::number(node.known_number())])?);
+    }
+    let mut out = js::concat(
+        &[
+            js::Part::ascii("<"),
+            js::Part::text(
+                &node.nullable().reading("tag")?.tag.text(&crate::TAGS).known_string(),
+            ),
+            js::Part::ascii(">"),
+        ],
+    )?;
+    {
+        let mut iterator = (&*node.nullable().reading("children")?.children)
+            .clone()
+            .iterate();
+        while let Some(value) = iterator.next() {
+            let child: js::Mixed<Object> = value;
+            js::append(&mut out, &[js::Part::text(&self::render_direct(&child)?)])?;
+        }
+    }
+    return Ok(
+        js::appended(
+            out,
+            &[
+                js::Part::ascii("</"),
+                js::Part::text(
+                    &node
+                        .nullable()
+                        .reading("tag")?
+                        .tag
+                        .text(&crate::TAGS)
+                        .known_string(),
+                ),
+                js::Part::ascii(">"),
+            ],
+        )?,
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let nested = self::object_new(
+        const { js::Tag::of(&crate::TAGS, "b") },
+        self::list_new([js::Mixed::from(1.0), js::Mixed::Text(js::text!("one"))]),
+    );
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::String(
+                    self::render_direct(
+                        &js::Mixed::Object(
+                            self::object_new(
+                                const { js::Tag::of(&crate::TAGS, "p") },
+                                self::list_new([
+                                    js::Mixed::Text(js::text!("text ")),
+                                    js::Mixed::Object(nested.clone()),
+                                ]),
+                            ),
+                        ),
+                    )?,
+                ),
+            ],
+            "console.log",
+        )?;
+    Ok(())
+}
