@@ -9,6 +9,7 @@ mod borrows;
 mod data_views;
 mod math_names;
 mod ranges;
+mod set_first;
 mod tags;
 mod variants;
 
@@ -45,7 +46,7 @@ use trioxide_types::TypedArrayKind;
 use crate::{
     bigints::Width,
     bounds,
-    declared::{declared_elements, declared_primitive},
+    declared::{declared_elements, declared_primitive, declared_result},
     facts::Known,
     globals::{self, Pattern},
     integers::{Range, Source},
@@ -161,6 +162,14 @@ fn parent(frames: &[Frame], frame: FrameId) -> Option<FrameId> {
 }
 
 impl Type {
+    /// Whether Rust has a value of this type for before the first one, or this can still get one.
+    fn has_blank(self) -> bool {
+        matches!(
+            self,
+            Self::Unknown | Self::Number | Self::Boolean | Self::BigInt(_)
+        )
+    }
+
     /// Whether values of this type are passed as copies.
     pub fn is_copied(self) -> bool {
         matches!(
@@ -427,6 +436,8 @@ pub struct Variable {
     is_only_early_in_cycle: bool,
     /// Whether a function could read this `var` while it is still `undefined`.
     is_read_early: bool,
+    /// Whether it has no first value, but gets one before anything reads it.
+    is_set_first: bool,
     declared: u32,
 }
 
@@ -439,6 +450,11 @@ impl Variable {
     /// Whether it is a Rust variable that holds the value itself.
     pub fn is_held(self) -> bool {
         matches!(self.storage, Storage::Local | Storage::Fixed)
+    }
+
+    /// Whether its declaration gives it a value only for Rust.
+    pub fn starts_blank(self) -> bool {
+        self.is_set_first && self.ty.has_blank()
     }
 
     /// The type of what the Rust variable holds.
@@ -493,6 +509,8 @@ pub struct Direct {
     pub needs_object: bool,
     /// The type of what it returns.
     pub returns: Type,
+    /// The name of the class whose instances it is declared to return, `null` or `undefined`.
+    pub declared: Option<String>,
     /// What it can return if that is an `i64`.
     pub range: Option<Range>,
     /// Whether it only ever returns texts that are literals in the program, or `undefined`.
@@ -584,6 +602,9 @@ pub struct Analysis {
     /// The member expressions whose value nothing changes where it is stored while the program uses
     /// it, and the `for`-`of` loops that don't change the list they go through.
     pub unchanged: FxHashSet<NodeId>,
+    /// The calls of functions of the program that run nothing but the program's own code, which
+    /// can be seen as a whole, and don't wait for anything.
+    pub quiet: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -1739,6 +1760,7 @@ impl<'a> Collector<'_, 'a> {
             } else {
                 Type::Unknown
             },
+            declared: self.declared_result(it.node_id.get()),
             range: None,
             is_tag: false,
             return_statements,
@@ -1789,6 +1811,19 @@ impl<'a> Collector<'_, 'a> {
         }
     }
 
+    /// The class whose instances a function is declared to return.
+    fn declared_result(&self, function: NodeId) -> Option<String> {
+        let body = match self.nodes.kind(function) {
+            AstKind::Function(it) => it.body.as_ref()?,
+            AstKind::ArrowFunctionExpression(it) => match &it.body {
+                ArrowFunctionBody::FunctionBody(body) => body,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        declared_result(&body.directives)
+    }
+
     /// What is known of a function with these parameters and statements.
     fn describe(
         &self,
@@ -1816,6 +1851,7 @@ impl<'a> Collector<'_, 'a> {
             } else {
                 Type::Unknown
             },
+            declared: self.declared_result(function),
             range: None,
             is_tag: false,
             return_statements,
@@ -2446,6 +2482,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     is_tag: false,
                     is_only_early_in_cycle: false,
                     is_read_early: false,
+                    is_set_first: false,
                     is_early: false,
                     declared: declared.get(&symbol).copied().unwrap_or(0),
                 };
@@ -2644,6 +2681,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 collector.nodes,
             ),
             unchanged: FxHashSet::default(),
+            quiet: FxHashSet::default(),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {
@@ -2943,6 +2981,7 @@ fn find_structs<'a>(
         families: structs::Families::default(),
         changes,
         has_plain_classes: false,
+        named_writes: FxHashSet::default(),
         claims: structs::Uses::default(),
     })
 }
@@ -3429,7 +3468,8 @@ impl Direct {
 
     /// The symbol that names a method, as errors show it.
     pub fn symbol_name(&self) -> &'static str {
-        structs::symbol_name(self.name.ends_with("[Symbol.asyncIterator]"))
+        let name = self.name.split_once(' ').map_or("", |(_, name)| name);
+        structs::symbol_in_errors(name)
     }
 
     /// The variables of its parameters.
@@ -3769,13 +3809,20 @@ impl Analysis {
         candidates.sort_unstable();
         for symbol in &candidates {
             if let Some(variable) = self.variables.get_mut(symbol) {
+                variable.is_set_first = variable.storage == Storage::Local
+                    && assigned[symbol]
+                        .iter()
+                        .any(|how| matches!(how, Assigned::Undefined))
+                    && set_first::is_set_first(*symbol, scoping, nodes);
                 variable.ty = match self.known.symbol(*symbol) {
                     Type::Any => Type::Unknown,
+                    // Perhaps it never is `undefined`.
+                    ty if variable.is_set_first && ty.is_optional() => Type::Unknown,
                     ty => ty,
                 };
             }
         }
-        candidates.retain(|symbol| self.known.symbol(*symbol) == Type::Any);
+        candidates.retain(|symbol| self.variables[symbol].ty == Type::Unknown);
         candidates
     }
 
@@ -3792,7 +3839,11 @@ impl Analysis {
         loop {
             let mut changed = false;
             for symbol in &parts.candidates {
-                let current = self.variables[symbol].ty;
+                let Variable {
+                    ty: current,
+                    is_set_first,
+                    ..
+                } = self.variables[symbol];
                 let passed = passed.get(symbol).copied().unwrap_or(Type::Unknown);
                 let start = current.join(passed);
                 let ty = assigned[symbol].iter().fold(start, |ty, how| {
@@ -3855,13 +3906,19 @@ impl Analysis {
                             }
                             _ => Type::Any,
                         },
+                        Assigned::Undefined if is_set_first => Type::Unknown,
                         Assigned::Undefined => Type::Undefined,
                         Assigned::Name => Type::String,
                         Assigned::Update(_) | Assigned::Anything => Type::Any,
                     })
                 });
                 let ty = match ty {
+                    Type::Any if self.known.symbol(*symbol) != Type::Any => {
+                        self.known.symbol(*symbol)
+                    }
                     Type::Any => declared_type(scoping, *symbol).unwrap_or(ty),
+                    // Of others, Rust has no value to start with.
+                    ty if is_set_first && !ty.has_blank() => ty.join(Type::Undefined),
                     ty => ty,
                 };
                 if ty != current {

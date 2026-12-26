@@ -16,6 +16,7 @@ mod integers;
 mod iterables;
 mod json;
 mod records;
+mod runs;
 mod scripts;
 mod stack_texts;
 mod statement;
@@ -433,6 +434,16 @@ impl Ex {
         Self::value(code).with_path(path)
     }
 
+    /// The private element of `object` with this name.
+    fn private_member(object: &Self, name: &str) -> Self {
+        let code = match object.stored_path() {
+            Some(path) => format!("{path}.get_private({name})?"),
+            None => format!("js::private_get({}, {name})?", object.by_ref()),
+        };
+        let path = object.as_path();
+        Self::value(code).with_path(path.map(|path| format!("{path}.private({name})?")))
+    }
+
     /// The property of `object` under the key that `property` is, a reference to which can be
     /// evaluated without changing any value but Numbers if `is_quiet`.
     fn plain_element(object: &Self, property: &Self, is_quiet: bool) -> Self {
@@ -562,6 +573,8 @@ impl Ex {
             (Type::Any | Type::Unknown | Type::Instance(_) | Type::Mixed(_), _) => {
                 format!("&{}", self.code)
             }
+            (Type::String, Kind::Variable(_)) => format!("&*js::lent(&{})", self.operand()),
+            (Type::OptionalString, Kind::Variable(_)) => format!("&*{}.lent()", self.operand()),
             _ => format!("&{}", self.owned()),
         }
     }
@@ -714,6 +727,16 @@ impl Ex {
 /// The `js::Tag` of a text, given as a Rust literal.
 fn tag_of(text: &str) -> String {
     format!("const {{ js::Tag::of(&crate::TAGS, {text}) }}")
+}
+
+/// What a Rust variable of this type holds before it gets its first value, which nothing reads.
+fn blank(ty: Type) -> &'static str {
+    match ty {
+        Type::Number => "f64::NAN",
+        Type::Integer | Type::BigInt(_) => "0",
+        Type::Boolean => "false",
+        ty => undefined(ty),
+    }
 }
 
 /// `undefined` in the representation of an optional type.
@@ -903,12 +926,14 @@ pub struct Threads<'w> {
     pub workers: &'w [ModuleId],
 }
 
-/// What other processes of a program can run.
-pub struct Processes<'p> {
-    /// The program's entry first. Empty if it starts none.
-    pub modules: &'p [ModuleId],
-    /// `node:cluster`, if the program has it.
+/// How a program runs more than once.
+pub struct Copies<'p> {
+    /// The modules that processes of it can start with.
+    pub processes: &'p [ModuleId],
+    /// `node:cluster`, if it uses that.
     pub cluster: Option<ModuleId>,
+    /// How many threads run it as a server, with 0 for one on each core.
+    pub server_threads: Option<usize>,
 }
 
 /// Declares what workers can run, and returns the function that runs a program with it.
@@ -965,14 +990,16 @@ pub fn program(
     graph: &mut Graph<'_>,
     entry: ModuleId,
     threads: Option<&Threads<'_>>,
-    &Processes {
-        modules: processes,
-        cluster,
-    }: &Processes<'_>,
+    copies: &Copies<'_>,
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
     target: Target,
 ) -> Result<Program, Vec<Diagnostic>> {
+    let Copies {
+        processes,
+        cluster,
+        server_threads,
+    } = *copies;
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let mut main = format!("{HEADER}{ALLOW}\nuse trioxide_ecma as js;\n\n");
@@ -981,10 +1008,16 @@ pub fn program(
     }
     let texts = tag_texts(graph);
     let run = declare_workers(graph, threads, missing, &mut main);
+    // Each copy of a server runs it.
+    let start = if server_threads.is_some() {
+        "let program = |coroutine: js::Coroutine|"
+    } else {
+        &format!("{run}|coroutine|")
+    };
     let _ = match target {
         Target::Native => write!(
             main,
-            "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
+            "\nfn main() -> ::std::process::ExitCode {{\n {start} async move {{\n"
         ),
         Target::Workers => write!(main, "{}", workers::start()),
     };
@@ -1029,7 +1062,14 @@ pub fn program(
             writeln!(main, "{}::evaluate()?;", module.name)
         };
     }
-    main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
+    main.push_str("Ok(js::Value::Undefined)\n }");
+    if let Some(threads) = server_threads {
+        let _ = write!(
+            main,
+            ";\n js::allow_replicas({threads}, program);\n {run}program"
+        );
+    }
+    main.push_str(")\n}\n");
     if target == Target::Workers {
         main.push_str(&workers::handlers(graph));
     }
@@ -1370,9 +1410,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 if variable.ty == Type::String && self.is_lasting_binding(self.module, symbol) =>
             {
                 Ex {
-                    ty: Type::String,
                     borrows: (storage == Storage::Static).then_some(Lender::Scope),
-                    ..Ex::reference(format!("js::known_string({name}.lasting())"))
+                    ..Ex::reference(format!("{name}.lasting()")).known(Type::String)
                 }
             }
             Storage::Shared | Storage::Static => {
@@ -1491,8 +1530,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         matches!(variable.storage, Storage::Shared | Storage::Static)
             && matches!(variable.ty, Type::Any | Type::String)
             && !is_early_class
-            && !flags.intersects(SymbolFlags::FunctionScopedVariable)
             && !module.scoping.symbol_is_mutated(symbol)
+            && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
+                // Its declaration can run while code here waits.
+                || !self.body.suspends() && module.is_declared_once(symbol))
     }
 
     /// Whether functions capture the value of a variable or of `this`, and not its binding.
@@ -1733,6 +1774,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
+    /// A private name, as a `&js::PrivateName`.
     fn private_name(&self, node: NodeId) -> String {
         match self.module.analysis.private_references.get(&node) {
             Some(&id) => {

@@ -104,6 +104,14 @@ pub(crate) fn run<T: Send + 'static>(
         return finish(work());
     }
     let done = js::bind_async_operation(done.clone(), "FSREQCALLBACK", true);
+    if cfg!(target_family = "wasm") {
+        // There are no threads.
+        js::queue_event(move || {
+            let outcome = finish(work());
+            js::call(&done, &Value::Undefined, &[outcome])
+        });
+        return Value::Undefined;
+    }
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
     let task = reactor.runtime.spawn_blocking(work);

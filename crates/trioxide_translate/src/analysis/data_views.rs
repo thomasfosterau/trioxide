@@ -45,6 +45,11 @@ pub(super) fn find(collector: &Collector<'_, '_>) -> FxHashSet<SymbolId> {
 }
 
 impl Analysis {
+    /// Whether the module has a variable for a typed array of Numbers or a `DataView`.
+    pub(super) fn has_buffers(&self) -> bool {
+        !self.views.is_empty() || self.variables.values().any(|it| it.numbers.is_some())
+    }
+
     /// The runtime's method for a call such as `view.getInt32(…)`, if `view` is a `DataView`.
     pub fn view_read(&self, scoping: &Scoping, it: &CallExpression<'_>) -> Option<ViewRead> {
         let Expression::StaticMemberExpression(member) = &it.callee else {

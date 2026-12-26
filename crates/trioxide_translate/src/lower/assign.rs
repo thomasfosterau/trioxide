@@ -162,6 +162,11 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.name(Capture::Symbol(symbol));
         let _ = match variable.storage {
             Storage::Constant => Ok(()),
+            Storage::Local if variable.starts_blank() && value.code == "js::Value::Undefined" => {
+                let blank = super::blank(variable.stored());
+                let ty = self.representation(variable.stored());
+                writeln!(out, "let mut {name}: {ty} = {blank};")
+            }
             Storage::Local if self.is_hoisted(symbol) => {
                 writeln!(out, "{name} = {};", value.represented_as(variable.stored()))
             }
@@ -327,7 +332,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Evaluates the parts of a target once. `later` is evaluated before the assignment.
-    fn place(
+    pub(super) fn place(
         &mut self,
         assignment: NodeId,
         target: &SimpleAssignmentTarget<'a>,
@@ -452,7 +457,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return Place::Accessor(format!("({object})"), accessor);
                 }
                 let name = self.private_name(it.field.node_id.get());
-                Place::Private(object, format!("&{name}"))
+                Place::Private(object, name)
             }
             other => {
                 self.unsupported(other.span(), "this can't be assigned in Rust");

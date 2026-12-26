@@ -269,7 +269,11 @@ impl<'a> Finder<'_, '_> {
         };
         let is_create =
             member.property.name == "create" && self.global(&member.object) == Some("Object");
-        let parent = it.arguments.first().filter(|_| is_create)?.as_expression()?;
+        let parent = it
+            .arguments
+            .first()
+            .filter(|_| is_create)?
+            .as_expression()?;
         let parent = parent.without_parentheses();
         let is_prototype = matches!(parent, Expression::CallExpression(_)) && self.holds(parent);
         let is_variable = matches!(parent, Expression::Identifier(id) if !self.is_unresolved(id));

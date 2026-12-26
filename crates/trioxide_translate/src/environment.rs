@@ -19,7 +19,7 @@ use crate::{CODE, library, module::Parsed};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     untagged,
-    expecting = "expected \"node\", \"web\", \"ecmascript\", or an object with \"extends\", \
+    expecting = "expected \"node\", \"web\", \"workers\", \"ecmascript\", or an object with \"extends\", \
                  \"globals\" and \"modules\""
 )]
 pub enum Environment {
@@ -39,6 +39,9 @@ pub enum EnvironmentPreset {
     /// The globals that web-interoperable runtimes share (ECMA-429, the Minimum Common Web
     /// API), such as `fetch`, `URL`, `console` and timers. No modules.
     Web,
+    /// What Cloudflare Workers have of what trioxide has: the web's globals, `Buffer`, `process` and
+    /// those of Node's modules that need no sockets, files, processes or threads.
+    Workers,
     /// Only the language: ECMA-262 and `Intl`. Not even `console`.
     Ecmascript,
 }
@@ -133,6 +136,65 @@ const HOST_GLOBALS: &[(&str, bool)] = &[
     ("structuredClone", true),
 ];
 
+/// The globals of Node's that Cloudflare Workers have besides the web's.
+const WORKERS_GLOBALS: &[&str] = &[
+    "Buffer",
+    "clearImmediate",
+    "global",
+    "process",
+    "setImmediate",
+];
+
+/// The modules of Node's in [`EnvironmentPreset::Workers`].
+const WORKERS_MODULES: &[&str] = &[
+    "assert",
+    "assert/strict",
+    "async_hooks",
+    "buffer",
+    "console",
+    "crypto",
+    "diagnostics_channel",
+    "events",
+    "path",
+    "path/posix",
+    "path/win32",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "stream",
+    "stream/consumers",
+    "stream/promises",
+    "stream/web",
+    "string_decoder",
+    "sys",
+    "timers",
+    "timers/promises",
+    "url",
+    "util",
+    "util/types",
+    "zlib",
+];
+
+impl EnvironmentPreset {
+    fn has_global(self, name: &str, is_web: bool) -> bool {
+        match self {
+            Self::Node => true,
+            Self::Web => is_web,
+            Self::Workers => is_web || WORKERS_GLOBALS.contains(&name),
+            Self::Ecmascript => false,
+        }
+    }
+
+    fn has_module(self, name: &str) -> bool {
+        match self {
+            Self::Node => true,
+            Self::Workers => WORKERS_MODULES.contains(&name),
+            Self::Web | Self::Ecmascript => false,
+        }
+    }
+}
+
 /// What an environment leaves out of what there could be.
 #[derive(Debug, Default)]
 pub struct Missing {
@@ -155,6 +217,7 @@ impl Environment {
                 let name = match preset {
                     EnvironmentPreset::Node => "the \"node\" environment",
                     EnvironmentPreset::Web => "the \"web\" environment",
+                    EnvironmentPreset::Workers => "the \"workers\" environment",
                     EnvironmentPreset::Ecmascript => "the \"ecmascript\" environment",
                 };
                 (name, &custom)
@@ -202,18 +265,14 @@ impl Environment {
                     !own.globals
                         .get(*name)
                         .copied()
-                        .unwrap_or(match own.extends {
-                            EnvironmentPreset::Node => true,
-                            EnvironmentPreset::Web => *is_web,
-                            EnvironmentPreset::Ecmascript => false,
-                        })
+                        .unwrap_or(own.extends.has_global(name, *is_web))
                 })
                 .map(|(name, _)| *name)
                 .collect(),
             modules: library::public_names()
                 .filter(|name| {
                     let is_there = modules.get(name).copied();
-                    !is_there.unwrap_or(own.extends == EnvironmentPreset::Node)
+                    !is_there.unwrap_or(own.extends.has_module(name))
                 })
                 .collect(),
         })

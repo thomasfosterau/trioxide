@@ -67,6 +67,53 @@ class Service {
   }
 }
 
+interface Store {
+  get(id: string): Account | undefined;
+  set(id: string, it: Account): void;
+}
+
+// What these functions return comes from code without types too.
+class Registry {
+  #store: Store;
+  constructor(store?: Store) {
+    this.#store = store ?? new Map<string, Account>();
+  }
+  get(id: string): Account | undefined {
+    return this.#store.get(id);
+  }
+  // This cast is no guess, but `asserted` makes one.
+  same(id: string): Account | null {
+    return (this.#store.get(id) as Account | undefined) ?? null;
+  }
+  make(id: string): Account {
+    const old = this.get(id);
+    if (old) return old;
+    const made = new Account(id);
+    this.#store.set(id, made);
+    return made;
+  }
+  get first(): Account | undefined {
+    return this.#store.get("first")!;
+  }
+}
+
+const load = (from: any): Account => {
+  return from.account;
+};
+
+function asserted(from: any): Account {
+  return from.missing as Account;
+}
+
+async function later(from: any): Promise<Account> {
+  return from.account;
+}
+
+function* each(from: any): Generator<Account, Account> {
+  yield from.account;
+  return from.account;
+}
+
 function pick(from: any, key: string): any {
   return from[key];
 }
@@ -96,5 +143,16 @@ export function main() {
   for (const side of sides) {
     side.start(3);
     console.log(Object.keys(side).join(), JSON.stringify(side), side.show());
+  }
+
+  for (const registry of [new Registry(), new Registry(new Map())]) {
+    const first = registry.make("first");
+    first.deposit(2);
+    console.log(registry.get("first") === first, registry.get("no") === undefined);
+    console.log(registry.first!.deposit(3), registry.same("first")?.balance, registry.same("no"));
+    const holder = { account: registry.first };
+    console.log(load(holder).deposit(1), asserted(holder) === undefined);
+    for (const it of each(holder)) console.log(it.deposit(1));
+    later(holder).then((it) => console.log(it.deposit(1), it === first));
   }
 }

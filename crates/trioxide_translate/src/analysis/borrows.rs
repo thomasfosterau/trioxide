@@ -6,6 +6,9 @@
 //! it. So this finds what each function of the program can change, itself or through others that
 //! it calls. A kind of field counts as one place, whichever instance it is of, and so do all
 //! elements of a kind of list.
+//!
+//! What a function does also says whether a loop that calls it can still know where the elements of
+//! a typed array are.
 
 use oxc_ast::{
     AstKind,
@@ -91,7 +94,9 @@ struct Program {
     constructors: FxHashSet<FunctionPlace>,
     /// What each function can change.
     changes: Vec<Places>,
-    /// The same for one that isn't known.
+    /// Whether each function runs nothing that isn't known, and never waits.
+    is_quiet: Vec<bool>,
+    /// The same as `changes` for one that isn't known.
     unknown: Places,
     /// All that the program changes.
     all: Places,
@@ -105,7 +110,7 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
     };
     // Any use of a built-in could then run code of the program.
     let changes = first.changes;
-    if changes.globals || changes.patterns || first.structs.all.is_empty() {
+    if changes.globals || changes.patterns {
         return;
     }
     let sources: Vec<Source<'_, '_>> = analyses
@@ -113,7 +118,8 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
         .zip(parts)
         .map(|(analysis, parts)| Source::new(analysis, parts))
         .collect();
-    if !sources.iter().any(Source::has_uses) {
+    let have_uses = sources.iter().any(Source::has_uses);
+    if !have_uses && !analyses.iter().any(Analysis::has_buffers) {
         return;
     }
     let mut program = Program::new(&sources);
@@ -123,21 +129,23 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
         .map(|(module, source)| program.effects(module, source))
         .collect();
     program.solve(&sources, &effects);
-    let found: Vec<FxHashSet<NodeId>> = sources
+    let found: Vec<_> = sources
         .iter()
         .zip(&effects)
         .map(|(source, effects)| {
+            let quiet = program.quiet(source, effects);
             let uses = Uses {
                 program: &program,
                 source,
                 effects,
                 found: FxHashSet::default(),
             };
-            uses.find()
+            (uses.find(), quiet)
         })
         .collect();
-    for (analysis, found) in analyses.iter_mut().zip(found) {
-        analysis.unchanged = found;
+    for (analysis, (unchanged, quiet)) in analyses.iter_mut().zip(found) {
+        analysis.unchanged = unchanged;
+        analysis.quiet = quiet;
     }
 }
 
@@ -302,6 +310,7 @@ impl Program {
             first,
             constructors,
             changes: vec![none.clone(); functions.len()],
+            is_quiet: vec![true; functions.len()],
             functions,
             unknown: opened.clone(),
             all: opened,
@@ -595,9 +604,18 @@ impl Program {
                 unknown.push(number);
             }
         }
+        for (&(module, node), &number) in &self.functions {
+            let direct = sources[module].analysis.direct.get(&node);
+            let waits = direct.is_none_or(|it| it.is_async() || it.is_generator);
+            self.is_quiet[number] = !waits && !runs_unknown[number] && !suspends[number];
+        }
         loop {
             let mut has_changed = false;
             for number in 0..calls.len() {
+                if self.is_quiet[number] && !calls[number].iter().all(|it| self.is_quiet[*it]) {
+                    self.is_quiet[number] = false;
+                    has_changed = true;
+                }
                 let mut changes = self.changes[number].clone();
                 for called in &calls[number] {
                     changes.add_all(&self.changes[*called]);
@@ -620,6 +638,20 @@ impl Program {
                 break;
             }
         }
+    }
+
+    /// The calls in a module of nothing but quiet functions.
+    fn quiet(&self, source: &Source<'_, '_>, effects: &Effects) -> FxHashSet<NodeId> {
+        let of_node = effects.chunk_by(|(node, _), (other, _)| node == other);
+        let quiet = of_node.filter(|effects| {
+            let is_call = matches!(source.nodes.kind(effects[0].0), AstKind::CallExpression(_));
+            is_call
+                && effects.iter().all(|(_, effect)| match effect {
+                    Effect::Call(functions) => functions.iter().all(|it| self.is_quiet[*it]),
+                    _ => false,
+                })
+        });
+        quiet.map(|it| it[0].0).collect()
     }
 
     /// Whether something in `region` can change the place.
