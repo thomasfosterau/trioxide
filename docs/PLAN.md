@@ -1455,6 +1455,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   programs do, which it does faster than most systems. It works as mimalloc does: each thread
   has pages of blocks of one size, and fills one page before it uses the next. Larger blocks come
   from the system. It is Rust alone, so it needs no C compiler.
+- On Linux, the allocator asks for pages of 2 MiB, as programs follow references all over their
+  memory and the processor remembers the addresses of few pages. The first 4 MiB have small pages
+  until a program needs more, because clearing large ones takes longer than a small program does.
 - A class field whose initialiser is a literal is defined from its value. Others are methods, as in
   the specification, called for every instance. Fields of the first kind that come before
   any other are part of the shape instances are made with, in one step.
