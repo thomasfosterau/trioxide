@@ -30,9 +30,10 @@ impl Doubts {
     /// Whether its declared type can be trusted. `has_falsy` says whether a test can mean something
     /// else than `null`.
     pub(crate) fn allow(&self, name: &str, has_falsy: bool) -> bool {
-        !self.guessed.contains(name)
-            && !self.checked.contains(name)
-            && !(has_falsy && self.tested.contains(name))
+        let is_doubted = self.guessed.contains(name)
+            || self.checked.contains(name)
+            || has_falsy && self.tested.contains(name);
+        !is_doubted
     }
 
     fn assigned(&mut self, name: &str, value: &Expression<'_>) {
@@ -62,8 +63,9 @@ fn name(it: &MemberExpression<'_>) -> Option<String> {
 /// timer does.
 fn is_guess(it: &Expression<'_>) -> bool {
     match it {
-        Expression::TSAsExpression(_) | Expression::TSTypeAssertion(_) => true,
-        Expression::NullLiteral(_) => true,
+        Expression::TSAsExpression(_)
+        | Expression::TSTypeAssertion(_)
+        | Expression::NullLiteral(_) => true,
         Expression::ParenthesizedExpression(it) => is_guess(&it.expression),
         Expression::TSNonNullExpression(it) => is_guess(&it.expression),
         Expression::TSSatisfiesExpression(it) => is_guess(&it.expression),
