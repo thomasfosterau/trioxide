@@ -81,7 +81,7 @@ pub use allocator::{MemoryUsage, memory_usage};
 #[cfg(feature = "interpret")]
 pub use function::with_source;
 #[cfg(feature = "interpret")]
-pub use interpret::{evaluate_in_scopes, evaluate_script};
+pub use interpret::{evaluate_in_scopes, evaluate_script, share_script_scope};
 pub use trioxide_rt::math;
 
 pub use self::{

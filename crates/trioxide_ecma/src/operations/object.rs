@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use super::Operand;
+use super::{Operand, assign_script_variable, read_script_variable};
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
     PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, name,
@@ -928,12 +928,18 @@ pub(crate) fn push_dense(object: &Object, values: &[Value]) -> bool {
 
 /// A global variable the program doesn't declare.
 pub fn get_global(key: &PropertyKey) -> Completion {
+    if let Some(value) = read_script_variable(key) {
+        return value;
+    }
     get_global_of(&intrinsics().global, key)
 }
 
 /// [`get_global`] where the property of the global object is usually in the same place.
 #[inline]
 pub fn global_at(site: &'static Site) -> Completion {
+    if let Some(value) = read_script_variable(&site.key) {
+        return value;
+    }
     let global = &intrinsics().global;
     match global.own_at(site) {
         Some(value) => Ok(value),
@@ -979,12 +985,19 @@ fn get_global_of(global: &Object, key: &PropertyKey) -> Completion {
 
 /// `typeof` of a global variable, which may not exist.
 pub fn typeof_global(key: &PropertyKey) -> Completion {
+    if let Some(value) = read_script_variable(key) {
+        return Ok(super::typeof_operator(&value?));
+    }
     let global = &intrinsics().global;
     Ok(super::typeof_operator(&global.get(key, &global.into())?))
 }
 
 /// Assigns a global variable the program doesn't declare.
 pub fn put_global(key: &PropertyKey, value: Value) -> Completion<()> {
+    let value = match assign_script_variable(key, value) {
+        Ok(done) => return done,
+        Err(value) => value,
+    };
     let global = &intrinsics().global;
     if global.has_property(key)? {
         return set(global, key, value);

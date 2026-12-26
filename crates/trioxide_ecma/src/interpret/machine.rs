@@ -146,6 +146,17 @@ pub(super) enum Reference {
     Global(bool),
 }
 
+impl Reference {
+    /// The value of a variable in a scope, which isn't a property of an object.
+    pub(super) fn variable(&self, key: &PropertyKey) -> Option<Completion> {
+        match self {
+            Self::Slot(scope, slot, _) => Some(scope.get(*slot)),
+            Self::Single(binding, _) => Some(binding.get(&key.to_js_string().to_string())),
+            _ => None,
+        }
+    }
+}
+
 /// The elements of a class that is being defined.
 #[derive(Default)]
 struct ClassBuilder {
@@ -465,8 +476,8 @@ impl Machine {
                 }
             }
         }
-        if let Some((binding, kind)) = declarations::script_variable(key) {
-            return Ok(Reference::Single(binding, kind));
+        if let Some(variable) = declarations::script_variable(key) {
+            return Ok(variable);
         }
         let global = &intrinsics().global;
         Ok(Reference::Global(global.has_property(key)?))

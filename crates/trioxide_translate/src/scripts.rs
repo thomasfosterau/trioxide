@@ -18,8 +18,11 @@
 //! that a program doesn't declare. The call is `GlobalDeclarationInstantiation` (ECMA-262
 //! §16.1.7); the arrow functions tell the analyses which globals it assigns. Functions in blocks of
 //! sloppy code assign a global variable too (§B.3.2.2).
+//!
+//! Where code may be evaluated while the program runs, `.share` follows, which tells the runtime how
+//! to read and assign `a`.
 
-use oxc_allocator::{Allocator, ArenaVec, TakeIn as _};
+use oxc_allocator::{Allocator, ArenaVec, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
     AstKind,
     ast::{
@@ -36,10 +39,11 @@ use oxc_syntax::{node::NodeId, scope::ScopeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::sloppy::SCRIPT;
 
-use crate::{block_functions, with_statements};
+use crate::{block_functions, direct_evals, with_statements};
 
 const INSTANTIATE: &str = ".instantiate";
 const PUBLISH: &str = ".publish";
+const SHARE: &str = ".share";
 
 /// What a call that was made here does.
 #[derive(Debug)]
@@ -51,6 +55,8 @@ pub enum ScriptCall<'e, 'a> {
         variables: Vec<&'e str>,
         functions: Vec<(&'e str, &'e Expression<'a>)>,
     },
+    /// Lets code that is evaluated use the `let`s, `const`s and classes.
+    Share(&'e [Argument<'a>]),
     /// Assigns the function of a block to the global variable with its name.
     Publish(&'e str, &'e Expression<'a>),
 }
@@ -62,6 +68,7 @@ impl<'e, 'a> ScriptCall<'e, 'a> {
         };
         let mut arguments = it.arguments.iter().filter_map(Argument::as_expression);
         match callee.name.as_str() {
+            SHARE => Some(Self::Share(&it.arguments)),
             PUBLISH => Some(Self::Publish(text(arguments.next()?)?, arguments.next()?)),
             INSTANTIATE => {
                 let [lexical, variables, functions] =
@@ -117,11 +124,13 @@ pub fn scopes(nodes: &AstNodes<'_>) -> FxHashSet<ScopeId> {
 #[derive(Debug, Default)]
 struct Declared<'a> {
     lexical: Vec<Ident<'a>>,
+    /// Those of them that are constant.
+    constant: FxHashSet<Ident<'a>>,
     variables: Vec<Ident<'a>>,
 }
 
-/// Has the scripts of a program declare global variables.
-pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
+/// Has the scripts of a program declare global variables. `source` is its text.
+pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>, source: &str) {
     let built = SemanticBuilder::new().with_build_nodes(true).build(program);
     let (mut scoping, nodes) = built.semantic.into_scoping_and_nodes();
     let scopes = scopes(&nodes);
@@ -137,7 +146,11 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
                 SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable | SymbolFlags::Class,
             );
             if is_lexical && !flags.is_function() {
-                script.lexical.push(copy(scoping.symbol_name(symbol)));
+                let name = copy(scoping.symbol_name(symbol));
+                script.lexical.push(name);
+                if flags.is_const_variable() {
+                    script.constant.insert(name);
+                }
             }
         }
     }
@@ -180,8 +193,16 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
         functions,
         published,
         found: Vec::new(),
+        prefix: evaluates(source).then(|| direct_evals::free_prefix(source)),
     };
     lowering.visit_program(program);
+}
+
+/// Whether a program may run code that it only gets while it runs.
+fn evaluates(source: &str) -> bool {
+    ["eval", "Function", "constructor"]
+        .iter()
+        .any(|it| source.contains(it))
 }
 
 /// Whether a function is declared in a script and not in a block of it.
@@ -207,6 +228,8 @@ struct Lowering<'a> {
     published: FxHashSet<NodeId>,
     /// The functions of the script.
     found: Vec<(Ident<'a>, Expression<'a>)>,
+    /// What no name starts with, if code that is evaluated may use the scripts' variables.
+    prefix: Option<String>,
 }
 
 impl<'a> Lowering<'a> {
@@ -217,11 +240,20 @@ impl<'a> Lowering<'a> {
     fn call(&self, name: &'static str, arguments: Vec<Expression<'a>>) -> Statement<'a> {
         let ast = &self.ast;
         let arguments = arguments.into_iter().map(Argument::from);
+        self.call_with(name, ArenaVec::from_iter_in(arguments, ast))
+    }
+
+    fn call_with(
+        &self,
+        name: &'static str,
+        arguments: ArenaVec<'a, Argument<'a>>,
+    ) -> Statement<'a> {
+        let ast = &self.ast;
         let call = Expression::new_call_expression(
             SPAN,
             Expression::new_identifier(SPAN, name, ast),
             None,
-            ArenaVec::from_iter_in(arguments, ast),
+            arguments,
             false,
             ast,
         );
@@ -249,6 +281,25 @@ impl<'a> Lowering<'a> {
         let assigned = names.iter().chain(&variables);
         arguments.extend(assigned.map(|name| with_statements::assigner(*name, &self.ast)));
         self.call(INSTANTIATE, arguments)
+    }
+
+    /// The statement that lets code that is evaluated use a script's variables.
+    fn share(&self, declared: &Declared<'a>) -> Option<Statement<'a>> {
+        let prefix = self.prefix.as_ref()?;
+        let kind = |name| {
+            if declared.constant.contains(name) {
+                "const"
+            } else {
+                "let"
+            }
+        };
+        let names = declared.lexical.iter();
+        let variables: Vec<_> = names.map(|name| (kind(name), name.as_str())).collect();
+        if variables.is_empty() {
+            return None;
+        }
+        let arguments = direct_evals::script_variables(self.ast.allocator(), &variables, prefix)?;
+        Some(self.call_with(SHARE, arguments))
     }
 
     /// The statement that assigns a function in a block to a global variable.
@@ -286,11 +337,12 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
             functions.push((name, function));
         }
         let first = self.instantiate(&declared, functions);
+        let share = self.share(&declared);
         if let Some(Argument::FunctionExpression(function)) = it.arguments.first_mut()
             && let Some(body) = &mut function.body
         {
             let rest = body.statements.take_in(&self.ast);
-            let all = std::iter::once(first).chain(rest);
+            let all = std::iter::once(first).chain(share).chain(rest);
             body.statements = ArenaVec::from_iter_in(all, &self.ast);
         }
     }

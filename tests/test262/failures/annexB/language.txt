@@ -13,8 +13,8 @@ expressions/assignmenttargettype/cover-callexpression-and-asyncarrowhead.js | re
 function-code/block-decl-func-skip-arguments.js | wrong
 function-code/block-decl-nested-blocks-with-fun-decl.js | wrong
 statements/for-in/nonstrict-initializer.js | wrong
-statements/try/catch-redeclared-for-in-var.js | wrong
-statements/try/catch-redeclared-for-of-var.js | wrong
-statements/try/catch-redeclared-for-var.js | wrong
+statements/try/catch-redeclared-for-in-var.js strict | wrong
+statements/try/catch-redeclared-for-of-var.js strict | wrong
+statements/try/catch-redeclared-for-var.js strict | wrong
 statements/try/catch-redeclared-var-statement-captured.js strict | wrong
 statements/try/catch-redeclared-var-statement.js strict | wrong

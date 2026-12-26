@@ -1298,6 +1298,21 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         frame
     }
 
+    /// Whether `arguments` is a function's here, if no variable has the name.
+    fn has_arguments(&self) -> bool {
+        let own = self.own_frame();
+        own != PROGRAM && !self.module.analysis.frames[own.0].is_script
+    }
+
+    /// Whether a name that no variable has is only known while the program runs.
+    fn may_be_missing(&self, name: &str) -> bool {
+        match name {
+            "undefined" | "NaN" | "Infinity" => false,
+            "arguments" => !self.has_arguments(),
+            _ => true,
+        }
+    }
+
     /// Whether `this`, `arguments` and so on are in a shared binding here.
     fn is_shared(&self, what: Capture) -> bool {
         let own = self.own_frame();

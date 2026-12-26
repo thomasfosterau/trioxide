@@ -1561,7 +1561,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
   object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
   something outside. No file is a script, but Test262's are, so code in a function that is passed to `$script` is
-  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). A function's `caller` and `arguments` are missing. `node:module` lacks what loads or
+  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). Its top-level `let`, `const`
+  and classes stay variables, which evaluated code reads and assigns through functions, as those around a direct `eval`. A function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks

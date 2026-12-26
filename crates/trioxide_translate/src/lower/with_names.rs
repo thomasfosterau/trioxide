@@ -48,7 +48,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// The value that `typeof` gets, which is `undefined` for a variable that doesn't exist.
     pub(super) fn typeof_scoped(&mut self, it: &ScopedName<'_, 'a>) -> Ex {
         let variable = match self.symbol(it.variable) {
-            None if !matches!(it.name, "undefined" | "NaN" | "Infinity" | "arguments") => {
+            None if self.may_be_missing(it.name) => {
                 format!("js::global_or_undefined(&{})?", key(it.name))
             }
             _ => self.variable_value(it.variable).owned(),
