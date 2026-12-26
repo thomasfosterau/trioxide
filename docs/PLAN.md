@@ -1010,9 +1010,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   class and those that extend it share a struct, and have this together or not at all. An instance
   notes the order in which it gets the public fields that a method assigns first, or that
   something could look for before (`js::Late`), so that its object only has those, in Node's order.
-  There is room for 16 such steps; a class with more, one that extends a built-in and an object
-  literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
+  There is room for 16 such steps; a class with more, or one that extends a built-in, doesn't
+  have this yet: its instances are objects as a whole then. If code copies the known properties of an
+  instance (`{ ...point }`) and other code may have added one, it is an object too. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- Object literals and the functions in them have this as well. One property may be assigned after an
+  object was made, and gets its place in the order of keys then. Unknown code can call such a
+  function with any arguments, so its parameters can be any value. A kind of object is an object as
+  a whole if no typed code uses it, or if unknown code may delete its properties. If unknown code
+  may assign any property, as `Object.assign(it, source)` does, its fields can hold any value.
+  A method that uses `this` can be called on a copy of its object, as `{ ...object }` makes: the copy
+  becomes an object of the same kind then (`js::method_receiver`). If the program could call it on
+  anything else, it is an ordinary function (`structs/borrowed.rs`).
 - A method that untyped code calls checks that `this` is an instance of its own class, not only of one
   that shares the struct, so `Child.prototype.own.call(new Parent())` throws.
 - `it.#name` proves the class of any value `it`, since only instances have the name
@@ -1029,6 +1038,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   or looks at property descriptors; a class with other static members that is a value is an object. An assignment to a property with a
   calculated name is fine if no member's name starts as that one does, as in
   `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
+- `new` of a value that can only be one of certain classes, as in `new makers[kind](size)` with
+  `const makers = { circle: Circle, square: Square }`, compares it with each of them and calls that
+  class's maker directly (`new_of_value` in `lower/expression.rs`). The result is an instance of the
+  nearest class that they share.
 - A constructor that only passes its arguments on, which TypeScript writes for targets before ES2022
   (`constructor(..._args) { super(..._args); … }`), takes the parameters of the one it calls
   (`trioxide_translate`'s `forwards.rs`).
@@ -1372,6 +1385,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
   A function that is declared to return such instances says so in a directive
   (`"trioxide:returns Cache"`), which the JS passes keep and otherwise ignore.
+  The declared type of a constructor parameter that is a field too (`private size: number`) is in a
+  directive as well (`"trioxide:property …"`), since renaming the parameter would rename the field.
+  `trioxide_translate` renames it once the field has its own declaration.
 - Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
   (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
   variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or

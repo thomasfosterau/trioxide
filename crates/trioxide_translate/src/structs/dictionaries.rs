@@ -236,31 +236,27 @@ impl Literals<'_> {
 
     /// Has a literal be of the other kind that it can be.
     pub(super) fn turn(&mut self, literal: usize) {
-        match self.turns[literal].take() {
-            Some(Turn::Record) => {
-                self.forms[literal] = Form::Record;
-                self.records[literal] = None;
-            }
-            Some(Turn::Tuple(count)) => {
-                self.forms[literal] = Form::Tuple;
-                self.records[literal] = Some(self.element_numbers(count));
-                self.turned.push(literal);
-            }
-            None => {}
-        }
+        let (form, names) = match self.turns[literal].take() {
+            Some(Turn::Record) => (Form::Record, None),
+            Some(Turn::Tuple(count)) => (Form::Tuple, Some(self.element_numbers(count))),
+            None => return,
+        };
+        let names = std::mem::replace(&mut self.records[literal], names);
+        let form = std::mem::replace(&mut self.forms[literal], form);
+        self.turned.push((literal, form, names));
     }
 
-    /// Has the array literals that turned out not to be tuples be lists again, and returns whether
-    /// there are any.
+    /// Has the literals that turned out not to be of the other kind be what they were, and returns
+    /// whether there are any. An object that isn't a dictionary can be opened.
     pub(super) fn turn_back(&mut self, dropped: &[bool]) -> bool {
         let turned = std::mem::take(&mut self.turned);
         let count = turned.len();
-        for literal in turned {
+        for (literal, form, names) in turned {
             if dropped[literal] {
-                self.forms[literal] = Form::List;
-                self.records[literal] = None;
+                self.forms[literal] = form;
+                self.records[literal] = names;
             } else {
-                self.turned.push(literal);
+                self.turned.push((literal, form, names));
             }
         }
         self.turned.len() < count

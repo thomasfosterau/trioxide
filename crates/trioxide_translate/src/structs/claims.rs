@@ -3,8 +3,12 @@
 //! `it.#name` throws unless `it` is an instance of the class that declares `#name`. So where
 //! nothing is known of `it`, the instance can be taken out of the object that stands for it, or
 //! there is an error.
+//!
+//! The same goes for what `new` makes of a value that can only be one of certain classes.
 
-use oxc_ast::ast::{AssignmentExpression, AssignmentTarget, Expression, PrivateFieldExpression};
+use oxc_ast::ast::{
+    AssignmentExpression, AssignmentTarget, Expression, NewExpression, PrivateFieldExpression,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::{node::NodeId, operator::AssignmentOperator};
 use rustc_hash::FxHashMap;
@@ -17,8 +21,8 @@ pub struct Claim {
     pub of: StructId,
     /// The numbers of the classes that have the name, if others share the struct.
     pub classes: Option<Vec<usize>>,
-    /// The private name.
-    pub name: NodeId,
+    /// The private name, unless this is a `new`.
+    pub name: Option<NodeId>,
     /// Whether the use only assigns to it.
     pub is_write: bool,
 }
@@ -27,7 +31,7 @@ pub struct Claim {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Use {
     pub class: usize,
-    name: NodeId,
+    name: Option<NodeId>,
     is_write: bool,
     /// Whether `?.` precedes the name, which doesn't throw for `undefined`.
     is_optional: bool,
@@ -95,7 +99,7 @@ impl Finder<'_> {
             let place = (self.module, it.object.node_id());
             self.found.entry(place).or_insert(Use {
                 class,
-                name,
+                name: Some(name),
                 is_write,
                 is_optional: it.optional,
             });
@@ -124,7 +128,8 @@ impl<'a> Walker<'_, '_, 'a> {
     /// on it, if nothing else says that. `ty` is what is known of it otherwise.
     pub(super) fn claimed(&self, expression: &Expression<'a>, ty: Ty) -> Option<Use> {
         let node = expression.node_id();
-        let claim = *self.context.claims.0.get(&(self.module, node))?;
+        let named = self.context.claims.0.get(&(self.module, node)).copied();
+        let claim = named.or_else(|| self.claimed_new(expression))?;
         let families = &self.context.families;
         let is_known = match ty.only() {
             Some(class) if class < self.context.candidates.len() => {
@@ -135,6 +140,30 @@ impl<'a> Walker<'_, '_, 'a> {
         };
         let is_open = !self.dropped[claim.class] && !self.is_boxable(claim.class);
         (is_open && !is_known && self.unclaimed != Some(node)).then_some(claim)
+    }
+
+    /// The class whose instances `new` makes, if it gets that as a value.
+    fn claimed_new(&self, expression: &Expression<'a>) -> Option<Use> {
+        let Expression::NewExpression(it) = expression else {
+            return None;
+        };
+        if self.constructed(it).is_some() {
+            return None;
+        }
+        Some(Use {
+            class: self.own_ty(&it.callee).makes?,
+            name: None,
+            is_write: false,
+            is_optional: false,
+        })
+    }
+
+    /// Whether nothing is known so far to give a value to what `new` constructs, as in
+    /// `new (makers.get(name)!)()` before what adds to `makers`.
+    pub(super) fn constructs_nothing(&self, it: &NewExpression<'a>) -> bool {
+        let callee = self.own_ty(&it.callee);
+        (callee.is_nullish() || callee == Ty::default())
+            && !self.settled.contains(&(self.module, it.node_id.get()))
     }
 
     /// Notes the object of a private name if nothing is known to give it a value.
