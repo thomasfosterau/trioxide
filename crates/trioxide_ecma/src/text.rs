@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use crate::{
     Completion, JsString, Value,
     builtins::string::{Substitution, get_substitution, lower_case, upper_case},
-    environment::Binding,
+    environment::{Binding, Slot},
     error,
     instance::Field,
     list::{ListKey, OptionalNumber, OptionalString},
@@ -266,6 +266,13 @@ impl TextPlace for Field<OptionalString> {
 }
 
 impl TextPlace for Binding {
+    #[inline]
+    fn update<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> R {
+        self.update_text(change)
+    }
+}
+
+impl TextPlace for Slot<'_> {
     #[inline]
     fn update<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> R {
         self.update_text(change)

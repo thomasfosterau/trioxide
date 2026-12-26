@@ -189,6 +189,38 @@ function guarded(text: string): string {
   }
 }
 
+/** Several variables that the same functions change. */
+function together(names: string[]): string {
+  let head = '';
+  let body = 'b';
+  let count = 0;
+  let last = names[0];
+  let [one, two, three, four, five] = ['1', '2', '3', '4', '5'];
+  const functions = [
+    (name: string): void => {
+      one += name;
+      two = two + one.length + name;
+      three = name + three;
+      four += `${one}${five}`;
+      five = '5' + name;
+    },
+    (name: string): void => {
+      head += name;
+      count++;
+    },
+    (name: string): void => {
+      body += head + name + count;
+      last = name;
+    },
+    (name: string): void => {
+      body = name + body;
+      for (let index = 0; index < head.length; index++) count += head.charCodeAt(index) & 1;
+    },
+  ];
+  for (const name of names) for (const it of functions) it(name);
+  return [head, body, count, last, one, two, three, four, five].join('/');
+}
+
 /** Several strings are made by adding to the same one. */
 function branches(): string {
   let base = '0123456789'.repeat(40);
@@ -251,6 +283,7 @@ export function main(): string {
     ends(600),
     branches(),
     around(700),
+    check(together(NAMES)),
     NAMES.map((name) => ended('to ', name) + ended(name, 'a')).join('|'),
     guarded('a') + shared + guarded('b') + shared,
     deep(50_000),

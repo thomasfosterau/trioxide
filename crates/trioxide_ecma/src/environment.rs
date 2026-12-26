@@ -342,10 +342,7 @@ impl Binding {
     /// Has `update` change the String that the compiler knows it holds.
     #[inline]
     pub(crate) fn update_text<R>(&self, update: impl FnOnce(&mut JsString) -> R) -> R {
-        match &mut *self.0.value.borrow_mut() {
-            Some(Held::Value(Value::String(text))) => update(text),
-            _ => disproved(),
-        }
+        update_text(&self.0.value, update)
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.
@@ -446,6 +443,15 @@ fn checked(value: &RefCell<Option<Held>>, name: &str) -> Completion {
     }
 }
 
+/// See [`Binding::update_text`].
+#[inline]
+fn update_text<R>(value: &RefCell<Option<Held>>, update: impl FnOnce(&mut JsString) -> R) -> R {
+    match &mut *value.borrow_mut() {
+        Some(Held::Value(Value::String(text))) => update(text),
+        _ => disproved(),
+    }
+}
+
 /// A variable of a [`Binding::scope`]. Its methods are like those of a [`Binding`].
 #[derive(Clone, Copy)]
 pub struct Slot<'s> {
@@ -505,6 +511,12 @@ impl<'s> Slot<'s> {
     #[inline]
     pub fn set_number(self, number: f64) {
         let _old = self.value.replace(Some(Held::Value(Value::number(number))));
+    }
+
+    /// See [`Binding::update_text`].
+    #[inline]
+    pub(crate) fn update_text<R>(self, update: impl FnOnce(&mut JsString) -> R) -> R {
+        update_text(self.value, update)
     }
 
     /// See [`Binding::set`].
