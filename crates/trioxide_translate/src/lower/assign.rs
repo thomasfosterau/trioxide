@@ -30,6 +30,7 @@ use crate::{
     bigints::Width,
     statics::is_member,
     structs::{InstanceType, element_name},
+    with_statements::ScopedName,
 };
 
 /// A Reference Record: what an assignment assigns, with its parts evaluated.
@@ -55,6 +56,9 @@ pub(super) enum Place {
     ListElement(String, ElementAccess),
     /// The `length` of a list, by a reference to that.
     Length(String),
+    /// A name that an object of a `with` may have: the variable with that object, the name, and
+    /// what it is otherwise.
+    Scoped(String, String, Box<Place>),
     Unsupported,
 }
 
@@ -304,7 +308,7 @@ impl<'a> Lowerer<'_, 'a> {
             )
     }
 
-    fn named_place(&self, id: &IdentifierReference<'a>) -> Place {
+    pub(super) fn named_place(&self, id: &IdentifierReference<'a>) -> Place {
         let Some(symbol) = self.symbol(id) else {
             return Place::Global(id.name.to_string());
         };
@@ -334,6 +338,9 @@ impl<'a> Lowerer<'_, 'a> {
         match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => self.named_place(id),
             SimpleAssignmentTarget::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.scoped_place(&name, out);
+                }
                 if matches!(it.object, Expression::Super(_)) {
                     let key = format!("&js::key!({})", quote(&it.property.name));
                     out.push_str(&self.check_this());
@@ -504,6 +511,10 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(object, field) => field.get(object),
             Place::Accessor(object, accessor) => self.get_accessor(accessor, object),
             Place::ListElement(object, element) => element.get(object),
+            Place::Scoped(found, key, variable) => {
+                let variable = self.get(variable, Type::Any);
+                self.get_scoped(found, key, &variable)
+            }
             // Only assigned.
             Place::SuperElement(..) | Place::Length(_) | Place::Unsupported => Ex::undefined(),
         };
@@ -527,6 +538,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Place::Length(object) = place {
             let length = value.represented_as(Type::Number);
             return format!("{object}.set_length({length})?;");
+        }
+        if let Place::Scoped(found, key, variable) = place {
+            return self.put_scoped(found, key, variable, value);
         }
         let owned = value.owned();
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
@@ -577,6 +591,7 @@ impl<'a> Lowerer<'_, 'a> {
             | Place::Accessor(..)
             | Place::ListElement(..)
             | Place::Length(_)
+            | Place::Scoped(..)
             | Place::Unsupported => String::new(),
         }
     }
@@ -654,6 +669,9 @@ impl<'a> Lowerer<'_, 'a> {
                     if it.span.start == id.span.start =>
                 {
                     self.named(&it.right, &format!("js::key!({})", quote(&id.name)))
+                }
+                target if let Some(scoped) = ScopedName::of_target(target) => {
+                    self.named(&it.right, &format!("js::key!({})", quote(scoped.name)))
                 }
                 _ => self.expression(&it.right),
             };
@@ -1250,6 +1268,11 @@ impl<'a> Lowerer<'_, 'a> {
                         if it.span.start == id.span.start =>
                     {
                         format!("js::key!({})", quote(&id.name))
+                    }
+                    AssignmentTarget::StaticMemberExpression(member)
+                        if let Some(scoped) = ScopedName::of(member) =>
+                    {
+                        format!("js::key!({})", quote(scoped.name))
                     }
                     _ => "js::key!(\"\")".to_owned(),
                 };

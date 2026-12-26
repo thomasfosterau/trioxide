@@ -11,7 +11,7 @@
 //! Node's own modules are JavaScript too ([`library`]), and are translated with the program that
 //! imports them.
 //!
-//! What can't be compiled ahead of time (`eval`, `with`) is an error with its position.
+//! What can't be compiled ahead of time (`eval`) is an error with its position.
 
 mod analysis;
 mod bigints;
@@ -47,6 +47,7 @@ mod stack;
 mod statics;
 mod strings;
 mod structs;
+mod with_statements;
 
 use std::{collections::BTreeSet, path::Path};
 

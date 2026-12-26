@@ -34,6 +34,7 @@ use crate::{
     names::Names,
     parameter_scopes, patterns,
     statics::is_hidden_export,
+    with_statements,
 };
 
 /// What a name of a module refers to.
@@ -232,6 +233,10 @@ pub fn parse<'a>(
             .map(|error| Diagnostic::from_oxc(error, path.clone())),
     ) {
         return None;
+    }
+    // Strict code has none.
+    if is_sloppy(module.source) {
+        with_statements::lower(allocator, program);
     }
     keys::unquote(allocator, program);
     comparisons::turn(program);

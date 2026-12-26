@@ -242,9 +242,6 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             Statement::TryStatement(it) => self.try_statement(it, out),
-            Statement::WithStatement(it) => {
-                self.unsupported(it.span, "with can't be compiled to Rust");
-            }
             statement => {
                 if let Some(declaration) = statement.as_declaration() {
                     self.declaration(declaration, out);
