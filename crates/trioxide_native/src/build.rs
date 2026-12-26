@@ -323,6 +323,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ),
     ("table.rs", include_str!("../../trioxide_ecma/src/table.rs")),
     (
+        "list/bigint.rs",
+        include_str!("../../trioxide_ecma/src/list/bigint.rs"),
+    ),
+    (
         "list/callbacks.rs",
         include_str!("../../trioxide_ecma/src/list/callbacks.rs"),
     ),

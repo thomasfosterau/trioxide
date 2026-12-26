@@ -228,9 +228,7 @@ impl FieldAccess {
         match self.ty {
             Type::Number => Ex::number(code).simple(),
             Type::Boolean => Ex::boolean(code).simple(),
-            Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
-                Ex::optional(self.ty, code)
-            }
+            ty if ty.is_optional() => Ex::optional(self.ty, code),
             Type::BigInt(width) => Ex::bigint(width, code),
             Type::String => Ex::string(format!("{code}.known_string()")),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
@@ -1169,6 +1167,9 @@ impl<'a> Lowerer<'_, 'a> {
             Type::OptionalInteger => "js::OptionalInteger".to_owned(),
             Type::Boolean => "bool".to_owned(),
             Type::BigInt(width) => width.representation().to_owned(),
+            Type::OptionalBigInt(width) => {
+                format!("js::OptionalBigInt<{}>", width.representation())
+            }
             Type::String => "js::JsString".to_owned(),
             Type::OptionalNumber => "js::OptionalNumber".to_owned(),
             Type::OptionalBoolean => "js::OptionalBoolean".to_owned(),

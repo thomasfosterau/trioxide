@@ -2408,9 +2408,7 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
         Type::BigInt(width) => Ex::bigint(width, code),
-        Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
-            Ex::optional(ty, code)
-        }
+        ty if ty.is_optional() => Ex::optional(ty, code),
         Type::String => Ex::string(code),
         Type::Instance(ty) => Ex::instance(code, ty),
         ty => Ex::of(ty, code),

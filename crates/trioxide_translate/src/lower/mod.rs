@@ -367,6 +367,10 @@ impl Ex {
                 is_pure: self.is_pure,
                 ..Self::wide(format!("{code}.integer()"))
             },
+            Type::OptionalBigInt(width) => Self {
+                is_pure: self.is_pure,
+                ..Self::bigint(width, format!("{operand}.integer()"))
+            },
             _ => self.defined(),
         }
     }
@@ -500,7 +504,7 @@ impl Ex {
             (Type::BigInt(_), _) => {
                 format!("js::Value::from(js::BigInt::from({}))", self.code)
             }
-            (Type::OptionalNumber | Type::OptionalBoolean, _) => {
+            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalBigInt(_), _) => {
                 format!("{}.value()", self.operand())
             }
             (Type::String, _) => format!("js::Value::String({})", self.string_owned()),
@@ -616,11 +620,10 @@ impl Ex {
             (Type::Mixed(_), _) => self.as_mixed(),
             (Type::OptionalNumber, Type::OptionalNumber)
             | (Type::OptionalBoolean, Type::OptionalBoolean) => self.code.clone(),
-            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString, _)
-                if self.code == "js::Value::Undefined" =>
-            {
+            (ty, _) if ty.is_optional() && self.code == "js::Value::Undefined" => {
                 undefined(ty).to_owned()
             }
+            (Type::OptionalBigInt(width), _) => self.as_optional_bigint(width),
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
@@ -660,6 +663,7 @@ fn undefined(ty: Type) -> &'static str {
         Type::OptionalInteger => "js::OptionalInteger::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
         Type::OptionalString => "js::OptionalString::UNDEFINED",
+        Type::OptionalBigInt(_) => "js::OptionalBigInt::UNDEFINED",
         Type::Tag | Type::OptionalTag => "js::Tag::UNDEFINED",
         _ => "js::Value::Undefined",
     }

@@ -174,6 +174,7 @@ impl Type {
                 | Self::OptionalInteger
                 | Self::OptionalBoolean
                 | Self::BigInt(_)
+                | Self::OptionalBigInt(_)
         )
     }
 }
@@ -245,6 +246,8 @@ pub enum Type {
     /// The same for a Number or `undefined`: how lists and variables keep integers of 32 bits.
     /// Only the elements of lists have this type.
     OptionalInteger,
+    /// A `BigInt` or `undefined`.
+    OptionalBigInt(Width),
 }
 
 /// Which typed array of Numbers a value is.
@@ -304,6 +307,10 @@ impl Type {
             (Self::Unknown, ty) | (ty, Self::Unknown) => ty,
             (a, b) if a == b => a,
             (Self::BigInt(_), Self::BigInt(_)) => Self::BigInt(Width::Unknown),
+            (
+                Self::BigInt(_) | Self::OptionalBigInt(_),
+                Self::BigInt(_) | Self::OptionalBigInt(_),
+            ) => Self::OptionalBigInt(Width::Unknown),
             (Self::Numbers(_), Self::Numbers(_)) => Self::Numbers(Elements::Several),
             (Self::Undefined, ty) | (ty, Self::Undefined) => ty.or_undefined(),
             (a, b) if a.is_optional() && a == b.or_undefined() => a,
@@ -321,12 +328,10 @@ impl Type {
             Self::String | Self::OptionalString | Self::Tag | Self::OptionalTag => {
                 Self::OptionalString
             }
-            Self::Instance(_)
-            | Self::Mixed(_)
-            | Self::BigInt(_)
-            | Self::Numbers(_)
-            | Self::Any
-            | Self::Integer => Self::Any,
+            Self::BigInt(width) | Self::OptionalBigInt(width) => Self::OptionalBigInt(width),
+            Self::Instance(_) | Self::Mixed(_) | Self::Numbers(_) | Self::Any | Self::Integer => {
+                Self::Any
+            }
         }
     }
 
@@ -355,6 +360,7 @@ impl Type {
                 | Self::OptionalInteger
                 | Self::OptionalBoolean
                 | Self::OptionalString
+                | Self::OptionalBigInt(_)
         )
     }
 
@@ -364,6 +370,7 @@ impl Type {
             Self::OptionalNumber | Self::OptionalInteger => Self::Number,
             Self::OptionalBoolean => Self::Boolean,
             Self::OptionalString => Self::String,
+            Self::OptionalBigInt(width) => Self::BigInt(width),
             Self::Undefined => Self::Unknown,
             ty => ty,
         }
@@ -4020,6 +4027,11 @@ impl Analysis {
             Type::BigInt(_) if self.has_ranges => self
                 .bigint_range(scoping, expression)
                 .map_or(Type::Any, |range| Type::BigInt(Width::of(range))),
+            Type::OptionalBigInt(_) if self.has_ranges => self
+                .bigint_range(scoping, expression)
+                .map_or(Type::Any, |range| {
+                    Type::OptionalBigInt(Width::of_optional(range))
+                }),
             ty => ty,
         }
     }

@@ -115,7 +115,7 @@ struct Ranges<'r, 's, 'a> {
     found: FxHashMap<Place, Range>,
     /// The places that hold `BigInt`s.
     bigints: FxHashSet<Place>,
-    /// Those that can also be `undefined`, among them the elements of lists of Numbers. Only
+    /// Those that can also be `undefined`, among them the elements of lists. Of Numbers, only
     /// integers of 32 bits are worth another form there.
     optional: FxHashSet<Place>,
 }
@@ -150,10 +150,19 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
             ranges.found.remove(&place);
         }
     }
-    let Ranges { found, bigints, .. } = ranges;
+    let Ranges {
+        found,
+        bigints,
+        optional,
+        ..
+    } = ranges;
     let structs = Rc::make_mut(&mut all);
     for (place, range) in found {
-        let bigint = Type::BigInt(Width::of(range));
+        let bigint = if optional.contains(&place) {
+            Type::OptionalBigInt(Width::of_optional(range))
+        } else {
+            Type::BigInt(Width::of(range))
+        };
         let is_bigint = bigints.contains(&place);
         let keep = |ty: &mut Type, of: &mut Option<Range>| {
             *of = Some(range);
@@ -171,7 +180,7 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
                 let is_list = structs[of].form == Form::List;
                 let field = &mut structs[of].fields[index];
                 keep(&mut field.ty, &mut field.range);
-                if is_list {
+                if is_list && !is_bigint {
                     field.ty = Type::OptionalInteger;
                 }
             }
@@ -183,7 +192,7 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
         }
     }
     let settle = |ty: &mut Type| {
-        if *ty == Type::BigInt(Width::Unknown) {
+        if ty.defined() == Type::BigInt(Width::Unknown) {
             *ty = Type::Any;
         }
     };
@@ -214,7 +223,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
     /// Finds the places that only hold Numbers, and all that gives them one.
     fn collect(&mut self) {
         let (analyses, parts) = (self.analyses, self.parts);
-        let is_followed = |ty| matches!(ty, Type::Number | Type::OptionalNumber | Type::BigInt(_));
+        let is_followed = |ty: Type| matches!(ty.defined(), Type::Number | Type::BigInt(_));
         let modules = || analyses.iter().zip(parts).enumerate();
         for (module, (analysis, parts)) in modules() {
             let collector = &parts.collector;
@@ -231,7 +240,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                 }
                 let mut given = Vec::new();
                 let ty = analysis.variables[symbol].ty;
-                let is_bigint = matches!(ty, Type::BigInt(_));
+                let is_bigint = matches!(ty.defined(), Type::BigInt(_));
                 for how in assigned {
                     // Only its declaration and this change it.
                     let step = (is_bigint && assigned.len() == 2)
@@ -269,7 +278,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
             for (index, field) in structure.fields.iter().enumerate() {
                 let ty = match (structure.form, field.ty) {
                     // Reading past the end gives `undefined`.
-                    (Form::List, Type::Number | Type::OptionalNumber) => Type::OptionalNumber,
+                    (Form::List, ty) if is_followed(ty) => ty.or_undefined(),
                     (Form::Class | Form::Object, ty @ (Type::Number | Type::BigInt(_))) => ty,
                     _ => continue,
                 };
@@ -334,6 +343,10 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
             }
             Type::OptionalNumber => {
                 self.optional.insert(place);
+            }
+            Type::OptionalBigInt(_) => {
+                self.optional.insert(place);
+                self.bigints.insert(place);
             }
             _ => {}
         }
@@ -475,8 +488,15 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
         let mut range = Range::EMPTY;
         let mut steps = Vec::new();
         let mut ends = Vec::new();
+        let is_undefined = |module: usize, it: &Expression<'_>| {
+            let scoping = self.parts[module].collector.scoping;
+            self.analyses[module].type_of(scoping, it) == Type::Undefined
+        };
+        let is_optional = self.optional.contains(&place);
         for &Given(module, how) in &self.given[&place] {
             range = range.join(match how {
+                How::Undefined if is_optional => continue,
+                How::Value(it) if is_optional && is_undefined(module, it) => continue,
                 How::Value(it) => match self.step_of(place, module, it) {
                     Some(step) => {
                         steps.push(self.stepped(module, step)?);
@@ -599,11 +619,18 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
             return true;
         }
         if self.optional.contains(&place) {
-            return self.given[&place].iter().any(|given| match given.1 {
-                How::Value(it) => !is_literal(it),
-                How::Undefined => false,
-                _ => true,
-            });
+            let is_list = matches!(place, Place::Field(..));
+            return self.given[&place]
+                .iter()
+                .any(|&Given(module, how)| match how {
+                    // Lists that change, like those of flags, gain from being smaller. Constant
+                    // ones are mostly factors of other Numbers.
+                    How::Value(it) => {
+                        !is_literal(it) || is_list && !self.is_in_array_literal(module, it)
+                    }
+                    How::Undefined => false,
+                    _ => true,
+                });
         }
         // A function that only returns Numbers it was given as such would have to convert them.
         let is_result = match place {
@@ -625,6 +652,15 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                 How::Unknown => false,
                 _ => true,
             })
+    }
+
+    /// Whether a value is one of those between the brackets of `[a, b]`.
+    fn is_in_array_literal(&self, module: usize, value: &Expression<'_>) -> bool {
+        let nodes = self.parts[module].collector.nodes;
+        matches!(
+            nodes.parent_kind(value.node_id()),
+            AstKind::ArrayExpression(_)
+        )
     }
 
     /// Lets the ranges grow until they hold everything the places are given.
