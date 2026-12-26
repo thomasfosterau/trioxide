@@ -2326,7 +2326,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("matches!({left}.class, {})", numbers(classes))
             }
             // Only `in` is for that.
-            (InstanceTest::Property(_), _) => return None,
+            (InstanceTest::Property(_) | InstanceTest::Defined(_), _) => return None,
         }))
     }
 
@@ -2376,6 +2376,30 @@ impl<'a> Lowerer<'_, 'a> {
                     return None;
                 };
                 self.has_property(&instance, ty.of, name)
+            }
+            InstanceTest::Defined(name) => {
+                let Type::Instance(ty) = object.ty else {
+                    return None;
+                };
+                let mut fields = self.structure(ty.of).0.fields.iter();
+                let index = fields.position(|it| it.name == *name)?;
+                let object = Ex {
+                    ty: Type::Instance(InstanceType {
+                        is_nullable: false,
+                        ..ty
+                    }),
+                    ..Ex::reference(instance)
+                };
+                let field = self.field_access(ty.of, index).read(&object);
+                match field.ty {
+                    Type::Number | Type::Boolean | Type::String | Type::Integer => {
+                        format!("{{ let _ = {}; true }}", object.code)
+                    }
+                    Type::Instance(ty) if !ty.is_nullable => {
+                        format!("{{ let _ = {}; true }}", object.code)
+                    }
+                    _ => format!("!{}.is_undefined()", field.operand()),
+                }
             }
         }))
     }

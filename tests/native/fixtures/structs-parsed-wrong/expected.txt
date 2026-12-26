@@ -8,3 +8,13 @@ TypeError: JSON.parse found an object at lines, where the program's types say an
 TypeError: JSON.parse found "two" at lines[1].amounts[1], where the program's types say a number
 TypeError: JSON.parse found an array, where the program's types say an object
 TypeError: JSON.parse found null, where the program's types say an object
+a 1  shown
+TypeError: JSON.parse found 5 at label, where the program's types say a string or an object
+TypeError: JSON.parse found 5 at label.text, where the program's types say a string
+TypeError: JSON.parse found an array at label, where the program's types say a string or an object
+TypeError: JSON.parse found "big" at size, where the program's types say a boolean, a number or an array
+TypeError: JSON.parse found null at size, where the program's types say a boolean, a number or an array
+a 1  2
+TypeError: JSON.parse found true at hidden, where the program's types say false or an object
+TypeError: JSON.parse found false at size[1], where the program's types say a number
+TypeError: JSON.parse found true at children[0].children[1].children[0], where the program's types say a string or an object

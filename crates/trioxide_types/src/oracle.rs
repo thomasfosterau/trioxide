@@ -2,7 +2,7 @@ use std::path::Path;
 
 use trioxide_common::{Diagnostic, ModuleId, NodeId, Span};
 
-use crate::ty::{Signature, Type};
+use crate::ty::{Declaration, Signature, Type};
 
 /// One module's source as the oracle should see it.
 #[derive(Debug, Clone, Copy)]
@@ -80,11 +80,11 @@ pub trait TypeOracle: Send {
         None
     }
 
-    /// The type of the expression or type annotation at `span`, with parts nested up to `depth`
-    /// deep. Where a type contains itself, that part is unknown. For types whose every part
-    /// matters; [`type_at`](Self::type_at) is cheaper.
-    fn declared_type_at(&mut self, module: ModuleId, span: Span, depth: usize) -> Option<Type> {
-        let _ = (module, span, depth);
+    /// The type of the expression or type annotation at `span` with all that it is made of, also
+    /// where it contains itself. For types whose every part matters;
+    /// [`type_at`](Self::type_at) is cheaper.
+    fn declaration_at(&mut self, module: ModuleId, span: Span) -> Option<Declaration> {
+        let _ = (module, span);
         None
     }
 

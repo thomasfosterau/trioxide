@@ -7,7 +7,7 @@ use oxc_ast::ast::CallExpression;
 use super::{Ex, Lowerer, quote, structs::stored_element};
 use crate::{
     analysis::Type,
-    declared::{Declared, DeclaredShape, json_parse},
+    declared::{Declared, DeclaredPrimitive, DeclaredShape, json_parse},
     structs::{InstanceType, Parsed, Primitive, StructId, json_stringify},
 };
 
@@ -89,12 +89,17 @@ impl<'a> Lowerer<'_, 'a> {
     /// `JSON.parse(text)`, if the program declares that it returns something that is a struct.
     pub(super) fn parse(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let node = it.node_id.get();
-        let ty = *self.module.analysis.structs.types.get(&node)?;
+        let structs = &self.module.analysis.structs;
+        let ty = match structs.types.get(&node) {
+            Some(ty) => Type::Instance(*ty),
+            None => *structs.mixed.get(&node)?,
+        };
         let (text, declared) = json_parse(it)?;
-        let parsed = self.module.analysis.structs.parsed.get(&node)?;
+        let parsed = structs.parsed.get(&node)?;
+        let functions = self.shared_parts(&declared, parsed);
         let read = self.read_part(&declared, parsed);
-        let output = self.representation(Type::Instance(ty));
-        let value = read.as_instance(ty);
+        let output = self.representation(ty);
+        let value = read.represented_as(ty);
         let text = self.expression(text);
         let text = match text.ty {
             Type::String => text.string_ref(),
@@ -109,41 +114,66 @@ impl<'a> Lowerer<'_, 'a> {
                         Ok({value})
                     }}
                 }}
+                {functions}
                 js::json_parse::<Read>({text})?
             }}"
         );
-        Some(Ex::instance(code, ty))
+        Some(match ty {
+            Type::Instance(ty) => Ex::instance(code, ty),
+            ty => Ex::of(ty, code),
+        })
+    }
+
+    /// Functions that read the arrays and objects that a type has in several places.
+    fn shared_parts(&self, declared: &Declared<'a>, parsed: &Parsed) -> String {
+        let mut functions = String::new();
+        for part in declared.parts() {
+            let Some(number) = part.number().filter(|it| parsed.shared.contains(it)) else {
+                continue;
+            };
+            let Some(of) = parsed.structs[number] else {
+                continue;
+            };
+            let ty = InstanceType {
+                of,
+                is_nullable: false,
+            };
+            let output = self.representation(Type::Instance(ty));
+            let value = self.read_new(part, parsed).as_instance(ty);
+            let _ = write!(
+                functions,
+                "fn part_{number}(json: &mut impl js::JsonSource) -> js::Completion<{output}> {{
+                    Ok({value})
+                }}\n"
+            );
+        }
+        functions
     }
 
     /// Code that reads a value of the type `part` from `json`.
     fn read_part(&self, part: &Declared<'a>, parsed: &Parsed) -> Ex {
-        let structure = |number: usize| parsed.structs[number];
         let value = match &part.shape {
             DeclaredShape::Any => return Ex::value("json.value()?"),
-            DeclaredShape::Primitive(Primitive::Number) => Ex::number("json.number()?"),
-            DeclaredShape::Primitive(Primitive::Boolean) => Ex::boolean("json.boolean()?"),
-            DeclaredShape::Primitive(Primitive::String) => Ex::string("json.string()?"),
-            DeclaredShape::Array(number, element) => {
-                let Some(id) = structure(*number) else {
+            DeclaredShape::Primitive(it) => read_primitive(*it),
+            DeclaredShape::Union(primitives, held) => {
+                let Some(id) = held.place().and_then(|it| parsed.structs[it]) else {
                     return Ex::value("json.value()?");
                 };
-                let list = InstanceType {
-                    of: id,
-                    is_nullable: false,
-                };
-                let element = self.read_part(element, parsed);
-                let stored = self.element_type(list).map(stored_element);
-                let element = element.represented_as(stored.unwrap_or(Type::Any));
-                let name = self.type_name(id);
-                let code = format!("js::json_list::<{name}>(json.array(|json| Ok({element}))?)");
-                Ex::instance(code, list)
+                self.read_union(id, primitives, held, parsed)
             }
-            DeclaredShape::Object(number, properties) => {
-                let Some(id) = structure(*number) else {
-                    return Ex::value("json.value()?");
-                };
-                self.read_object(id, *number, properties, parsed)
-            }
+            DeclaredShape::Array(number, _)
+            | DeclaredShape::Object(number, _)
+            | DeclaredShape::Same(number) => match parsed.structs[*number] {
+                Some(of) if parsed.shared.contains(number) => {
+                    let ty = InstanceType {
+                        of,
+                        is_nullable: false,
+                    };
+                    Ex::instance(format!("part_{number}(json)?"), ty)
+                }
+                Some(_) => self.read_new(part, parsed),
+                None => return Ex::value("json.value()?"),
+            },
         };
         if !part.is_nullable {
             return value;
@@ -156,12 +186,86 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 ("js::Nullable::NULL", Type::Instance(ty))
             }
+            Type::Mixed(_) => ("js::Mixed::Null", value.ty),
             _ => ("js::Value::Null", Type::Any),
         };
         let value = value.represented_as(ty);
         Ex {
             ty,
             ..Ex::value(format!("if json.is_null() {{ {null} }} else {{ {value} }}"))
+        }
+    }
+
+    /// Code that reads any of these types, or an array or object that is an instance of `id`.
+    fn read_union(
+        &self,
+        id: StructId,
+        primitives: &[DeclaredPrimitive],
+        held: &Declared<'a>,
+        parsed: &Parsed,
+    ) -> Ex {
+        let is_list = self.structure(id).0.element().is_some();
+        let mut arms = String::new();
+        let mut names = Vec::new();
+        for primitive in primitives {
+            let (kind, name, value) = match primitive {
+                DeclaredPrimitive::Any(it) => {
+                    let (kind, name) = match it {
+                        Primitive::Number => ("Number", "a number"),
+                        Primitive::Boolean => ("Boolean", "a boolean"),
+                        Primitive::String => ("Text", "a string"),
+                    };
+                    (kind, name, read_primitive(*it))
+                }
+                DeclaredPrimitive::Only(true) => {
+                    ("Boolean", "true", Ex::boolean("json.only(true, EXPECTED)?"))
+                }
+                DeclaredPrimitive::Only(false) => (
+                    "Boolean",
+                    "false",
+                    Ex::boolean("json.only(false, EXPECTED)?"),
+                ),
+            };
+            names.push(name);
+            let value = value.as_mixed();
+            let _ = write!(arms, "js::JsonKind::{kind} => {value}, ");
+        }
+        let (kind, name) = if is_list {
+            ("Array", "an array")
+        } else {
+            ("Object", "an object")
+        };
+        let value = self.read_part(held, parsed).as_mixed();
+        let _ = write!(arms, "js::JsonKind::{kind} => {value}, ");
+        let expected = quote(&format!("{} or {name}", names.join(", ")));
+        let code = format!(
+            "{{
+                const EXPECTED: &str = {expected};
+                match json.kind() {{ {arms} _ => json.expected(EXPECTED)?, }}
+            }}"
+        );
+        Ex::of(Type::Mixed(id), code)
+    }
+
+    /// Code that reads an array or object that is an instance.
+    fn read_new(&self, part: &Declared<'a>, parsed: &Parsed) -> Ex {
+        match &part.shape {
+            DeclaredShape::Array(number, element) if let Some(of) = parsed.structs[*number] => {
+                let list = InstanceType {
+                    of,
+                    is_nullable: false,
+                };
+                let element = self.read_part(element, parsed);
+                let stored = self.element_type(list).map(stored_element);
+                let element = element.represented_as(stored.unwrap_or(Type::Any));
+                let name = self.type_name(of);
+                let code = format!("js::json_list::<{name}>(json.array(|json| Ok({element}))?)");
+                Ex::instance(code, list)
+            }
+            DeclaredShape::Object(number, properties) if let Some(id) = parsed.structs[*number] => {
+                self.read_object(id, *number, properties, parsed)
+            }
+            _ => Ex::value("json.value()?"),
         }
     }
 
@@ -217,5 +321,14 @@ impl<'a> Lowerer<'_, 'a> {
                 is_nullable: false,
             },
         )
+    }
+}
+
+/// Code that reads a primitive value.
+fn read_primitive(primitive: Primitive) -> Ex {
+    match primitive {
+        Primitive::Number => Ex::number("json.number()?"),
+        Primitive::Boolean => Ex::boolean("json.boolean()?"),
+        Primitive::String => Ex::string("json.string()?"),
     }
 }

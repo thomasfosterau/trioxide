@@ -1,0 +1,235 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod parsed;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
+        parsed::instantiate();
+        parsed::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 4] = [
+    js::StaticText::new("error"),
+    js::StaticText::new("string"),
+    js::StaticText::new("{\"error\":\"b\"}"),
+    js::StaticText::new("{\"value\":{\"tag\":\"p\",\"children\":[\"a\"]}}"),
+];
+
+//- parsed.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct Object {
+    value: js::Mixed<Object_2>,
+    error: js::OptionalString,
+}
+fn object_new(
+    argument_0: js::Mixed<Object_2>,
+    argument_1: js::OptionalString,
+) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        value: argument_0,
+        error: argument_1,
+    })
+}
+struct Object_2 {
+    tag: js::JsString,
+    children: js::Nested<js::Instance<List>>,
+    hidden: js::Mixed<Object_3>,
+}
+fn object_new_2(
+    argument_0: js::JsString,
+    argument_1: js::Instance<List>,
+    argument_2: js::Mixed<Object_3>,
+) -> js::Instance<Object_2> {
+    js::Instance::new(Object_2 {
+        tag: argument_0,
+        children: js::Nested::new(argument_1),
+        hidden: argument_2,
+    })
+}
+struct Object_3 {
+    since: f64,
+}
+fn object_new_3(argument_0: f64) -> js::Instance<Object_3> {
+    js::Instance::new(Object_3 { since: argument_0 })
+}
+struct List {
+    elements: js::Elements<js::Mixed<Object_2>>,
+}
+impl js::List for List {
+    type Element = js::Mixed<Object_2>;
+    fn holding(elements: js::Elements<js::Mixed<Object_2>>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Mixed<Object_2>> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Mixed<Object_2>; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn count_direct(node: &js::Mixed<Object_2>) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    if node.is_text() {
+        return Ok(f64::from(node.known_text().length()));
+    }
+    let mut sum = if (&node.nullable().reading("hidden")?.hidden).is_true() {
+        (&node.nullable().reading("hidden")?.hidden).known_ref().since
+    } else {
+        0.0
+    };
+    {
+        let list = (&*node.nullable().reading("children")?.children).clone();
+        let mut iterator = list.lend();
+        while let Some(value) = iterator.next() {
+            let child = value;
+            sum += self::count_direct(child)?;
+        }
+    }
+    return Ok(sum);
+}
+fn outcome_direct(text: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    let it = {
+        struct Read;
+        impl js::JsonRead for Read {
+            type Output = js::Instance<Object>;
+            fn read(
+                json: &mut impl js::JsonSource,
+            ) -> js::Completion<js::Instance<Object>> {
+                Ok({
+                    let mut value_0_0 = None;
+                    let mut value_0_1 = None;
+                    json.object(|json, key| {
+                        match key {
+                            b"value" => {
+                                value_0_0 = Some({
+                                    const EXPECTED: &str = "a string or an object";
+                                    match json.kind() {
+                                        js::JsonKind::Text => js::Mixed::Text(json.string()?),
+                                        js::JsonKind::Object => js::Mixed::Object(part_1(json)?),
+                                        _ => json.expected(EXPECTED)?,
+                                    }
+                                });
+                            }
+                            b"error" => {
+                                value_0_1 = Some(js::OptionalString::from(json.string()?));
+                            }
+                            _ => json.skip()?,
+                        }
+                        Ok(())
+                    })?;
+                    self::object_new(
+                        value_0_0.unwrap_or_default(),
+                        value_0_1.unwrap_or_default(),
+                    )
+                })
+            }
+        }
+        fn part_1(
+            json: &mut impl js::JsonSource,
+        ) -> js::Completion<js::Instance<Object_2>> {
+            Ok({
+                let mut value_1_0 = None;
+                let mut value_1_1 = None;
+                let mut value_1_2 = None;
+                json.object(|json, key| {
+                    match key {
+                        b"tag" => value_1_0 = Some(json.string()?),
+                        b"children" => {
+                            value_1_1 = Some(
+                                js::json_list::<
+                                    List,
+                                >(
+                                    json
+                                        .array(|json| Ok({
+                                            const EXPECTED: &str = "a string or an object";
+                                            match json.kind() {
+                                                js::JsonKind::Text => js::Mixed::Text(json.string()?),
+                                                js::JsonKind::Object => js::Mixed::Object(part_1(json)?),
+                                                _ => json.expected(EXPECTED)?,
+                                            }
+                                        }))?,
+                                ),
+                            );
+                        }
+                        b"hidden" => {
+                            value_1_2 = Some({
+                                const EXPECTED: &str = "false or an object";
+                                match json.kind() {
+                                    js::JsonKind::Boolean => {
+                                        js::Mixed::from(json.only(false, EXPECTED)?)
+                                    }
+                                    js::JsonKind::Object => {
+                                        js::Mixed::Object({
+                                            let mut value_3_0 = None;
+                                            json.object(|json, key| {
+                                                match key {
+                                                    b"since" => value_3_0 = Some(json.number()?),
+                                                    _ => json.skip()?,
+                                                }
+                                                Ok(())
+                                            })?;
+                                            self::object_new_3(json.required(value_3_0, "since")?)
+                                        })
+                                    }
+                                    _ => json.expected(EXPECTED)?,
+                                }
+                            });
+                        }
+                        _ => json.skip()?,
+                    }
+                    Ok(())
+                })?;
+                self::object_new_2(
+                    json.required(value_1_0, "tag")?,
+                    json.required(value_1_1, "children")?,
+                    value_1_2.unwrap_or_default(),
+                )
+            })
+        }
+        js::json_parse::<Read>(&text.text(&crate::TAGS).known_string())?
+    };
+    return Ok(
+        if !(&it.error).is_undefined() {
+            (&it.error).clone()
+        } else {
+            js::OptionalString::from(
+                js::concat(&[js::Part::number(self::count_direct((&it.value))?)])?,
+            )
+        },
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                self::outcome_direct(const {
+                        js::Tag::of(
+                            &crate::TAGS,
+                            "{\"value\":{\"tag\":\"p\",\"children\":[\"a\"]}}",
+                        )
+                    })?
+                    .value(),
+                self::outcome_direct(const {
+                        js::Tag::of(&crate::TAGS, "{\"error\":\"b\"}")
+                    })?
+                    .value(),
+            ],
+            "console.log",
+        )?;
+    Ok(())
+}

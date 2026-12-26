@@ -37,8 +37,8 @@ impl Allowed {
     pub const STRING: Self = Self(16);
     pub const OBJECT: Self = Self(32);
     pub const ARRAY: Self = Self(64);
-    const TRUE: Self = Self(4);
-    const FALSE: Self = Self(128);
+    pub const TRUE: Self = Self(4);
+    pub const FALSE: Self = Self(128);
     const ANY: Self = Self(255);
     const NULLISH: Self = Self(1 | 2);
     const OBJECTS: Self = Self(32 | 64);

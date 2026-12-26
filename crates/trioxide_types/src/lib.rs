@@ -25,7 +25,10 @@ pub use oracle::{
     CheckerQueries, NoopTypeOracle, OracleInput, SharedTypeQueries, SourceText, TsTypeFlags,
     TypeOracle,
 };
-pub use ty::{ClassId, FunctionId, Interval, NumberType, Shape, Signature, Type, TypedArrayKind};
+pub use ty::{
+    ClassId, Declaration, DeclaredPart, DeclaredType, FunctionId, Interval, NumberType, Shape,
+    Signature, Type, TypedArrayKind,
+};
 
 /// Whether this build embeds the tsrs checker (the `tsrs` Cargo feature).
 pub const HAS_TSRS: bool = cfg!(feature = "tsrs");
