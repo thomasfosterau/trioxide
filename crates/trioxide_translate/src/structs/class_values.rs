@@ -8,8 +8,8 @@
 //! that knows the class calls these directly. See [`stay_as_declared`].
 
 use oxc_ast::ast::{
-    Argument, CallExpression, Class, Expression, IdentifierReference, PropertyKey,
-    SimpleAssignmentTarget, StaticMemberExpression, StringLiteral,
+    Argument, BindingPattern, CallExpression, Class, Expression, IdentifierReference, PropertyKey,
+    SimpleAssignmentTarget, StaticMemberExpression, StringLiteral, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::node::NodeId;
@@ -101,6 +101,17 @@ impl Finder<'_, '_, '_> {
         }
     }
 
+    /// Whether a name is that of a class or imported.
+    fn can_be_class(&self, id: &IdentifierReference<'_>) -> bool {
+        let scoping = self.module.scoping;
+        let reference = id.reference_id.get().map(|it| scoping.get_reference(it));
+        let symbol = reference.and_then(oxc_syntax::reference::Reference::symbol_id);
+        symbol.is_some_and(|symbol| {
+            let flags = scoping.symbol_flags(symbol);
+            flags.is_import() || flags.is_class()
+        })
+    }
+
     /// Whether what a class extends is a certain class. An import that isn't one of the program's
     /// variables is one of the host's.
     fn is_certain(&self, extends: &Expression<'_>) -> bool {
@@ -122,6 +133,18 @@ impl Finder<'_, '_, '_> {
         let flags = self.module.scoping.symbol_flags(symbol);
         let is_changed = self.module.scoping.symbol_is_mutated(symbol);
         flags.is_import() || flags.is_class() && !is_changed
+    }
+}
+
+/// The object that `Object.setPrototypeOf(object, …)` changes, or the same function of `Reflect`.
+fn given_prototype<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e IdentifierReference<'a>> {
+    match (&it.callee, it.arguments.first()?) {
+        (Expression::StaticMemberExpression(callee), Argument::Identifier(object))
+            if callee.property.name == "setPrototypeOf" =>
+        {
+            Some(object)
+        }
+        _ => None,
     }
 }
 
@@ -159,6 +182,8 @@ impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        // `super(…)` constructs what that of a class is.
+        self.found |= given_prototype(it).is_some_and(|it| self.can_be_class(it));
         // This is the prototype that the instance has.
         if !gives_own_prototype(it) {
             walk::walk_call_expression(self, it);
@@ -175,7 +200,27 @@ impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
             self.visit_expression(&it.expression);
             return;
         }
+        if let SimpleAssignmentTarget::StaticMemberExpression(it) = it
+            && it.property.name == "prototype"
+        {
+            // That of a class can't be replaced.
+            self.visit_expression(&it.object);
+            return;
+        }
         walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        // `const { getPrototypeOf, prototype } = Object;` as in `Object.prototype`.
+        if it.init.as_ref().is_some_and(|it| self.is_builtin(it))
+            && let BindingPattern::ObjectPattern(pattern) = &it.id
+        {
+            for it in &pattern.properties {
+                self.visit_binding_pattern(&it.value);
+            }
+            return;
+        }
+        walk::walk_variable_declarator(self, it);
     }
 
     fn visit_property_key(&mut self, it: &PropertyKey<'a>) {
