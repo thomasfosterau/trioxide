@@ -17,9 +17,10 @@ use super::{
 };
 use crate::{
     analysis::Type,
+    globals::Pattern,
     structs::{
-        InstanceType, Part, Separator, StructId, name_variable, object_items, parts, plain_name,
-        split_call,
+        InstanceType, MatchMethod, Part, Separator, StructId, match_call, name_variable,
+        object_items, parts, plain_name, split_call,
     },
 };
 
@@ -310,6 +311,67 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let name = self.type_name(ty.of);
         let code = format!("js::Instance::<{name}>::collected({parts})");
+        Some(Ex::instance(code, ty))
+    }
+
+    /// `text.match(pattern)` or `pattern.exec(text)`, if that makes a list of Strings or `null`,
+    /// or `text.matchAll(pattern)` as a list of such lists.
+    pub(super) fn matched(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let call = match_call(it)?;
+        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        let element = stored_element(self.element_type(ty)?);
+        let is_exec = call.method == MatchMethod::Exec;
+        let (function, name) = match call.method {
+            MatchMethod::Exec => ("exec", "exec"),
+            MatchMethod::Match => ("match", "match"),
+            MatchMethod::MatchAll => ("match_all", "matchAll"),
+        };
+        let as_text = |text: &Ex| match text.ty {
+            Type::String => text.string_ref(),
+            Type::OptionalString if !is_exec => {
+                format!("{}.reading({})?", text.operand(), quote(name))
+            }
+            _ => format!("&js::to_string({})?", text.by_ref()),
+        };
+        let is_remembered = self.module.analysis.changes.last_match;
+        let last = match call.method {
+            MatchMethod::MatchAll => String::new(),
+            _ => format!(", {is_remembered}"),
+        };
+        let found = if let Expression::RegExpLiteral(pattern) = call.pattern {
+            let text = self.expression(call.text);
+            let text = as_text(&text);
+            let pattern = Pattern::new(pattern);
+            let (source, flags) = (quote(&pattern.source), quote(&pattern.flags));
+            format!("js::regexp_{function}!({source}, {flags}, {text}{last})?")
+        } else {
+            let (pattern, text) = if is_exec {
+                let operands = self.operands(&[call.pattern, call.text]);
+                (operands[0].by_ref(), as_text(&operands[1]))
+            } else {
+                let operands = self.operands(&[call.text, call.pattern]);
+                (operands[1].by_ref(), as_text(&operands[0]))
+            };
+            format!("js::regexp_{function}_in({pattern}, {text}{last})?")
+        };
+        let name = self.type_name(ty.of);
+        let code = if call.method == MatchMethod::MatchAll {
+            let Type::Instance(of) = element else {
+                return None;
+            };
+            let of = InstanceType {
+                is_nullable: false,
+                ..of
+            };
+            let inside = self.type_name(of.of);
+            let one = Ex::instance(format!("js::Instance::<{inside}>::collected(found)"), of);
+            let one = one.represented_as(element);
+            format!(
+                "js::Instance::<{name}>::collected({found}.into_iter().map(|found| {one}).collect())"
+            )
+        } else {
+            format!("js::Instance::<{name}>::found({found})")
+        };
         Some(Ex::instance(code, ty))
     }
 

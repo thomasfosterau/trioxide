@@ -83,13 +83,17 @@ pub use self::{
         events,
         global::{parse_float, parse_int},
         message::{Message, pack},
-        number::to_fixed,
-        regexp::{RegExp, regexp_create, regexp_literal, regexp_test_in},
+        number::{number_to_radix, to_fixed},
+        regexp::{
+            RegExp, regexp_create, regexp_exec_in, regexp_literal, regexp_match_all_in,
+            regexp_match_in, regexp_test_in,
+        },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
             ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes, view_number,
             with_bytes, with_bytes_mut,
         },
+        typed_element::{Clamped, Holder, get_typed_element, put_typed_element},
     },
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
@@ -141,8 +145,9 @@ pub use self::{
     },
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
-        Elements, List, ListIteration, ListKey, ListPart, OptionalBoolean, OptionalNumber,
-        OptionalString, added, array_length, is_newer, is_newer_value,
+        Elements, List, ListIteration, ListKey, ListPart, OptionalBoolean, OptionalInteger,
+        OptionalNumber, OptionalString, added, array_length, is_at_least, is_at_most, is_greater,
+        is_less, is_newer, is_newer_value,
     },
     literal::{Literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
@@ -156,11 +161,17 @@ pub use self::{
     },
     operations::*,
     realm::{define_library_global, hide_globals, host_global},
-    site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
-    string::{JsString, StaticText, StringBuilder, Units},
+    site::{
+        Site, get_number_at, get_numbers_length, get_v_at, has_property_at, put_number_at,
+        put_value_at,
+    },
+    string::{JsString, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    text::{Part, append, concat, into_string, is_string, known_string, string_of, to_text},
+    text::{
+        Characters, Part, append, concat, into_string, is_string, known_string, string_of, to_text,
+        unit_of,
+    },
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
     },

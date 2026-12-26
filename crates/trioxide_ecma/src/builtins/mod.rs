@@ -32,6 +32,7 @@ pub(crate) mod string;
 pub(crate) mod structured_clone;
 mod symbol;
 pub(crate) mod typed_array;
+pub(crate) mod typed_element;
 mod web;
 
 pub(crate) use self::symbol::symbol_for;
@@ -44,7 +45,7 @@ use std::{
 
 use rustc_hash::FxHashMap;
 
-pub(crate) use self::function::is_has_instance;
+pub(crate) use self::function::{is_apply, is_has_instance};
 use crate::{
     BigInt, Binding, Call, Completion, JsString, Object, PropertyKey, Symbol, Value,
     array::Array,

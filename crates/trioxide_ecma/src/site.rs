@@ -6,13 +6,14 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::{
-    Completion, Object, PropertyKey, Value,
+    Completion, Holder, Object, PropertyKey, Value,
     builtins::typed_array::numeric_index,
-    get_v, key, known_number,
+    get_v, has_property, key, known_number,
     object::{Data, Special},
     operations::prototype_of_primitive,
     properties::{Layout, Shape},
     put_value,
+    value::length_to_number,
 };
 
 /// How many more kinds of objects than one an access remembers.
@@ -300,12 +301,21 @@ impl Object {
 }
 
 /// [`get_v`] of a property with a fixed name.
-#[inline]
+#[inline(never)]
 pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
+    // Most are own ones. What the others need is apart, so that these save no registers for it.
+    if let Value::Object(object) = value
+        && let Some(own) = object.own_at(site)
+    {
+        return Ok(own);
+    }
+    get_v_elsewhere(value, site)
+}
+
+/// The rest of [`get_v_at`].
+#[inline(never)]
+fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
-        if let Some(own) = object.own_at(site) {
-            return Ok(own);
-        }
         if let Some(found) = object.get_at(site, value) {
             return found;
         }
@@ -324,6 +334,17 @@ pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
         return found;
     }
     get_v(value, &site.key)
+}
+
+/// Whether an object has a property with a fixed name: `name in object`.
+#[inline]
+pub fn has_property_at(value: &Value, site: &'static Site) -> Completion<bool> {
+    if let Value::Object(object) = value
+        && let Some(found) = object.has_at(site)
+    {
+        return Ok(found);
+    }
+    has_property(value, &site.key.to_value())
 }
 
 /// [`put_value`] of a property with a fixed name.
@@ -348,6 +369,30 @@ pub fn get_number_at(value: &Value, site: &'static Site) -> Completion<f64> {
         return Ok(number);
     }
     Ok(known_number(&get_v_at(value, site)?))
+}
+
+/// [`get_number_at`] of the `length` of what the program declares to be a typed array.
+#[inline]
+pub fn get_numbers_length(holder: impl Holder, site: &'static Site) -> Completion<f64> {
+    let length = holder.look(|value| match value {
+        Value::Object(object) => object.typed_array_length(),
+        _ => None,
+    });
+    match length {
+        Some(length) => Ok(length_to_number(length)),
+        None => other_length(&holder.held(), site),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn other_length(value: &Value, site: &'static Site) -> Completion<f64> {
+    if let Value::Object(object) = value
+        && let Some(length) = object.typed_array_length_at(site)
+    {
+        return Ok(length_to_number(length));
+    }
+    get_number_at(value, site)
 }
 
 /// [`put_value_at`] of a Number.

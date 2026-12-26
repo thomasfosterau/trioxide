@@ -5,7 +5,7 @@ use std::{borrow::Cow, cmp::Ordering};
 
 use crate::{
     Completion, JsString, Value,
-    builtins::string::{Substitution, change_case, get_substitution},
+    builtins::string::{Substitution, get_substitution, lower_case, upper_case},
     error,
     list::{ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
@@ -14,6 +14,8 @@ use crate::{
 
 /// Longer strings aren't copied when something is added to them.
 const MOST_COPIED: usize = 128;
+/// The least room for a string that something is added to.
+const MIN_CAPACITY: usize = 32;
 
 /// One of the operands of a chain of `+`, or a part of a template.
 pub struct Part<'t>(Content<'t>);
@@ -138,12 +140,13 @@ pub fn append(text: &mut JsString, parts: &[Part<'_>]) -> Completion<()> {
     *text = if text.len() > MOST_COPIED {
         text.concat(&copied(parts, added))
     } else {
-        let mut out = StringBuilder::with_capacity(length);
+        // Something that is added to once will likely be so again.
+        let mut out = StringBuilder::with_capacity((2 * length).max(MIN_CAPACITY));
         out.push(text);
         for part in parts {
             out.push_units(part.units());
         }
-        out.finish()
+        out.into_growing()
     };
     Ok(())
 }
@@ -155,20 +158,7 @@ fn copied(parts: &[Part<'_>], length: usize) -> JsString {
     {
         return JsString::clone(text);
     }
-    let units = parts.iter().map(Part::units);
-    if let Some(text) = JsString::short(length, units.clone()) {
-        return text;
-    }
-    let mut latin1 = Vec::with_capacity(length);
-    for part in units.clone() {
-        let Units::Latin1(part) = part else {
-            let mut out = StringBuilder::with_capacity(length);
-            units.for_each(|part| out.push_units(part));
-            return out.finish();
-        };
-        latin1.extend_from_slice(part);
-    }
-    JsString::from_long_latin1(latin1)
+    JsString::joining(length, parts.iter().map(Part::units))
 }
 
 /// `ToString` of what `+` adds to a String.
@@ -367,6 +357,12 @@ impl JsString {
         self.unit(index).map_or(f64::NAN, f64::from)
     }
 
+    /// `codePointAt` for a position that can be an integer.
+    #[inline]
+    pub fn point(&self, index: impl ListKey) -> OptionalNumber {
+        self.units().point(index)
+    }
+
     /// `codePointAt`.
     #[inline]
     pub fn point_at(&self, position: f64) -> OptionalNumber {
@@ -448,13 +444,13 @@ impl JsString {
     /// `toLowerCase`.
     #[must_use]
     pub fn to_lower_case(&self) -> Self {
-        change_case(self, str::to_lowercase)
+        lower_case(self)
     }
 
     /// `toUpperCase`.
     #[must_use]
     pub fn to_upper_case(&self) -> Self {
-        change_case(self, str::to_uppercase)
+        upper_case(self)
     }
 
     /// `repeat`.
@@ -553,6 +549,47 @@ impl JsString {
     }
 }
 
+/// The code unit that `String.fromCharCode` makes a String of.
+#[expect(clippy::cast_possible_truncation, reason = "`ToUint16`")]
+#[inline]
+pub fn unit_of(number: f64) -> u16 {
+    crate::number_to_uint32(number) as u16
+}
+
+/// The characters of a String, for a `for`-`of` loop.
+#[derive(Debug)]
+pub struct Characters {
+    text: JsString,
+    next: usize,
+}
+
+impl Characters {
+    /// Those of `text`.
+    #[inline]
+    #[must_use]
+    pub fn new(text: JsString) -> Self {
+        Self { text, next: 0 }
+    }
+}
+
+impl Iterator for Characters {
+    type Item = JsString;
+
+    #[inline]
+    fn next(&mut self) -> Option<JsString> {
+        let unit = self.text.code_unit_at(self.next)?;
+        let start = self.next;
+        if (0xD800..0xDC00).contains(&unit)
+            && let Some((_, width @ 2)) = self.text.code_point_at(start)
+        {
+            self.next += width;
+            return Some(self.text.substring(start, self.next));
+        }
+        self.next += 1;
+        Some(JsString::from_unit(unit))
+    }
+}
+
 impl Units<'_> {
     /// The string's `length`.
     #[expect(clippy::cast_possible_truncation, reason = "no string is longer")]
@@ -570,6 +607,26 @@ impl Units<'_> {
             Self::Latin1(units) => units.get(index).copied().map(u16::from),
             Self::Utf16(units) => units.get(index).copied(),
         }
+    }
+
+    /// `text.codePointAt(index)`, for a position that can be an integer.
+    #[inline]
+    pub fn point(self, index: impl ListKey) -> OptionalNumber {
+        let Some(index) = index.index() else {
+            return OptionalNumber::UNDEFINED;
+        };
+        let point = match self {
+            Self::Latin1(units) => units.get(index as usize).copied().map(u32::from),
+            Self::Utf16(units) => match units.get(index as usize..) {
+                Some([first @ 0xD800..0xDC00, second @ 0xDC00..0xE000, ..]) => {
+                    let (first, second) = (u32::from(*first), u32::from(*second));
+                    Some(0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00))
+                }
+                Some([unit, ..]) => Some(u32::from(*unit)),
+                _ => None,
+            },
+        };
+        point.map_or(OptionalNumber::UNDEFINED, |point| f64::from(point).into())
     }
 
     /// `text[index]`.

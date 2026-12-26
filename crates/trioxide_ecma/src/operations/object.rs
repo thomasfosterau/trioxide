@@ -3,9 +3,9 @@
 use std::any::Any;
 
 use crate::{
-    Attributes, Completion, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue, Site,
-    Value, array::Elements, builtins::Slots, error, get_v_at, key, realm::intrinsics, site,
-    site::symbol_site, to_length, to_object, to_property_key,
+    Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
+    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, key,
+    realm::intrinsics, site, site::symbol_site, to_length, to_object, to_property_key,
 };
 
 /// The object a property of a primitive is looked up on.
@@ -59,11 +59,16 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
 #[inline]
 pub fn get_element(value: &Value, property: &Value) -> Completion {
     if let (Value::Object(object), Value::Number(index)) = (value, property)
-        && let Some(array) = object.as_array()
         && let Some(index) = exact_index(index.get())
-        && let Some(element) = array.get(index)
     {
-        return Ok(element);
+        let element = match object.slots() {
+            Slots::Array(array) => array.get(index),
+            Slots::TypedArray(array) => array.number(index).map(Value::number),
+            _ => None,
+        };
+        if let Some(element) = element {
+            return Ok(element);
+        }
     }
     if value.is_nullish() {
         let name = match property {
@@ -74,6 +79,45 @@ pub fn get_element(value: &Value, property: &Value) -> Completion {
         return get_v(value, &PropertyKey::from(name.as_str()));
     }
     get_v(value, &to_property_key(property)?)
+}
+
+/// [`get_element`] with a Number, of a value whose elements the program declares to be Numbers.
+#[inline]
+pub fn get_number_element(value: &Value, index: f64) -> Completion<OptionalNumber> {
+    if let Value::Object(object) = value
+        && let Slots::TypedArray(array) = object.slots()
+        && let Some(index) = exact_index(index)
+        && let Some(number) = array.number(index)
+    {
+        return Ok(number.into());
+    }
+    get_other_number_element(value, index)
+}
+
+#[inline(never)]
+fn get_other_number_element(value: &Value, index: f64) -> Completion<OptionalNumber> {
+    OptionalNumber::declared(&get_element(value, &Value::number(index))?)
+}
+
+/// [`put_element`] with Numbers.
+#[inline]
+pub fn put_number_element(value: &Value, index: f64, new: f64) -> Completion<()> {
+    if set_number_element(value, index, new) {
+        return Ok(());
+    }
+    put_element(value, &Value::number(index), Value::number(new))
+}
+
+/// Sets an element of a typed array, if it has it and it is a Number.
+#[inline]
+pub(super) fn set_number_element(value: &Value, index: f64, new: f64) -> bool {
+    if let Value::Object(object) = value
+        && let Slots::TypedArray(array) = object.slots()
+        && let Some(index) = exact_index(index)
+    {
+        return array.set_number(index, new);
+    }
+    false
 }
 
 /// A Number that is an array index.
@@ -117,14 +161,17 @@ pub fn put_value(value: &Value, key: &PropertyKey, new: Value) -> Completion<()>
     }
 }
 
-/// Replaces an element of an array, if it has it.
+/// Replaces an element of an array or a typed array, if it has it.
 #[inline]
 pub(super) fn replace_element(value: &Value, property: &Value, new: &Value) -> bool {
     if let (Value::Object(object), Value::Number(index)) = (value, property)
-        && let Some(array) = object.as_array()
         && let Some(index) = exact_index(index.get())
     {
-        return array.replace(index, new);
+        return match (object.slots(), new) {
+            (Slots::Array(array), _) => array.replace(index, new),
+            (Slots::TypedArray(array), Value::Number(new)) => array.set_number(index, new.get()),
+            _ => false,
+        };
     }
     false
 }
@@ -351,6 +398,12 @@ pub struct Method<'v> {
 }
 
 impl<'v> Method<'v> {
+    /// One that was found already.
+    #[inline]
+    pub fn of(function: Value, this: &'v Value) -> Self {
+        Self { function, this }
+    }
+
     /// `value.key`.
     #[inline]
     pub fn member(value: &'v Value, site: &'static Site) -> Completion<Self> {
@@ -376,6 +429,67 @@ impl<'v> Method<'v> {
             Value::Object(object) => object.evaluate_call(self.this, arguments, source),
             _ => Err(not_a_function(source)),
         }
+    }
+
+    /// Calls it as `apply` with `arguments`, for which `object` makes the object if anything
+    /// but the language's own `apply` needs it.
+    pub fn apply(
+        &self,
+        this: &Value,
+        arguments: &[Value],
+        object: impl FnOnce() -> Object,
+        source: &str,
+    ) -> Completion {
+        if let Value::Object(function) = self.this
+            && crate::builtins::is_apply(&self.function)
+            && function.is_callable()
+        {
+            return function.call(this, arguments);
+        }
+        self.call(&[this.clone(), object().into()], source)
+    }
+}
+
+/// `arguments[index]` in a function that has no object for `arguments`. `object` makes one, for
+/// what the object would inherit.
+#[inline]
+pub fn argument_at(arguments: &[Value], index: f64, object: impl FnOnce() -> Object) -> Completion {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "what doesn't fit is another number then"
+    )]
+    let place = index as usize;
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::float_cmp,
+        reason = "only whole numbers are places, and arguments are few"
+    )]
+    let is_place = place as f64 == index;
+    match arguments.get(place) {
+        Some(argument) if is_place => Ok(argument.clone()),
+        None if is_place && !has_inherited(place)? => Ok(Value::Undefined),
+        _ => get_element(&object().into(), &Value::number(index)),
+    }
+}
+
+/// Whether a program gave `Object.prototype` such a property.
+fn has_inherited(index: usize) -> Completion<bool> {
+    let prototype = &intrinsics().object_prototype;
+    let property = prototype.get_own_property(&PropertyKey::from_index(index))?;
+    Ok(property.is_some())
+}
+
+/// The same for any value as the index.
+#[inline]
+pub fn argument_element(
+    arguments: &[Value],
+    index: &Value,
+    object: impl FnOnce() -> Object,
+) -> Completion {
+    match index {
+        Value::Number(index) => argument_at(arguments, index.get(), object),
+        _ => get_element(&object().into(), index),
     }
 }
 

@@ -8,13 +8,11 @@ compareExchange/revalidate-range.js | wrong
 exchange/immutable-buffer.js | wrong
 exchange/revalidate-range.js | wrong
 load/revalidate-range.js | wrong
-notify/bigint/non-shared-bufferdata-count-evaluation-throws.js | wrong
 notify/bigint/notify-all-on-loc.js | wrong
 notify/count-defaults-to-infinity-missing.js | wrong
 notify/count-defaults-to-infinity-undefined.js | wrong
 notify/immutable-buffer-returns-0.js | wrong
 notify/negative-count.js | wrong
-notify/non-shared-bufferdata-index-evaluation-throws.js | wrong
 notify/notify-all-on-loc.js | wrong
 notify/notify-all.js | wrong
 notify/notify-in-order-one-time.js | wrong
@@ -26,7 +24,6 @@ notify/notify-two.js | wrong
 notify/notify-with-no-agents-waiting.js | wrong
 notify/notify-with-no-matching-agents-waiting.js | wrong
 notify/notify-zero.js | wrong
-notify/symbol-for-index-throws.js | wrong
 notify/undefined-index-defaults-to-zero.js | wrong
 or/immutable-buffer.js | wrong
 or/revalidate-range.js | wrong
@@ -76,7 +73,6 @@ wait/null-for-timeout-agent.js | wrong
 wait/object-for-timeout-agent.js | wrong
 wait/poisoned-object-for-timeout-throws-agent.js | wrong
 wait/symbol-for-index-throws-agent.js | wrong
-wait/symbol-for-index-throws.js | wrong
 wait/symbol-for-timeout-throws-agent.js | wrong
 wait/symbol-for-value-throws-agent.js | wrong
 wait/true-for-timeout-agent.js | wrong
@@ -105,7 +101,6 @@ waitAsync/bigint/null-for-timeout-agent.js | wrong
 waitAsync/bigint/object-for-timeout-agent.js | wrong
 waitAsync/bigint/poisoned-object-for-timeout-throws-agent.js | wrong
 waitAsync/bigint/symbol-for-index-throws-agent.js | wrong
-waitAsync/bigint/symbol-for-index-throws.js | wrong
 waitAsync/bigint/symbol-for-timeout-throws-agent.js | wrong
 waitAsync/bigint/symbol-for-value-throws-agent.js | wrong
 waitAsync/bigint/true-for-timeout-agent.js | wrong
@@ -134,7 +129,6 @@ waitAsync/object-for-timeout-agent.js | wrong
 waitAsync/poisoned-object-for-timeout-throws-agent.js | wrong
 waitAsync/returns-result-object-value-is-promise-resolves-to-timed-out.js | wrong
 waitAsync/symbol-for-index-throws-agent.js | wrong
-waitAsync/symbol-for-index-throws.js | wrong
 waitAsync/symbol-for-timeout-throws-agent.js | wrong
 waitAsync/symbol-for-value-throws-agent.js | wrong
 waitAsync/true-for-timeout-agent.js | wrong

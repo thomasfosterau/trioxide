@@ -124,10 +124,7 @@ TypedArray/constructor-buffer-sequence.js | wrong
 TypedArray/constructor-typedarray-species-other-global.js | wrong
 TypedArray/entries.js | wrong
 TypedArray/every-and-some.js | wrong
-TypedArray/fill-detached.js | wrong
 TypedArray/fill.js | wrong
-TypedArray/find-and-findIndex.js | wrong
-TypedArray/findLast-and-findLastIndex.js | wrong
 TypedArray/forEach.js | wrong
 TypedArray/from_errors.js | wrong
 TypedArray/from_realms.js | wrong
@@ -142,11 +139,8 @@ TypedArray/of.js | wrong
 TypedArray/prototype-constructor-identity.js | wrong
 TypedArray/reduce-and-reduceRight.js | wrong
 TypedArray/reverse.js | wrong
-TypedArray/set-detached-bigint.js | wrong
-TypedArray/set-detached.js | wrong
 TypedArray/set-wrapped.js | wrong
 TypedArray/slice-bitwise-same.js | wrong
-TypedArray/slice-detached.js | wrong
 TypedArray/slice-memcpy.js | wrong
 TypedArray/slice.js | wrong
 TypedArray/sort-negative-nan.js | wrong

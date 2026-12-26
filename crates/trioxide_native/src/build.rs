@@ -220,6 +220,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/reflect.rs"),
     ),
     (
+        "builtins/regexp/backtracking.rs",
+        include_str!("../../trioxide_ecma/src/builtins/regexp/backtracking.rs"),
+    ),
+    (
         "builtins/regexp/simple.rs",
         include_str!("../../trioxide_ecma/src/builtins/regexp/simple.rs"),
     ),
@@ -246,6 +250,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "builtins/typed_array.rs",
         include_str!("../../trioxide_ecma/src/builtins/typed_array.rs"),
+    ),
+    (
+        "builtins/typed_element.rs",
+        include_str!("../../trioxide_ecma/src/builtins/typed_element.rs"),
     ),
     (
         "builtins/web.rs",
@@ -326,6 +334,14 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "list/dense.rs",
         include_str!("../../trioxide_ecma/src/list/dense.rs"),
     ),
+    (
+        "list/integer.rs",
+        include_str!("../../trioxide_ecma/src/list/integer.rs"),
+    ),
+    (
+        "list/view.rs",
+        include_str!("../../trioxide_ecma/src/list/view.rs"),
+    ),
     ("key.rs", include_str!("../../trioxide_ecma/src/key.rs")),
     ("lib.rs", include_str!("../../trioxide_ecma/src/lib.rs")),
     (
@@ -382,6 +398,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "string.rs",
         include_str!("../../trioxide_ecma/src/string.rs"),
+    ),
+    (
+        "string/block.rs",
+        include_str!("../../trioxide_ecma/src/string/block.rs"),
     ),
     ("tag.rs", include_str!("../../trioxide_ecma/src/tag.rs")),
     ("text.rs", include_str!("../../trioxide_ecma/src/text.rs")),

@@ -127,7 +127,10 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-        if it.property.name == "charCodeAt" {
+        if matches!(
+            it.property.name.as_str(),
+            "charCodeAt" | "charAt" | "codePointAt"
+        ) {
             self.read(&it.object);
         }
         walk::walk_static_member_expression(self, it);

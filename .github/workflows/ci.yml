@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    # Drafts run everything, so marking one ready doesn't need another run. It would cancel the
+    # first one, whose `ci` check then failed.
+    types: [opened, reopened, synchronize]
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +36,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: lint
+      - name: The ci job needs every other job
+        run: |
+          missing=$(yq '((.jobs | keys) - (.jobs.ci.needs + ["ci"])) | join(" ")' .github/workflows/ci.yml)
+          if [ -n "$missing" ]; then
+            echo "Add to the needs of the ci job: $missing"
+            exit 1
+          fi
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy without tsrs
@@ -44,7 +53,7 @@ jobs:
         run: cargo clippy -p trioxide_ui --target wasm32-unknown-unknown -- -D warnings
 
   test:
-    name: cargo test + pnpm test + differential
+    name: cargo test + pnpm test
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -89,6 +98,29 @@ jobs:
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
         run: pnpm --filter trioxide-example-sveltekit check && pnpm --filter trioxide-example-sveltekit test
+
+  differential:
+    name: Differential suite and conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml, includes wasm32)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: native
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: cargo build -p trioxide_cli
       - name: Differential suite
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
@@ -104,12 +136,24 @@ jobs:
           TRIOXIDE_CONFORMANCE: '1'
         run: pnpm --filter trioxide-conformance test
 
+  # Together these are `pnpm --filter trioxide-native-tests test`. Fixtures go to a part by their
+  # number, and the other programs' tests by their file, so new ones are always in one.
   native:
-    name: Programs compiled to native binaries against Node
+    name: Native programs against Node (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 45
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: fixtures 1/3, tests: '*.test.js', part: 1/3 }
+          - { name: fixtures 2/3, tests: '*.test.js', part: 2/3 }
+          - { name: fixtures 3/3, tests: '*.test.js', part: 3/3 }
+          - { name: programs 1/3, tests: '--test-shard=1/3 */*.test.js' }
+          - { name: programs 2/3, tests: '--test-shard=2/3 */*.test.js' }
+          - { name: programs 3/3, tests: '--test-shard=3/3 */*.test.js' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,9 +170,15 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: cargo build -p trioxide_cli
+      - name: Build the programs as users' are (slower)
+        if: github.event_name != 'pull_request'
+        run: rm tests/native/.cargo/config.toml
       - env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
-        run: pnpm --filter trioxide-native-tests test
+          TESTS: ${{ matrix.tests }}
+          PART: ${{ matrix.part || '1/1' }}
+        # Node expands the globs, not the shell.
+        run: set -f; pnpm --filter trioxide-native-tests exec node --test $TESTS
 
   sveltekit-node:
     name: SvelteKit server, native against Node
@@ -176,12 +226,13 @@ jobs:
       - run: cargo build --release -p trioxide_test262
       - run: target/release/trioxide_test262 run --every 100
 
-  # The one check rulesets require: it fails when any job it needs failed or
-  # was cancelled, so adding a job never means editing a ruleset.
+  # The one check rulesets require: it fails unless every other job passed, so adding a job never
+  # means editing a ruleset. It has to run after a failure or a cancellation too, as GitHub takes a
+  # required check that was skipped for one that passed. No job may have an `if`: leave out steps.
   ci:
     name: ci
     if: ${{ always() }}
-    needs: [lint, test, native, sveltekit-node, test262]
+    needs: [lint, test, differential, native, sveltekit-node, test262]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -191,7 +242,7 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           for result in $RESULTS; do
-            if [ "$result" != success ] && [ "$result" != skipped ]; then
+            if [ "$result" != success ]; then
               echo "A required job ended with: $result"
               exit 1
             fi

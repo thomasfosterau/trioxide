@@ -12,6 +12,7 @@ export function main(): void {
   heap();
   captured([3, 1, 2]);
   sparse();
+  once();
   letters("héllo wörld");
   mixed([0.5, 1.5, 2.5], 7);
 }
@@ -122,6 +123,18 @@ function captured(numbers: number[]): void {
     console.log(next());
   }
   console.log(sorted, calls > 0);
+}
+
+// What stands before `||`, `&&` and `??` runs once.
+function once(): void {
+  let calls = 0;
+  const next = (): number => (++calls * 7) & 3;
+  let total = 0;
+  for (let i = 0; i < 5; i++) {
+    total += next() || 5;
+    total += next() && 9;
+  }
+  console.log(total, calls);
 }
 
 function sparse(): void {

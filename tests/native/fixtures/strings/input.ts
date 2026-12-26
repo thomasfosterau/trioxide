@@ -4,7 +4,7 @@ const log = (...values: unknown[]): void => console.log(...values);
 
 function positions(text: string): void {
   log(text.length, text.charCodeAt(0), text.charCodeAt(1.9), text.charCodeAt(-1), text.charCodeAt(NaN));
-  log(text.charAt(1), text.charAt(99) === '', text.charAt(-0.5), text.codePointAt(2), text.codePointAt(99));
+  log(text.charAt(1), text.charAt(99) === '', text.charAt(-0.5), text.codePointAt(2), text.codePointAt(99), text.codePointAt(-0.5), text.codePointAt(1.5), text.charAt(1.5));
   log(text[0], text[99], text[-1], text[0.5], text[text.length - 1]);
   log(text.slice(1), text.slice(-3, -1), text.slice(2, 1) === '', text.slice(NaN, Infinity), text.slice());
   log(text.substring(3, 1), text.substring(-5, 2), text.substring(2), text.substring(NaN));

@@ -26,10 +26,7 @@ prototype/filter/create-proto-from-ctor-realm-non-array.js | wrong
 prototype/flat/non-object-ctor-throws.js | wrong
 prototype/flatMap/this-value-ctor-non-object.js | wrong
 prototype/forEach/15.4.4.18-5-7.js | wrong
-prototype/includes/length-zero-returns-false.js | wrong
-prototype/indexOf/length-zero-returns-minus-one.js | wrong
 prototype/lastIndexOf/15.4.4.15-2-8.js | wrong
-prototype/lastIndexOf/length-zero-returns-minus-one.js | wrong
 prototype/map/15.4.4.19-5-7.js | wrong
 prototype/map/create-ctor-non-object.js | wrong
 prototype/map/create-proto-from-ctor-realm-array.js | wrong

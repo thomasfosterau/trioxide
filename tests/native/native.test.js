@@ -17,6 +17,7 @@
 //
 // Set TRIOXIDE_BIN to use a prebuilt binary; otherwise `cargo build -p trioxide_cli` runs first.
 // Set FIXTURE to a substring to compile and run only matching fixtures.
+// Set PART to `1/3` to compile and run only the first of three parts, as CI's jobs do.
 
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -53,6 +54,8 @@ const fixtures = ['tests/native/fixtures', 'tests/fixtures', 'tests/islands', 't
   .filter((name) => !name.startsWith('tests/fixtures/analysis/'))
   .filter((name) => !process.env.FIXTURE || name.includes(process.env.FIXTURE));
 const supported = fixtures.filter((name) => !(name in UNSUPPORTED));
+const [part, parts] = (process.env.PART ?? '1/1').split('/').map(Number);
+assert.ok(part >= 1 && part <= parts, `PART is ${process.env.PART}`);
 
 /** The program: runs the fixture its argument names. */
 function entry(names, directory) {
@@ -70,7 +73,7 @@ let trioxide = process.env.TRIOXIDE_BIN;
 const MODULE_FIXTURES = 36;
 
 /** Whether a fixture is about typed objects, and leaves the built-ins as they are, also as values. */
-const isTyped = (name) => /^tests\/native\/fixtures\/(structs|swaps|lexing|globals-direct|declared)(?!-patched|-instances)/.test(name);
+const isTyped = (name) => /^tests\/native\/fixtures\/(structs|strings|swaps|lexing|globals-direct|declared)(?!-patched|-instances)/.test(name);
 
 /** The fixtures that share a program, by the contents of their tsconfig.json and their part. */
 const programs = new Map();
@@ -78,19 +81,20 @@ let modules = 0;
 for (const name of supported) {
   const own = path.join(repo, name, 'tsconfig.json');
   const config = readFileSync(existsSync(own) ? own : path.join(repo, 'tests/fixtures/tsconfig.json'), 'utf8');
-  const part = name.startsWith('tests/native/fixtures/node/') ? 1 + Math.floor(modules++ / MODULE_FIXTURES) : 0;
-  const key = `${part} ${isTyped(name)} ${config}`;
+  // 0 is the fixtures for no module.
+  const group = name.startsWith('tests/native/fixtures/node/') ? 1 + Math.floor(modules++ / MODULE_FIXTURES) : 0;
+  if (group % parts !== part - 1) continue;
+  const key = `${group} ${isTyped(name)} ${config}`;
   if (!programs.has(key)) {
     programs.set(key, { root: path.join(outDir, `program-${programs.size}`), config, names: [] });
   }
   programs.get(key).names.push(name);
 }
 
-/** The program a fixture is in. */
-function binary(name) {
-  const { root } = [...programs.values()].find(({ names }) => names.includes(name));
-  return path.join(root, 'fixtures');
-}
+/** The program each fixture of this part is in. */
+const binaries = new Map(
+  [...programs.values()].flatMap(({ root, names }) => names.map((name) => [name, path.join(root, 'fixtures')])),
+);
 
 /** Strips the types of every module of `name` into \`.out/node\`. */
 function strip(name) {
@@ -133,7 +137,7 @@ if (!trioxide) {
 rmSync(path.join(outDir, 'node'), { recursive: true, force: true });
 mkdirSync(path.join(outDir, 'node'), { recursive: true });
 writeFileSync(path.join(outDir, 'node/package.json'), '{ "type": "module" }\n');
-for (const name of supported) strip(name);
+for (const name of binaries.keys()) strip(name);
 for (const { root, config, names } of programs.values()) {
   mkdirSync(root, { recursive: true });
   writeFileSync(path.join(root, 'tsconfig.json'), config);
@@ -149,10 +153,11 @@ for (const { root, config, names } of programs.values()) {
 }
 
 for (const name of fixtures) {
+  if (name in UNSUPPORTED ? part !== 1 : !binaries.has(name)) continue;
   test(name, { concurrency: true, skip: UNSUPPORTED[name] }, async () => {
     const expected = path.join(repo, name, 'expected.txt');
     if (existsSync(expected)) {
-      const native = await execute(binary(name), [name]);
+      const native = await execute(binaries.get(name), [name]);
       assert.equal(native.stdout, readFileSync(expected, 'utf8'), native.stderr);
       return;
     }
@@ -160,8 +165,8 @@ for (const name of fixtures) {
     const script = `await (await import(${JSON.stringify(module)})).main();`;
     const [node, native, collecting] = await Promise.all([
       execute(process.execPath, ['--input-type=module', '--eval', script]),
-      execute(binary(name), [name]),
-      execute(binary(name), [name], { TRIOXIDE_COLLECT_EVERY: '1' }),
+      execute(binaries.get(name), [name]),
+      execute(binaries.get(name), [name], { TRIOXIDE_COLLECT_EVERY: '1' }),
     ]);
     assert.equal(node.code, 0, `the fixture failed in Node:\n${node.stderr}`);
     assert.equal(native.stdout, withoutPositions(node.stdout), native.stderr);

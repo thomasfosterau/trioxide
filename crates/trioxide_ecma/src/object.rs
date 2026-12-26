@@ -15,7 +15,7 @@ use crate::{
     Attributes, Binding, Call, Completion, JsString, Literal, Property, PropertyKey, PropertyValue,
     Symbol, Value,
     array::{Array, Elements},
-    builtins::Slots,
+    builtins::{Slots, typed_array},
     class::{ClassElements, PrivateElement, PrivateName},
     error,
     heap::{self, Header},
@@ -64,6 +64,12 @@ impl Special {
         let numeric = if is_numeric { Self::NUMERIC.0 } else { 0 };
         Self(Self::ANY.0 | length | numeric)
     }
+}
+
+/// It changes whenever what accesses found in a prototype chain may no longer be there.
+#[inline]
+pub(crate) fn version() -> u64 {
+    VERSION.get()
 }
 
 /// Makes every access look again for what it found in a prototype chain.
@@ -612,6 +618,21 @@ impl Object {
         true
     }
 
+    /// Whether the object at an [`address`](Self::address) is its prototype.
+    #[inline]
+    pub(crate) fn is_heir_of(&self, address: usize) -> bool {
+        // SAFETY: this only looks at the pointer.
+        let prototype = unsafe { self.0.prototype.try_borrow_unguarded() };
+        matches!(prototype, Ok(Some(it)) if it.address() == address)
+    }
+
+    /// Whether it has no properties of its own in [`Properties`].
+    #[inline]
+    pub(crate) fn has_no_properties(&self) -> bool {
+        // SAFETY: this changes none.
+        unsafe { self.properties() }.is_empty()
+    }
+
     /// Whether all its properties are those that `prototype`, a built-in object, started with.
     #[inline]
     pub(crate) fn has_only_inherited(&self, prototype: &Self) -> bool {
@@ -941,7 +962,7 @@ impl Object {
                 }
             }
             Slots::TypedArray(array) => {
-                if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                if let Some(index) = typed_array::numeric_index(key) {
                     return Ok(array
                         .get(index)
                         .map(|value| Property::data(value, Attributes::ALL)));
@@ -1011,7 +1032,7 @@ impl Object {
                         .is_none_or(|new| crate::same_value(&new, value)));
             }
             Slots::TypedArray(array) => {
-                if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                if let Some(index) = typed_array::numeric_index(key) {
                     if array.get(index).is_none()
                         || descriptor.configurable == Some(false)
                         || descriptor.enumerable == Some(false)
@@ -1120,7 +1141,7 @@ impl Object {
                     return Ok(exports.contains_key(key));
                 }
                 Slots::TypedArray(array) => {
-                    if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                    if let Some(index) = typed_array::numeric_index(key) {
                         return Ok(array.get(index).is_some());
                     }
                 }
@@ -1271,7 +1292,11 @@ impl Object {
 
     /// `[[Get]]` where `site` expects the property, or finds it now. `None` if it can't be
     /// found so.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "reading a property is the most frequent operation, and a call costs a fifth of it"
+    )]
+    #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
         if !self.is_plain(site) {
             return None;
@@ -1291,6 +1316,24 @@ impl Object {
             }
         }
         self.get_at_place(site, receiver)
+    }
+
+    /// Whether the object or one in its prototype chain has the property.
+    pub(crate) fn has_at(&self, site: &Site) -> Option<bool> {
+        if !self.is_plain(site) {
+            return None;
+        }
+        // SAFETY: looking for a property changes none.
+        let properties = unsafe { self.properties() };
+        let place = match site.find(properties.layout(), || self.chain()) {
+            Some(place) => place,
+            None => self.find_at(site, properties)?,
+        };
+        match place {
+            Place::Own { .. } | Place::Inherited { .. } => Some(true),
+            Place::Missing(_) => Some(false),
+            Place::Added { .. } => None,
+        }
     }
 
     /// The rest of [`get_at`](Self::get_at).
@@ -1370,7 +1413,11 @@ impl Object {
 
     /// The value of the object's own property where `site` first found one, if it is there and a
     /// data property. Most are, so this comes before [`get_at`](Self::get_at).
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "reading a property is the most frequent operation, and a call costs a fifth of it"
+    )]
+    #[inline(always)]
     pub(crate) fn own_at(&self, site: &Site) -> Option<Value> {
         if self.0.special.get().0 & site.special.0 != 0 {
             return None;
@@ -1393,6 +1440,42 @@ impl Object {
         match properties.slot_at(site.first_own(properties.layout())?)? {
             Slot::Data(Value::Number(number)) => Some(number.get()),
             _ => None,
+        }
+    }
+
+    /// The `length` of a typed array whose elements are all there, if arrays of its type are known
+    /// to inherit that from the language's prototypes.
+    #[inline]
+    pub(crate) fn typed_array_length(&self) -> Option<usize> {
+        match self.slots() {
+            Slots::TypedArray(array) => array.known_length(self),
+            _ => None,
+        }
+    }
+
+    /// The `length` of a typed array, if `site` finds the language's own getter for it.
+    pub(crate) fn typed_array_length_at(&self, site: &Site) -> Option<usize> {
+        let Slots::TypedArray(array) = self.slots() else {
+            return None;
+        };
+        let layout = self.0.properties.borrow().layout();
+        let (holder, position) = site.first_inherited(layout, || self.chain())?;
+        // SAFETY: the chain is as it was, so it still holds the object.
+        let holder = unsafe { &*holder };
+        match holder.properties.borrow().slot_at(position)? {
+            Slot::Accessor(accessor) if typed_array::is_length_getter(&accessor.0) => {
+                array.note_length(self);
+                Some(array.length().unwrap_or(0))
+            }
+            _ => None,
+        }
+    }
+
+    /// The getter of an own property.
+    pub(crate) fn own_getter(&self, key: &PropertyKey) -> Self {
+        match self.0.properties.borrow().get(key).map(|it| it.value) {
+            Some(PropertyValue::Accessor(Value::Object(getter), _)) => getter,
+            _ => unreachable!("only asked for one that there is"),
         }
     }
 
@@ -1539,7 +1622,7 @@ impl Object {
             match object.slots() {
                 Slots::Proxy(proxy) => return proxy::get(proxy, key, receiver),
                 Slots::TypedArray(array) => {
-                    if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                    if let Some(index) = typed_array::numeric_index(key) {
                         return Ok(array.get(index).unwrap_or_default());
                     }
                 }
@@ -1590,7 +1673,7 @@ impl Object {
                 Slots::Proxy(proxy) => return proxy::set(proxy, key, value, receiver),
                 Slots::Namespace(_) => return Ok(false),
                 Slots::TypedArray(array) => {
-                    if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                    if let Some(index) = typed_array::numeric_index(key) {
                         if matches!(receiver, Value::Object(r) if *r == object) {
                             array.set(index, &value)?;
                             return Ok(true);
@@ -1658,7 +1741,7 @@ impl Object {
             return Ok(true);
         };
         let is_element = matches!(self.slots(), Slots::TypedArray(_))
-            && crate::builtins::typed_array::numeric_index(key).is_some();
+            && typed_array::numeric_index(key).is_some();
         if is_element || !property.attributes.configurable {
             return Ok(false);
         }

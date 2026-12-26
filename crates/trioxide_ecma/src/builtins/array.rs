@@ -8,7 +8,7 @@ use crate::{
     builtins::{callback, iterator},
     call, check_length, create_array_from_list, create_data_property_or_throw,
     delete_property_or_throw, error,
-    function::get_prototype_from_constructor,
+    function::{Code, get_prototype_from_constructor},
     get_element, get_iterator_from_method, get_v_at, invoke, is_array, is_strictly_equal, key,
     length_of_array_like,
     operations::get_method_at,
@@ -61,27 +61,12 @@ pub(super) fn set_up(realm: &Intrinsics) {
     ]);
     constructor.getter(crate::promise::species_key(), |call| Ok(call.this.clone()));
 
+    prototype.methods(&shared_methods::<ArrayLike>());
     prototype.methods(&[
-        ("at", 1, |call| {
-            let (object, length) = this_array_like(call)?;
-            let relative = to_integer_or_infinity(call.borrowed(0))?;
-            let index = if relative < 0.0 {
-                length_to_number(length) + relative
-            } else {
-                relative
-            };
-            if index < 0.0 || index >= length_to_number(length) {
-                return Ok(Value::Undefined);
-            }
-            at(&object, crate::number_to_index(index))
-        }),
         ("concat", 1, concat),
         ("copyWithin", 2, copy_within),
         ("entries", 0, |call| {
             Ok(array_iterator(to_object(call.this)?, Items::Entries))
-        }),
-        ("every", 1, |call| {
-            Ok(find_with(call, Search::First, |result| !result)?.is_none().into())
         }),
         ("fill", 1, |call| {
             let (object, length) = this_array_like(call)?;
@@ -107,14 +92,6 @@ pub(super) fn set_up(realm: &Intrinsics) {
             })?;
             Ok(result.into())
         }),
-        ("find", 1, |call| {
-            Ok(find_any(call, Search::First)?.map(|(_, value)| value).into())
-        }),
-        ("findIndex", 1, |call| index_or_minus_one(find_any(call, Search::First)?)),
-        ("findLast", 1, |call| {
-            Ok(find_any(call, Search::Last)?.map(|(_, value)| value).into())
-        }),
-        ("findLastIndex", 1, |call| index_or_minus_one(find_any(call, Search::Last)?)),
         ("flat", 0, |call| {
             let (object, length) = this_array_like(call)?;
             let depth = match call.argument(0) {
@@ -145,72 +122,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
             })?;
             Ok(result.into())
         }),
-        ("forEach", 1, |call| {
-            let (object, length) = this_array_like(call)?;
-            let callback = callback(call, 0)?;
-            for_each_present(&object, length, |index, value| {
-                let arguments = [value, index.into(), (&object).into()];
-                self::call(&callback, call.borrowed(1), &arguments)?;
-                Ok(())
-            })?;
-            Ok(Value::Undefined)
-        }),
-        ("includes", 1, |call| {
-            let (object, length) = this_array_like(call)?;
-            let start = relative_index(call.borrowed(1), length, 0)?;
-            let search = call.argument(0);
-            for index in start..length {
-                if same_value_zero(&at(&object, index)?, &search) {
-                    return Ok(true.into());
-                }
-            }
-            Ok(false.into())
-        }),
-        ("indexOf", 1, |call| {
-            let (object, length) = this_array_like(call)?;
-            let start = relative_index(call.borrowed(1), length, 0)?;
-            let search = call.argument(0);
-            for index in start..length {
-                if present(&object, index)?.is_some_and(|own| is_strictly_equal(&own, &search)) {
-                    return Ok(index.into());
-                }
-            }
-            Ok((-1).into())
-        }),
-        ("join", 1, |call| {
-            let (object, length) = this_array_like(call)?;
-            let separator = match call.argument(0) {
-                Value::Undefined => ",".into(),
-                separator => to_string(&separator)?,
-            };
-            Ok(join(&object, length, &separator, to_string)?.into())
-        }),
         ("keys", 0, |call| {
             Ok(array_iterator(to_object(call.this)?, Items::Keys))
-        }),
-        ("lastIndexOf", 1, |call| {
-            let (object, length) = this_array_like(call)?;
-            let start = match call.arguments.get(1) {
-                None => length_to_number(length) - 1.0,
-                Some(start) => {
-                    let start = to_integer_or_infinity(start)?;
-                    if start < 0.0 {
-                        length_to_number(length) + start
-                    } else {
-                        start.min(length_to_number(length) - 1.0)
-                    }
-                }
-            };
-            if start < 0.0 {
-                return Ok((-1).into());
-            }
-            let search = call.argument(0);
-            for index in (0..=crate::number_to_index(start)).rev() {
-                if present(&object, index)?.is_some_and(|own| is_strictly_equal(&own, &search)) {
-                    return Ok(index.into());
-                }
-            }
-            Ok((-1).into())
         }),
         ("map", 1, |call| {
             let (object, length) = this_array_like(call)?;
@@ -257,22 +170,6 @@ pub(super) fn set_up(realm: &Intrinsics) {
             set_length(&object, length)?;
             Ok(length.into())
         }),
-        ("reduce", 1, |call| reduce(call, false)),
-        ("reduceRight", 1, |call| reduce(call, true)),
-        ("reverse", 0, |call| {
-            let (object, length) = this_array_like(call)?;
-            if with_dense(&object, |elements| elements.reverse()).is_some() {
-                return Ok(object.into());
-            }
-            for lower in 0..length / 2 {
-                let upper = length - lower - 1;
-                let low = present(&object, lower)?;
-                let high = present(&object, upper)?;
-                put_or_delete(&object, lower, high)?;
-                put_or_delete(&object, upper, low)?;
-            }
-            Ok(object.into())
-        }),
         ("shift", 0, |call| {
             let (object, length) = this_array_like(call)?;
             let shifted = with_dense(&object, |elements| {
@@ -311,9 +208,6 @@ pub(super) fn set_up(realm: &Intrinsics) {
             set_length(&result, end - start)?;
             Ok(result.into())
         }),
-        ("some", 1, |call| {
-            Ok(find_with(call, Search::First, |result| result)?.is_some().into())
-        }),
         ("sort", 1, |call| {
             let comparator = comparator(call)?;
             let (object, length) = this_array_like(call)?;
@@ -334,13 +228,6 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(object.into())
         }),
         ("splice", 2, splice),
-        ("toLocaleString", 0, |call| {
-            let (object, length) = this_array_like(call)?;
-            Ok(join(&object, length, &",".into(), |value| {
-                to_string(&invoke(value, &key!("toLocaleString"), call.arguments)?)
-            })?
-            .into())
-        }),
         ("toReversed", 0, |call| {
             let (object, length) = this_array_like(call)?;
             let values: Completion<Vec<_>> = (0..length).rev().map(|i| at(&object, i)).collect();
@@ -481,6 +368,179 @@ pub(super) fn array_iterator(object: Object, items: Items) -> Value {
             }
         }))
     })
+}
+
+/// The methods that do the same for arrays and for typed arrays.
+pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
+    [
+        ("at", 1, |call| {
+            let (object, length) = R::receiver(call)?;
+            let relative = to_integer_or_infinity(call.borrowed(0))?;
+            let index = if relative < 0.0 {
+                length_to_number(length) + relative
+            } else {
+                relative
+            };
+            if index < 0.0 || index >= length_to_number(length) {
+                return Ok(Value::Undefined);
+            }
+            at(&object, crate::number_to_index(index))
+        }),
+        ("every", 1, |call| {
+            Ok(find_with::<R>(call, |result| !result)?.is_none().into())
+        }),
+        ("find", 1, |call| {
+            Ok(find_any::<R>(call, Search::First)?
+                .map(|(_, value)| value)
+                .into())
+        }),
+        ("findIndex", 1, |call| {
+            index_or_minus_one(find_any::<R>(call, Search::First)?)
+        }),
+        ("findLast", 1, |call| {
+            Ok(find_any::<R>(call, Search::Last)?
+                .map(|(_, value)| value)
+                .into())
+        }),
+        ("findLastIndex", 1, |call| {
+            index_or_minus_one(find_any::<R>(call, Search::Last)?)
+        }),
+        ("forEach", 1, |call| {
+            let (object, length) = R::receiver(call)?;
+            let callback = callback(call, 0)?;
+            for_each::<R>(&object, length, |index, value| {
+                let arguments = [value, index.into(), (&object).into()];
+                self::call(&callback, call.borrowed(1), &arguments)?;
+                Ok(())
+            })?;
+            Ok(Value::Undefined)
+        }),
+        ("includes", 1, |call| {
+            let (object, length) = R::receiver(call)?;
+            if length == 0 {
+                return Ok(false.into());
+            }
+            let start = relative_index(call.borrowed(1), length, 0)?;
+            let search = call.argument(0);
+            for index in start..length {
+                if same_value_zero(&at(&object, index)?, &search) {
+                    return Ok(true.into());
+                }
+            }
+            Ok(false.into())
+        }),
+        ("indexOf", 1, |call| {
+            let (object, length) = R::receiver(call)?;
+            if length == 0 {
+                return Ok((-1).into());
+            }
+            let start = relative_index(call.borrowed(1), length, 0)?;
+            let search = call.argument(0);
+            for index in start..length {
+                if present(&object, index)?.is_some_and(|own| is_strictly_equal(&own, &search)) {
+                    return Ok(index.into());
+                }
+            }
+            Ok((-1).into())
+        }),
+        ("join", 1, |call| {
+            let (object, length) = R::receiver(call)?;
+            let separator = match call.argument(0) {
+                Value::Undefined => ",".into(),
+                separator => to_string(&separator)?,
+            };
+            Ok(join(&object, length, &separator, to_string)?.into())
+        }),
+        ("lastIndexOf", 1, |call| {
+            let (object, length) = R::receiver(call)?;
+            if length == 0 {
+                return Ok((-1).into());
+            }
+            let start = match call.arguments.get(1) {
+                None => length_to_number(length) - 1.0,
+                Some(start) => {
+                    let start = to_integer_or_infinity(start)?;
+                    if start < 0.0 {
+                        length_to_number(length) + start
+                    } else {
+                        start.min(length_to_number(length) - 1.0)
+                    }
+                }
+            };
+            if start < 0.0 {
+                return Ok((-1).into());
+            }
+            let search = call.argument(0);
+            for index in (0..=crate::number_to_index(start)).rev() {
+                if present(&object, index)?.is_some_and(|own| is_strictly_equal(&own, &search)) {
+                    return Ok(index.into());
+                }
+            }
+            Ok((-1).into())
+        }),
+        ("reduce", 1, |call| reduce::<R>(call, false)),
+        ("reduceRight", 1, |call| reduce::<R>(call, true)),
+        ("reverse", 0, |call| {
+            let (object, length) = R::receiver(call)?;
+            if with_dense(&object, |elements| elements.reverse()).is_some() {
+                return Ok(object.into());
+            }
+            for lower in 0..length / 2 {
+                let upper = length - lower - 1;
+                let low = present(&object, lower)?;
+                let high = present(&object, upper)?;
+                put_or_delete(&object, lower, high)?;
+                put_or_delete(&object, upper, low)?;
+            }
+            Ok(object.into())
+        }),
+        ("some", 1, |call| {
+            Ok(find_with::<R>(call, |result| result)?.is_some().into())
+        }),
+        ("toLocaleString", 0, |call| {
+            let (object, length) = R::receiver(call)?;
+            Ok(join(&object, length, &",".into(), |value| {
+                to_string(&invoke(value, &key!("toLocaleString"), call.arguments)?)
+            })?
+            .into())
+        }),
+    ]
+}
+
+/// What a method takes `this` for.
+pub(super) trait Receiver {
+    /// The object that `this` is, and its length.
+    fn receiver(call: &Call<'_>) -> Completion<(Object, usize)>;
+
+    /// The element that a callback gets for `index`. `None` if it gets no call.
+    fn element(object: &Object, index: usize) -> Completion<Option<Value>>;
+}
+
+/// Any object, with a `length` property and maybe holes.
+struct ArrayLike;
+
+impl Receiver for ArrayLike {
+    fn receiver(call: &Call<'_>) -> Completion<(Object, usize)> {
+        this_array_like(call)
+    }
+
+    fn element(object: &Object, index: usize) -> Completion<Option<Value>> {
+        present(object, index)
+    }
+}
+
+/// Calls `visit` with each element that `R` has.
+fn for_each<R: Receiver>(
+    object: &Object,
+    length: usize,
+    mut visit: impl FnMut(usize, Value) -> Completion<()>,
+) -> Completion<()> {
+    for index in 0..length {
+        if let Some(value) = R::element(object, index)? {
+            visit(index, value)?;
+        }
+    }
+    Ok(())
 }
 
 fn this_array_like(call: &Call<'_>) -> Completion<(Object, usize)> {
@@ -742,11 +802,14 @@ enum Search {
 }
 
 /// The first element present for which the callback's result satisfies `test`.
-fn find_with(call: &Call<'_>, _: Search, test: impl Fn(bool) -> bool) -> Completion<Option<usize>> {
-    let (object, length) = this_array_like(call)?;
+fn find_with<R: Receiver>(
+    call: &Call<'_>,
+    test: impl Fn(bool) -> bool,
+) -> Completion<Option<usize>> {
+    let (object, length) = R::receiver(call)?;
     let predicate = callback(call, 0)?;
     for index in 0..length {
-        if let Some(value) = present(&object, index)? {
+        if let Some(value) = R::element(&object, index)? {
             let arguments = [value, index.into(), (&object).into()];
             if test(to_boolean(&self::call(
                 &predicate,
@@ -761,8 +824,8 @@ fn find_with(call: &Call<'_>, _: Search, test: impl Fn(bool) -> bool) -> Complet
 }
 
 /// `FindViaPredicate`, which visits holes too.
-fn find_any(call: &Call<'_>, from: Search) -> Completion<Option<(usize, Value)>> {
-    let (object, length) = this_array_like(call)?;
+fn find_any<R: Receiver>(call: &Call<'_>, from: Search) -> Completion<Option<(usize, Value)>> {
+    let (object, length) = R::receiver(call)?;
     let predicate = callback(call, 0)?;
     for step in 0..length {
         let index = if from == Search::First {
@@ -848,13 +911,13 @@ fn join(
     joined
 }
 
-fn reduce(call: &Call<'_>, from_right: bool) -> Completion {
-    let (object, length) = this_array_like(call)?;
+fn reduce<R: Receiver>(call: &Call<'_>, from_right: bool) -> Completion {
+    let (object, length) = R::receiver(call)?;
     let reducer = callback(call, 0)?;
     let mut accumulator = call.arguments.get(1).cloned();
     for step in 0..length {
         let index = if from_right { length - 1 - step } else { step };
-        let Some(value) = present(&object, index)? else {
+        let Some(value) = R::element(&object, index)? else {
             continue;
         };
         accumulator = Some(match accumulator {

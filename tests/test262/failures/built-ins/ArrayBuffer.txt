@@ -1,6 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-data-allocation-after-object-creation.js | wrong
-options-maxbytelength-allocation-limit.js | wrong
 proto-from-ctor-realm.js | wrong
 prototype/immutable/prop-desc.js | wrong
 prototype/immutable/return-immutable.js | wrong
@@ -8,15 +6,7 @@ prototype/immutable/this-has-no-arraybufferdata-internal.js | wrong
 prototype/immutable/this-is-not-object.js | wrong
 prototype/immutable/this-is-sharedarraybuffer.js | wrong
 prototype/resize/this-is-immutable-arraybuffer-object.js | wrong
-prototype/slice/species-constructor-is-not-object.js | wrong
-prototype/slice/species-is-not-constructor.js | wrong
-prototype/slice/species-is-not-object.js | wrong
 prototype/slice/species-returns-immutable-arraybuffer.js | wrong
-prototype/slice/species-returns-larger-arraybuffer.js | wrong
-prototype/slice/species-returns-not-arraybuffer.js | wrong
-prototype/slice/species-returns-same-arraybuffer.js | wrong
-prototype/slice/species-returns-smaller-arraybuffer.js | wrong
-prototype/slice/species.js | wrong
 prototype/sliceToImmutable/argument-coercion.js | wrong
 prototype/sliceToImmutable/modify-source-after-return.js | wrong
 prototype/sliceToImmutable/not-a-constructor.js | wrong
@@ -38,5 +28,3 @@ prototype/transferToImmutable/this-is-not-object.js | wrong
 prototype/transferToImmutable/this-is-sharedarraybuffer.js | wrong
 prototype/transferToImmutable/to-larger.js | wrong
 prototype/transferToImmutable/to-same-or-smaller.js | wrong
-return-abrupt-from-length-symbol.js | wrong
-return-abrupt-from-length.js | wrong
