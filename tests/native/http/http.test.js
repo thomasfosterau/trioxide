@@ -106,6 +106,10 @@ const traffic = {
   'a HEAD request': [`HEAD /chunks HTTP/1.1\r\nHost: a\r\n\r\n`, 20, `HEAD / HTTP/1.1\r\nHost: a\r\n${last}\r\n`],
   'a length and a message': [get('/length', last)],
   'headers of a response': [get('/headers', last)],
+  ...Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((choice) => [
+    `a response that says how it is sent, ${choice}`,
+    [get('/framing', `X-Choice: ${choice}\r\n${last}`)],
+  ])),
   'wrong uses of a response': [get('/wrong', last)],
   'a pipeline': [post('/upper', 'make this loud', last)],
   'a body nobody reads': [post('/ignore', 'x'.repeat(100_000)), 20, get('/', last)],

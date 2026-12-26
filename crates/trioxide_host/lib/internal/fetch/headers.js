@@ -6,9 +6,9 @@ import {
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 import {
-  append_header, append_pairs, clear_headers, combine_headers, create_headers, delete_header,
-  get_header, has_header, has_line_end, header_pairs, is_token as isToken, list_cookies,
-  list_headers, normalize_header_value, set_header, sort_headers,
+  append_header, append_pairs, append_valid, clear_headers, combine_headers, create_headers, delete_header,
+  find_header, get_header, has_header, has_line_end, header_pairs, is_token as isToken, list_cookies,
+  list_headers, normalize_header_value, set_header, set_valid, sort_headers,
 } from 'native:http';
 
 /** A header list, which is in Rust. Headers whose names only differ in case are combined. */
@@ -87,6 +87,7 @@ export class Headers {
 
   append(name, value) {
     const headers = headersOf(this);
+    if (headers.guard !== 'immutable' && append_valid(headers.list, name, value)) return;
     requireArguments(arguments.length, 2, 'Headers.append');
     append(headers, toByteString(name, 'Headers.append', 'name'), toByteString(value, 'Headers.append', 'value'));
   }
@@ -100,16 +101,21 @@ export class Headers {
 
   get(name) {
     const { list } = headersOf(this);
+    const found = find_header(list, name);
+    if (found !== undefined) return found;
     return list.get(checkedName(arguments.length, name, 'Headers.get'));
   }
 
   has(name) {
     const { list } = headersOf(this);
+    const found = find_header(list, name);
+    if (found !== undefined) return found !== null;
     return list.has(checkedName(arguments.length, name, 'Headers.has'));
   }
 
   set(name, value) {
     const headers = headersOf(this);
+    if (headers.guard !== 'immutable' && set_valid(headers.list, name, value)) return;
     requireArguments(arguments.length, 2, 'Headers.set');
     const ownName = toByteString(name, 'Headers.set', 'name');
     const ownValue = normalize_header_value(toByteString(value, 'Headers.set', 'value'));
