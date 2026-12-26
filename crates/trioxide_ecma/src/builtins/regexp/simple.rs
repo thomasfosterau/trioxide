@@ -6,9 +6,9 @@ use std::ops::Range;
 use crate::JsString;
 
 /// The last code unit.
-const LAST: u16 = u16::MAX;
+pub(super) const LAST: u16 = u16::MAX;
 /// What `\s` matches.
-const SPACES: [(u16, u16); 10] = [
+pub(super) const SPACES: [(u16, u16); 10] = [
     (0x9, 0xd),
     (0x20, 0x20),
     (0xa0, 0xa0),
@@ -20,7 +20,7 @@ const SPACES: [(u16, u16); 10] = [
     (0x3000, 0x3000),
     (0xfeff, 0xfeff),
 ];
-const LINE_ENDS: [(u16, u16); 3] = [(0xa, 0xa), (0xd, 0xd), (0x2028, 0x2029)];
+pub(super) const LINE_ENDS: [(u16, u16); 3] = [(0xa, 0xa), (0xd, 0xd), (0x2028, 0x2029)];
 
 /// A pattern, from which each item takes as many characters as it can. That is right where none
 /// of those could be what a later item needs.
@@ -37,15 +37,15 @@ struct Item {
 }
 
 /// A set of code units.
-struct Set {
+pub(super) struct Set {
     /// In order, and apart.
-    ranges: Vec<(u16, u16)>,
+    pub(super) ranges: Vec<(u16, u16)>,
     /// Whether it has each of the first 256.
     has: Box<[bool; 256]>,
 }
 
 impl Set {
-    fn new(mut ranges: Vec<(u16, u16)>, is_negated: bool) -> Self {
+    pub(super) fn new(mut ranges: Vec<(u16, u16)>, is_negated: bool) -> Self {
         ranges.sort_unstable();
         let mut merged: Vec<(u16, u16)> = Vec::new();
         for (from, to) in ranges {
@@ -67,7 +67,7 @@ impl Set {
     }
 
     #[inline]
-    fn contains(&self, unit: u16) -> bool {
+    pub(super) fn contains(&self, unit: u16) -> bool {
         match self.has.get(usize::from(unit)) {
             Some(has) => *has,
             None => self
@@ -77,7 +77,7 @@ impl Set {
         }
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
         self.ranges.iter().any(|&(from, to)| {
             let mut others = other.ranges.iter();
             others.any(|&(start, end)| start <= to && from <= end)
@@ -85,7 +85,7 @@ impl Set {
     }
 }
 
-fn complement(ranges: &[(u16, u16)]) -> Vec<(u16, u16)> {
+pub(super) fn complement(ranges: &[(u16, u16)]) -> Vec<(u16, u16)> {
     let mut out = Vec::new();
     let mut next = Some(0);
     for &(from, to) in ranges {
@@ -110,6 +110,7 @@ impl Simple {
         let mut parser = Parser {
             units: &units,
             is_dot_all: flags.contains('s'),
+            fold: Some,
         };
         let is_at_start = parser.take(b'^');
         let mut items = Vec::new();
@@ -209,6 +210,7 @@ impl First {
         let mut parser = Parser {
             units: &units,
             is_dot_all: flags.contains('s'),
+            fold: Some,
         };
         let mut sets = Vec::new();
         if !parser.take(b'^') {
@@ -242,17 +244,22 @@ impl First {
 }
 
 /// Reads a pattern. What isn't simple is `None`.
-struct Parser<'s> {
-    units: &'s [u16],
-    is_dot_all: bool,
+pub(super) struct Parser<'s> {
+    pub(super) units: &'s [u16],
+    pub(super) is_dot_all: bool,
+    /// What characters stand for when their case doesn't count.
+    pub(super) fold: Fold,
 }
 
+/// Which other units the units of a set match, before the set is negated.
+pub(super) type Fold = fn(Vec<(u16, u16)>) -> Option<Vec<(u16, u16)>>;
+
 impl Parser<'_> {
-    fn peek(&self) -> Option<u8> {
+    pub(super) fn peek(&self) -> Option<u8> {
         self.units.first().and_then(|unit| u8::try_from(*unit).ok())
     }
 
-    fn take(&mut self, character: u8) -> bool {
+    pub(super) fn take(&mut self, character: u8) -> bool {
         let is_next = self.peek() == Some(character);
         if is_next {
             self.units = &self.units[1..];
@@ -260,27 +267,33 @@ impl Parser<'_> {
         is_next
     }
 
-    fn next(&mut self) -> Option<u16> {
+    pub(super) fn next(&mut self) -> Option<u16> {
         let (first, rest) = self.units.split_first()?;
         self.units = rest;
         Some(*first)
     }
 
-    fn item(&mut self) -> Option<Item> {
+    /// The set that a character, an escape or a class stands for.
+    pub(super) fn set(&mut self) -> Option<Set> {
         let unit = self.next()?;
-        let set = match u8::try_from(unit) {
-            Ok(b'[') => self.class()?,
-            Ok(b'.') if self.is_dot_all => Set::new(Vec::new(), true),
-            Ok(b'.') => Set::new(LINE_ENDS.to_vec(), true),
+        let ranges = match u8::try_from(unit) {
+            Ok(b'[') => return self.class(),
+            Ok(b'.') if self.is_dot_all => return Some(Set::new(Vec::new(), true)),
+            Ok(b'.') => return Some(Set::new(LINE_ENDS.to_vec(), true)),
             Ok(b'\\') => match self.escape(false)? {
-                Escape::Unit(unit) => Set::new(vec![(unit, unit)], false),
-                Escape::Set(ranges) => Set::new(ranges, false),
+                Escape::Unit(unit) => vec![(unit, unit)],
+                Escape::Set(ranges) => ranges,
             },
             Ok(b'(' | b')' | b'*' | b'+' | b'?' | b'{' | b'}' | b'|' | b']' | b'^' | b'$') => {
                 return None;
             }
-            _ => Set::new(vec![(unit, unit)], false),
+            _ => vec![(unit, unit)],
         };
+        Some(Set::new((self.fold)(ranges)?, false))
+    }
+
+    fn item(&mut self) -> Option<Item> {
+        let set = self.set()?;
         let (is_optional, is_repeated) = match self.peek() {
             Some(b'?') => (true, false),
             Some(b'*') => (true, true),
@@ -325,7 +338,7 @@ impl Parser<'_> {
                 _ => return None,
             }
         }
-        Some(Set::new(ranges, is_negated))
+        Some(Set::new((self.fold)(ranges)?, is_negated))
     }
 
     /// Whether a `-` follows that isn't the last in its class.

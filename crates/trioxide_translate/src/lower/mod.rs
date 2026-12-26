@@ -461,6 +461,7 @@ impl Ex {
                 Some(Integer::Optional(code)) => format!("{code}.number()"),
                 _ => format!("{}.number()", self.operand()),
             },
+            Type::OptionalString => format!("{}.number()", self.operand()),
             _ => format!("js::to_number({})?", self.by_ref()),
         }
     }

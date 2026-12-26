@@ -36,6 +36,8 @@ pub struct Changes {
     pub console: bool,
     /// Whether a module can change a global function or its properties.
     pub globals: bool,
+    /// Whether a module can change the functions of `String`.
+    pub string_functions: bool,
     /// Whether a module can change the functions of `BigInt`.
     pub bigints: bool,
     /// The same of `RegExp.prototype` as of the prototypes above.
@@ -64,6 +66,7 @@ impl Changes {
             json: false,
             console: false,
             globals: false,
+            string_function: false,
             bigints: false,
             pattern: false,
             pattern_property: false,
@@ -82,6 +85,10 @@ impl Changes {
             json: finder.found || finder.json,
             console: finder.found || finder.console,
             globals: finder.found || finder.globals,
+            string_functions: finder.found
+                || finder.globals
+                || finder.string
+                || finder.string_function,
             bigints: finder.found || finder.globals || finder.bigints,
             patterns: finder.found || finder.pattern,
             last_match: finder.found || finder.pattern || finder.pattern_property,
@@ -97,6 +104,7 @@ impl Changes {
             json: self.json || other.json,
             console: self.console || other.console,
             globals: self.globals || other.globals,
+            string_functions: self.string_functions || other.string_functions,
             bigints: self.bigints || other.bigints,
             patterns: self.patterns || other.patterns,
             last_match: self.last_match || other.last_match,
@@ -124,6 +132,8 @@ struct Finder<'s, 'n> {
     console: bool,
     /// Whether it assigns a global, or does more with `Number` than to call it or its functions.
     globals: bool,
+    /// Whether it assigns a property of `String`.
+    string_function: bool,
     /// Whether it does more with `BigInt` than to call it or its functions.
     bigints: bool,
     /// Whether it does more with `RegExp` than to make one, to test for one, or to read its
@@ -438,6 +448,8 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             }
             _ => false,
         };
+        self.string_function |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if self.is_string(&it.object));
         self.bigints |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.is_named(&it.object, "BigInt"));
         // `Array.from = …`.

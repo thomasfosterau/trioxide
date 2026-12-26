@@ -790,6 +790,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.split(it) {
             return list;
         }
+        if let Some(list) = self.matched(it) {
+            return list;
+        }
         if let Some(test) = self.own_test(it) {
             return test;
         }
@@ -812,6 +815,10 @@ impl<'a> Lowerer<'_, 'a> {
                 operands[0].to_number(),
                 operands[1].to_number()
             ));
+        }
+        if let Some((number, radix)) = self.module.analysis.to_radix(&self.module.scoping, it) {
+            let number = self.expression(number).to_number();
+            return Ex::string(format!("js::number_to_radix({number}, {radix})"));
         }
         if let Some(call) = self.bigint_call(it) {
             return call;
@@ -1104,9 +1111,13 @@ impl<'a> Lowerer<'_, 'a> {
             .iter()
             .map(oxc_ast::ast::Argument::to_expression)
             .collect();
-        let all_numbers = expressions
-            .iter()
-            .all(|expression| self.type_of(expression) == Type::Number);
+        // Converting the others calls nothing.
+        let all_numbers = expressions.iter().all(|expression| {
+            matches!(
+                self.type_of(expression),
+                Type::Number | Type::OptionalNumber | Type::Boolean
+            )
+        });
         let operands = self.operands(&expressions);
         // Arguments are all evaluated before the first is converted.
         let mut code = String::new();
