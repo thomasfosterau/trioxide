@@ -725,8 +725,10 @@ fn replace(call: &Call<'_>, all: bool) -> Completion {
             )?;
         }
         end = position + search.len();
+        check_length(out.len())?;
     }
     out.push(&text.substring(end, text.len()));
+    check_length(out.len())?;
     Ok(out.finish().into())
 }
 
@@ -758,6 +760,7 @@ pub(crate) fn get_substitution(
             out.push_unit(current);
             continue;
         }
+        check_length(out.len())?;
         let next = unit(index).and_then(|unit| u8::try_from(unit).ok());
         match next {
             Some(b'$') => out.push_str("$"),

@@ -14,6 +14,16 @@ var total: number | undefined = first.length;
 export const early = half(9);
 export const cycle = nameNow();
 
+/** The function gets the variable from a call before its declaration. */
+function passed(): string {
+  function read() {
+    return later;
+  }
+  const own = read();
+  var later = 1;
+  return `${own} ${read() + 1}`;
+}
+
 /** The `var` of a function, which one inside reads before and after. */
 function inside(count: number): unknown[] {
   function read(): number {
@@ -28,7 +38,7 @@ function inside(count: number): unknown[] {
 
 export function main(): void {
   console.log([0, 1, 2].map((count) => inside(count)));
-  console.log(before, first);
+  console.log(before, first, passed());
   console.log(show(4), show(2));
   console.log(early, cycle, nameNow());
   // Now nothing is known of the methods of Strings.

@@ -1,17 +1,3 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-10.4.3-1-13-s.js | wrong
-10.4.3-1-13gs.js | wrong
-10.4.3-1-14-s.js | wrong
-10.4.3-1-14gs.js | wrong
-10.4.3-1-15-s.js | wrong
-10.4.3-1-15gs.js | wrong
-10.4.3-1-16-s.js | wrong
-10.4.3-1-16gs.js | wrong
-10.4.3-1-64-s.js | wrong
-10.4.3-1-64gs.js | wrong
-10.4.3-1-65-s.js | wrong
-10.4.3-1-65gs.js | wrong
-10.4.3-1-83-s.js | wrong
-10.4.3-1-83gs.js | wrong
-10.4.3-1-84-s.js | wrong
-10.4.3-1-84gs.js | wrong
+10.4.3-1-64gs.js strict | wrong
+10.4.3-1-65gs.js strict | wrong

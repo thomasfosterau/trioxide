@@ -29,6 +29,18 @@ pub enum Environment {
     Custom(CustomEnvironment),
 }
 
+impl Environment {
+    /// Whether it has modules of Node's, apart from changes.
+    #[must_use]
+    pub fn has_node_modules(&self) -> bool {
+        let preset = match self {
+            Self::Preset(preset) => preset,
+            Self::Custom(own) => &own.extends,
+        };
+        matches!(preset, EnvironmentPreset::Node | EnvironmentPreset::Workers)
+    }
+}
+
 /// An environment by name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]

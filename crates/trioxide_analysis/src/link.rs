@@ -1,7 +1,8 @@
 //! The linker: resolves every import binding to the binding it imports, through re-exports
 //! (PLAN §2 step 3).
 
-use oxc_ast::ast::{ExportDefaultDeclarationKind, Statement};
+use oxc_ast::ast::{ExportDefaultDeclarationKind, ImportPhase, Statement};
+use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::module_record::{
     ExportExportName, ExportImportName, ExportLocalName, ImportImportName,
 };
@@ -17,6 +18,8 @@ pub enum Target {
     Symbol(SymbolRef),
     /// The namespace object of a module of the graph (`import * as ns`).
     Namespace(ModuleId),
+    /// The same, of a module that runs once something uses the object (`import defer * as ns`).
+    DeferredNamespace(ModuleId),
     /// The value of an `export default <expression>`: the expression's node.
     Expression(NodeRef),
     /// A module outside the graph (a package, or a file trioxide doesn't compile).
@@ -43,25 +46,31 @@ impl Links {
                 let Some(local) = module.root_binding(entry.local_name.name.as_str()) else {
                     continue;
                 };
-                let target = match module.imports.get(entry.module_request.name.as_str()) {
-                    Some(Some(target)) => {
-                        let target = world.module(*target);
-                        match &entry.import_name {
-                            ImportImportName::NamespaceObject => Target::Namespace(target.id),
-                            ImportImportName::Default(_) => {
-                                resolve_export(world, target, "default", &mut FxHashSet::default())
+                let target =
+                    match requested(module, entry.statement_span, &entry.module_request.name) {
+                        Some(target) => {
+                            let target = world.module(target);
+                            match &entry.import_name {
+                                ImportImportName::NamespaceObject => {
+                                    namespace(module, entry.statement_span, target.id)
+                                }
+                                ImportImportName::Default(_) => resolve_export(
+                                    world,
+                                    target,
+                                    "default",
+                                    &mut FxHashSet::default(),
+                                ),
+                                ImportImportName::Name(name) => resolve_export(
+                                    world,
+                                    target,
+                                    name.name.as_str(),
+                                    &mut FxHashSet::default(),
+                                ),
+                                ImportImportName::Source(_) => Target::Unresolved,
                             }
-                            ImportImportName::Name(name) => resolve_export(
-                                world,
-                                target,
-                                name.name.as_str(),
-                                &mut FxHashSet::default(),
-                            ),
-                            ImportImportName::Source(_) => Target::Unresolved,
                         }
-                    }
-                    _ => Target::External,
-                };
+                        _ => Target::External,
+                    };
                 links.imports.insert(module.symbol(local), target);
             }
         }
@@ -150,6 +159,38 @@ pub fn resolve_export(
     found.unwrap_or(Target::Unresolved)
 }
 
+/// The module of the graph that a statement requests, unless it wants something else of the file
+/// than the module, by `with { type: "text" }`.
+fn requested(module: &Module<'_>, statement: Span, specifier: &str) -> Option<ModuleId> {
+    let has_attributes = module.program.body.iter().any(|it| {
+        let attributes = match it {
+            Statement::ImportDeclaration(it) => &it.with_clause,
+            Statement::ExportAllDeclaration(it) => &it.with_clause,
+            Statement::ExportFromDeclaration(it) => &it.with_clause,
+            _ => return false,
+        };
+        it.span() == statement
+            && attributes
+                .as_ref()
+                .is_some_and(|it| !it.with_entries.is_empty())
+    });
+    let target = module.imports.get(specifier).copied().flatten();
+    target.filter(|_| !has_attributes)
+}
+
+/// The namespace object that an `import` statement imports.
+fn namespace(module: &Module<'_>, statement: Span, target: ModuleId) -> Target {
+    let is_deferred = module.program.body.iter().any(|it| {
+        matches!(it, Statement::ImportDeclaration(it)
+            if it.span == statement && it.phase == Some(ImportPhase::Defer))
+    });
+    if is_deferred {
+        Target::DeferredNamespace(target)
+    } else {
+        Target::Namespace(target)
+    }
+}
+
 /// A local binding that is exported: itself, or what it imports.
 fn follow_local(
     world: &World<'_>,
@@ -165,12 +206,13 @@ fn follow_local(
         if entry.local_name.name.as_str() != name {
             continue;
         }
-        let Some(Some(target)) = module.imports.get(entry.module_request.name.as_str()) else {
+        let request = &entry.module_request.name;
+        let Some(target) = requested(module, entry.statement_span, request) else {
             return Target::External;
         };
-        let target = world.module(*target);
+        let target = world.module(target);
         return match &entry.import_name {
-            ImportImportName::NamespaceObject => Target::Namespace(target.id),
+            ImportImportName::NamespaceObject => namespace(module, entry.statement_span, target.id),
             ImportImportName::Default(_) => resolve_export(world, target, "default", visiting),
             ImportImportName::Name(imported) => {
                 resolve_export(world, target, imported.name.as_str(), visiting)

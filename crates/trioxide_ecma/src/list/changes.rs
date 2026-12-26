@@ -154,14 +154,21 @@ impl<L: List> Instance<L> {
     /// `list.concat(…parts)`.
     pub fn concat<const N: usize>(&self, parts: [ListPart<L>; N]) -> Completion<Self> {
         let mut expanded = Vec::with_capacity(N);
+        let mut before = self.length() as usize;
         for part in parts {
-            expanded.push(match part {
-                ListPart::Element(value) => match value.spread()? {
+            let part = match part {
+                ListPart::Element(value) => match value.spread(before)? {
                     Some((elements, length)) => ListPart::elements(elements, length)?,
                     None => ListPart::Element(value),
                 },
                 part => part,
+            };
+            before = before.saturating_add(match &part {
+                ListPart::Element(_) => 1,
+                ListPart::Elements(_, length) => *length as usize,
+                ListPart::List(list) => list.elements().borrow().length() as usize,
             });
+            expanded.push(part);
         }
         let parts = expanded;
         let first = ListPart::List(self.clone());

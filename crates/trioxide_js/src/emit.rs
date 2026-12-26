@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{comments, lower_namespace_variables};
+use crate::{comments, lower_namespace_variables, names};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
 use oxc_codegen::{Codegen, CodegenOptions};
@@ -133,6 +133,7 @@ pub fn emit_with<'a>(
     let transformed =
         Transformer::new(allocator, path, &options.transform).build_with_scoping(scoping, program);
     after_strip(allocator, program, &transformed.scoping);
+    names::keep_anonymous(allocator, program);
     // Stripping replaces code too (an enum by a variable, a type-only import by nothing).
     comments::adopt(program);
     let diagnostics = errors

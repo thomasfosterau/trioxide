@@ -37,14 +37,4 @@ S15.3_A3_T4.js | wrong
 S15.3_A3_T5.js | wrong
 S15.3_A3_T6.js | wrong
 StrictFunction_restricted-properties.js | wrong
-prototype/arguments/prop-desc.js | wrong
-prototype/bind/15.3.4.5-20-2.js | wrong
-prototype/bind/15.3.4.5-20-3.js | wrong
-prototype/bind/15.3.4.5-21-2.js | wrong
-prototype/bind/15.3.4.5-21-3.js | wrong
-prototype/bind/BoundFunction_restricted-properties.js | wrong
-prototype/bind/S15.3.4.5_A1.js | wrong
-prototype/bind/S15.3.4.5_A2.js | wrong
-prototype/caller-arguments/accessor-properties.js | wrong
-prototype/caller/prop-desc.js | wrong
 prototype/toString/method-computed-property-name.js | wrong

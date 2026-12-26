@@ -1884,9 +1884,7 @@ impl Cx<'_, '_, '_> {
                     return Val::unknown();
                 }
                 // In an import cycle the exporting module may not have run its declaration.
-                if target_module.info(target.symbol).lexical
-                    && self.an.import_cycles.get(target.module.index())
-                        == self.an.import_cycles.get(self.module.id.index())
+                if target_module.info(target.symbol).lexical && self.is_in_cycle_with(target.module)
                 {
                     self.always(EffectKind::Throws);
                 }
@@ -1902,6 +1900,9 @@ impl Cx<'_, '_, '_> {
             Some(crate::link::Target::Expression(node))
                 if !self.an.world.module(node.module).broken =>
             {
+                if self.is_in_cycle_with(node.module) {
+                    self.always(EffectKind::Throws);
+                }
                 self.an
                     .default_value(node)
                     .cloned()
@@ -1911,8 +1912,22 @@ impl Cx<'_, '_, '_> {
                 let unit = self.unit.id;
                 self.an.namespace(module, unit)
             }
+            Some(crate::link::Target::DeferredNamespace(module)) => {
+                // Using it can run the module, like calling something unknown.
+                let unit = self.unit.id;
+                let namespace = self.an.namespace(module, unit);
+                self.escape_value(&namespace, Escape::Unknown);
+                Val::unknown()
+            }
             _ => Val::unknown(),
         }
+    }
+
+    /// Whether a module imports this one, and this one it, maybe through others: either may run
+    /// before the other's declarations have.
+    pub fn is_in_cycle_with(&self, module: ModuleId) -> bool {
+        let cycles = self.an.import_cycles;
+        cycles.get(module.index()) == cycles.get(self.module.id.index())
     }
 
     /// A read of the lexical binding `symbol` throws if its declaration hasn't run: in its own

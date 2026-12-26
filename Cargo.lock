@@ -4289,6 +4289,7 @@ dependencies = [
 name = "trioxide_common"
 version = "0.0.0"
 dependencies = [
+ "oxc_ast",
  "oxc_diagnostics",
  "oxc_span",
  "oxc_syntax",

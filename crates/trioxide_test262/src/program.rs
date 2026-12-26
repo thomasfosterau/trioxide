@@ -148,7 +148,13 @@ pub fn program(
     }
     let directive = match variant {
         Variant::Strict => "\"use strict\";\n",
-        _ => "",
+        // `-->` is only a comment at the start of a line.
+        _ => "\n",
+    };
+    // A comment that can be elsewhere than at the start of a file ends where `#!` does too.
+    let test = match test.strip_prefix("#!") {
+        Some(rest) => format!("//{rest}"),
+        None => test.to_owned(),
     };
     // The test is a script of its own, so its directives stay at the start of one. It is in that of
     // the harness, whose `let`s and classes it sees.

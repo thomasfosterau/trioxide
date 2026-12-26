@@ -1101,6 +1101,13 @@ impl<'a> Cx<'_, '_, 'a> {
                 // Converted (`"a".padStart(n, o)`) or read through getters (`Object.values`),
                 // with the engine as caller.
                 self.coerce(value, false);
+            } else if builtin.receiver == Receiver::Array
+                && builtin.name == "concat"
+                && !value.is_primitive_or_array()
+            {
+                // Read like an array if `Symbol.isConcatSpreadable` says so.
+                runs_code = true;
+                self.coerce(value, false);
             } else if !builtin.effects.calls_args && !value.is_primitive(false) {
                 // Seen by the builtin but not converted (`includes`, `push`).
                 self.escape_value(value, Escape::Known);
