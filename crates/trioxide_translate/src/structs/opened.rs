@@ -151,6 +151,7 @@ impl<'a> Walker<'_, '_, 'a> {
                 let mut methods = candidate.methods.iter();
                 // Errors are more than objects with these properties.
                 candidate.native.is_none()
+                    && candidate.keeps.is_none()
                     && methods.all(|(key, function)| is_callable(class, *key, function))
             })
     }

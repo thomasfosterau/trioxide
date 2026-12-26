@@ -152,7 +152,7 @@ pub use self::{
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
         Adopting, Extends, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late,
-        Standing, appear, check_constructed, face, fitting, function_face, function_known, handed,
+        Standing, check_constructed, face, fitting, function_face, function_known, handed,
         instance_behind, known_instance, method_receiver, start_emitter, unwritable,
     },
     function::{

@@ -459,6 +459,8 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             return;
         }
         self.found |= is_way(name);
+        // In a static method, that of the class above.
+        self.found |= name == "prototype" && matches!(it.object, Expression::Super(_));
         // `globalThis.console`.
         self.console |= name == "console";
         if self.is_named(&it.object, "RegExp") {
@@ -539,7 +541,11 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
     }
 
     fn visit_class_heritage(&mut self, it: &ClassHeritage<'a>) {
-        if !self.is_error(&it.expression) {
+        // Extending one of these changes nothing that it or its instances inherit.
+        let is_inert = self.is_error(&it.expression)
+            || self.is_collection(&it.expression)
+            || self.global(&it.expression) == Some("Array");
+        if !is_inert {
             walk::walk_class_heritage(self, it);
         }
     }

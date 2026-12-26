@@ -3252,7 +3252,7 @@ fn find_structs<'a>(
             collector.scoping,
             &imports,
             &private_id,
-            !changes.errors,
+            (!changes.errors, !changes.collections && !changes.arrays),
             |symbol| {
                 let home = links.imports.get(&symbol);
                 home.is_some_and(|(home, symbol)| {
@@ -5046,10 +5046,25 @@ impl Analysis {
         &self,
         expression: &Expression<'_>,
     ) -> Option<(InstanceType, Type, Option<Type>)> {
-        let ty = *self.structs.types.get(&expression.node_id())?;
+        let ty = self.kept(expression)?;
         let structure = &self.structs.all[ty.of.0];
         let (key, value) = structure.entry()?;
         (structure.form != Form::Record).then_some((ty, key, value))
+    }
+
+    /// The type of the instance that an expression evaluates to, or that of its collection if the
+    /// class extends one and this is what something uses.
+    fn kept(&self, expression: &Expression<'_>) -> Option<InstanceType> {
+        let node = expression.node_id();
+        let ty = *self.structs.types.get(&node)?;
+        if !self.structs.kept.contains(&node) {
+            return Some(ty);
+        }
+        let structure = &self.structs.all[ty.of.0];
+        match structure.fields[structure.kept()?].ty {
+            Type::Instance(kept) => Some(kept),
+            _ => None,
+        }
     }
 
     /// The type of an expression that evaluates to a dictionary, and that of its properties.
@@ -5087,7 +5102,8 @@ impl Analysis {
     ) -> Option<(InstanceType, &'e Expression<'a>, Items)> {
         let form = |ty: InstanceType| self.structs.all[ty.of.0].form;
         if let Some(ty) = self.structs.types.get(&it.node_id()) {
-            return Some((*ty, it, Items::of(form(*ty))?));
+            let ty = self.kept(it).unwrap_or(*ty);
+            return Some((ty, it, Items::of(form(ty))?));
         }
         if let Expression::CallExpression(call) = it.get_inner_expression()
             && let Some((object, items)) = structs::object_items(call)
