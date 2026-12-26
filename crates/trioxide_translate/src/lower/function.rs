@@ -129,12 +129,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         code: &str,
     ) -> String {
         let captures = &self.module.analysis.frames[frame.0].captures;
-        let function = format!(
+        format!(
             "js::function_create(js::FunctionKind::{kind}, &{key}, {}, {}, {code})",
             length(params),
             self.captures(captures)
-        );
-        self.with_values(function, captures)
+        )
     }
 
     /// Lowers a function's code, which uses a variable `call`.
@@ -215,11 +214,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         });
         let code = self.compiled_code(&code);
         let captures = &self.module.analysis.frames[frame.0].captures;
-        let function = format!(
+        format!(
             "js::function_create(js::FunctionKind::Method, &js::key!(\"\"), 0, {}, {code})",
             self.captures(captures)
-        );
-        self.with_values(function, captures)
+        )
     }
 
     pub(super) fn code(

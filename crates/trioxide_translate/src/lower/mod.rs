@@ -1562,15 +1562,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
-    /// `function` with those of its captures that are values.
-    fn with_values(&self, function: String, captures: &[Capture]) -> String {
-        let values = self.captured_values(captures);
-        if values.is_empty() {
-            return function;
-        }
-        format!("js::with_values({function}, [{}])", values.join(", "))
-    }
-
     /// The `&js::Value`s that a function made here captures.
     fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
         let captures = captures.iter().filter(|capture| self.is_fixed(**capture));
@@ -1606,8 +1597,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .collect()
     }
 
-    /// The `&js::Binding`s a function made here captures.
+    /// What a function made here captures: a `js::Capturing`.
     fn captures(&self, captures: &[Capture]) -> String {
+        let bindings = self.captured_bindings(captures);
+        let values = self.captured_values(captures);
+        if values.is_empty() {
+            return bindings;
+        }
+        format!("js::captured({bindings}, [{}])", values.join(", "))
+    }
+
+    /// The `&js::Binding`s of those.
+    fn captured_bindings(&self, captures: &[Capture]) -> String {
         let list: Vec<String> = captures
             .iter()
             .filter(|capture| !self.is_fixed(**capture))

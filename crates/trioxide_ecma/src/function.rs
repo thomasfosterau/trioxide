@@ -1,7 +1,7 @@
 //! ECMAScript and built-in function objects (ECMA-262 §10.2-10.4).
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     fmt,
     marker::PhantomData,
     mem::ManuallyDrop,
@@ -68,19 +68,17 @@ impl Call<'_> {
     /// The bindings the function captured, in the order it was created with.
     pub fn captures<const N: usize>(&self) -> &[Binding; N] {
         match self.function.slots() {
-            Slots::Function(function) => (&*function.captures).try_into().ok(),
+            Slots::Function(function) => function.captured.bindings().try_into().ok(),
             _ => None,
         }
         .expect("compiled code knows what it captured")
     }
 
-    /// The values the function captured, in the order that [`with_values`] got them.
+    /// The values the function captured, in the order it was created with.
     #[inline]
     pub fn values<const N: usize>(&self) -> &[Value; N] {
         match self.function.slots() {
-            Slots::Function(function) => {
-                function.values.get().and_then(|it| (&**it).try_into().ok())
-            }
+            Slots::Function(function) => function.captured.values().try_into().ok(),
             _ => None,
         }
         .expect("compiled code knows what it captured")
@@ -280,20 +278,102 @@ impl fmt::Debug for SharedCode {
     }
 }
 
+/// What a function captures: the bindings of variables, and the values of those that keep the one
+/// they have when the function is made.
+struct Captured<const N: usize, const M: usize> {
+    bindings: [Binding; N],
+    values: [Value; M],
+}
+
+/// What [`function_create`] can take as what a function captures.
+pub trait Capturing {
+    /// Puts it into the function with the rest of its slots.
+    #[doc(hidden)]
+    fn put_into(self, rest: Rest) -> FunctionSlots;
+}
+
+/// The internal slots of a function that captures something.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct FunctionSlots(Box<Function>);
+
+/// Those that all functions have.
+#[doc(hidden)]
+pub struct Rest(Function<Captured<0, 0>>);
+
+impl fmt::Debug for Rest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<const N: usize> Capturing for [&Binding; N] {
+    #[inline]
+    fn put_into(self, rest: Rest) -> FunctionSlots {
+        captured(self, []).put_into(rest)
+    }
+}
+
+/// Captured bindings and values.
+#[derive(Debug)]
+pub struct BindingsAndValues<'a, const N: usize, const M: usize>([&'a Binding; N], [&'a Value; M]);
+
+/// What a function captures, if that includes values.
+#[inline]
+pub fn captured<'a, const N: usize, const M: usize>(
+    bindings: [&'a Binding; N],
+    values: [&'a Value; M],
+) -> BindingsAndValues<'a, N, M> {
+    BindingsAndValues(bindings, values)
+}
+
+impl<const N: usize, const M: usize> Capturing for BindingsAndValues<'_, N, M> {
+    fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
+        FunctionSlots(Box::new(Function {
+            behaviour: rest.behaviour,
+            home_object: rest.home_object,
+            class: rest.class,
+            initial: rest.initial,
+            captured: Captured {
+                bindings: self.0.map(Binding::clone),
+                values: self.1.map(Value::clone),
+            },
+        }))
+    }
+}
+
+/// [`Captured`] of any size.
+pub(crate) trait AnyCaptured {
+    fn bindings(&self) -> &[Binding];
+
+    fn values(&self) -> &[Value];
+}
+
+impl<const N: usize, const M: usize> AnyCaptured for Captured<N, M> {
+    #[inline]
+    fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    #[inline]
+    fn values(&self) -> &[Value] {
+        &self.values
+    }
+}
+
 /// A function's internal slots.
-pub(crate) struct Function {
+pub(crate) struct Function<C: ?Sized = dyn AnyCaptured> {
     behaviour: Behaviour,
-    captures: Box<[Binding]>,
-    /// The captured variables that keep the value they had when the function was made.
-    values: OnceCell<Box<[Value]>>,
     pub(crate) home_object: RefCell<Option<Object>>,
     /// `[[Fields]]` and `[[PrivateMethods]]`.
     pub(crate) class: RefCell<Option<Rc<ClassFields>>>,
     /// The name and length, until they become properties.
     initial: Cell<Option<(PropertyKey, u32)>>,
+    /// In the same allocation, so that a closure takes no more.
+    captured: C,
 }
 
-impl fmt::Debug for Function {
+impl<C: ?Sized> fmt::Debug for Function<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Function").finish_non_exhaustive()
     }
@@ -305,10 +385,8 @@ impl Trace for Function {
         if let Behaviour::Settling { promise, .. } = self.behaviour.own() {
             promise.trace(tracer);
         }
-        self.captures.trace(tracer);
-        if let Some(values) = self.values.get() {
-            values.trace(tracer);
-        }
+        self.captured.bindings().trace(tracer);
+        self.captured.values().trace(tracer);
         tracer.cell(&self.home_object);
         tracer.cell(&self.class);
     }
@@ -345,18 +423,23 @@ fn initial_name(key: &PropertyKey) -> JsString {
     }
 }
 
-impl Function {
-    fn new(behaviour: Behaviour, name: PropertyKey, length: u32) -> Self {
+impl Function<Captured<0, 0>> {
+    /// One that captures nothing.
+    const fn new(behaviour: Behaviour, name: PropertyKey, length: u32) -> Self {
         Self {
             behaviour,
-            captures: Box::default(),
-            values: OnceCell::new(),
             home_object: RefCell::new(None),
             class: RefCell::new(None),
             initial: Cell::new(Some((name, length))),
+            captured: Captured {
+                bindings: [],
+                values: [],
+            },
         }
     }
+}
 
+impl Function {
     pub(crate) fn kind(&self) -> Option<FunctionKind> {
         match self.behaviour.own() {
             Behaviour::Compiled(kind, _) => Some(*kind),
@@ -546,15 +629,20 @@ pub fn derived_constructor_result(result: Value, this: &impl DerivedThis) -> Com
     }
 }
 
-/// `OrdinaryFunctionCreate`, with `SetFunctionName`: a function whose `code` can use the
-/// bindings in `captures`.
-pub fn function_create<const N: usize>(
+/// `OrdinaryFunctionCreate`, with `SetFunctionName`: a function whose `code` can use what is in
+/// `captures`.
+pub fn function_create(
     kind: FunctionKind,
     name: &PropertyKey,
     length: u32,
-    captures: [&Binding; N],
+    captures: impl Capturing,
     code: Code,
 ) -> Object {
+    let rest = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
+    compiled_function(kind, captures.put_into(Rest(rest)))
+}
+
+fn compiled_function(kind: FunctionKind, FunctionSlots(function): FunctionSlots) -> Object {
     let intrinsics = intrinsics();
     let prototype = match kind {
         FunctionKind::Async => &intrinsics.async_function_prototype,
@@ -562,18 +650,7 @@ pub fn function_create<const N: usize>(
         FunctionKind::AsyncGenerator => &intrinsics.async_generator_function_prototype,
         _ => &intrinsics.function_prototype,
     };
-    let mut function = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
-    function.captures = captures.into_iter().cloned().collect();
-    Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
-}
-
-/// Gives a function that was just made the variables it captures whose values don't change.
-pub fn with_values<const N: usize>(function: Object, values: [&Value; N]) -> Object {
-    if let Slots::Function(slots) = function.slots() {
-        let values = values.into_iter().cloned().collect();
-        let _ = slots.values.set(values);
-    }
-    function
+    Object::with_slots(Some(prototype.clone()), Slots::Function(function))
 }
 
 /// `CreateBuiltinFunction`.
