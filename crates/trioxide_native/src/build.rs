@@ -56,6 +56,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/atomics.rs"),
     ),
     (
+        "builtins/base64.rs",
+        include_str!("../../trioxide_ecma/src/builtins/base64.rs"),
+    ),
+    (
         "builtins/bigint.rs",
         include_str!("../../trioxide_ecma/src/builtins/bigint.rs"),
     ),

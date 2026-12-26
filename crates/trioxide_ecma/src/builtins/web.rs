@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use crate::{
     Attributes, Call, Completion, JsString, Object, StringBuilder, Throw, Units, Value,
-    builtins::{Slots, create_from_constructor, dom_exception, typed_array},
+    builtins::{Slots, base64, create_from_constructor, dom_exception, typed_array},
     error, get_v, get_v_at, key, literal, object_literal,
     realm::{Intrinsics, intrinsics},
     site, to_boolean, to_string,
@@ -201,8 +201,6 @@ fn decode_utf8(mut input: &[u8], is_stream: bool, is_fatal: bool) -> Option<(JsS
     }
 }
 
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 fn btoa(call: &Call<'_>) -> Completion {
     let text = to_string(call.borrowed(0))?;
     let bytes: Option<Vec<u8>> = text
@@ -212,19 +210,7 @@ fn btoa(call: &Call<'_>) -> Completion {
         .collect();
     let bytes =
         bytes.ok_or_else(|| dom_exception::throw("InvalidCharacterError", "Invalid character"))?;
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let part = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
-        let bits = part(0) << 16 | part(1) << 8 | part(2);
-        for index in 0..4 {
-            out.push(if index <= chunk.len() {
-                BASE64[(bits >> (18 - 6 * index) & 63) as usize].into()
-            } else {
-                '='
-            });
-        }
-    }
-    Ok(out.into())
+    Ok(base64::encode(&bytes, base64::DIGITS, true).into())
 }
 
 fn atob(call: &Call<'_>) -> Completion {
@@ -237,7 +223,7 @@ fn atob(call: &Call<'_>) -> Completion {
     let padding = text.iter().rev().take_while(|&&byte| byte == b'=').count();
     let is_padded = text.len().is_multiple_of(4);
     let text = &text[..text.len() - padding.min(2)];
-    if text.iter().any(|byte| !BASE64.contains(byte)) {
+    if text.iter().any(|byte| !base64::DIGITS.contains(byte)) {
         return Err(error("Invalid character"));
     }
     if text.len() % 4 == 1 {
@@ -251,7 +237,10 @@ fn atob(call: &Call<'_>) -> Completion {
         let mut bits = 0_u32;
         for index in 0..4 {
             let digit = match chunk.get(index) {
-                Some(byte) => BASE64.iter().position(|digit| digit == byte).unwrap_or(0),
+                Some(byte) => base64::DIGITS
+                    .iter()
+                    .position(|digit| digit == byte)
+                    .unwrap_or(0),
                 None => 0,
             };
             bits = bits << 6 | u32::try_from(digit).unwrap_or(0);

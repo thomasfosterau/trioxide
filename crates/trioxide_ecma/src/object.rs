@@ -349,6 +349,7 @@ impl Object {
                 | Slots::Set(_)
                 | Slots::WeakMap(_)
                 | Slots::WeakSet(_)
+                | Slots::FinalizationRegistry(_)
                 | Slots::DisposableStack(_)
         );
         let object = Self(Rc::new(Data {

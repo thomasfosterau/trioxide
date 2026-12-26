@@ -9,7 +9,7 @@ var $262 = (function () {
   return {
     global: globalThis,
     detachArrayBuffer: function (buffer) {
-      transfer.call(buffer);
+      if (!buffer.detached) transfer.call(buffer);
       return null;
     },
     createRealm: missing("createRealm"),
