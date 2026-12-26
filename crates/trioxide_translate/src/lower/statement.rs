@@ -334,10 +334,9 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     "bool"
                 };
-                if self.frame == crate::analysis::PROGRAM {
+                // Functions that use it can be items too.
+                if self.constants.insert(symbol) {
                     let _ = writeln!(self.items, "const {name}: {ty} = {value};");
-                } else {
-                    let _ = writeln!(out, "const {name}: {ty} = {value};");
                 }
                 continue;
             }

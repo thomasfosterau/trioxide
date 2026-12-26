@@ -781,6 +781,8 @@ struct Lowerer<'g, 'a> {
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
+    /// The variables that are constants among them.
+    constants: FxHashSet<SymbolId>,
     /// The names of items.
     item_names: crate::names::Names,
     /// Names that other modules can use.
@@ -995,6 +997,7 @@ pub fn program(
             awaited: FxHashSet::default(),
             next_id: 0,
             items: String::new(),
+            constants: FxHashSet::default(),
             item_names,
             names: &names,
             new_names,

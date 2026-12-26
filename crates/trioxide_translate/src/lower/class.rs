@@ -205,11 +205,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Some(function) => {
                 let (frame, code) = self.function_code(function, it.heritage.is_some());
+                let code = self.compiled_code(&code);
                 let captures = self.captures(&self.module.analysis.frames[frame.0].captures);
-                format!(
-                    "{}, {captures}, |call| {{ {code} }}",
-                    length(&function.params)
-                )
+                format!("{}, {captures}, {code}", length(&function.params))
             }
             None if it.heritage.is_some() => "0, [], js::default_derived_constructor".to_owned(),
             None => "0, [], js::default_constructor".to_owned(),

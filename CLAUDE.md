@@ -49,6 +49,8 @@ Also useful:
   Chromium; `node --test --test-update-snapshots test/compiler.test.js` there updates snapshots.
 - `pnpm --filter trioxide-example-sveltekit-node test` compiles what SvelteKit's Node adapter builds
   with `trioxide native` (a few minutes) and compares it with Node; `bench` there compares speed.
+- `pnpm --filter trioxide-example-nextjs test` does the same for a small Next.js app, whose `adapter.js`
+  builds one server without computed `require`s or `vm`.
 - `cargo run -p trioxide_cli -- check-toolchain` reports what WASM islands need.
 - `trioxide explain [file[:fn]] [--entry <file>] [--json]` prints the partitioner's verdicts
   (with failed eligibility rules and cost-model numbers) and the passes' decisions.
