@@ -133,21 +133,17 @@ numeric_operators! {
 #[inline]
 pub fn number_remainder(x: f64, y: f64) -> f64 {
     // A negative dividend, -0 too, can give -0.
-    if x.is_sign_positive()
-        && let Some(remainder) = whole_remainder(x, y)
-    {
-        return remainder;
+    if x.is_sign_positive() {
+        whole_remainder(x, y).unwrap_or_else(|| x % y)
+    } else {
+        remainder_of_negative(x, y)
     }
-    other_remainder(x, y)
 }
 
 #[inline(never)]
-fn other_remainder(x: f64, y: f64) -> f64 {
-    if x.is_sign_positive() && y > 0.0 {
-        return x % y;
-    }
+fn remainder_of_negative(x: f64, y: f64) -> f64 {
     // The sign is that of the dividend.
-    whole_remainder(x.abs(), y.abs()).map_or_else(|| x % y, |it| it.copysign(x))
+    whole_remainder(-x, y).map_or_else(|| x % y, |it| -it)
 }
 
 /// The remainder of two numbers that aren't negative, if they are whole and not too large.
