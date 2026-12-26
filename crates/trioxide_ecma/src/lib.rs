@@ -20,6 +20,7 @@
 
 mod allocator;
 mod array;
+mod bigint;
 mod builtins;
 mod class;
 mod closure;
@@ -71,6 +72,7 @@ pub use trioxide_rt::math;
 
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
+    bigint::BigInt,
     builtins::{
         events,
         global::{parse_float, parse_int},
@@ -150,5 +152,5 @@ pub use self::{
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
     },
-    value::{BigInt, Boolean, Number, Symbol, Value, bigint_literal},
+    value::{Boolean, Number, Symbol, Value, bigint_literal},
 };

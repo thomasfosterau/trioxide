@@ -177,7 +177,7 @@ fn to_js(datum: &Datum, is_big: bool) -> Value {
 fn from_js(value: &Value) -> Datum {
     match value {
         Value::Number(number) => Datum::from_f64(number.get()),
-        Value::BigInt(own) => Datum::from_i64(i64::try_from(&**own).unwrap_or(0)),
+        Value::BigInt(own) => Datum::from_i64(own.to_i64().unwrap_or(0)),
         Value::String(text) => Datum::from_text(text.to_string()),
         value => js::with_bytes(value, |bytes| Datum::from_slice(bytes).ok())
             .flatten()

@@ -66,7 +66,7 @@ pub(crate) enum Slots {
     Array(Array),
     ArrayBuffer(Box<typed_array::Buffer>),
     AsyncGenerator(Box<AsyncGenerator>),
-    BigInt(Rc<BigInt>),
+    BigInt(BigInt),
     Boolean(bool),
     BoundFunction(BoundFunction),
     Date(Cell<f64>),

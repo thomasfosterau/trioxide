@@ -1,7 +1,5 @@
 //! Testing and comparison (ECMA-262 §7.2).
 
-use num_traits::ToPrimitive as _;
-
 use super::{Hint, string_to_bigint, string_to_number, to_number, to_primitive};
 use crate::{BigInt, Completion, Object, Value, builtins::Slots, error, site::symbol_site};
 
@@ -75,7 +73,7 @@ pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
         }
         (Value::BigInt(value), Value::String(text))
         | (Value::String(text), Value::BigInt(value)) => {
-            string_to_bigint(text).is_some_and(|text| text == **value)
+            string_to_bigint(text).is_some_and(|text| text == *value)
         }
         (Value::BigInt(big), Value::Number(number))
         | (Value::Number(number), Value::BigInt(big)) => {
@@ -114,13 +112,16 @@ fn compare_bigint(big: &BigInt, number: f64) -> Option<std::cmp::Ordering> {
 /// `IsLessThan` and its three uses: compares two values for `<`, `>`, `<=` or `>=`.
 /// `None` means one is NaN.
 fn compare(x: &Value, y: &Value) -> Completion<Option<std::cmp::Ordering>> {
+    if let (Value::BigInt(x), Value::BigInt(y)) = (x, y) {
+        return Ok(Some(x.cmp(y)));
+    }
     let x = to_primitive(x, Hint::Number)?;
     let y = to_primitive(y, Hint::Number)?;
     if let (Value::String(x), Value::String(y)) = (&x, &y) {
         return Ok(Some(x.cmp(y)));
     }
     if let (Value::BigInt(x), Value::String(y)) = (&x, &y) {
-        return Ok(string_to_bigint(y).map(|y| (**x).cmp(&y)));
+        return Ok(string_to_bigint(y).map(|y| x.cmp(&y)));
     }
     if let (Value::String(x), Value::BigInt(y)) = (&x, &y) {
         return Ok(string_to_bigint(x).map(|x| x.cmp(y)));
@@ -258,9 +259,4 @@ pub(crate) fn ordinary_has_instance(constructor: &Value, value: &Value) -> Compl
         parent = object.get_prototype_of()?;
     }
     Ok(false)
-}
-
-/// A `BigInt` as an exact shift distance.
-pub(crate) fn shift_distance(value: &BigInt) -> Option<i64> {
-    value.to_i64()
 }
