@@ -120,7 +120,7 @@ pub use self::{
         define_method, define_setter, evaluate_super_call, field_accessor,
         initialize_instance_elements, instance_with, nullable_with, private_get, private_in,
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
-        set_literal_prototype, super_base, super_call, template_object,
+        set_literal_prototype, show_static, super_base, super_call, template_object,
     },
     closure::Captures,
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},

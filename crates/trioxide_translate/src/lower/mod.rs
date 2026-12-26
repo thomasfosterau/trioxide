@@ -1171,6 +1171,7 @@ pub fn program(
             host: crate::library::natives(graph),
             has_commonjs: false,
             warnings: Vec::new(),
+            shared: Vec::new(),
         })
     } else {
         Err(errors)

@@ -67,6 +67,7 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub use self::named_writes::NamedWrites;
 use self::{
     boxing::Boxes,
     dictionaries::Turn,
@@ -933,8 +934,8 @@ pub struct Context<'c, 'a> {
     /// Whether classes stay as they are where the program has them as values, which [`find`] finds
     /// out.
     pub has_plain_classes: bool,
-    /// Assignments to properties that can't be members of a class, which [`find`] finds.
-    pub named_writes: FxHashSet<(usize, NodeId)>,
+    /// The assignments to other properties than members of classes, which it finds too.
+    pub named_writes: NamedWrites<'a>,
     /// What [`find`] finds out about the uses of private names.
     pub claims: Uses,
 }
@@ -1564,23 +1565,31 @@ impl<'a> Candidate<'a> {
     ) -> bool {
         let body = self.constructor.and_then(|it| it.body.as_ref());
         let mut statements = body.map_or(&[][..], |body| &body.statements);
+        let mut is_held = false;
         if (parent.is_some() || self.native.is_some())
             && let Some(constructor) = self.constructor
         {
             let Some((index, _, arguments)) = super_call(constructor) else {
                 return false;
             };
-            // `this` doesn't exist yet there.
+            // `this` doesn't exist yet there, but functions can use it later.
             let mut exposes = Exposes::new(&[], private_id);
             for statement in &statements[..index] {
                 exposes.visit_statement(statement);
             }
-            for argument in arguments {
+            let (later, now): (Vec<_>, Vec<_>) = arguments
+                .iter()
+                .partition(|it| matches!(it, Argument::ArrowFunctionExpression(_)));
+            for argument in now {
                 exposes.visit_argument(argument);
             }
             if exposes.found {
                 return false;
             }
+            for argument in later {
+                exposes.visit_argument(argument);
+            }
+            is_held = exposes.found;
             statements = &statements[index + 1..];
         }
         let mut definite: Vec<(Key<'a>, &'a str)> = Vec::new();
@@ -1599,7 +1608,7 @@ impl<'a> Candidate<'a> {
             }
         }
         let is_code = |key: Key<'_>| self.has_code(key);
-        let mut is_hidden = parent.is_none_or(|it| it.is_hidden);
+        let mut is_hidden = !is_held && parent.is_none_or(|it| it.is_hidden);
         for field in &self.fields {
             if let Some((_, initializer)) = field.initializer {
                 is_hidden =
@@ -1676,15 +1685,26 @@ impl<'a> Candidate<'a> {
                 key = Key::Bound(name);
             }
             if self.field(key).is_none() && !self.has_code(key) && !is_inherited(key) {
-                self.fields.push(FieldSource {
-                    key,
-                    name,
-                    is_declared: false,
-                    initializer: None,
-                    is_definite: false,
-                });
+                self.add_field(key, name);
             }
         }
+    }
+
+    /// Whether a class only assigns a field, so that a parent could have it too.
+    fn is_late(&self, field: usize) -> bool {
+        let it = &self.fields[field];
+        !it.is_declared && it.initializer.is_none()
+    }
+
+    /// Adds a field that something may look for before it is assigned.
+    fn add_field(&mut self, key: Key<'a>, name: &'a str) {
+        self.fields.push(FieldSource {
+            key,
+            name,
+            is_declared: false,
+            initializer: None,
+            is_definite: false,
+        });
     }
 
     fn node(&self) -> Option<NodeId> {
@@ -1887,10 +1907,10 @@ fn static_key<'a>(
 pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
     let candidates = std::mem::take(&mut context.candidates);
     (context.candidates, context.families) = families::find(candidates, &context.modules);
-    context.named_writes = named_writes::find(&context.modules, &context.candidates);
+    context.named_writes = NamedWrites::find(&context.modules, &context.candidates);
     context.claims = Uses::find(&context.modules, &context.candidates);
     context.has_plain_classes =
-        class_values::stay_as_declared(&context.modules, &context.named_writes);
+        class_values::stay_as_declared(&context.modules, &context.named_writes.targets);
     let mut all = Vec::new();
     let mut found = Vec::new();
     found.resize_with(context.modules.len(), Default::default);
@@ -1994,8 +2014,8 @@ fn find_in<'a>(
             walker.finish(all, found);
             return;
         }
-        let (turned, met) = (walker.turned, walker.met.into_inner());
-        if turned.is_empty() && met.is_empty() {
+        let (turned, met, grown) = (walker.turned, walker.met.into_inner(), walker.grown);
+        if turned.is_empty() && met.is_empty() && grown.is_empty() {
             if literals.turn_back(&dropped[context.candidates.len()..]) {
                 // What they hold may only have been dropped because of that.
                 (dropped, doubted, opened) = before;
@@ -2024,6 +2044,10 @@ fn find_in<'a>(
         }
         for literal in turned {
             literals.turn(literal);
+        }
+        for (class, name) in grown {
+            literals.number(name);
+            context.families.grow(&mut context.candidates, class, name);
         }
     }
 }
@@ -2438,6 +2462,11 @@ struct Walker<'w, 'c, 'a> {
     turned: Vec<usize>,
     /// Pairs of candidates that can be in one place, but extend nothing in common.
     met: RefCell<Vec<(usize, usize)>>,
+    /// The names of properties that code gives instances of a candidate, which has none like them.
+    grown: Vec<(usize, &'a str)>,
+    /// The candidates to drop unless something else is found out about the program first, which
+    /// may give them the field that they lack.
+    lacking: Vec<usize>,
     /// The lists that something puts a tuple in the place of.
     clashes: RefCell<Vec<usize>>,
     by_symbol: FxHashMap<Variable, usize>,
@@ -2575,6 +2604,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             given_target: None,
             turned: Vec::new(),
             met: RefCell::default(),
+            grown: Vec::new(),
+            lacking: Vec::new(),
             clashes: RefCell::default(),
             by_symbol,
             narrowed: Narrowed::default(),
@@ -2647,6 +2678,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
+        if !self.has_dropped {
+            for class in std::mem::take(&mut self.lacking) {
+                self.drop_class(Some(class));
+            }
+        }
         self.drop_mixed();
         for (kind, name) in std::mem::take(&mut self.doubts) {
             if self.parsed.contains(&kind) && !self.is_doubted(kind, name) {
@@ -2758,14 +2794,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Whether every instance of `class` is one of the class in this variable too.
     fn is_always(&self, class: usize, of: SymbolId) -> bool {
-        let imported = self.here().imports.get(&of).copied();
-        let of = imported.unwrap_or((self.module, of));
         let families = &self.context.families;
         class < self.context.candidates.len()
-            && self.by_symbol.get(&of).is_some_and(|of| {
+            && self.class_in(of).is_some_and(|of| {
                 let mut all = families.below(class);
-                all.all(|it| families.line(it).any(|it| it == *of))
+                all.all(|it| families.line(it).any(|it| it == of))
             })
+    }
+
+    /// The candidate in a variable of this module, which may import it.
+    fn class_in(&self, symbol: SymbolId) -> Option<usize> {
+        let imported = self.here().imports.get(&symbol).copied();
+        let class = imported.unwrap_or((self.module, symbol));
+        self.by_symbol.get(&class).copied()
     }
 
     /// The candidate or kind of an instance that something keeps as one: it is only that or
@@ -4372,11 +4413,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
                 self.doubtful.insert(slot);
-                // Where any value can be, an instance is in an object.
-                let is_boxed = |class| self.is_boxable(class) && self.can_be_boxed(holds);
-                if !holds.class.is_some_and(is_boxed) {
-                    self.drop_class(holds.class);
-                }
+                // Such code never runs, so that an instance is behind any value is enough there.
+                let count = self.context.candidates.len();
+                self.drop_class(holds.class.filter(|class| *class >= count));
                 if let Slot::Element(kind) | Slot::Key(kind) = slot {
                     self.drop_class(Some(kind));
                 }
@@ -4579,6 +4618,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         is_method.then_some(targets)
+    }
+
+    /// Whether the program makes instances of a class or of one that extends it.
+    fn is_made(&self, class: usize) -> bool {
+        let families = &self.context.families;
+        let mut below = families.below(class);
+        below.any(|it| self.constructed.contains(&it))
     }
 
     /// What reading or calling `property` does for the instances of `class` that have no such
@@ -6516,7 +6562,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     }
                     _ => false,
                 };
-                if targets.is_empty() || is_wrong {
+                // No instance gets there if nothing makes one.
+                let is_dead = class.is_some_and(|it| !self.is_made(it));
+                is_dispatched |= targets.is_empty();
+                if targets.is_empty() && !is_dead || is_wrong {
                     self.drop_class(class);
                 }
                 if let (Some(class), Some(lacking)) = (class, lacking)
@@ -6543,8 +6592,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             self.note_call(call, place);
             let result = self.slot(Slot::Result(place));
+            // What some of the methods return can be an instance where others return something else.
             if self.is_checking && result.class.is_some() && !self.fits(result, ty) {
-                self.drop_class(result.class);
+                if self.kept(ty).is_some() {
+                    self.drop_class(result.class);
+                } else {
+                    self.hand_out(result);
+                }
             }
         }
         if targets.is_empty() {
@@ -6937,9 +6991,44 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         (element == Ty::default() || element.is_value()).then_some(list)
     }
 
+    /// Whether a property that something gives an instance could be a field, as if the class
+    /// assigned it. TypeScript leaves out `source?: Node;` for targets before ES2022.
+    fn can_grow(&self, class: usize, name: &str) -> bool {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let key = Key::Public(name);
+        class < candidates.len()
+            && candidates[class].class.is_some()
+            && families.native(candidates, class).is_none()
+            && !is_inherited(name)
+            && !self.context.named_writes.may_be_inherited(name)
+            && families
+                .line(class)
+                .all(|it| !candidates[it].has_code(key) && candidates[it].field(key).is_none())
+            && families.below(class).all(|it| {
+                !candidates[it].has_code(key)
+                    && candidates[it]
+                        .field(key)
+                        .is_none_or(|field| candidates[it].is_late(field))
+            })
+    }
+
+    /// Starts again, with a field `name` in `class`.
+    fn grow(&mut self, class: usize, name: &'a str) {
+        self.grown.push((class, name));
+        self.has_dropped = true;
+    }
+
     /// Something assigns a property that isn't a field, like `length`.
     fn assigns_other(&mut self, it: Property<'_, 'a>, given: Ty) {
         if let Key::Public(name) = it.key {
+            if let Some(class) = self.ty(it.object).only()
+                && self.can_grow(class, name)
+            {
+                if self.is_checking {
+                    self.grow(class, name);
+                }
+                return;
+            }
             self.note_written(name, given);
         }
         if self.is_checking {
@@ -7037,12 +7126,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.join(slot, value);
                 }
                 self.may_lack(property);
-                if self.is_checking && !(is_tracked && self.fits(value, self.slot(slot))) {
+                let is_same = is_tracked && self.fits(value, self.slot(slot));
+                // What can also be something else already is an object that stands for the instance.
+                if self.is_checking && !is_same && self.kept(value).is_some() {
                     self.drop_class(value.class);
                 }
-            } else if class.is_some() {
+            } else if let Some(class) = class {
                 if self.is_checking {
-                    self.drop_class(class);
+                    self.lacking.push(class);
                 }
             } else if ty.has_others() {
                 self.join(slot, Ty::OTHER);
@@ -7078,7 +7169,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if is_tracked {
                     self.join(slot, value);
                 }
-                if self.is_checking && !(is_tracked && self.fits(value, self.slot(slot))) {
+                let is_same = is_tracked && self.fits(value, self.slot(slot));
+                // What can also be something else already is an object that stands for the instance.
+                if self.is_checking && !is_same && self.kept(value).is_some() {
                     self.drop_class(value.class);
                 }
                 debug_assert!(!matches!(from, Slot::Variable(_)));

@@ -543,6 +543,25 @@ pub fn define_method(
     )
 }
 
+/// Gives a class the property for a static member that the compiler keeps in a variable. Assigning
+/// to it throws, as nothing would assign the variable.
+pub fn show_static(
+    class: &Value,
+    key: &PropertyKey,
+    value: Value,
+    enumerable: bool,
+) -> Completion<()> {
+    let Value::Object(class) = class else {
+        return Ok(());
+    };
+    let attributes = Attributes {
+        enumerable,
+        writable: false,
+        configurable: false,
+    };
+    crate::define_property_or_throw(class, key, PropertyDescriptor::data(value, attributes))
+}
+
 /// Defines a getter, as [`define_method`] does a method.
 pub fn define_getter(
     object: &Object,

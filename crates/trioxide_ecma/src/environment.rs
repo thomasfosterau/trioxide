@@ -261,7 +261,10 @@ impl Binding {
     /// initialised. Throws a `ReferenceError` before that.
     pub fn known_instance<T: 'static>(&self, name: &str) -> Completion<Instance<T>> {
         let instance = self.instance().into_object();
-        instance.ok_or_else(|| uninitialized(name))
+        instance.ok_or_else(|| match name {
+            "this" => no_this(),
+            name => uninitialized(name),
+        })
     }
 
     /// Throws what [`Binding::get`] does if there is no value yet.
@@ -416,13 +419,16 @@ impl Binding {
     pub fn this(&self) -> Completion {
         let held = self.0.value.borrow();
         let this = held.as_ref().map(|held| held.value().clone());
-        this.ok_or_else(|| {
-            error::reference_error(
-                "Must call super constructor in derived class before accessing 'this' or \
-                 returning from derived constructor",
-            )
-        })
+        this.ok_or_else(no_this)
     }
+}
+
+/// The error for `this` before `super(…)` has returned.
+fn no_this() -> Throw {
+    error::reference_error(
+        "Must call super constructor in derived class before accessing 'this' or returning from \
+         derived constructor",
+    )
 }
 
 /// See [`Binding::value`].
