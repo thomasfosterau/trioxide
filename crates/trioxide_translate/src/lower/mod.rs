@@ -16,6 +16,7 @@ mod integers;
 mod iterables;
 mod json;
 mod records;
+mod shared_rounds;
 mod stack_texts;
 mod statement;
 mod strings;
@@ -871,6 +872,8 @@ struct Lowerer<'g, 'a> {
     views: Vec<views::View>,
     /// The typed arrays whose elements the loops around here have at hand.
     array_views: Vec<array_views::ArrayView>,
+    /// Whether several threads could run what is lowered.
+    is_shared: bool,
     /// The variables that hold a code unit for a String of at most one, and whether they are the
     /// empty String without one, and not `undefined`.
     units: FxHashMap<SymbolId, bool>,
@@ -1080,6 +1083,7 @@ pub fn program(
             patterns: Vec::new(),
             views: Vec::new(),
             array_views: Vec::new(),
+            is_shared: false,
             units: FxHashMap::default(),
             borrowed: FxHashSet::default(),
         };

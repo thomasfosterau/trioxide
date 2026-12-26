@@ -52,6 +52,7 @@ mod module;
 mod name;
 mod object;
 mod operations;
+mod parallel;
 mod path;
 mod promise;
 mod properties;
@@ -173,6 +174,7 @@ pub use self::{
         Object, PropertyDescriptor, create_unmapped_arguments_object, module_namespace_create,
     },
     operations::*,
+    parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     path::Path,
     realm::{define_library_global, hide_globals, host_global},
     site::{

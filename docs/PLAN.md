@@ -1360,6 +1360,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables of suspended functions, what built-in closures capture) keep things alive, so a
   collection is safe at any time, and a cycle through one of those isn't freed.
   `TRIOXIDE_COLLECT_EVERY=1` collects at almost every chance, for tests.
+- Threads share the rounds of a `for` loop over numbers and typed arrays when nothing can tell
+  (`lower/shared_rounds.rs`, `trioxide_ecma::parallel`). The compiler picks loops that run none
+  of the program's other code, touch nothing that is reference counted, can't end early and only
+  assign variables of their own. Before such a loop runs, it checks that no round uses an element
+  that another one changes, and that arrays don't overlap. The thread waits for the others, so no
+  other JavaScript runs meanwhile. Helpers start with the first loop that is large enough
+  (about 0.1 ms), so smaller loops and other programs stay on one thread.
+  `TRIOXIDE_SHARE_LOOPS_FROM=1` shares every such loop, for tests.
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
