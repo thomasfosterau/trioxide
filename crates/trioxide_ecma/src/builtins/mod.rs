@@ -32,6 +32,7 @@ pub(crate) mod string;
 pub(crate) mod structured_clone;
 mod symbol;
 pub(crate) mod typed_array;
+pub(crate) mod typed_element;
 mod web;
 
 pub(crate) use self::symbol::symbol_for;

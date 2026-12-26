@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    Completion, PrivateName, Throw, Value, error,
+    Completion, Holder, PrivateName, Throw, Value, error,
     heap::{self, Header},
     instance::{Cyclic, Instance, Nullable},
     operations::disproved,
@@ -414,6 +414,24 @@ pub trait ModuleBinding {
     fn private_name(&'static self) -> PrivateName;
     /// The binding itself, for module namespace objects.
     fn binding(&'static self) -> Binding;
+}
+
+impl Holder for &Binding {
+    #[inline]
+    fn look<R>(self, look: impl FnOnce(&Value) -> R) -> R {
+        // SAFETY: `look` doesn't change the binding, which its callers promise.
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Value(value))) => look(value),
+            _ => look(&self.value()),
+        }
+    }
+}
+
+impl Holder for &'static LocalKey<Binding> {
+    #[inline]
+    fn look<R>(self, look: impl FnOnce(&Value) -> R) -> R {
+        self.with(|binding| binding.look(look))
+    }
 }
 
 impl ModuleBinding for LocalKey<Binding> {

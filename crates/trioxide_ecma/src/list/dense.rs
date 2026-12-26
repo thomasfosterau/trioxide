@@ -26,6 +26,13 @@ impl<T: Default> Dense<T> {
         }
     }
 
+    /// Where the first element is, which nothing but methods that change this makes invalid.
+    #[inline]
+    pub(super) fn first(&mut self) -> *mut T {
+        // SAFETY: there are no fewer places than unused ones.
+        unsafe { self.places.as_mut_ptr().add(self.start) }
+    }
+
     /// The element at an index.
     #[inline]
     pub(super) fn at(&self, index: u32) -> Option<&T> {

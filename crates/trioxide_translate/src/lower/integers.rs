@@ -22,11 +22,15 @@ impl Ex {
             Integer::Wide(code) => code.clone(),
             Integer::Proven(code) => format!("js::known_integer({code})"),
             Integer::Literal(value) => format!("{}_i64", Range::literal(*value)?.min),
+            Integer::Optional(_) => return None,
         })
     }
 
     /// The same for one that is proven to be an integer.
     pub(super) fn to_whole(&self) -> String {
+        if let Some(Integer::Optional(code)) = &self.integer {
+            return format!("{code}.integer()");
+        }
         self.whole()
             .unwrap_or_else(|| format!("js::known_integer({})", self.to_number()))
     }
@@ -40,16 +44,27 @@ impl Ex {
         }
     }
 
+    /// What may be `undefined` as an index.
+    pub(super) fn optional_index(&self) -> String {
+        match &self.integer {
+            Some(Integer::Optional(code)) => code.clone(),
+            _ => self.represented_as(Type::OptionalNumber),
+        }
+    }
+
     /// Whether it is an integer that isn't known yet.
     pub(super) fn is_counted(&self) -> bool {
-        !matches!(self.integer, None | Some(Integer::Literal(_)))
+        !matches!(
+            self.integer,
+            None | Some(Integer::Literal(_) | Integer::Optional(_))
+        )
     }
 
     /// Whether it already is a Rust integer. Arithmetic on others is cheaper as they are.
     pub(super) fn is_whole(&self) -> bool {
         !matches!(
             self.integer,
-            None | Some(Integer::Literal(_) | Integer::Proven(_))
+            None | Some(Integer::Literal(_) | Integer::Proven(_) | Integer::Optional(_))
         )
     }
 
@@ -61,6 +76,32 @@ impl Ex {
         }
     }
 
+    /// What a `js::OptionalInteger` stands for.
+    pub(super) fn optional_integer(code: String) -> Self {
+        let value = Self::optional(Type::OptionalNumber, format!("{code}.optional()"));
+        Self {
+            integer: Some(Integer::Optional(code)),
+            ..value
+        }
+    }
+
+    /// As a `js::OptionalInteger`, if this is proven to fit in one.
+    pub(super) fn as_optional_integer(&self) -> String {
+        if let Some(Integer::Optional(code)) = &self.integer {
+            return code.clone();
+        }
+        if self.code == "js::Value::Undefined" {
+            return super::undefined(Type::OptionalInteger).to_owned();
+        }
+        match self.whole().filter(|_| self.ty == Type::Number) {
+            Some(code) => format!("js::OptionalInteger::of({code})"),
+            None => format!(
+                "js::OptionalInteger::known({})",
+                self.represented_as(Type::OptionalNumber)
+            ),
+        }
+    }
+
     pub(super) fn wide(code: String) -> Self {
         Self::integer(Integer::Wide(code))
     }
@@ -68,6 +109,25 @@ impl Ex {
 
 /// Two integers compared, where at least one of them isn't a literal.
 pub(super) fn compared(symbol: &str, left: &Ex, right: &Ex) -> Option<Ex> {
+    let optional = |it: &Ex| match &it.integer {
+        Some(Integer::Optional(code)) => Some(code.clone()),
+        _ => None,
+    };
+    let (one, other) = (optional(left), optional(right));
+    if one.is_some() || other.is_some() {
+        let function = match symbol {
+            "<" => "is_less",
+            ">" => "is_greater",
+            "<=" => "is_at_most",
+            ">=" => "is_at_least",
+            _ => return None,
+        };
+        let (x, y) = (
+            one.or_else(|| left.whole())?,
+            other.or_else(|| right.whole())?,
+        );
+        return Some(Ex::boolean(format!("js::{function}({x}, {y})")).simple());
+    }
     if !left.is_whole() && !right.is_whole() {
         return None;
     }

@@ -1,0 +1,6 @@
+# `trioxide native` builds in `.out`, so cargo applies this to the programs of these tests. It halves
+# how long they take to build. CI removes this file on `main`, where they are built as users'
+# programs are: with one unit per crate and link-time optimisation.
+[profile.release]
+codegen-units = 16
+lto = "off"
