@@ -268,7 +268,7 @@ fn split_offset(seconds: i32) -> (char, i32, i32) {
 
 fn padded_year(year: f64) -> String {
     if year < 0.0 {
-        format!("-{:06}", -year)
+        format!("-{:04}", -year)
     } else {
         format!("{year:04}")
     }

@@ -18,7 +18,7 @@ use crate::{
     get_iterator, get_v, get_v_at, key,
     object::WeakObject,
     realm::{Intrinsics, intrinsics},
-    same_value_zero, site,
+    same_value, same_value_zero, site,
     table::{self, Position, TableKey},
     to_integer_or_infinity, to_number,
     trace::{Trace, Tracer},
@@ -231,11 +231,16 @@ fn set_up_map(realm: &Intrinsics) {
         ("getOrInsertComputed", 2, |call| {
             let map = this_map(call, "getOrInsertComputed")?;
             let compute = callback(call, 1)?;
-            if let Some(value) = map.get(call.borrowed(0)) {
+            let key = match call.argument(0) {
+                // `CanonicalizeKeyedCollectionKey`.
+                Value::Number(number) if number.get() == 0.0 => 0.into(),
+                key => key,
+            };
+            if let Some(value) = map.get(&key) {
                 return Ok(value);
             }
-            let value = self::call(&compute, &Value::Undefined, &[call.argument(0)])?;
-            map.set(call.argument(0), value.clone());
+            let value = self::call(&compute, &Value::Undefined, std::slice::from_ref(&key))?;
+            map.set(key, value.clone());
             Ok(value)
         }),
         ("keys", 0, |call| {
@@ -609,6 +614,24 @@ fn set_up_weak(realm: &Intrinsics) {
             )),
         }
     }
+    fn registry<'v>(call: &Call<'v>, method: &str) -> Completion<&'v WeakTable> {
+        match call.this.as_object().map(Object::slots) {
+            Some(Slots::FinalizationRegistry(tokens)) => Ok(tokens),
+            _ => Err(super::incompatible_receiver(
+                &format!("FinalizationRegistry.prototype.{method}"),
+                call.this,
+            )),
+        }
+    }
+    fn valid_token(token: &Value) -> Completion {
+        if can_be_held_weakly(token) {
+            return Ok(token.clone());
+        }
+        let shown = error::describe(token);
+        Err(error::type_error(&format!(
+            "Invalid unregisterToken ('{shown}')"
+        )))
+    }
     fn key(call: &Call<'_>, what: &str) -> Completion {
         let key = call.argument(0);
         if can_be_held_weakly(&key) {
@@ -728,12 +751,33 @@ fn set_up_weak(realm: &Intrinsics) {
     realm.constructor("FinalizationRegistry", 1, prototype, |call| {
         callback(call, 0)?;
         let default = &intrinsics().finalization_registry_prototype;
-        let slots = Slots::FinalizationRegistry;
+        let slots = Slots::FinalizationRegistry(WeakTable::new());
         Ok(create_from_constructor(call, "FinalizationRegistry", default, slots)?.into())
     });
     prototype.methods(&[
-        ("register", 2, |_| Ok(Value::Undefined)),
-        ("unregister", 1, |_| Ok(false.into())),
+        ("register", 2, |call| {
+            let tokens = registry(call, "register")?;
+            let target = call.borrowed(0);
+            if !can_be_held_weakly(target) {
+                return Err(error::type_error(
+                    "FinalizationRegistry.prototype.register: invalid target",
+                ));
+            }
+            if same_value(target, call.borrowed(1)) {
+                return Err(error::type_error(
+                    "FinalizationRegistry.prototype.register: target and holdings must not be same",
+                ));
+            }
+            match call.borrowed(2) {
+                Value::Undefined => {}
+                token => tokens.set(&valid_token(token)?, Value::Undefined),
+            }
+            Ok(Value::Undefined)
+        }),
+        ("unregister", 1, |call| {
+            let tokens = registry(call, "unregister")?;
+            Ok(tokens.delete(&valid_token(call.borrowed(0))?).into())
+        }),
     ]);
     prototype.to_string_tag("FinalizationRegistry");
 }

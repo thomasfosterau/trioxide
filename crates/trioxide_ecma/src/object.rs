@@ -349,6 +349,7 @@ impl Object {
                 | Slots::Set(_)
                 | Slots::WeakMap(_)
                 | Slots::WeakSet(_)
+                | Slots::FinalizationRegistry(_)
                 | Slots::DisposableStack(_)
         );
         let object = Self(Rc::new(Data {
@@ -1763,10 +1764,17 @@ impl Object {
     /// What `length` or `byteLength` of a typed array returns, if that is what `site` reads and
     /// the getter is the one that all typed arrays start with.
     #[inline]
-    pub(crate) fn find_size(&self, site: &Site) -> Option<usize> {
-        if !(site.is_length || site.is_byte_length) {
-            return None;
+    fn find_size(&self, site: &Site) -> Option<usize> {
+        if site.is_length || site.is_byte_length {
+            self.find_typed_size(site)
+        } else {
+            None
         }
+    }
+
+    /// The rest of [`find_size`](Self::find_size), out of the way of all other reads.
+    #[inline(never)]
+    fn find_typed_size(&self, site: &Site) -> Option<usize> {
         let Slots::TypedArray(array) = self.slots() else {
             return None;
         };
@@ -1792,6 +1800,8 @@ impl Object {
     }
 
     /// Where `site` expects the property, or finds it now.
+    #[expect(clippy::inline_always, reason = "as for `Site::find`")]
+    #[inline(always)]
     fn find_known(&self, site: &Site, properties: &Properties) -> Option<Place> {
         let known = site.find(properties.layout(), || self.chain());
         known.or_else(|| self.find_at(site, properties))

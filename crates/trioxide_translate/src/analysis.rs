@@ -2864,9 +2864,8 @@ fn find_structs<'a>(
             let variable = &variables[&it.symbol];
             it.is_checked = variable.is_checked;
             let constructor = it.constructor.map(|it| it.node_id.get());
-            let is_initialised = !variable.is_checked || variable.is_only_early_in_cycle;
             let is_direct = constructor.is_none_or(|it| draft.direct.contains_key(&it));
-            (is_initialised && is_direct).then_some(it)
+            is_direct.then_some(it)
         }));
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
@@ -2874,6 +2873,15 @@ fn find_structs<'a>(
             scoping: collector.scoping,
             imports,
             tracked: Box::new(tracked(draft)),
+            needs_instance: Box::new(|symbol| {
+                let variable = variables.get(&symbol);
+                variable.is_some_and(|it| {
+                    let is_static = matches!(it.storage, Storage::Static | Storage::StaticCell);
+                    let is_member = is_static && is_member(collector.scoping.symbol_name(symbol));
+                    let is_only_in_cycle = is_static && it.is_only_early_in_cycle;
+                    it.is_checked && !is_only_in_cycle && !is_member
+                })
+            }),
             direct: &draft.direct,
             direct_calls: &draft.direct_calls,
             imported_calls: &draft.imported_calls,
@@ -2955,13 +2963,12 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
             .is_some_and(|variable| match variable.storage {
                 Storage::Local | Storage::Cell | Storage::Fixed => true,
                 Storage::Shared => {
-                    !variable.is_checked
-                        || always_holds_instance(symbol, scoping, nodes, assignments)
+                    !variable.is_checked || is_set_once(symbol, scoping, nodes, assignments)
                 }
                 // The variable of an instance says itself if it has none yet.
                 Storage::Static | Storage::StaticCell => {
                     (!variable.is_checked
-                        || always_holds_instance(symbol, scoping, nodes, assignments)
+                        || is_set_once(symbol, scoping, nodes, assignments)
                         || variable.is_only_early_in_cycle
                         || is_member(scoping.symbol_name(symbol)))
                         && !opaque.contains(&symbol)
@@ -4789,31 +4796,20 @@ fn private_name_text(name: &str) -> &str {
     }
 }
 
-/// Whether a variable is a constant that starts with a literal of an object or list, or with
-/// `new`. Reading it throws before that, and gives the instance after.
-fn always_holds_instance(
+/// Whether a variable is a constant that its declaration gives a value. If that is an instance,
+/// reading it throws before that, and gives the instance after.
+fn is_set_once(
     symbol: SymbolId,
     scoping: &Scoping,
     nodes: &AstNodes<'_>,
     assignments: &[Assigned],
 ) -> bool {
-    let [Assigned::Declarator(node)] = assignments else {
+    let [Assigned::Declarator(node) | Assigned::Property(node)] = assignments else {
         return false;
     };
-    let AstKind::VariableDeclarator(declarator) = nodes.kind(*node) else {
-        return false;
-    };
-    scoping
-        .symbol_flags(symbol)
-        .intersects(SymbolFlags::ConstVariable)
-        && declarator.init.as_ref().is_some_and(|value| {
-            matches!(
-                value.get_inner_expression(),
-                Expression::ObjectExpression(_)
-                    | Expression::ArrayExpression(_)
-                    | Expression::NewExpression(_)
-            )
-        })
+    let flags = scoping.symbol_flags(symbol);
+    flags.intersects(SymbolFlags::ConstVariable)
+        && matches!(nodes.kind(*node), AstKind::VariableDeclarator(it) if it.init.is_some())
 }
 
 /// Whether a variable never holds `undefined` because its declaration hasn't run yet.

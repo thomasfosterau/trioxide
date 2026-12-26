@@ -917,7 +917,7 @@ pub(crate) fn buffer_of(object: &Object) -> Option<Object> {
     }
 }
 
-fn detached(method: &str) -> crate::Throw {
+pub(super) fn detached(method: &str) -> crate::Throw {
     error::type_error(&format!(
         "Cannot perform {method} on a detached ArrayBuffer"
     ))
@@ -1468,6 +1468,9 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
                 Attributes::NONE,
             );
         }
+        if element == Element::Uint8 {
+            super::base64::set_up(&constructor, &prototype);
+        }
         kinds.push((prototype, constructor));
     }
     KINDS.with(|cell| cell.set(kinds).expect("set up once"));
@@ -1787,9 +1790,9 @@ fn set_up_own_methods(prototype: &Object) {
             } else {
                 to_number(call.borrowed(1))?.into()
             };
-            // Converting the value can have changed the length.
+            // Converting the value can have changed the length, but not that of the result.
             let length_now = array.length().unwrap_or(0);
-            if index < 0.0 || index >= length_to_number(length.min(length_now)) {
+            if index < 0.0 || index >= length_to_number(length_now) {
                 return Err(error::range_error("Invalid typed array index"));
             }
             let replaced = crate::number_to_index(index);

@@ -1120,6 +1120,19 @@ impl<'a> Lowerer<'_, 'a> {
         Some(self.item(structure.classes.get(class)?.module, name))
     }
 
+    /// A statement that throws if one of a struct's classes isn't declared yet, if that is checked.
+    pub(super) fn check_declared(&self, id: StructId, class: usize) -> Option<String> {
+        let declared = self.declared(id, class)?;
+        let name = quote(&self.structure(id).0.classes[class].name);
+        Some(format!("js::check_declared({declared}.get(), {name})?;"))
+    }
+
+    /// [`Self::check_declared`] for the class that an expression in [`Structs::early`] names.
+    pub(super) fn check_early(&self, node: NodeId) -> Option<String> {
+        let &(of, class) = self.module.analysis.structs.early.get(&node)?;
+        self.check_declared(of, class)
+    }
+
     /// The path of the variable for what the objects that stand for instances of one of a struct's
     /// classes have in common.
     pub(super) fn objects(&self, id: StructId, class: usize) -> String {
@@ -1940,6 +1953,10 @@ impl<'a> Lowerer<'_, 'a> {
         class: usize,
         out: &mut String,
     ) {
+        let parent = self.module.analysis.structs.all[id.0].classes[class].parent;
+        if let Some(check) = parent.and_then(|it| self.check_declared(id, it)) {
+            let _ = writeln!(out, "{check}");
+        }
         if let Some(declared) = self.declared(id, class) {
             let _ = writeln!(out, "{declared}.set(true);");
             let name = declared.rsplit("::").next().unwrap_or(&declared);
@@ -2489,7 +2506,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let _ = write!(code, "_ => {},", Ex::undefined().represented_as(ty));
             }
             None if may_lack_method => {
-                let _ = write!(code, "_ => return Err(js::type_error({error})),");
+                let _ = write!(code, "_ => Err(js::type_error({error}))?,");
             }
             None => code.push_str("_ => unreachable!(),"),
         }
@@ -2503,6 +2520,19 @@ impl<'a> Lowerer<'_, 'a> {
         if it.operator == BinaryOperator::In {
             return self.name_test(it, test);
         }
+        let found = self.tested(it, test)?;
+        let Some(check) = self.check_early(it.node_id.get()) else {
+            return Some(found);
+        };
+        // What is on the left runs first.
+        Some(Ex::boolean(format!(
+            "{{ let is_one = {}; {check} is_one }}",
+            found.code
+        )))
+    }
+
+    /// Whether what is on the left of an `instanceof` is an instance.
+    fn tested(&mut self, it: &BinaryExpression<'a>, test: &InstanceTest) -> Option<Ex> {
         let left = self.expression(&it.left);
         let is_nullable = match left.ty {
             Type::Instance(ty) => ty.is_nullable,

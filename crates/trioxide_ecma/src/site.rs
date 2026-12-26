@@ -283,7 +283,12 @@ impl Site {
     }
 
     /// What the access found in an object of this layout with this prototype chain.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "a `Place` returned in memory is copied before its parts have arrived there, \
+                  which takes longer than all the rest"
+    )]
+    #[inline(always)]
     pub(crate) fn find(&self, layout: Layout, chain: impl Fn() -> Chain) -> Option<Place> {
         if self.first.is_of(layout, &chain) {
             return self.first.place();
@@ -409,9 +414,6 @@ fn get_other_length(value: &Value) -> Completion {
 #[inline(never)]
 fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
-        if let Some(size) = object.find_size(site) {
-            return Ok(size.into());
-        }
         if let Some(found) = object.get_at(site, value) {
             return found;
         }

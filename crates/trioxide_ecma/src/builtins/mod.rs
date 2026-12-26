@@ -5,6 +5,7 @@ pub(crate) use atomics::forget_waiters;
 pub(crate) mod array;
 pub(crate) mod async_iterator;
 mod atomics;
+mod base64;
 mod bigint;
 mod boolean;
 pub(crate) mod collections;
@@ -85,7 +86,8 @@ pub(crate) enum Slots {
     Error(Cell<bool>),
     Event(Box<events::Event>),
     EventTarget(Box<events::EventTarget>),
-    FinalizationRegistry,
+    /// What `unregister` can be given.
+    FinalizationRegistry(collections::WeakTable),
     Function(Box<Function>),
     Generator(Suspended),
     /// What a library made of Rust keeps in it, which refers to no objects.
@@ -143,7 +145,9 @@ impl Trace for Slots {
             Self::Promise(promise) => promise.trace(tracer),
             Self::Proxy(proxy) => proxy.trace(tracer),
             Self::TypedArray(array) => array.trace(tracer),
-            Self::WeakMap(table) | Self::WeakSet(table) => table.trace(tracer),
+            Self::FinalizationRegistry(table) | Self::WeakMap(table) | Self::WeakSet(table) => {
+                table.trace(tracer);
+            }
             // The variables of a suspended body can't be looked into, no more than instances, and
             // weak references aren't counted.
             Self::Generator(_)
@@ -156,7 +160,6 @@ impl Trace for Slots {
             | Self::Boxed(_)
             | Self::Date(_)
             | Self::Error(_)
-            | Self::FinalizationRegistry
             | Self::Number(_)
             | Self::RawJson
             | Self::RegExp(_)
