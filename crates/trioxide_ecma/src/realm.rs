@@ -363,6 +363,7 @@ impl Intrinsics {
         for object in self.objects() {
             object.settle();
         }
+        self.string_prototype.settle();
     }
 
     /// Whether this is the thread's first realm.

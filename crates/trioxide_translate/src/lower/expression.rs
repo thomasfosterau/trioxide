@@ -1155,7 +1155,11 @@ impl<'a> Lowerer<'_, 'a> {
             let arguments = self.arguments(&it.arguments);
             let is_call = matches!(&it.callee, Expression::StaticMemberExpression(member)
                 if member.property.name == "call");
-            let call = view_method(it).unwrap_or(if is_call { "call_as" } else { "call" });
+            let common = common_method(it)
+                .filter(|(of, _)| method.contains(of))
+                .map(|(_, call)| call);
+            let own = common.or_else(|| view_method(it));
+            let call = own.unwrap_or(if is_call { "call_as" } else { "call" });
             return Ex::value(format!("{method}.{call}({arguments}, {source})?"));
         }
         let mut callee = self.callee(&it.callee);
@@ -1352,8 +1356,14 @@ impl<'a> Lowerer<'_, 'a> {
                     return Some(format!("js::Method::of({value}, {})", object.by_ref()));
                 }
                 let site = super::site(&member.property.name);
-                let kind = view_method(it).map_or("Method", |_| "ViewMethod");
-                Some(format!("js::{kind}::member({}, {site})?", object.by_ref()))
+                let member = if let Some((of, _)) = common_method(it) {
+                    of
+                } else if view_method(it).is_some() {
+                    "ViewMethod::member"
+                } else {
+                    "Method::member"
+                };
+                Some(format!("js::{member}({}, {site})?", object.by_ref()))
             }
             Expression::ComputedMemberExpression(member)
                 if !matches!(member.object, Expression::Super(_)) =>
@@ -2743,7 +2753,39 @@ pub(super) fn accessor_name(kind: ObjectMethodKind, key: &str) -> String {
     }
 }
 
-/// The expression that an argument evaluates.
+/// The runtime's functions for a call of a method that is called like one of `String`'s: for the
+/// method, and for the call of it.
+fn common_method(it: &CallExpression<'_>) -> Option<(&'static str, &'static str)> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    if it.arguments.iter().any(oxc_ast::ast::Argument::is_spread) {
+        return None;
+    }
+    let call = match (member.property.name.as_str(), it.arguments.len()) {
+        ("slice", 0..=2) => "slice",
+        ("indexOf", 1 | 2) => "index_of",
+        ("includes", 1) => "includes",
+        ("charAt", 1) => "char_at",
+        ("charCodeAt", 1) => "char_code_at",
+        ("codePointAt", 1) => "code_point_at",
+        ("startsWith", 1) => "starts_with",
+        ("endsWith", 1) => "ends_with",
+        ("substring", 1 | 2) => "substring",
+        ("toLowerCase", 0) => "to_lower_case",
+        ("toUpperCase", 0) => "to_upper_case",
+        ("trim", 0) => "trim",
+        ("trimStart", 0) => "trim_start",
+        ("trimEnd", 0) => "trim_end",
+        _ => return None,
+    };
+    let of = match call {
+        "slice" | "index_of" | "includes" => "CommonMethod::of_either",
+        _ => "CommonMethod::of_text",
+    };
+    Some((of, call))
+}
+
 /// The runtime's function for a call of a method that is called like one of `DataView`'s.
 fn view_method(it: &CallExpression<'_>) -> Option<&'static str> {
     let Expression::StaticMemberExpression(member) = &it.callee else {
@@ -2773,6 +2815,7 @@ fn view_method(it: &CallExpression<'_>) -> Option<&'static str> {
     })
 }
 
+/// The expression that an argument evaluates.
 pub(super) fn argument_expression<'l, 'a>(
     argument: &'l oxc_ast::ast::Argument<'a>,
 ) -> &'l Expression<'a> {
