@@ -2020,6 +2020,8 @@ fn find_in<'a>(
     dropped.resize(context.candidates.len() + literals.forms.len(), false);
     let mut narrowed = Narrowed::default();
     let elsewhere = opened::Writes::outside(context, modules);
+    // What was known before the first literal was taken for something else.
+    let mut unturned = None;
     while dropped.contains(&false) {
         let before = (dropped.clone(), doubted.clone(), opened.clone());
         let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
@@ -2045,12 +2047,15 @@ fn find_in<'a>(
         let (turned, met, grown) = (walker.turned, walker.met.into_inner(), walker.grown);
         if turned.is_empty() && met.is_empty() && grown.is_empty() {
             if literals.turn_back(&dropped[context.candidates.len()..]) {
-                // What they hold may only have been dropped because of that.
-                (dropped, doubted, opened) = before;
+                // What they hold may only have been dropped because of that, in any round since.
+                (dropped, doubted, opened) = unturned.clone().unwrap_or(before);
             }
             continue;
         }
         // What else happened may be because of what they were taken for.
+        if !turned.is_empty() {
+            unturned.get_or_insert_with(|| before.clone());
+        }
         (dropped, doubted, opened) = before;
         for (one, other) in met {
             let first = context.candidates.len();
@@ -2063,10 +2068,9 @@ fn find_in<'a>(
             opened.remove(&families.root(one));
             opened.remove(&families.root(other));
             if families.unite(candidates, one, other) {
-                // Literals come after all candidates.
-                dropped.insert(first, false);
-                for (kind, _) in &mut doubted {
-                    *kind += usize::from(*kind >= first);
+                make_room(first, (&mut dropped, &mut doubted, &mut opened));
+                if let Some((dropped, doubted, opened)) = &mut unturned {
+                    make_room(first, (dropped, doubted, opened));
                 }
             }
         }
@@ -2078,6 +2082,20 @@ fn find_in<'a>(
             context.families.grow(&mut context.candidates, class, name);
         }
     }
+}
+
+/// Moves on what is known of literals, which come after all candidates, for a new candidate with the
+/// number `first`.
+fn make_room(
+    first: usize,
+    (dropped, doubted, opened): (&mut Vec<bool>, &mut [(usize, usize)], &mut BTreeSet<usize>),
+) {
+    dropped.insert(first, false);
+    for (kind, _) in doubted {
+        *kind += usize::from(*kind >= first);
+    }
+    let literals = opened.split_off(&first);
+    opened.extend(literals.into_iter().map(|it| it + 1));
 }
 
 /// Numbers the array and object literals, and other expressions that make something new, that
