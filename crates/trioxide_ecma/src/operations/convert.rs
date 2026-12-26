@@ -5,7 +5,7 @@ use num_traits::Num as _;
 
 use crate::{
     BigInt, Boolean, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error, key,
-    operations::get_method_at, realm::intrinsics, site::symbol_site,
+    operations::get_method_at, realm::intrinsics, site::symbol_site, string::Units,
 };
 
 /// The type `ToPrimitive` should prefer.
@@ -128,20 +128,68 @@ pub(crate) fn is_whitespace(unit: u16) -> bool {
 
 /// `TrimString`.
 pub(crate) fn trim_string(text: &JsString, start: bool, end: bool) -> JsString {
-    let is_space = |index| text.code_unit_at(index).is_some_and(is_whitespace);
-    let mut from = 0;
-    let mut to = text.len();
-    while start && from < to && is_space(from) {
-        from += 1;
+    fn range<U: Copy + Into<u16>>(units: &[U], start: bool, end: bool) -> (usize, usize) {
+        let is_other = |unit: &U| !is_whitespace((*unit).into());
+        let from = if start {
+            units.iter().position(is_other).unwrap_or(units.len())
+        } else {
+            0
+        };
+        let to = if end {
+            units[from..]
+                .iter()
+                .rposition(is_other)
+                .map_or(from, |at| from + at + 1)
+        } else {
+            units.len()
+        };
+        (from, to)
     }
-    while end && to > from && is_space(to - 1) {
-        to -= 1;
-    }
+    let (from, to) = match text.units() {
+        Units::Latin1(units) => range(units, start, end),
+        Units::Utf16(units) => range(units, start, end),
+    };
     text.substring(from, to)
+}
+
+/// The Number of `digits` or `digits.digits`, perhaps after a `-`, if that is quick to tell.
+#[inline]
+pub(crate) fn short_decimal(text: &[u8]) -> Option<f64> {
+    /// These are exact, and so is an integer of as many digits as [`MOST_DIGITS`]. So dividing
+    /// one by the other rounds only once.
+    const POWERS: [f64; MOST_DIGITS + 1] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    const MOST_DIGITS: usize = 15;
+    let (is_negative, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        digits => (false, digits),
+    };
+    if !digits.first().is_some_and(u8::is_ascii_digit) || digits.len() > MOST_DIGITS {
+        return None;
+    }
+    let mut value = 0_u64;
+    let mut point = None;
+    for (index, byte) in digits.iter().enumerate() {
+        match byte {
+            b'0'..=b'9' => value = value * 10 + u64::from(byte - b'0'),
+            b'.' if point.is_none() => point = Some(index),
+            _ => return None,
+        }
+    }
+    let places = point.map_or(0, |point| digits.len() - point - 1);
+    #[expect(clippy::cast_precision_loss, reason = "it is less than 2^53")]
+    let value = value as f64 / POWERS[places];
+    Some(if is_negative { -value } else { value })
 }
 
 /// `StringToNumber`.
 pub fn string_to_number(text: &JsString) -> f64 {
+    if let Units::Latin1(units) = text.units()
+        && let Some(number) = short_decimal(units)
+    {
+        return number;
+    }
     let trimmed = trim_string(text, true, true);
     let Some(text) = trimmed.as_ascii() else {
         return f64::NAN;
@@ -181,6 +229,12 @@ fn radix_prefix(text: &str) -> Option<(u32, &str)> {
 pub(crate) fn digits_to_number(digits: &str, radix: u32) -> f64 {
     if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
         return f64::NAN;
+    }
+    if let Ok(value) = u64::from_str_radix(digits, radix)
+        && value <= 1 << 53
+    {
+        #[expect(clippy::cast_precision_loss, reason = "it is exact")]
+        return value as f64;
     }
     Large::from_str_radix(digits, radix).map_or(f64::NAN, |value| bigint_to_number(&value.into()))
 }
@@ -315,6 +369,20 @@ pub fn number_to_string(value: f64) -> JsString {
     JsString::from_latin1(&[NumberText::new(value).as_bytes()])
 }
 
+/// The two digits of each number below 100.
+static PAIRS: [u8; 200] = {
+    let mut pairs = [0; 200];
+    let mut index = 0;
+    while index < 100 {
+        #[expect(clippy::cast_possible_truncation, reason = "it is less than 100")]
+        let number = index as u8;
+        pairs[2 * index] = b'0' + number / 10;
+        pairs[2 * index + 1] = b'0' + number % 10;
+        index += 1;
+    }
+    pairs
+};
+
 /// What `Number::toString` with radix 10 makes.
 pub(crate) enum NumberText {
     /// The digits of a small integer that isn't negative, at the end.
@@ -336,14 +404,18 @@ impl NumberText {
         }
         let mut digits = [b'0'; 10];
         let mut start = digits.len();
-        loop {
-            start -= 1;
-            digits[start] += (rest % 10) as u8;
-            rest /= 10;
-            if rest == 0 {
-                return Self::Small(digits, start);
-            }
+        let mut put = |pair: u32| {
+            let pair = 2 * pair as usize;
+            start -= 2;
+            digits[start..start + 2].copy_from_slice(&PAIRS[pair..pair + 2]);
+        };
+        while rest >= 100 {
+            put(rest % 100);
+            rest /= 100;
         }
+        put(rest);
+        // The first pair can start with a zero.
+        Self::Small(digits, start + usize::from(rest < 10))
     }
 
     /// The text, which is ASCII.
@@ -358,10 +430,10 @@ impl NumberText {
 /// `ToString`.
 pub fn to_string(value: &Value) -> Completion<JsString> {
     Ok(match value {
-        Value::Undefined => "undefined".into(),
-        Value::Null => "null".into(),
-        Value::Boolean(Boolean::True) => "true".into(),
-        Value::Boolean(Boolean::False) => "false".into(),
+        Value::Undefined => crate::text!("undefined"),
+        Value::Null => crate::text!("null"),
+        Value::Boolean(Boolean::True) => crate::text!("true"),
+        Value::Boolean(Boolean::False) => crate::text!("false"),
         Value::Number(value) => number_to_string(value.get()),
         Value::String(text) => text.clone(),
         Value::Symbol(_) => {

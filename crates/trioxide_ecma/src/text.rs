@@ -5,7 +5,7 @@ use std::{borrow::Cow, cmp::Ordering};
 
 use crate::{
     Completion, JsString, Value,
-    builtins::string::{Substitution, change_case, get_substitution},
+    builtins::string::{Substitution, get_substitution, lower_case, upper_case},
     error,
     list::{ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
@@ -14,6 +14,8 @@ use crate::{
 
 /// Longer strings aren't copied when something is added to them.
 const MOST_COPIED: usize = 128;
+/// The least room for a string that something is added to.
+const MIN_CAPACITY: usize = 32;
 
 /// One of the operands of a chain of `+`, or a part of a template.
 pub struct Part<'t>(Content<'t>);
@@ -135,34 +137,22 @@ pub fn append(text: &mut JsString, parts: &[Part<'_>]) -> Completion<()> {
     *text = if text.len() > MOST_COPIED {
         text.concat(&copied(parts, added))
     } else {
-        let mut out = StringBuilder::with_capacity(length);
+        // Something that is added to once will likely be so again.
+        let mut out = StringBuilder::with_capacity((2 * length).max(MIN_CAPACITY));
         out.push(text);
         for part in parts {
             out.push_units(part.units());
         }
-        out.finish()
+        out.into_growing()
     };
     Ok(())
 }
 
 fn copied(parts: &[Part<'_>], length: usize) -> JsString {
-    if let [Part(Content::Text(text))] = parts {
-        return JsString::clone(text);
+    match parts {
+        [Part(Content::Text(text))] => JsString::clone(text),
+        _ => JsString::joining(length, parts.iter().map(Part::units)),
     }
-    let units = parts.iter().map(Part::units);
-    if let Some(text) = JsString::short(length, units.clone()) {
-        return text;
-    }
-    let mut latin1 = Vec::with_capacity(length);
-    for part in units.clone() {
-        let Units::Latin1(part) = part else {
-            let mut out = StringBuilder::with_capacity(length);
-            units.for_each(|part| out.push_units(part));
-            return out.finish();
-        };
-        latin1.extend_from_slice(part);
-    }
-    JsString::from_long_latin1(latin1)
 }
 
 /// `ToString` of what `+` adds to a String.
@@ -442,13 +432,13 @@ impl JsString {
     /// `toLowerCase`.
     #[must_use]
     pub fn to_lower_case(&self) -> Self {
-        change_case(self, str::to_lowercase)
+        lower_case(self)
     }
 
     /// `toUpperCase`.
     #[must_use]
     pub fn to_upper_case(&self) -> Self {
-        change_case(self, str::to_uppercase)
+        upper_case(self)
     }
 
     /// `repeat`.

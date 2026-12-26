@@ -2,8 +2,8 @@
 
 use crate::{
     Attributes, Call, Code, Completion, JsString, StringBuilder, Value, builtins::callback,
-    digits_to_number, error, is_whitespace, promise::enqueue_job, realm::Intrinsics, to_int32,
-    to_number, to_string,
+    digits_to_number, error, is_whitespace, operations::short_decimal, promise::enqueue_job,
+    realm::Intrinsics, string::Units, to_int32, to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -92,6 +92,11 @@ fn trimmed_bytes(text: &JsString) -> Vec<u8> {
 
 /// `parseFloat` of a String.
 pub fn parse_float(text: &JsString) -> f64 {
+    if let Units::Latin1(units) = text.units()
+        && let Some(number) = short_decimal(units)
+    {
+        return number;
+    }
     let bytes = trimmed_bytes(text);
     let digits = |from: usize| {
         bytes[from..]
@@ -134,6 +139,18 @@ pub fn parse_float(text: &JsString) -> f64 {
 
 /// `parseInt` of a String. No radix is 0.
 pub fn parse_int(text: &JsString, radix: i32) -> f64 {
+    // Digits up to the end or something else, without white space, a sign or a prefix.
+    if let Units::Latin1(units @ [b'1'..=b'9', ..]) = text.units()
+        && matches!(radix, 0 | 10)
+    {
+        let count = units.iter().take_while(|it| it.is_ascii_digit()).count();
+        if count <= 15 {
+            let digits = units[..count].iter();
+            let value = digits.fold(0_u64, |value, it| value * 10 + u64::from(it - b'0'));
+            #[expect(clippy::cast_precision_loss, reason = "it is less than 2^53")]
+            return value as f64;
+        }
+    }
     let bytes = trimmed_bytes(text);
     let mut digits = &bytes[..];
     let negative = digits.first() == Some(&b'-');
