@@ -445,7 +445,7 @@ impl Capturing for CopiedCaptures {
             home_object: rest.home_object,
             class: rest.class,
             initial: rest.initial,
-            #[cfg(feature = "interpret")]
+            #[cfg(feature = "source")]
             source: rest.source,
             captured: self,
         }))
