@@ -54,9 +54,11 @@ const MAX_GAP: usize = 1024;
 
 impl Array {
     pub(crate) fn length(&self) -> u32 {
-        match &*self.elements.borrow() {
-            Elements::Dense(elements) => u32::try_from(elements.len()).unwrap_or(u32::MAX),
-            Elements::Sparse(length) => *length,
+        // SAFETY: reading the length doesn't change the elements.
+        match unsafe { self.elements.try_borrow_unguarded() } {
+            Ok(Elements::Dense(elements)) => u32::try_from(elements.len()).unwrap_or(u32::MAX),
+            Ok(Elements::Sparse(length)) => *length,
+            Err(_) => unreachable!("nothing reads an array while it changes"),
         }
     }
 
@@ -65,6 +67,17 @@ impl Array {
         match &*self.elements.borrow() {
             Elements::Dense(elements) => elements.get(index as usize).cloned().flatten(),
             Elements::Sparse(_) => None,
+        }
+    }
+
+    /// The same, where it is stored. Nothing may change the array while the reference is used, as
+    /// anything that runs or frees can.
+    #[inline]
+    pub(crate) fn peek(&self, index: u32) -> Option<&Value> {
+        // SAFETY: callers keep to the above.
+        match unsafe { self.elements.try_borrow_unguarded() } {
+            Ok(Elements::Dense(elements)) => elements.get(index as usize)?.as_ref(),
+            _ => None,
         }
     }
 
@@ -91,10 +104,10 @@ impl Array {
         false
     }
 
-    /// Stores an element, if it can be kept here.
-    pub(crate) fn store(&self, index: u32, value: Value) -> bool {
+    /// Stores an element, or gives it back if it can't be kept here.
+    pub(crate) fn store(&self, index: u32, value: Value) -> Result<(), Value> {
         let Elements::Dense(elements) = &mut *self.elements.borrow_mut() else {
-            return false;
+            return Err(value);
         };
         let index = index as usize;
         if index == elements.len() {
@@ -105,9 +118,9 @@ impl Array {
             elements.resize(index, None);
             elements.push(Some(value));
         } else {
-            return false;
+            return Err(value);
         }
-        true
+        Ok(())
     }
 
     /// Removes an element that is here.

@@ -19,11 +19,13 @@ use oxc_syntax::{
 };
 
 use super::{
-    Destructured, Ex, Kind, Lowerer, Unit, quote,
+    Destructured, Ex, Kind, Lowerer, Unit,
+    array_views::Items,
+    quote,
     structs::{self, Accessor, ElementAccess, FieldAccess},
 };
 use crate::{
-    analysis::{Capture, Elements, Storage, Type, Variable},
+    analysis::{Capture, Storage, Type, Variable},
     statics::is_member,
     structs::{InstanceType, element_name},
 };
@@ -35,7 +37,7 @@ pub(super) enum Place {
     /// `object.key`, both as references.
     Property(String, String),
     /// `object[property]`, with the object as a reference, and the elements of a typed array.
-    Element(String, Ex, Option<Elements>),
+    Element(String, Ex, Option<Items>),
     /// The base object, key and `this`.
     Super(String, String, String),
     Private(String, String),
@@ -45,6 +47,8 @@ pub(super) enum Place {
     Accessor(String, Accessor),
     /// An element of a list, by a reference to that.
     ListElement(String, ElementAccess),
+    /// The `length` of a list, by a reference to that.
+    Length(String),
     Unsupported,
 }
 
@@ -118,6 +122,10 @@ impl<'a> Lowerer<'_, 'a> {
                 self.write_instance(&name, variable.storage, ty, value)
             }
             Storage::Static if let Type::Mixed(_) = variable.ty => write_mixed(&name, value),
+            Storage::Shared if let Type::Mixed(of) = variable.ty => {
+                let hold = self.holding(of, "hold_mixed");
+                format!("{name}.{hold}({});", value.as_mixed())
+            }
             _ if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) => {
                 let js_name = quote(self.js_name(symbol));
                 format!("{name}.set({js_name}, {})?;", value.owned())
@@ -180,8 +188,22 @@ impl<'a> Lowerer<'_, 'a> {
                     && !self.is_hoisted(symbol) =>
             {
                 let value = value.represented_as(structs::stored(Type::Instance(ty)));
-                let holding = self.holding(ty, "holding");
+                let holding = self.holding(ty.of, "holding");
                 writeln!(out, "let {name} = js::Binding::{holding}({value});")
+            }
+            Storage::Shared if let Type::Mixed(of) = variable.ty => {
+                let is_declared = variable.is_early || self.is_hoisted(symbol);
+                if is_declared {
+                    let hold = self.holding(of, "hold_mixed");
+                    writeln!(out, "{name}.{hold}({});", value.as_mixed())
+                } else {
+                    let holding = self.holding(of, "holding_mixed");
+                    writeln!(
+                        out,
+                        "let {name} = js::Binding::{holding}({});",
+                        value.as_mixed()
+                    )
+                }
             }
             Storage::Shared
                 if !variable.is_early && !self.is_hoisted(symbol) && !self.is_slot(symbol) =>
@@ -284,6 +306,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(access) = self.named_access(it) {
                     return Place::ListElement(format!("({object})"), access);
                 }
+                if it.property.name == "length" && self.module.analysis.list(&it.object).is_some() {
+                    return Place::Length(format!("({object})"));
+                }
                 Place::Property(object, super::site(&it.property.name))
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
@@ -329,10 +354,14 @@ impl<'a> Lowerer<'_, 'a> {
                     self.keep(&mut index, later);
                     if !index.is_pure {
                         let name = self.temporary("index");
-                        let _ = write!(out, "let {name} = {};", index.code);
-                        index = Ex::number(name).simple().pure();
+                        let _ = write!(out, "let {name} = {};", index.index());
+                        index = if index.is_counted() {
+                            Ex::wide(name).pure()
+                        } else {
+                            Ex::number(name).simple().pure()
+                        };
                     }
-                    return Place::Element(object, index, self.elements(&it.object));
+                    return Place::Element(object, index, self.items(&it.object));
                 }
                 let mut property = self.part("property", &it.expression, later, out);
                 if is_read && self.type_of(&it.expression) != Type::Number {
@@ -375,6 +404,9 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) -> String {
         let mut value = self.expression(expression);
+        if self.items(expression).is_some_and(|it| it.view.is_some()) {
+            return value.by_ref();
+        }
         self.keep(&mut value, later);
         // Element accesses only look at an array where it is, if it stays there.
         let stays = matches!(expression, Expression::Identifier(id)
@@ -396,10 +428,14 @@ impl<'a> Lowerer<'_, 'a> {
         let value = match place {
             Place::Variable(symbol) => self.read(*symbol),
             Place::Global(name) => self.get_global(name),
-            Place::Property(object, site) => Ex::property(object, site, ty),
-            Place::Element(object, property, elements) => {
-                Ex::element(object, property, *elements, ty)
-            }
+            Place::Property(object, site) => Ex::property(&Ex::reference(object.clone()), site, ty),
+            Place::Element(object, property, items) => Ex::element(
+                &Ex::reference(object.clone()),
+                property,
+                items.as_ref(),
+                ty,
+                false,
+            ),
             Place::Super(base, key, this) => {
                 Ex::value(format!("js::get_super({base}, {key}, {this})?"))
             }
@@ -409,7 +445,8 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(object, field) => field.get(object),
             Place::Accessor(object, accessor) => self.get_accessor(accessor, object),
             Place::ListElement(object, element) => element.get(object),
-            Place::Unsupported => Ex::undefined(),
+            // Only assigned.
+            Place::Length(_) | Place::Unsupported => Ex::undefined(),
         };
         value.known(ty)
     }
@@ -428,6 +465,10 @@ impl<'a> Lowerer<'_, 'a> {
         if let Place::Accessor(object, accessor) = place {
             return self.set_accessor(accessor, object, value);
         }
+        if let Place::Length(object) = place {
+            let length = value.represented_as(Type::Number);
+            return format!("{object}.set_length({length})?;");
+        }
         let owned = value.owned();
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
         match place {
@@ -441,13 +482,18 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Property(object, key) => {
                 format!("{js}::put_value_at({object}, {key}, {owned})?;")
             }
-            Place::Element(object, index, Some(elements))
-                if let Some(element) = elements.representation()
+            Place::Element(object, index, Some(items))
+                if let Some(element) = items.elements.representation()
                     && value.ty.defined() == Type::Number =>
             {
                 let (index, value) = (index.index(), value.index());
                 let holder = super::holder_of(object);
-                format!("js::put_typed_element::<{element}>({holder}, {index}, {value})?;")
+                match &items.view {
+                    Some(view) => format!("{view}.put({holder}, {index}, {value})?;"),
+                    None => {
+                        format!("js::put_typed_element::<{element}>({holder}, {index}, {value})?;")
+                    }
+                }
             }
             Place::Element(object, index, _)
                 if (index.ty, value.ty) == (Type::Number, Type::Number)
@@ -467,6 +513,7 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(..)
             | Place::Accessor(..)
             | Place::ListElement(..)
+            | Place::Length(_)
             | Place::Unsupported => String::new(),
         }
     }
@@ -943,7 +990,14 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) -> String {
         let source = self.unique("source");
-        let _ = writeln!(out, "let {source} = {};", value.owned());
+        let is_kept = value.ty == Type::Any
+            && value.boxed.is_none()
+            && (matches!(value.kind, Kind::Variable(_)) && value.is_pure || self.is_lasting(value));
+        if is_kept {
+            let _ = writeln!(out, "let {source} = {};", value.by_ref());
+        } else {
+            let _ = writeln!(out, "let {source} = &{};", value.owned());
+        }
         // Reading the first property throws the right error.
         if *named != Destructured::Nested || first.is_none() {
             let name = match named {
@@ -952,12 +1006,12 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let _ = writeln!(
                 out,
-                "js::require_object_coercible(&{source}, {}, {})?;",
+                "js::require_object_coercible({source}, {}, {})?;",
                 quote(name),
                 quote(&first.unwrap_or_default())
             );
         }
-        format!("&{source}")
+        source
     }
 
     fn array_source(&mut self, value: &Ex, is_declaration: bool, out: &mut String) -> String {

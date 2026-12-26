@@ -148,18 +148,26 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// Lowers an arrow function to a `js::Object`.
     pub(super) fn arrow(&mut self, it: &ArrowFunctionExpression<'a>, key: &str) -> String {
-        let frame = self.module.analysis.frame_of[&it.node_id.get()];
+        let id = it.node_id.get();
+        let frame = self.module.analysis.frame_of[&id];
         let body = Body {
             is_async: it.r#async,
             ..Body::PLAIN
         };
-        let code = self.in_function(frame, body, |this| {
-            let code = match &it.body {
-                ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
-                body => Code::Value(body.to_expression()),
-            };
-            this.code(None, Some(&it.params), code)
-        });
+        let code = match &it.body {
+            ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
+            body => Code::Value(body.to_expression()),
+        };
+        let direct = self.module.analysis.direct.get(&id);
+        let code = if let Some(function) = direct.filter(|it| it.needs_object) {
+            // A constant of the module holds it.
+            self.direct_code(id, code, function, Type::Any);
+            self.direct_object_code(id, function)
+        } else {
+            let code =
+                self.in_function(frame, body, |this| this.code(None, Some(&it.params), code));
+            format!("{{ {code} }}")
+        };
         let kind = if it.r#async { "Async" } else { "Method" };
         let name = bound_name(it).map(|name| format!("js::key!({})", quote(&name)));
         self.create(
@@ -167,7 +175,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             kind,
             name.as_deref().unwrap_or(key),
             &it.params,
-            &format!("|call| {{ {code} }}"),
+            &format!("|call| {code}"),
         )
     }
 
@@ -359,7 +367,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             if *shared == Capture::This
                 && let Some(ty) = self.receiver_of(self.frame)
             {
-                let holding = self.holding(ty, "holding");
+                let holding = self.holding(ty.of, "holding");
                 let value = format!("js::Nullable::of({value})");
                 let _ = writeln!(out, "let {name} = js::Binding::{holding}({value});");
                 continue;
@@ -435,6 +443,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 {
                     continue;
                 }
+                if item.initializer.is_none()
+                    && let Some(symbol) = id.symbol_id.get()
+                    && self.is_borrowed_parameter(symbol)
+                {
+                    self.borrowed.insert(symbol);
+                    let name = self.name(Capture::Symbol(symbol));
+                    let _ = writeln!(out, "let {name} = call.borrowed({index});");
+                    continue;
+                }
                 if let Some(default) = &item.initializer {
                     let key = format!("js::key!({})", quote(&id.name));
                     value = self.with_default(&value, default, &key);
@@ -449,6 +466,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let value = Ex::value(format!("call.rest({})", params.items.len()));
             self.bind(rest, &value, out);
         }
+    }
+
+    /// Whether a parameter can be a reference to the argument, which lasts as long as the call.
+    fn is_borrowed_parameter(&self, symbol: SymbolId) -> bool {
+        let scoping = &self.module.scoping;
+        self.variable(symbol)
+            .is_some_and(|it| it.is_held() && it.stored() == Type::Any && !it.is_checked)
+            // A generator's body runs after the call.
+            && !self.body.is_generator
+            && !scoping.symbol_is_mutated(symbol)
+            && scoping.symbol_redeclarations(symbol).is_empty()
     }
 
     /// Makes a binding that functions use before its declaration runs.
@@ -528,7 +556,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
                 }
-                (Storage::Shared, Type::Instance(_)) => {
+                (Storage::Shared, Type::Instance(_) | Type::Mixed(_)) => {
                     writeln!(out, "let {name} = js::Binding::uninitialized();")
                 }
                 (Storage::Shared, _) => {
@@ -790,8 +818,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     pub(super) fn local_function(&mut self, it: &Expression<'a>) -> bool {
         let id = it.node_id();
         let function = self.module.analysis.direct.get(&id);
-        let (Some(function), Some(code)) = (function.filter(|it| !it.is_value()), Code::of(it))
-        else {
+        let function = function.filter(|it| !it.is_value() && !it.needs_object);
+        let (Some(function), Some(code)) = (function, Code::of(it)) else {
             return false;
         };
         self.direct_code(id, code, function, Type::Any);
@@ -941,7 +969,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.push("call.this".to_owned());
         }
         for index in 0..function.count() {
-            let argument = Ex::value(format!("call.argument({index})"));
+            let argument = Ex::reference(format!("call.borrowed({index})"));
             arguments.push(self.passed(function, index, &argument));
         }
         let arguments = arguments.join(", ");
@@ -994,7 +1022,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.items,
             "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}\n"
         );
-        Some(self.create(frame, function_kind(it, false), &key, &it.params, &name))
+        // A variable of a block can have the same name where it is created.
+        let mut variables = self.module.analysis.frames[PROGRAM.0].names.values();
+        let code = if variables.any(|variable| *variable == name) {
+            format!("self::{name}")
+        } else {
+            name
+        };
+        Some(self.create(frame, function_kind(it, false), &key, &it.params, &code))
     }
 }
 

@@ -1080,7 +1080,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `pop`, `shift`, `unshift`, `splice`, `concat`, `at`, `indexOf`, `includes`, `slice`, `fill`,
   `reverse` and, except for instances, `join` and `sort` without a function. Its elements can be
   assigned with `+=`, `??=` and so on. A list that would hold instances and other values makes
-  objects of the instances (`Walker::check_list`), and stays a list. It can be spread into another array literal, into `push`,
+  objects of the instances (`Walker::check_list`), and stays a list. Assigning its `length` works too,
+  and one that isn't 0 may leave holes. It can be spread into another array literal, into `push`,
   `unshift` and `splice`, and into `Math.max` and the like (`trioxide_ecma`'s
   `list/changes.rs`). What it is spread into or concatenated with is the same kind of list. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
   which for native programs includes a `map` alone. `new Array(length)` makes a list as well.
@@ -1206,8 +1207,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and about properties such as `this.next` or `node.left`. It forgets that when something assigns
   the variable or a property of that name, and what it knows of properties at every call.
   TypeScript doesn't do the latter, so a program that relies on a property staying the same
-  over a call keeps these objects dynamic. So do a union that closures share, `JSON.parse`, and
-  `??=`, `||=` and `&&=` of what a getter returns.
+  over a call keeps these objects dynamic. So do `??=`, `||=` and `&&=` of what a getter returns.
+  Closures share such a variable as a `js::Binding`, like one that holds instances.
+  A constant that starts with a literal of an object or list, or with `new`, can also be used by
+  functions made before that, such as the object's own: reading it too early throws the
+  `ReferenceError` that Node throws. Of a Boolean, the analysis knows whether it can only be `false`
+  or only `true`, so `if (retry)` leaves the object in `false | { times: number }`.
 - An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
   dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's
   order), if the program only reads, assigns, tests and deletes entries, and goes through it with
@@ -1267,12 +1272,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
   (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.
+  A type is described once and then referred to by its number, so types can contain themselves
+  (`{tag:s,children:[(s^0.)]}`), and what reads such a part is a function.
   TypeScript doesn't check what is in the text. So it is checked here, and what doesn't have the
   type throws a `TypeError` that says where it is. That differs from JavaScript, which goes on
   with the wrong value. A property that the program tests itself (`typeof`, comparisons with
-  `null`, `??`, `?.`, `!`, default values) can be any value, as can types that contain
-  themselves, unions, and everything without `strictNullChecks`. A union of objects is one struct
-  with the properties of all of them, which are `undefined` where an object lacks them.
+  `null`, `??`, `?.`, `!`, default values) can be any value, as can unions of only primitive types or
+  of arrays and objects, and everything without `strictNullChecks`. A union of objects is one struct
+  with the properties of all of them, which are `undefined` where an object lacks them. As a
+  text has no `undefined`, `"error" in result` then asks for that. A union of primitive types and one
+  array or object is a `js::Mixed`, read by what the next value starts with.
 - A variable that is declared to be a Number, String or Boolean, or gets that type from its context,
   has that Rust type even if its value comes from code that isn't typed, such as the parameters of
   a callback. What isn't of the type throws a `TypeError` where it would be stored; `undefined`
@@ -1412,6 +1421,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the bytes of `ArrayBuffer`s among the rest. `node:v8` reads and writes V8's format for values; what it
   says of V8 itself is zero, and it has no heap snapshots, `queryObjects` or `promiseHooks`. The active
   domain of `node:domain` is part of the async context, which an uncaught error is reported in.
+- Of the packages in `node_modules`, native programs leave out what they can't reach
+  (`trioxide_project/src/shake.rs`), by the rules of bundlers: `sideEffects` in `package.json`,
+  `/* @__PURE__ */`, and `namespace.name` only using that export. The program's own modules and
+  CommonJS files stay whole.
 - Native programs also compile the packages they import from `node_modules`, resolved as Node does, and
   JSON (`ModuleGraph::include_packages`). A `CommonJS` file becomes two ES modules
   (`trioxide_project/src/commonjs.rs`): one gives its code to the runtime, in the function that Node

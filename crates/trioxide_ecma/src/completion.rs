@@ -16,8 +16,31 @@ pub type Completion<T = Value> = Result<T, Throw>;
 pub type StatementCompletion<T = ()> = Result<T, Abrupt>;
 
 /// A throw completion.
+///
+/// It is a pointer, so that a [`Completion`] isn't larger than its value. Copying a larger one in
+/// other steps than it was written in makes the processor wait for that.
 #[derive(Debug, Clone)]
-pub struct Throw(pub Value);
+pub struct Throw(Box<Value>);
+
+const _: () = assert!(size_of::<Completion>() == size_of::<Value>());
+
+impl Throw {
+    /// `ThrowCompletion`.
+    #[cold]
+    pub fn new(value: Value) -> Self {
+        Self(Box::new(value))
+    }
+
+    /// The value that is thrown.
+    pub fn value(&self) -> &Value {
+        &self.0
+    }
+
+    /// The same, for what catches it.
+    pub fn into_value(self) -> Value {
+        *self.0
+    }
+}
 
 /// An abrupt completion.
 #[derive(Debug, Clone)]
@@ -33,8 +56,8 @@ pub enum Abrupt {
 }
 
 impl From<Throw> for Abrupt {
-    fn from(Throw(value): Throw) -> Self {
-        Self::Throw(value)
+    fn from(throw: Throw) -> Self {
+        Self::Throw(throw.into_value())
     }
 }
 
@@ -42,7 +65,7 @@ impl From<Throw> for Abrupt {
 pub fn function_result(completion: StatementCompletion<Value>) -> Completion {
     match completion {
         Ok(value) | Err(Abrupt::Return(value)) => Ok(value),
-        Err(Abrupt::Throw(value)) => Err(Throw(value)),
+        Err(Abrupt::Throw(value)) => Err(Throw::new(value)),
         Err(Abrupt::Break(_) | Abrupt::Continue(_)) => {
             unreachable!("break and continue never leave a function")
         }

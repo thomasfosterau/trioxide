@@ -79,8 +79,8 @@ pub(crate) fn create_async_from_sync_iterator(sync: &Iterator) -> Value {
     object.into()
 }
 
-fn reject(Throw(reason): Throw, capability: &Capability) -> Value {
-    let _ = capability.reject(reason);
+fn reject(throw: Throw, capability: &Capability) -> Value {
+    let _ = capability.reject(throw.into_value());
     capability.promise.clone()
 }
 
@@ -114,11 +114,11 @@ fn continuation(result: Completion, capability: Capability, close: Option<&Itera
         let _ = match outcome {
             Ok(value) => capability.resolve(create_iter_result_object(value, done)),
             Err(throw) => {
-                let Throw(reason) = match &close {
+                let throw = match &close {
                     Some(iterator) => iterator.close_after_throw(throw),
                     None => throw,
                 };
-                capability.reject(reason)
+                capability.reject(throw.into_value())
             }
         };
     });

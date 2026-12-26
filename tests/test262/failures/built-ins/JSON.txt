@@ -1,0 +1,9 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+parse/reviver-call-args-after-forward-modification.js | wrong
+parse/reviver-context-source-array-literal.js | wrong
+parse/reviver-context-source-object-literal.js | wrong
+parse/reviver-context-source-primitive-literal.js | wrong
+parse/reviver-forward-modifies-object.js | wrong
+rawJSON/bigint-raw-json-can-be-stringified.js | wrong
+stringify/replacer-array-proxy-revoked-realm.js | wrong
+stringify/value-bigint-cross-realm.js | wrong

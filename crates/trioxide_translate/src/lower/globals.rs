@@ -91,6 +91,17 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
+    /// A reference to `object`, if this is `Object.entries(object)`.
+    pub(super) fn entries_of(&mut self, it: &Expression<'a>) -> Option<String> {
+        let Expression::CallExpression(it) = it.without_parentheses() else {
+            return None;
+        };
+        let function = self.module.analysis.built_in(&self.module.scoping, it)?;
+        let is_entries = function.rust == "object_entries";
+        let object = it.arguments.first()?.as_expression()?;
+        is_entries.then(|| self.expression(object).by_ref())
+    }
+
     /// A call of a function of `Object` or `Array`.
     pub(super) fn built_in(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let function = self.module.analysis.built_in(&self.module.scoping, it)?;

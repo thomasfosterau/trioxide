@@ -86,7 +86,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let arguments = call.arguments.get(1..).unwrap_or(&[]);
             match self::call(call.borrowed(0), &Value::Undefined, arguments) {
                 Ok(value) => capability.resolve(value)?,
-                Err(Throw(reason)) => capability.reject(reason)?,
+                Err(throw) => capability.reject(throw.into_value())?,
             }
             Ok(capability.promise)
         }),
@@ -127,7 +127,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     invoke(&promise, &key!("then"), &[settled.into()])
                 }))
             };
-            let arguments = [after(Ok), after(|reason| Err(Throw(reason)))];
+            let arguments = [after(Ok), after(|reason| Err(Throw::new(reason)))];
             invoke(call.this, &key!("then"), &arguments)
         }),
     ]);
@@ -261,7 +261,7 @@ fn all_unpatched(call: &Call<'_>) -> Option<Value> {
                     results.values.borrow_mut()[index] = value;
                     results.finish_one(&finish).map(drop)
                 }
-                Err(Throw(reason)) if !is_rejected.replace(true) => capability.reject(reason),
+                Err(throw) if !is_rejected.replace(true) => capability.reject(throw.into_value()),
                 Err(_) => Ok(()),
             };
         });
@@ -309,8 +309,8 @@ fn combine(
         let Combination { at_end, .. } = combination(&Results::default(), capability.clone());
         results.finish_one(&at_end)
     });
-    if let Err(Throw(reason)) = finished {
-        capability.reject(reason)?;
+    if let Err(throw) = finished {
+        capability.reject(throw.into_value())?;
     }
     Ok(capability.promise)
 }

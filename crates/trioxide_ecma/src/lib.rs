@@ -49,6 +49,7 @@ mod mixed;
 mod module;
 mod object;
 mod operations;
+mod path;
 mod promise;
 mod properties;
 mod proxy;
@@ -76,9 +77,9 @@ pub use self::{
     bigint::BigInt,
     builtins::{
         direct::{
-            has_own_property, object_entries, object_has_own, object_keys, object_names,
-            object_own_names, object_own_symbols, object_prototype, object_prototype_of,
-            object_to_string, object_values,
+            has_own_property, object_create, object_entries, object_has_own, object_keys,
+            object_names, object_own_names, object_own_symbols, object_prototype,
+            object_prototype_of, object_to_string, object_values,
         },
         events,
         global::{parse_float, parse_int},
@@ -93,7 +94,7 @@ pub use self::{
             ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes, view_number,
             with_bytes, with_bytes_mut,
         },
-        typed_element::{Clamped, Holder, get_typed_element, put_typed_element},
+        typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
     },
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
@@ -120,8 +121,8 @@ pub use self::{
     environment::{Binding, ModuleBinding, assign_to_constant},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
-        Call, Code, Depth, FunctionKind, OwnedCall, derived_constructor_result, function_create,
-        make_method, native_closure, native_function, shared_closure, with_values,
+        Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,
+        function_create, make_method, native_closure, native_function, shared_closure, with_values,
     },
     heap::Header,
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
@@ -140,7 +141,7 @@ pub use self::{
     },
     items::Items,
     json::{
-        JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
+        JsonKind, JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
         json_stringify,
     },
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
@@ -160,8 +161,12 @@ pub use self::{
         Object, PropertyDescriptor, create_unmapped_arguments_object, module_namespace_create,
     },
     operations::*,
+    path::Path,
     realm::{define_library_global, hide_globals, host_global},
-    site::{Site, get_number_at, get_numbers_length, get_v_at, put_number_at, put_value_at},
+    site::{
+        Site, get_length, get_number_at, get_numbers_length, get_v_at, has_property_at,
+        put_number_at, put_value_at,
+    },
     string::{JsString, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},

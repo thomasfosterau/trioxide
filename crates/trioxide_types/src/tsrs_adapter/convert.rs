@@ -11,12 +11,17 @@ use tsrs_checker::{ObjectFlags, Signature as TsSignature, Type as TsType, TypeFl
 use tsrs_compiler::Checker;
 use tsrs_core::P;
 
-use crate::ty::{NumberType, Shape, Signature, Type, TypedArrayKind};
+use crate::ty::{
+    Declaration, DeclaredPart, DeclaredType, NumberType, Shape, Signature, Type, TypedArrayKind,
+};
 
 /// How deep object, array and function types are converted before the rest is `Unknown`.
 const MAX_DEPTH: usize = 4;
 /// Object types with more properties than this are not converted into shapes.
 const MAX_PROPERTIES: usize = 32;
+/// How many arrays and objects of different types a declaration is made of at most. A generic type
+/// can contain itself with other arguments, without an end.
+const MAX_PARTS: usize = 256;
 
 /// Global symbols the conversion compares against, looked up once per checker.
 pub struct Globals {
@@ -43,9 +48,6 @@ pub struct Converter<'a> {
     pub globals: &'a Globals,
     /// Maps a class or function declaration to the oxc node it corresponds to, if registered.
     pub resolve: &'a dyn Fn(P<Node>) -> Option<NodeRef>,
-    /// The object types that this is within, if the parts of types that contain themselves are
-    /// to be unknown.
-    pub path: Option<Vec<P<TsType>>>,
 }
 
 impl Converter<'_> {
@@ -54,10 +56,84 @@ impl Converter<'_> {
         self.convert_at(ty, MAX_DEPTH)
     }
 
-    /// Converts `ty` with parts nested up to `depth` deep, but for those that contain themselves.
-    pub fn convert_deep(&mut self, ty: P<TsType>, depth: usize) -> Type {
-        self.path = Some(Vec::new());
-        self.convert_at(ty, depth)
+    /// Converts all that a value of type `ty` is made of. `None` if that is too much.
+    pub fn declaration(&mut self, ty: P<TsType>) -> Option<Declaration> {
+        let mut found = Vec::new();
+        let ty = self.declared(ty, &mut found);
+        let mut parts = Vec::new();
+        // Converting a part can find others.
+        while let Some(&part) = found.get(parts.len()) {
+            parts.push(self.convert_part(part, &mut found));
+            if found.len() > MAX_PARTS {
+                return None;
+            }
+        }
+        Some(Declaration { ty, parts })
+    }
+
+    /// Converts a type whose arrays and objects are `found`, or are added to them.
+    fn declared(&mut self, ty: P<TsType>, found: &mut Vec<P<TsType>>) -> DeclaredType {
+        let members = if ty.flags().intersects(TypeFlags::Union) {
+            ty.types().to_vec()
+        } else {
+            vec![ty]
+        };
+        let (mut rest, mut parts) = (Vec::new(), Vec::new());
+        let mut booleans = Vec::new();
+        for member in members {
+            if member.flags().intersects(TypeFlags::Object) && self.is_part(member) {
+                let known = found.iter().position(|it| *it == member);
+                parts.push(known.unwrap_or_else(|| {
+                    found.push(member);
+                    found.len() - 1
+                }));
+            } else {
+                if member.flags().intersects(TypeFlags::BooleanLiteral) {
+                    booleans.push(match member.as_literal_type().value() {
+                        Some(tsrs_checker::LiteralValue::Boolean(value)) => Some(value),
+                        _ => None,
+                    });
+                }
+                rest.push(self.convert_at(member, 1));
+            }
+        }
+        parts.sort_unstable();
+        DeclaredType {
+            rest: Type::union(rest),
+            only: match booleans[..] {
+                [only] => only,
+                _ => None,
+            },
+            parts,
+        }
+    }
+
+    /// Whether this is an array or a plain object of a shape that can be told.
+    fn is_part(&mut self, ty: P<TsType>) -> bool {
+        if self.checker.is_array_type_exported(ty) {
+            return true;
+        }
+        // The types of its properties don't matter here.
+        matches!(self.convert_object(ty, 1), Type::Object(_))
+    }
+
+    fn convert_part(&mut self, ty: P<TsType>, found: &mut Vec<P<TsType>>) -> DeclaredPart {
+        if self.checker.is_array_type_exported(ty) {
+            let element = self.checker.get_type_arguments(ty).first().copied();
+            return DeclaredPart::Array(element.map_or_else(DeclaredType::default, |element| {
+                self.declared(element, found)
+            }));
+        }
+        let properties = self.checker.get_properties_of_type_exported(ty).to_vec();
+        let properties = properties.into_iter().map(|property| {
+            let ty = self.checker.get_type_of_symbol_exported(property);
+            let mut declared = self.declared(ty, found);
+            if property.flags().intersects(SymbolFlags::Optional) {
+                declared.rest = Type::union([declared.rest, Type::Undefined]);
+            }
+            (property.name().to_string(), declared)
+        });
+        DeclaredPart::Object(properties.collect())
     }
 
     fn convert_at(&mut self, ty: P<TsType>, depth: usize) -> Type {
@@ -126,15 +202,7 @@ impl Converter<'_> {
             };
         }
         if flags.intersects(TypeFlags::Object) {
-            if let Some(path) = &mut self.path {
-                if path.contains(&ty) {
-                    return Type::Unknown;
-                }
-                path.push(ty);
-            }
-            let converted = self.convert_object(ty, depth);
-            self.path.as_mut().map(Vec::pop);
-            return converted;
+            return self.convert_object(ty, depth);
         }
         Type::Unknown
     }

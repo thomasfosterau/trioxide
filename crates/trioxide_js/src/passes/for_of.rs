@@ -232,7 +232,7 @@ impl<'a> Visitor<'_> {
         // The body's own declarations would shadow the array's name where it reads `items[i]`.
         let mut declared = DeclaredIn::default();
         declared.visit_statement(&for_of.body);
-        let reusable = stable_binding(&right, ctx)
+        let reusable = stable_binding(&right, self.query, ctx)
             .filter(|binding| !declared.0.contains(binding.name.as_str()));
         let array = if let Some(binding) = reusable {
             binding
@@ -422,6 +422,7 @@ impl<'a> Visitor<'_> {
 /// the same value).
 pub fn stable_binding<'a>(
     expression: &Expression<'a>,
+    query: Query<'_>,
     ctx: &TraverseCtx<'a, ()>,
 ) -> Option<BoundIdentifier<'a>> {
     let Expression::Identifier(ident) = expression.get_inner_expression() else {
@@ -431,7 +432,7 @@ pub fn stable_binding<'a>(
         .scoping()
         .get_reference(ident.reference_id.get()?)
         .symbol_id()?;
-    (!ctx.scoping().symbol_is_mutated(symbol)).then(|| BoundIdentifier::new(ident.name, symbol))
+    (!query.is_reassigned(symbol, ctx.scoping())).then(|| BoundIdentifier::new(ident.name, symbol))
 }
 
 /// A new `let` binding in `scope`, named from `base` and fresh among `names`.

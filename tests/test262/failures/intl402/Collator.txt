@@ -1,0 +1,6 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+proto-from-ctor-realm.js | wrong
+prototype/resolvedOptions/resolved-case-first-unicode-extensions-and-options.js | wrong
+prototype/resolvedOptions/resolved-collation-unicode-extensions-and-options.js | wrong
+prototype/resolvedOptions/resolved-numeric-unicode-extensions-and-options.js | wrong
+usage-de.js | wrong

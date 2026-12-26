@@ -1072,10 +1072,10 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The method of a binding that is called `name` for instances that can't be in a cycle.
-    pub(super) fn holding(&self, ty: InstanceType, name: &str) -> String {
-        let structure = self.structure(ty.of).0;
+    pub(super) fn holding(&self, of: StructId, name: &str) -> String {
+        let structure = self.structure(of).0;
         let suffix = if structure.is_cyclic { "_cyclic" } else { "" };
-        format!("{name}{suffix}::<{}>", self.type_name(ty.of))
+        format!("{name}{suffix}::<{}>", self.type_name(of))
     }
 
     /// Reads a variable that functions use and that holds instances.
@@ -1109,7 +1109,7 @@ impl<'a> Lowerer<'_, 'a> {
         if storage == Storage::Static {
             format!("{{ let value = {value}; {name}.with(|it| it.set(value)); }}")
         } else {
-            format!("{name}.{}({value});", self.holding(ty, "hold"))
+            format!("{name}.{}({value});", self.holding(ty.of, "hold"))
         }
     }
 
@@ -1942,7 +1942,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let shares_this = analysis.frames[frame.0].shared.contains(&Capture::This);
                 let mut value = self.in_function(frame, body, |this| this.named(initializer, &key));
                 if shares_this {
-                    let binding = self.holding(this, "holding");
+                    let binding = self.holding(this.of, "holding");
                     let ty = value.ty;
                     value = Ex {
                         ty,
@@ -2296,7 +2296,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("matches!({left}.class, {})", numbers(classes))
             }
             // Only `in` is for that.
-            (InstanceTest::Property(_), _) => return None,
+            (InstanceTest::Property(_) | InstanceTest::Defined(_), _) => return None,
         }))
     }
 
@@ -2347,6 +2347,30 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 self.has_property(&instance, ty.of, name)
             }
+            InstanceTest::Defined(name) => {
+                let Type::Instance(ty) = object.ty else {
+                    return None;
+                };
+                let mut fields = self.structure(ty.of).0.fields.iter();
+                let index = fields.position(|it| it.name == *name)?;
+                let object = Ex {
+                    ty: Type::Instance(InstanceType {
+                        is_nullable: false,
+                        ..ty
+                    }),
+                    ..Ex::reference(instance)
+                };
+                let field = self.field_access(ty.of, index).read(&object);
+                match field.ty {
+                    Type::Number | Type::Boolean | Type::String | Type::Integer => {
+                        format!("{{ let _ = {}; true }}", object.code)
+                    }
+                    Type::Instance(ty) if !ty.is_nullable => {
+                        format!("{{ let _ = {}; true }}", object.code)
+                    }
+                    _ => format!("!{}.is_undefined()", field.operand()),
+                }
+            }
         }))
     }
 
@@ -2370,16 +2394,18 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Whether `ToBoolean` of an expression has to be lowered in parts, because operands of
-    /// `&&` and `||` in it are instances.
-    pub(super) fn has_instance_operand(&self, expression: &Expression<'a>) -> bool {
+    /// Whether `ToBoolean` of an expression is lowered in parts, one for each operand of `&&` and
+    /// `||` in it. It has to be if some are instances.
+    pub(super) fn is_split_condition(&self, expression: &Expression<'a>) -> bool {
         match expression {
-            Expression::ParenthesizedExpression(it) => self.has_instance_operand(&it.expression),
+            Expression::ParenthesizedExpression(it) => self.is_split_condition(&it.expression),
             Expression::LogicalExpression(it) if it.operator != LogicalOperator::Coalesce => {
-                [&it.left, &it.right].into_iter().any(|operand| {
-                    self.type_of(operand).structure().is_some()
-                        || self.has_instance_operand(operand)
-                })
+                // Which of them the value is makes no difference for a condition.
+                self.type_of(expression) == Type::Any
+                    || [&it.left, &it.right].into_iter().any(|operand| {
+                        self.type_of(operand).structure().is_some()
+                            || self.is_split_condition(operand)
+                    })
             }
             _ => false,
         }
@@ -2387,7 +2413,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `ToBoolean` of an expression's value.
     pub(super) fn condition(&mut self, expression: &Expression<'a>) -> String {
-        if !self.has_instance_operand(expression) {
+        if !self.is_split_condition(expression) {
             return self.expression(expression).condition();
         }
         match expression {
@@ -2690,6 +2716,19 @@ impl Ex {
                 Self::boolean(format!("{place}.known_boolean()")).simple()
             }
             (Type::Mixed(_), Type::Any) => Self::value(format!("{place}.value()")),
+            // Only `null` and `undefined` are left, or nothing where this never runs.
+            (Type::Instance(of), Type::Any | Type::String | Type::Number | Type::Boolean) => {
+                let mixed = Self::value(self.as_mixed());
+                let mixed = Self {
+                    ty: Type::Mixed(of.of),
+                    ..mixed
+                };
+                let found = mixed.found(ty);
+                match ty {
+                    Type::String => Self::string(found.string_owned()),
+                    _ => found,
+                }
+            }
             _ => self,
         }
     }
