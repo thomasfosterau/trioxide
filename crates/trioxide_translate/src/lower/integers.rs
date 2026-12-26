@@ -8,7 +8,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Capture, Ex, Integer, Lowerer};
+use super::{Capture, Ex, Integer, Lowerer, assign::Place};
 use crate::integers::{Range, quotient};
 
 impl Ex {
@@ -17,6 +17,7 @@ impl Ex {
         Some(match self.integer.as_ref()? {
             Integer::Signed(code) | Integer::Unsigned(code) => format!("i64::from({code})"),
             Integer::Wide(code) => code.clone(),
+            Integer::Proven(code) => format!("js::known_integer({code})"),
             Integer::Literal(value) => format!("{}_i64", Range::literal(*value)?.min),
         })
     }
@@ -41,14 +42,30 @@ impl Ex {
         !matches!(self.integer, None | Some(Integer::Literal(_)))
     }
 
-    fn wide(code: String) -> Self {
+    /// Whether it already is a Rust integer. Arithmetic on others is cheaper as they are.
+    pub(super) fn is_whole(&self) -> bool {
+        !matches!(
+            self.integer,
+            None | Some(Integer::Literal(_) | Integer::Proven(_))
+        )
+    }
+
+    /// An `f64` that is proven to be an integer.
+    pub(super) fn known_whole(code: String) -> Self {
+        Self {
+            integer: Some(Integer::Proven(code.clone())),
+            ..Self::number(code).simple()
+        }
+    }
+
+    pub(super) fn wide(code: String) -> Self {
         Self::integer(Integer::Wide(code))
     }
 }
 
 /// Two integers compared, where at least one of them isn't a literal.
 pub(super) fn compared(symbol: &str, left: &Ex, right: &Ex) -> Option<Ex> {
-    if !left.is_counted() && !right.is_counted() {
+    if !left.is_whole() && !right.is_whole() {
         return None;
     }
     let (x, y) = (left.whole()?, right.whole()?);
@@ -88,9 +105,13 @@ fn calculated(
 }
 
 impl<'a> Lowerer<'_, 'a> {
-    /// The range of a variable that is an `i64`.
-    pub(super) fn whole_variable(&self, symbol: SymbolId) -> Option<Range> {
-        self.variable(symbol)?.range
+    /// The range of what a target holds, if that is known.
+    pub(super) fn place_range(&self, place: &Place) -> Option<Range> {
+        match place {
+            Place::Variable(symbol) => self.variable(*symbol)?.range,
+            Place::Field(_, field) => field.range,
+            _ => None,
+        }
     }
 
     /// `left + right` and so on, as integers.
@@ -101,7 +122,7 @@ impl<'a> Lowerer<'_, 'a> {
         right: &Ex,
     ) -> Option<Ex> {
         let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
-        if !left.is_counted() && !right.is_counted() {
+        if !left.is_whole() && !right.is_whole() {
             return None;
         }
         let result = analysis.binary_range(scoping, it)?;
@@ -115,18 +136,20 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
-    /// The new value of a variable that is an integer, for `+=` and so on.
+    /// The new value of what holds an integer in the range `all`, for `+=` and so on.
     pub(super) fn whole_compound(
         &self,
         it: &AssignmentExpression<'a>,
-        symbol: SymbolId,
+        all: Range,
         left: &Ex,
         right: &Ex,
     ) -> Option<Ex> {
         let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
+        if !left.is_whole() && !right.is_whole() {
+            return None;
+        }
         let operator = it.operator.to_binary_operator()?;
         let right_range = analysis.operand_range(scoping, &it.right)?;
-        let all = self.whole_variable(symbol)?;
         let (before, result) = analysis.compound_range(it, operator, all, right_range)?;
         calculated(operator, (left, before), (right, right_range), result)
     }
@@ -154,7 +177,7 @@ impl<'a> Lowerer<'_, 'a> {
         Some(if is_pure { value.pure() } else { value })
     }
 
-    /// `++` and `--` of a variable that is an integer.
+    /// `++` and `--` of a Rust variable that is an integer.
     pub(super) fn update_whole(
         &self,
         it: &UpdateExpression<'a>,
@@ -183,6 +206,48 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             write!(code, "let {old} = {name}; {step}; {old} }}")
         };
+        Ex::wide(format!("({code})"))
+    }
+
+    /// The same of anything else that holds one, `current`. `code` is the start of a block.
+    pub(super) fn update_whole_place(
+        &mut self,
+        it: &UpdateExpression<'a>,
+        place: &Place,
+        current: &Ex,
+        all: Range,
+        is_used: bool,
+        mut code: String,
+    ) -> Ex {
+        let operator = match it.operator {
+            UpdateOperator::Increment => "+",
+            UpdateOperator::Decrement => "-",
+        };
+        let (_, after) = self.module.analysis.update_range(it, all);
+        let updated = |old: &str| {
+            Ex::wide(if after.is_exact() {
+                format!("({old} {operator} 1)")
+            } else {
+                format!("js::rounded_integer({old} {operator} 1)")
+            })
+        };
+        let current = current.to_whole();
+        if !is_used {
+            let put = self.put(place, &updated(&current));
+            return Ex::value(if code == "{ " && !put.starts_with("let ") {
+                put.trim_end_matches(';').to_owned()
+            } else {
+                format!("{code}{put} }}")
+            });
+        }
+        let (old, new) = (self.temporary("old"), self.temporary("updated"));
+        let put = self.put(place, &Ex::wide(new.clone()));
+        let result = if it.prefix { &new } else { &old };
+        let _ = write!(
+            code,
+            "let {old} = {current}; let {new} = {}; {put} {result} }}",
+            updated(&old).to_whole()
+        );
         Ex::wide(format!("({code})"))
     }
 }

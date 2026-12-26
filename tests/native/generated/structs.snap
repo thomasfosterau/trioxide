@@ -89,7 +89,7 @@ impl js::Cyclic for List_2 {
 }
 fn find_direct(
     tree: &js::Instance<Tree>,
-    key: f64,
+    key: i64,
 ) -> js::Completion<js::Nullable<Tree>> {
     let mut node = js::Nullable::of(tree.clone());
     while ((node.is_object()) && (node.reading("key")?.key.get() != key)) {
@@ -118,23 +118,29 @@ fn increment_direct() -> js::Completion<f64> {
                         code: |call| {
                             let _depth = js::Depth::enter()?;
                             let [own] = call.captures();
-                            Ok({
-                                let object = own.known_instance::<Counter>("own")?;
-                                let old = (&object).count.get();
-                                (&object).count.set(old + 1.0);
-                                old
-                            })
+                            Ok(
+                                (({
+                                    let object = own.known_instance::<Counter>("own")?;
+                                    let old = (&object).count.get();
+                                    let updated = js::rounded_integer(old + 1);
+                                    (&object).count.set(updated);
+                                    old
+                                }) as f64),
+                            )
                         },
                     }),
                 ),
             );
     }
-    return Ok({
-        let object = COUNTER_2.with(|it| it.known("counter"))?;
-        let old = (&object).count.get();
-        (&object).count.set(old + 1.0);
-        old + 1.0
-    });
+    return Ok(
+        (({
+            let object = COUNTER_2.with(|it| it.known("counter"))?;
+            let old = (&object).count.get();
+            let updated = js::rounded_integer(old + 1);
+            (&object).count.set(updated);
+            updated
+        }) as f64),
+    );
 }
 fn names_direct(branch: &js::Nullable<Branch>) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
@@ -150,7 +156,7 @@ fn names_direct(branch: &js::Nullable<Branch>) -> js::Completion<js::JsString> {
 }
 struct Leaf {
     name: js::Field<js::OptionalString>,
-    weight: ::std::cell::Cell<f64>,
+    weight: ::std::cell::Cell<i64>,
 }
 fn leaf_constructor_direct(
     this: &js::Instance<Leaf>,
@@ -164,13 +170,13 @@ fn leaf_new_2(argument_0: &js::JsString) -> js::Completion<js::Instance<Leaf>> {
         name: ::std::default::Default::default(),
         weight: ::std::default::Default::default(),
     });
-    this.weight.set(1.0);
+    this.weight.set(1_i64);
     self::leaf_constructor_direct(&this, argument_0)?;
     Ok(this)
 }
 struct Tree {
     header: js::Header,
-    key: ::std::cell::Cell<f64>,
+    key: ::std::cell::Cell<i64>,
     left: js::Link<Tree>,
     right: js::Link<Tree>,
     leaf: js::Field<js::Nullable<Leaf>>,
@@ -184,13 +190,13 @@ impl js::Cyclic for Tree {
         links.link(&self.right);
     }
 }
-fn tree_constructor_direct(this: &js::Instance<Tree>, key: f64) -> js::Completion {
+fn tree_constructor_direct(this: &js::Instance<Tree>, key: i64) -> js::Completion {
     (this).key.set(key);
     Ok(js::Value::Undefined)
 }
 fn tree_insert_direct(
     this: &js::Instance<Tree>,
-    key: f64,
+    key: i64,
 ) -> js::Completion<js::Instance<Tree>> {
     let _depth = js::Depth::enter()?;
     if key < this.key.get() {
@@ -240,7 +246,7 @@ fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion<js::JsString> 
         if left.is_undefined() { js::text!("none") } else { left.known_string() }
     });
 }
-fn tree_new_2(argument_0: f64) -> js::Completion<js::Instance<Tree>> {
+fn tree_new_2(argument_0: i64) -> js::Completion<js::Instance<Tree>> {
     let this = js::Instance::new(Tree {
         header: js::Header::new(),
         key: ::std::default::Default::default(),
@@ -263,7 +269,7 @@ fn listed_new(class: &js::Value, argument_0: &js::Value) -> js::Completion {
 }
 struct Counter {
     header: js::Header,
-    count: ::std::cell::Cell<f64>,
+    count: ::std::cell::Cell<i64>,
     changed: js::Link<Function>,
 }
 impl js::Cyclic for Counter {
@@ -287,12 +293,15 @@ fn counter_later_direct(this: &js::Instance<Counter>) -> js::Completion {
                 |call| {
                     let [this] = call.captures();
                     Ok(
-                        js::Value::number({
-                            let object = this.known_instance::<Counter>("this")?;
-                            let old = (&object).count.get();
-                            (&object).count.set(old + 1.0);
-                            old + 1.0
-                        }),
+                        js::Value::number(
+                            (({
+                                let object = this.known_instance::<Counter>("this")?;
+                                let old = (&object).count.get();
+                                let updated = js::rounded_integer(old + 1);
+                                (&object).count.set(updated);
+                                updated
+                            }) as f64),
+                        ),
                     )
                 },
             ),
@@ -305,7 +314,7 @@ fn counter_new() -> js::Completion<js::Instance<Counter>> {
         count: ::std::default::Default::default(),
         changed: ::std::default::Default::default(),
     });
-    this.count.set(0.0);
+    this.count.set(0_i64);
     this.link(|it| &it.changed, js::Nullable::NULL);
     Ok(this)
 }
@@ -379,12 +388,12 @@ pub fn evaluate() -> js::Completion<()> {
             ],
             "console.log",
         )?;
-    let root = self::tree_new_2(5.0)?;
+    let root = self::tree_new_2(5_i64)?;
     {
-        let object = self::tree_insert_direct(&root, 3.0)?;
+        let object = self::tree_insert_direct(&root, 3_i64)?;
         (&object).leaf.set(js::Nullable::of(self::leaf_new_2(&js::text!("three"))?));
     }
-    let three = self::find_direct(&root, 3.0)?;
+    let three = self::find_direct(&root, 3_i64)?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &{
@@ -405,7 +414,7 @@ pub fn evaluate() -> js::Completion<()> {
                         )
                     }
                         .value(),
-                    js::Value::boolean(self::find_direct(&root, 4.0)?.is_null()),
+                    js::Value::boolean(self::find_direct(&root, 4_i64)?.is_null()),
                     copies
                         .copy(
                             &js::Nullable::of(

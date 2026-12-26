@@ -70,6 +70,7 @@ pub use self::{
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
     declared::{Declared, DeclaredShape, declared_primitive, json_parse},
+    integers::Range,
     intrinsics::Changes,
     module::Variable,
 };
@@ -506,6 +507,8 @@ pub struct Field {
     pub is_link: bool,
     /// Whether it only ever holds texts that are literals in the program, or `undefined`.
     pub is_tag: bool,
+    /// What it can be if it is an `i64`.
+    pub range: Option<Range>,
 }
 
 impl Field {
@@ -525,7 +528,7 @@ pub enum Assigned<'a> {
     /// `a.b += c` and so on.
     Compound(&'a AssignmentExpression<'a>),
     /// `++` and `--`.
-    Update,
+    Update(&'a UpdateExpression<'a>),
     /// The property of an object that a literal spreads.
     Property(&'a Expression<'a>, &'a str),
     /// Something that isn't in the source, of this type.
@@ -2594,6 +2597,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ty: ty.and_then(&instance).map_or(Type::Unknown, Type::Instance),
                 is_link: false,
                 is_tag: false,
+                range: None,
             }
         });
         let members = families.members(root);
@@ -2644,6 +2648,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ty: instance(self.slot(slot)).map_or(other, Type::Instance),
             is_link: false,
             is_tag: false,
+            range: None,
         };
         let form = self.form(kind);
         let fields = if let Some(names) = self.names(kind) {
@@ -4842,7 +4847,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.unordered.push((class, field));
                 }
                 self.join(Slot::Field(class, field), ty);
-                self.value(class, field, Assigned::Update);
+                let update = self.alloc(it);
+                self.value(class, field, Assigned::Update(update));
             } else if let Some(record) = self.record(member.object)
                 && self.is_entry(member)
             {
@@ -5349,7 +5355,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::OptionalBoolean
         | Type::String
         | Type::OptionalString
-        | Type::Tag => None,
+        | Type::Tag
+        | Type::Integer => None,
     };
     let captured = structs.iter().enumerate();
     let captured = captured.filter(|(_, it)| it.is_captured);

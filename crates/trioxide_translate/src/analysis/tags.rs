@@ -78,9 +78,10 @@ impl Analysis {
             Assigned::Value(it) => self.is_tag_value(scoping, tags, it),
             Assigned::Property(object, name) => self.is_tag_field(tags, object, name),
             Assigned::Undefined => true,
-            Assigned::Compound(_) | Assigned::Update | Assigned::Known(_) | Assigned::Result(_) => {
-                false
-            }
+            Assigned::Compound(_)
+            | Assigned::Update(_)
+            | Assigned::Known(_)
+            | Assigned::Result(_) => false,
         }
     }
 

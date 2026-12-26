@@ -89,8 +89,7 @@ impl<'a> Lowerer<'_, 'a> {
                     continue;
                 };
                 let variable = this.variable(symbol);
-                let is_same = variable
-                    .is_some_and(|it| it.ty == *given && it.range.is_none() && it.is_held());
+                let is_same = variable.is_some_and(|it| it.stored() == *given && it.is_held());
                 let is_reference = analysis.by_reference.contains(&symbol);
                 if is_same && is_reference != given.is_copied() {
                     let name = this.name(Capture::Symbol(symbol));

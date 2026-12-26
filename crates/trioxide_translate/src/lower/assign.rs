@@ -89,7 +89,6 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let name = self.name(Capture::Symbol(symbol));
         match variable.storage {
-            _ if variable.range.is_some() => format!("{name} = {};", value.to_whole()),
             Storage::Local
                 if variable.ty == Type::String
                     && let Some(added) = value.added_to(&name) =>
@@ -97,9 +96,9 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::append(&mut {name}, &[{added}])?;")
             }
             Storage::Constant | Storage::Local | Storage::Fixed => {
-                format!("{name} = {};", value.represented_as(variable.ty))
+                format!("{name} = {};", value.represented_as(variable.stored()))
             }
-            Storage::Cell => format!("{name}.set({});", value.represented_as(variable.ty)),
+            Storage::Cell => format!("{name}.set({});", value.represented_as(variable.stored())),
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 self.write_instance(&name, variable.storage, ty, value)
             }
@@ -133,11 +132,7 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     ""
                 };
-                let value = if variable.range.is_some() {
-                    value.to_whole()
-                } else {
-                    value.represented_as(variable.ty)
-                };
+                let value = value.represented_as(variable.stored());
                 // Rust can't tell of what a `null` is.
                 let is_nullish =
                     value.starts_with("js::Nullable::") && !value.starts_with("js::Nullable::of");
@@ -155,7 +150,7 @@ impl<'a> Lowerer<'_, 'a> {
                 writeln!(out, "let {mutable}{name}{ty} = {value};")
             }
             Storage::Cell => {
-                let value = value.represented_as(variable.ty);
+                let value = value.represented_as(variable.stored());
                 writeln!(out, "let {name} = ::std::cell::Cell::new({value});")
             }
             Storage::Shared
@@ -348,7 +343,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// `PutValue`, as a statement.
-    fn put(&mut self, place: &Place, value: &Ex) -> String {
+    pub(super) fn put(&mut self, place: &Place, value: &Ex) -> String {
         if let Place::Field(object, field) = place {
             return field.set(object, value);
         }
@@ -445,8 +440,8 @@ impl<'a> Lowerer<'_, 'a> {
         let mut left = self.get(place, self.before(target));
         self.keep(&mut left, &[&it.right]);
         let right = self.expression(&it.right);
-        if let Place::Variable(symbol) = place
-            && let Some(value) = self.whole_compound(it, *symbol, &left, &right)
+        if let Some(all) = self.place_range(place)
+            && let Some(value) = self.whole_compound(it, all, &left, &right)
         {
             return value;
         }
@@ -484,6 +479,12 @@ impl<'a> Lowerer<'_, 'a> {
         );
         let value = self.assigned_value(it, target, &place);
         let name = self.temporary("assigned");
+        if value.is_counted() {
+            let bound = Ex::wide(name.clone());
+            let put = self.put(&place, &bound);
+            let _ = write!(code, "let {name} = {}; {put} {name} }}", value.to_whole());
+            return Ex::wide(format!("({code})"));
+        }
         let ty = value.ty;
         let _ = write!(code, "let {name} = {};", value.represented_as(ty));
         let bound = Ex {
@@ -613,7 +614,8 @@ impl<'a> Lowerer<'_, 'a> {
         let mut code = "{ ".to_owned();
         let place = self.place(&it.argument, &[], true, &mut code);
         if let Place::Variable(symbol) = place
-            && let Some(all) = self.whole_variable(symbol)
+            && let Some(variable) = self.variable(symbol)
+            && let (Storage::Local, Some(all)) = (variable.storage, variable.range)
         {
             return self.update_whole(it, symbol, all, is_used);
         }
@@ -633,6 +635,11 @@ impl<'a> Lowerer<'_, 'a> {
             });
         }
         let current = self.get(&place, self.before(&it.argument)).defined();
+        if let Some(all) = self.place_range(&place)
+            && current.is_whole()
+        {
+            return self.update_whole_place(it, &place, &current, all, is_used, code);
+        }
         if current.ty == Type::Number {
             return self.update_number(&place, &current, it, is_used, code);
         }

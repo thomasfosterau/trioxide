@@ -36,14 +36,14 @@ impl js::List for List {
 fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn shape_made_direct() -> js::Completion<f64> {
-    return Ok(SHAPE_MADE.number());
+fn shape_made_direct() -> js::Completion<i64> {
+    return Ok(js::known_integer(SHAPE_MADE.number()));
 }
 struct Shape {
     class: u32,
     name: js::Field<js::OptionalString>,
     tags: js::Field<js::Value>,
-    side: ::std::cell::Cell<f64>,
+    side: ::std::cell::Cell<i64>,
 }
 fn shape_constructor_direct(
     this: &js::Instance<Shape>,
@@ -92,7 +92,7 @@ fn shape_init(
     self::shape_constructor_direct(this, argument_0)?;
     Ok(())
 }
-fn square_constructor_direct(this: &js::Instance<Shape>, side: f64) -> js::Completion {
+fn square_constructor_direct(this: &js::Instance<Shape>, side: i64) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let _ = {
         self::shape_init(this, &js::text!("square"))?;
@@ -103,7 +103,7 @@ fn square_constructor_direct(this: &js::Instance<Shape>, side: f64) -> js::Compl
 }
 fn square_area_direct(this: &js::Instance<Shape>) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    return Ok(js::number_exponentiate(this.side.get(), 2.0));
+    return Ok(js::number_exponentiate((this.side.get() as f64), 2.0));
 }
 fn square_describe_direct(
     this: &js::Instance<Shape>,
@@ -115,11 +115,11 @@ fn square_describe_direct(
             .concat([js::ListPart::Element(js::string!("!"))])?,
     );
 }
-fn square_init(this: &js::Instance<Shape>, argument_0: f64) -> js::Completion<()> {
+fn square_init(this: &js::Instance<Shape>, argument_0: i64) -> js::Completion<()> {
     self::square_constructor_direct(this, argument_0)?;
     Ok(())
 }
-fn square_new_2(argument_0: f64) -> js::Completion<js::Instance<Shape>> {
+fn square_new_2(argument_0: i64) -> js::Completion<js::Instance<Shape>> {
     let this = js::Instance::new(Shape {
         class: 1,
         name: ::std::default::Default::default(),
@@ -143,12 +143,12 @@ pub fn evaluate() -> js::Completion<()> {
                         .copy(
                             &js::Nullable::of(
                                 self::square_describe_direct(
-                                    &self::square_new_2(3.0)?,
+                                    &self::square_new_2(3_i64)?,
                                     &js::Value::Undefined,
                                 )?,
                             ),
                         ),
-                    js::Value::number(self::shape_made_direct()?),
+                    js::Value::number((self::shape_made_direct()? as f64)),
                 ];
                 copies.finish(values)
             },

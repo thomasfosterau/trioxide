@@ -1024,11 +1024,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   be code of the program, which could change what is stored.
 - `[a[i], a[j]] = [a[j], a[i]]` assigns through constants and makes no array
   (`trioxide_translate`'s `patterns.rs`), if the program can't change how arrays are iterated.
-- A variable that only ever holds integers is an `i64`, such as a counter, an index or a sum of
-  lengths (`trioxide_translate`'s `integers.rs`). The analysis gives the range of a value up to
-  2^53. Beyond that the translation follows sums itself, and code whose result can get that
-  large rounds it as a Number would be. `-0` is no integer, so a variable that could be `-0`
-  stays an `f64`.
+- What only ever holds integers is an `i64`: a variable such as a counter, an index or a sum of
+  lengths, a field of a struct, a parameter or what a function returns (`trioxide_translate`'s
+  `integers.rs` and `analysis/ranges.rs`). Their ranges depend on each other, so they are found
+  for the whole program at once: each starts empty and grows until it holds everything the place
+  is given. The analysis gives the range of a value up to 2^53. Beyond that the translation
+  follows sums itself, and code whose result can get that large rounds it as a Number would be.
+  `-0` is no integer, so what could be `-0` stays an `f64`, and so does what comes from outside,
+  such as `JSON.parse`.
 - A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
   `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,

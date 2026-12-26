@@ -5,6 +5,7 @@
 //! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
 //! whether its uses need the check.
 
+mod ranges;
 mod tags;
 
 use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
@@ -39,7 +40,7 @@ use crate::{
     declared::declared_primitive,
     facts::Known,
     globals::{self, Pattern},
-    integers::Range,
+    integers::{Range, Source},
     intrinsics::Changes,
     module::{Graph, Links, Module},
     names::Names,
@@ -48,7 +49,7 @@ use crate::{
     strings::StringMethod,
     structs::{
         self, Callback, Candidate, FieldValues, Form, InstanceType, Items, ListMethod,
-        LoopVariables, MapMethod, Others, Primitive, Results, Struct, Structs,
+        LoopVariables, MapMethod, Others, Primitive, Results, Struct, StructId, Structs,
     },
 };
 
@@ -147,7 +148,11 @@ impl Type {
     pub fn is_copied(self) -> bool {
         matches!(
             self,
-            Self::Number | Self::Boolean | Self::OptionalNumber | Self::OptionalBoolean
+            Self::Number
+                | Self::Integer
+                | Self::Boolean
+                | Self::OptionalNumber
+                | Self::OptionalBoolean
         )
     }
 }
@@ -207,6 +212,8 @@ pub enum Type {
     /// How fields that [`structs::Field::is_tag`] is for keep a String or `undefined`. No value has
     /// this type.
     Tag,
+    /// How variables, fields and so on that only hold integers keep a Number. No value has this type.
+    Integer,
 }
 
 impl Type {
@@ -228,7 +235,7 @@ impl Type {
             Self::Number | Self::OptionalNumber => Self::OptionalNumber,
             Self::Boolean | Self::OptionalBoolean => Self::OptionalBoolean,
             Self::String | Self::OptionalString => Self::OptionalString,
-            Self::Instance(_) | Self::Any | Self::Tag => Self::Any,
+            Self::Instance(_) | Self::Any | Self::Tag | Self::Integer => Self::Any,
         }
     }
 
@@ -274,6 +281,14 @@ impl Variable {
     pub fn is_held(self) -> bool {
         matches!(self.storage, Storage::Local | Storage::Fixed)
     }
+
+    /// The type of what the Rust variable holds.
+    pub fn stored(self) -> Type {
+        match self.storage {
+            Storage::Local | Storage::Cell if self.range.is_some() => Type::Integer,
+            _ => self.ty,
+        }
+    }
 }
 
 /// A `#name` of a class.
@@ -299,6 +314,8 @@ pub struct Direct {
     pub needs_object: bool,
     /// The type of what it returns.
     pub returns: Type,
+    /// What it can return if that is an `i64`.
+    pub range: Option<Range>,
     return_statements: Vec<NodeId>,
     /// Whether it may complete without a `return`, as far as that is obvious.
     pub can_complete: bool,
@@ -321,6 +338,7 @@ pub struct ImportedFunction {
     pub module: usize,
     pub function: NodeId,
     pub returns: Type,
+    pub range: Option<Range>,
     pub is_async: bool,
 }
 
@@ -1434,6 +1452,7 @@ impl<'a> Collector<'_, 'a> {
             } else {
                 Type::Unknown
             },
+            range: None,
             return_statements,
             can_complete,
             is_constructor: false,
@@ -1501,6 +1520,7 @@ impl<'a> Collector<'_, 'a> {
             } else {
                 Type::Unknown
             },
+            range: None,
             return_statements,
             can_complete,
             is_constructor: false,
@@ -1763,6 +1783,7 @@ pub fn analyse(
     }
     infer_types(&mut analyses, structs, &parts);
     tags::find(&mut analyses, &parts);
+    ranges::find(&mut analyses, &parts);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
         analysis.finish(parts);
     }
@@ -2188,6 +2209,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 module,
                 function,
                 returns: Type::Unknown,
+                range: None,
                 is_async: false,
             };
             (call, function)
@@ -2200,6 +2222,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     module,
                     function,
                     returns: Type::Unknown,
+                    range: None,
                     is_async: false,
                 };
                 (classes, function)
@@ -2280,8 +2303,6 @@ impl Analysis {
                 self.by_reference.insert(*symbol);
             }
         }
-        let given = parts.passed.iter().map(|it| it.symbol);
-        self.find_integers(&collector, &given.collect());
         let mut frames = collector.frames;
         for name in &mut self.private_names {
             name.frame = home(&frames, name.frame);
@@ -2738,6 +2759,14 @@ impl Direct {
         self.is_value
     }
 
+    /// The type of what the Rust function returns.
+    pub fn result(&self) -> Type {
+        match self.range {
+            Some(_) => Type::Integer,
+            None => self.returns,
+        }
+    }
+
     /// What its caller does with what it returns.
     pub fn results(&self) -> Results {
         let results = self.callback.and_then(|(method, _)| method.callback());
@@ -2910,7 +2939,7 @@ impl Analysis {
     /// The type of the parameter at `index` of a function.
     pub fn parameter(&self, function: &Direct, index: usize) -> (SymbolId, Type) {
         let symbol = function.parameters[index];
-        (symbol, self.variables[&symbol].ty)
+        (symbol, self.variables[&symbol].stored())
     }
 
     /// Turns `const`s with numeric values into Rust constants.
@@ -3202,7 +3231,7 @@ impl Analysis {
                             .to_binary_operator()
                             .map_or(Type::Any, |operator| binary_type(operator, current, right))
                     }
-                    structs::Assigned::Update => match current {
+                    structs::Assigned::Update(_) => match current {
                         Type::Number | Type::Unknown => current,
                         _ => Type::Any,
                     },
@@ -3845,6 +3874,33 @@ impl Analysis {
         let fields = &self.structs.all[object.of.0].fields;
         let field = fields.iter().find(|field| field.name == name)?;
         Some((object, field))
+    }
+
+    /// The struct and the number of that field.
+    pub fn field_place(&self, object: &Expression<'_>, name: &str) -> Option<(StructId, usize)> {
+        let of = self.structs.types.get(&object.node_id())?.of;
+        let fields = &self.structs.all[of.0].fields;
+        let index = fields.iter().position(|field| field.name == name)?;
+        Some((of, index))
+    }
+
+    /// Whether a call or getter calls one function or several directly.
+    pub fn calls_directly(&self, call: NodeId) -> bool {
+        self.dispatches.contains_key(&call)
+            || self.imported_calls.contains_key(&call)
+            || self.direct_calls.contains_key(&call)
+    }
+
+    /// The range of what a variable and so on keeps, or gives.
+    pub fn source_range(&self, source: Source) -> Option<Range> {
+        match source {
+            Source::Variable(symbol) => self.variables[&symbol].range,
+            Source::Field(of, index) => self.structs.all[of.0].fields[index].range,
+            Source::Call(call) => match self.imported_calls.get(&call) {
+                Some(function) => function.range,
+                None => self.direct.get(self.direct_calls.get(&call)?)?.range,
+            },
+        }
     }
 
     /// The type of what a declarator's pattern gives a variable.

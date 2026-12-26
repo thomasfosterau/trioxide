@@ -70,19 +70,19 @@ fn list_new_3<const N: usize>(
 ) -> js::Instance<List_3> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
+fn sieve_direct(limit: i64) -> js::Completion<js::Instance<List_3>> {
     let _depth = js::Depth::enter()?;
     let composite = self::list_new([
         js::OptionalNumber::from(1.0),
         js::OptionalNumber::from(1.0),
     ]);
     let primes = self::list_new_3([]);
-    while f64::from(composite.length()) <= limit {
+    while i64::from(composite.length()) <= limit {
         composite.push(js::OptionalNumber::from(0.0))?;
     }
     {
         let mut i = 2_i64;
-        while (i as f64) <= limit {
+        while i <= limit {
             'next2: {
                 if composite.at(i).is_true() {
                     break 'next2;
@@ -90,7 +90,7 @@ fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
                 primes.push(js::OptionalNumber::from((i as f64)))?;
                 {
                     let mut j = (i as f64) * (i as f64);
-                    while j <= limit {
+                    while j <= (limit as f64) {
                         {
                             {
                                 let index = j;
@@ -114,13 +114,13 @@ fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
 }
 fn find_direct(
     numbers: &js::Instance<List_3>,
-    wanted: f64,
+    wanted: i64,
 ) -> js::Completion<js::OptionalNumber> {
     {
         let mut iterator = numbers.clone().iterate();
         while let Some(value) = iterator.next() {
             let number = value.number();
-            if number >= wanted {
+            if number >= (wanted as f64) {
                 return Ok(js::OptionalNumber::from(number));
             }
         }
@@ -133,16 +133,14 @@ fn first_direct(rows: &js::Instance<List_2>) -> js::Completion<f64> {
         if left.is_undefined() { -1.0 } else { left.number() }
     });
 }
-fn mix_direct(hash: f64, word: f64) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
+fn mix_direct(hash: i64, word: i64) -> js::Completion<i64> {
     let scrambled = i64::from(
-        ((js::number_to_int32(word) << 15)
-            | (js::number_to_uint32(word) >> 17).cast_signed())
+        (((word as i32) << 15) | ((word as u32) >> 17).cast_signed())
             .wrapping_mul((461845907_i32)),
     );
     return Ok(
-        f64::from(
-            (((!(js::number_to_int32(hash) ^ (scrambled as i32))).cast_unsigned() >> 0)
+        i64::from(
+            (((!((hash as i32) ^ (scrambled as i32))).cast_unsigned() >> 0)
                 .cast_signed()
                 .wrapping_mul((5_i32))) | (0_i32),
         ),
@@ -152,8 +150,8 @@ fn mix_direct(hash: f64, word: f64) -> js::Completion<f64> {
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let primes = self::sieve_direct(50.0)?;
-    let found = self::find_direct(&primes, 24.0)?;
+    let primes = self::sieve_direct(50_i64)?;
+    let found = self::find_direct(&primes, 24_i64)?;
     if !found.is_undefined() {
         js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
             .call(
@@ -181,7 +179,11 @@ pub fn evaluate() -> js::Completion<()> {
         )?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[js::Value::number(self::mix_direct(self::mix_direct(0.0, 1.0)?, 2.0)?)],
+            &[
+                js::Value::number(
+                    (self::mix_direct(self::mix_direct(0_i64, 1_i64)?, 2_i64)? as f64),
+                ),
+            ],
             "console.log",
         )?;
     Ok(())

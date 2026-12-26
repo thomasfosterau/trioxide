@@ -18,6 +18,7 @@ use oxc_syntax::{
 use super::{Body, Ex, Integer, Lowerer, expression::returned, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
+    integers::Range,
     names::Names,
     patterns,
     structs::{
@@ -106,6 +107,7 @@ pub(super) struct FieldAccess {
     pub ty: Type,
     pub is_link: bool,
     pub is_tag: bool,
+    pub range: Option<Range>,
 }
 
 impl FieldAccess {
@@ -119,6 +121,9 @@ impl FieldAccess {
         let code = format!("{receiver}.{}.get()", self.name);
         if self.is_tag {
             return tag_as(self.ty, code);
+        }
+        if self.range.is_some() {
+            return Ex::wide(code);
         }
         match self.ty {
             Type::Number => Ex::number(code).simple(),
@@ -138,6 +143,8 @@ impl FieldAccess {
         let code = format!("self.{}.get()", self.name);
         if self.is_tag {
             format!("{code}.text(&crate::TAGS)")
+        } else if self.range.is_some() {
+            format!("({code} as f64)")
         } else {
             code
         }
@@ -162,6 +169,12 @@ impl FieldAccess {
         Ex {
             code: around.wrap(&value.code),
             tag: value.tag.as_ref().map(|tag| around.wrap(tag)),
+            integer: value.integer.as_ref().and_then(|it| {
+                Some(match it {
+                    Integer::Proven(code) => Integer::Proven(around.wrap(code)),
+                    _ => Integer::Wide(around.wrap(&value.whole()?)),
+                })
+            }),
             stored,
             ..value
         }
@@ -194,6 +207,8 @@ impl FieldAccess {
     pub(super) fn stored(&self) -> Type {
         if self.is_tag {
             Type::Tag
+        } else if self.range.is_some() {
+            Type::Integer
         } else {
             stored(self.ty)
         }
@@ -947,6 +962,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn representation(&self, ty: Type) -> String {
         match ty {
             Type::Number => "f64".to_owned(),
+            Type::Integer => "i64".to_owned(),
             Type::Boolean => "bool".to_owned(),
             Type::String => "js::JsString".to_owned(),
             Type::OptionalNumber => "js::OptionalNumber".to_owned(),
@@ -984,6 +1000,7 @@ impl<'a> Lowerer<'_, 'a> {
             ty: field.ty,
             is_link: field.is_link,
             is_tag: field.is_tag,
+            range: field.range,
         })
     }
 
@@ -1005,6 +1022,7 @@ impl<'a> Lowerer<'_, 'a> {
         for (field, rust) in structure.fields.iter().zip(&names.fields) {
             let ty = match field.ty {
                 _ if field.is_tag => "::std::cell::Cell<js::Tag>".to_owned(),
+                _ if field.range.is_some() => "::std::cell::Cell<i64>".to_owned(),
                 ty if ty.is_copied() => {
                     format!("::std::cell::Cell<{}>", self.representation(field.ty))
                 }
@@ -1097,6 +1115,7 @@ impl<'a> Lowerer<'_, 'a> {
             ty: field.ty,
             is_link: field.is_link,
             is_tag: field.is_tag,
+            range: field.range,
         }
     }
 
@@ -1588,7 +1607,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let receiver = receiver(&instance, name);
         let path = self.item(place.0, &self.names.direct[place.0][&place.1]);
-        Some(returned(function.returns, format!("{path}({receiver})?")))
+        Some(returned(function.result(), format!("{path}({receiver})?")))
     }
 
     /// Calls the method of an instance's class. `error` is thrown if it has none, unless

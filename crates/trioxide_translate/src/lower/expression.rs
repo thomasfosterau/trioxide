@@ -1924,6 +1924,7 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
 /// What a Rust function returned.
 pub(super) fn returned(ty: Type, code: String) -> Ex {
     match ty {
+        Type::Integer => Ex::wide(code),
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
         Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
