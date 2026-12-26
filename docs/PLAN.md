@@ -1197,6 +1197,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables that the program tests for other values (`typeof`, `null`, `??`, and `!`, `&&` and `||`
   for Numbers and Strings) or converts, what a `catch` caught or an `as` asserts, timers, which the types of
   browsers say are Numbers, and everything without `strictNullChecks`.
+- A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
+  which leads to the original files. The bundle stays what is compiled. A variable gets the type
+  that the map's place for its name has in the original file, if a trusted variable is declared
+  there and has the same name, or one like `name$1`. JavaScript files need types in comments
+  (`@param {string}`); those in which TypeScript finds a value of another type than declared, or a
+  `null`, aren't trusted, as nothing says that their authors use strict types. Files that a
+  framework compiles (`.svelte.ts`) aren't used.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

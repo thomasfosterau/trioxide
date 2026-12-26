@@ -100,6 +100,7 @@ fn load_oracle(corpus: &Corpus) -> TsrsOracle {
         tsconfig: None,
         modules: &corpus.sources(),
         check: false,
+        check_js: false,
     });
     oracle.flush();
     oracle

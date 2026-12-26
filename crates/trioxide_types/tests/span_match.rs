@@ -167,6 +167,7 @@ fn match_rate_is_at_least_99_percent() {
         tsconfig: None,
         modules: &modules,
         check: false,
+        check_js: false,
     });
 
     let (mut identifiers, mut members, mut calls) =
