@@ -23,7 +23,7 @@ use crate::{
     patterns,
     structs::{
         Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place, Struct,
-        StructClass, StructId, Taken, element_name, parts, taken_apart,
+        StructClass, StructId, Taken, element_name, object_assign, parts, taken_apart,
     },
 };
 
@@ -840,7 +840,7 @@ impl<'a> Lowerer<'_, 'a> {
         let index = self.expression(index);
         match index.ty {
             Type::Number => index.index(),
-            _ => index.represented_as(Type::OptionalNumber),
+            _ => index.optional_index(),
         }
     }
 
@@ -849,7 +849,7 @@ impl<'a> Lowerer<'_, 'a> {
         let arguments = self.operands(arguments);
         let indexes = arguments.iter().map(|index| match index.ty {
             Type::Number => index.code.clone(),
-            _ => index.represented_as(Type::OptionalNumber),
+            _ => index.optional_index(),
         });
         indexes.collect()
     }
@@ -1166,6 +1166,7 @@ impl<'a> Lowerer<'_, 'a> {
         match ty {
             Type::Number => "f64".to_owned(),
             Type::Integer => "i64".to_owned(),
+            Type::OptionalInteger => "js::OptionalInteger".to_owned(),
             Type::Boolean => "bool".to_owned(),
             Type::BigInt(width) => width.representation().to_owned(),
             Type::String => "js::JsString".to_owned(),
@@ -1182,7 +1183,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Type::Mixed(of) => format!("js::Mixed<{}>", self.type_name(of)),
             Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
-            Type::Any | Type::Unknown | Type::Undefined => "js::Value".to_owned(),
+            Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => {
+                "js::Value".to_owned()
+            }
         }
     }
 
@@ -1730,6 +1733,61 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         let _ = write!(code, "{new}({}) }}", arguments.join(", "));
         Some(Ex::instance(code, ty))
+    }
+
+    /// `Object.assign(target, source)` as a statement, if that assigns fields.
+    pub(super) fn assign_fields(&mut self, it: &CallExpression<'a>) -> Option<String> {
+        let lacked = self.module.analysis.structs.assigns.get(&it.node_id.get());
+        let lacked = lacked.cloned()?;
+        let (target, source) = object_assign(it)?;
+        let (Type::Instance(to), Type::Instance(from)) =
+            (self.type_of(target), self.type_of(source))
+        else {
+            return None;
+        };
+        let (to_name, from_name) = (self.temporary("target"), self.temporary("source"));
+        let target = self.expression(target);
+        let source = self.expression(source);
+        let start = format!(
+            "let {to_name} = {}; let {from_name} = {};",
+            target.by_ref(),
+            source.by_ref()
+        );
+        let mut sets = String::new();
+        let fields = self.field_names(to.of);
+        for (index, name) in self.field_names(from.of).iter().enumerate() {
+            let Some(field) = fields.iter().position(|field| field == name) else {
+                continue;
+            };
+            let value = self.field_access(from.of, index).get(&from_name);
+            let access = self.field_access(to.of, field);
+            if lacked.contains(name) {
+                let value = Ex {
+                    ty: value.ty,
+                    ..Ex::value(value.represented_as(value.ty))
+                };
+                let set = access.set(
+                    &to_name,
+                    &Ex {
+                        code: "value".to_owned(),
+                        ..value.clone()
+                    },
+                );
+                let _ = write!(
+                    sets,
+                    "{{ let value = {}; if !value.is_undefined() {{ {set} }} }}",
+                    value.code
+                );
+            } else {
+                sets.push_str(&access.set(&to_name, &value));
+            }
+        }
+        let sets = if from.is_nullable {
+            format!("if let Some({from_name}) = {from_name}.object() {{ {sets} }}")
+        } else {
+            sets
+        };
+        Some(format!("{{ {start} {sets} }}\n"))
     }
 
     /// The function that makes objects of a kind, of one of its variants if there are any.

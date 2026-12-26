@@ -58,6 +58,15 @@ pub fn put_element(value: &Value, property: &Value, new: Value) -> Completion<()
     put_value(value, &to_property_key(property)?, new)
 }
 
+/// [`put_element`] with Numbers.
+#[inline]
+pub fn put_number_element(value: &Value, index: f64, new: f64) -> Completion<()> {
+    if super::object::set_number_element(value, index, new) {
+        return Ok(());
+    }
+    put_element(value, &Value::number(index), Value::number(new))
+}
+
 /// `super.key = value`.
 pub fn put_super(base: &Value, key: &PropertyKey, value: Value, this: &Value) -> Completion<()> {
     match base {

@@ -51,9 +51,12 @@ impl<L: List> Instance<L> {
         &self,
         mut visit: impl FnMut(L::Element, u32) -> Completion<ControlFlow<B>>,
     ) -> Completion<Option<B>> {
-        let length = self.elements().0.borrow().length();
+        let length = self.length();
         for index in 0..length {
-            let element = self.elements().0.borrow().present_at(index);
+            let element = match self.elements().quick(i64::from(index), L::Element::clone) {
+                Ok(element) => Some(element),
+                Err(_) => self.elements().borrow().present_at(index),
+            };
             if let Some(element) = element
                 && let ControlFlow::Break(result) = visit(element, index)?
             {
@@ -107,7 +110,7 @@ impl<L: List> Instance<L> {
         &self,
         mut test: impl FnMut(L::Element, f64) -> Completion<bool>,
     ) -> Completion<Option<(L::Element, f64)>> {
-        let length = self.elements().0.borrow().length();
+        let length = self.length();
         for index in 0..length {
             let index = f64::from(index);
             let element = self.at(index);
@@ -143,7 +146,7 @@ impl<L: List> Instance<L> {
         &self,
         mut callback: impl FnMut(L::Element, f64) -> Completion<M::Element>,
     ) -> Completion<Instance<M>> {
-        let length = self.elements().0.borrow().length();
+        let length = self.length();
         let mut mapped = Contents::default();
         self.visit(|element, index| {
             let index = f64::from(index);
@@ -161,7 +164,7 @@ impl<L: List> Instance<L> {
         &self,
         mut callback: impl FnMut(L::Element, f64) -> Completion<Value>,
     ) -> Completion<Value> {
-        let length = self.elements().0.borrow().length();
+        let length = self.length();
         let mut mapped = Vec::new();
         self.visit(|element, index| {
             let value = callback(element, f64::from(index))?;
@@ -259,9 +262,9 @@ impl<L: List> Instance<L> {
         &self,
         sort: impl FnOnce(Vec<L::Element>) -> Completion<Vec<L::Element>>,
     ) -> Completion<Self> {
-        let length = self.elements().0.borrow().length();
+        let length = self.length();
         let undefined = L::Element::default();
-        let elements = self.elements().0.borrow();
+        let elements = self.elements().borrow();
         let present = elements.present().map(|(_, element)| element.clone());
         let (missing, values): (Vec<_>, Vec<_>) =
             present.partition(|element| element.is_same(&undefined));
@@ -273,7 +276,7 @@ impl<L: List> Instance<L> {
             next += 1;
         }
         for index in next..length {
-            let _old = self.elements().0.borrow_mut().delete(index);
+            let _old = self.elements().change().delete(index);
         }
         Ok(self.clone())
     }

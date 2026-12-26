@@ -7,14 +7,20 @@
 mod callbacks;
 mod changes;
 mod dense;
+mod integer;
 mod lent;
+mod view;
 
-use std::{any::Any, cell::RefCell, mem, ops::Range, rc::Rc};
+use std::{any::Any, mem, ops::Range, rc::Rc};
 
 use rustc_hash::FxHashMap;
 
-pub use self::changes::ListPart;
 use self::dense::Dense;
+pub use self::{
+    changes::ListPart,
+    integer::{OptionalInteger, is_at_least, is_at_most, is_greater, is_less},
+    view::Elements,
+};
 
 use crate::{
     Completion, Throw, Value,
@@ -462,6 +468,22 @@ pub trait ListKey: Copy {
         to_index(self.number())
     }
 
+    /// That index, or perhaps a larger integer if there is none.
+    #[inline]
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::float_cmp,
+        reason = "only a number that is an integer survives this unchanged"
+    )]
+    fn place(self) -> Option<usize> {
+        let index = known_integer(self.number());
+        if index as f64 == self.number() {
+            usize::try_from(index.cast_unsigned()).ok()
+        } else {
+            None
+        }
+    }
+
     /// The Number, unless it is `undefined`.
     fn defined(self) -> Option<f64> {
         let number = self.number();
@@ -482,6 +504,31 @@ impl ListKey for f64 {
 
     fn value(self) -> Value {
         Value::number(self)
+    }
+}
+
+impl ListKey for OptionalInteger {
+    #[inline]
+    fn number(self) -> f64 {
+        self.number()
+    }
+
+    fn bits(self) -> u64 {
+        self.optional().bits()
+    }
+
+    fn value(self) -> Value {
+        self.optional().value()
+    }
+
+    #[inline]
+    fn index(self) -> Option<u32> {
+        u32::try_from(self.0).ok()
+    }
+
+    #[inline]
+    fn place(self) -> Option<usize> {
+        i64::from(self.0).place()
     }
 }
 
@@ -506,6 +553,12 @@ impl ListKey for i64 {
     fn index(self) -> Option<u32> {
         u32::try_from(self).ok().filter(|index| *index != u32::MAX)
     }
+
+    #[inline]
+    fn place(self) -> Option<usize> {
+        // Negative ones become larger than any index.
+        usize::try_from(self.cast_unsigned()).ok()
+    }
 }
 
 impl ListKey for OptionalNumber {
@@ -527,9 +580,7 @@ impl ListKey for OptionalNumber {
     }
 }
 
-/// The elements of a list.
-pub struct Elements<T: ListElement>(pub(crate) RefCell<Contents<T>>);
-
+/// What a list holds.
 pub(crate) struct Contents<T: ListElement> {
     /// The elements from 0.
     dense: Dense<T>,
@@ -614,6 +665,17 @@ impl<T: ListElement> Contents<T> {
         }
         contents.tidy();
         contents
+    }
+
+    /// Where the elements are, and how many, or 0 if some are holes or kept elsewhere.
+    #[inline]
+    fn stored(&mut self) -> (*mut T, usize) {
+        let count = if self.sparse.is_none() {
+            self.dense.len()
+        } else {
+            0
+        };
+        (self.dense.first(), count)
     }
 
     fn sparse_part(&mut self) -> &mut Sparse<T> {
@@ -781,15 +843,6 @@ impl<T: ListElement> Contents<T> {
         self.set_other(key, value)
     }
 
-    /// Swaps two elements, unless one of them may be missing.
-    fn swap(&mut self, i: usize, j: usize) -> bool {
-        let is_present = self.sparse.is_none() && i.max(j) < self.dense.len();
-        if is_present {
-            self.dense.swap(i, j);
-        }
-        is_present
-    }
-
     #[cold]
     fn set_other(&mut self, key: impl ListKey, value: T) -> T {
         let sparse = self.sparse_part();
@@ -847,65 +900,36 @@ impl<T: ListElement> Contents<T> {
     }
 }
 
-impl<T: ListElement> Default for Elements<T> {
-    fn default() -> Self {
-        Self(RefCell::default())
-    }
-}
-
 impl<T: ListElement> Elements<T> {
-    /// How many there are.
-    pub(crate) fn length(&self) -> u32 {
-        self.look(Contents::length)
-    }
-
-    /// The contents, for as long as the compiler knows that nothing changes the list.
-    #[inline]
-    fn lent(&self) -> &Contents<T> {
-        // SAFETY: the compiler found that nothing which runs while this is used changes the list,
-        // and the list lives that long.
-        match unsafe { self.0.try_borrow_unguarded() } {
-            Ok(contents) => contents,
-            Err(_) => unreachable!("nothing reads a list while it changes"),
-        }
-    }
-
-    /// What `look` gets of the contents. Unlike `borrow` this writes nothing, which would be most
-    /// of the work of reading an element. `look` must not run code that could change the list.
-    #[inline]
-    fn look<R>(&self, look: impl FnOnce(&Contents<T>) -> R) -> R {
-        // SAFETY: nothing changes the contents until `look` is done, as its callers only copy
-        // values and read fields, which runs no code of the program.
-        match unsafe { self.0.try_borrow_unguarded() } {
-            Ok(contents) => look(contents),
-            Err(_) => unreachable!("nothing reads a list while it changes"),
-        }
-    }
-
     /// The elements that aren't holes, with their indexes in order.
     pub(crate) fn with_indexes(&self) -> Vec<(u32, T)> {
-        let part = self.0.borrow();
+        let part = self.borrow();
         part.present()
             .map(|(index, value)| (index, value.clone()))
             .collect()
     }
 
-    /// The one with this index.
+    /// What `read` gets of the element with a key. It must not run code that could change the list.
     #[inline]
-    pub(crate) fn get(&self, index: u32) -> T {
-        self.look(|it| it.get(f64::from(index)))
+    fn read<R>(&self, key: impl ListKey, read: impl FnOnce(&T) -> R) -> R {
+        match self.quick(key, read) {
+            Ok(result) => result,
+            Err(read) => self.borrow().read(key, read),
+        }
+    }
+
+    /// The one with a key.
+    #[inline]
+    pub(crate) fn get(&self, key: impl ListKey) -> T {
+        self.read(key, T::clone)
     }
 
     /// The elements of an array literal.
     pub fn new(values: impl IntoIterator<Item = T>) -> Self {
-        Self(RefCell::new(Contents {
+        Self::of(Contents {
             dense: values.into_iter().collect(),
             sparse: None,
-        }))
-    }
-
-    fn of(contents: Contents<T>) -> Self {
-        Self(RefCell::new(contents))
+        })
     }
 }
 
@@ -914,7 +938,7 @@ impl<T: ListElement> Drop for Elements<T> {
     fn drop(&mut self) {
         // Long chains of lists would overflow the stack.
         if mem::needs_drop::<T>() && heap::is_stack_deep() {
-            let contents = mem::take(self.0.get_mut());
+            let contents = self.clear();
             let others = contents
                 .sparse
                 .into_iter()
@@ -974,20 +998,21 @@ impl<L: List> Instance<L> {
 
     /// `new Array(length).fill(value)`.
     pub fn filled(length: u32, value: L::Element) -> Self {
-        let elements = Elements::default();
-        elements.0.borrow_mut().dense = vec![value; length as usize].into();
-        Self::new(L::holding(elements))
+        Self::new(L::holding(Elements::of(Contents {
+            dense: vec![value; length as usize].into(),
+            sparse: None,
+        })))
     }
 
     /// `key in list`.
     pub fn has(&self, key: impl ListKey) -> bool {
-        self.elements().0.borrow().has(key)
+        self.elements().borrow().has(key)
     }
 
     /// `list.fill(value)`.
     #[expect(clippy::return_self_not_must_use, reason = "programs can ignore it")]
     pub fn fill(&self, value: &L::Element) -> Self {
-        let length = self.elements().0.borrow().length();
+        let length = self.length();
         for index in 0..length {
             self.set_at(f64::from(index), value.clone());
         }
@@ -996,14 +1021,14 @@ impl<L: List> Instance<L> {
 
     /// `list.indexOf(wanted)`.
     pub fn index_of(&self, wanted: &L::Element) -> f64 {
-        let position = self.elements().0.borrow().position(wanted);
+        let position = self.elements().borrow().position(wanted);
         position.map_or(-1.0, f64::from)
     }
 
     /// `list.slice(start, end)`, without the `undefined` that stands for the length.
     #[must_use]
     pub fn slice(&self, start: f64, end: Option<f64>) -> Self {
-        let elements = self.elements().0.borrow();
+        let elements = self.elements().borrow();
         let length = elements.length();
         let start = relative_index(start, length);
         let end = end.map_or(length, |end| relative_index(end, length));
@@ -1016,7 +1041,7 @@ impl<L: List> Instance<L> {
     /// `list.includes(wanted)`.
     pub fn includes(&self, wanted: &L::Element) -> bool {
         let is_wanted = |it: &L::Element| it.is_same(wanted) || it.is_nan() && wanted.is_nan();
-        let elements = self.elements().0.borrow();
+        let elements = self.elements().borrow();
         if elements.sparse.is_none() {
             return elements.dense.iter().any(is_wanted);
         }
@@ -1027,7 +1052,7 @@ impl<L: List> Instance<L> {
     /// `list.reverse()`.
     #[expect(clippy::return_self_not_must_use, reason = "programs can ignore it")]
     pub fn reverse(&self) -> Self {
-        self.elements().0.borrow_mut().reverse();
+        self.elements().change().reverse();
         self.clone()
     }
 
@@ -1053,7 +1078,7 @@ impl<L: List> Instance<L> {
     /// `list[key]`.
     #[inline]
     pub fn at(&self, key: impl ListKey) -> L::Element {
-        self.elements().look(|it| it.get(key))
+        self.elements().get(key)
     }
 
     /// What `read` gets of `list[key]`, without counting another reference to that. It must not
@@ -1064,18 +1089,14 @@ impl<L: List> Instance<L> {
         key: impl ListKey,
         read: impl FnOnce(&L::Element) -> Completion<T>,
     ) -> Completion<T> {
-        self.elements().look(|it| it.read(key, read))
+        self.elements().read(key, read)
     }
 
     /// `list[key]` where the list has it, which nothing may change while this is used. The compiler
     /// proves that.
     #[inline]
     pub fn peek(&self, key: impl ListKey) -> &L::Element {
-        let elements = self.elements().lent();
-        match key.index().and_then(|index| elements.dense.at(index)) {
-            Some(value) => value,
-            None => elements.other(key),
-        }
+        self.elements().peek(key)
     }
 
     /// Goes through the elements where the list has them. Nothing may change it until that is done,
@@ -1093,16 +1114,17 @@ impl<L: List> Instance<L> {
     pub fn set_at(&self, key: impl ListKey, value: L::Element) {
         let is_newer = self.is_newer(&value);
         // Dropped once the list can be used again.
-        let _old = self.elements().0.borrow_mut().set(key, value);
+        let _old = match self.elements().replace(key, value) {
+            Ok(old) => old,
+            Err(value) => self.elements().change().set(key, value),
+        };
         L::added(self, is_newer);
     }
 
     /// `[list[i], list[j]] = [list[j], list[i]]`.
     #[inline]
     pub fn swap(&self, i: impl ListKey, j: impl ListKey) {
-        if let (Some(i), Some(j)) = (i.index(), j.index())
-            && self.elements().0.borrow_mut().swap(i as usize, j as usize)
-        {
+        if self.elements().swap(i, j) {
             return;
         }
         let (first, second) = (self.at(j), self.at(i));
@@ -1113,16 +1135,15 @@ impl<L: List> Instance<L> {
     /// `list.push(value)`.
     #[inline]
     pub fn push(&self, value: L::Element) -> Completion<f64> {
-        let mut elements = self.elements().0.borrow_mut();
-        let length = elements.length();
-        if elements.sparse.is_none() && length < MOST_ELEMENTS - 1 {
-            let is_newer = self.is_newer(&value);
-            elements.dense.push(value);
-            drop(elements);
-            L::added(self, is_newer);
-            return Ok(f64::from(length) + 1.0);
-        }
-        drop(elements);
+        let is_newer = self.is_newer(&value);
+        let value = match self.elements().push(value) {
+            Ok(before) => {
+                L::added(self, is_newer);
+                return Ok(f64::from(before) + 1.0);
+            }
+            Err(value) => value,
+        };
+        let length = self.length();
         if length == MOST_ELEMENTS {
             // It would be a property like any other, but the length can't follow.
             self.set_at(f64::from(length), value);
@@ -1143,13 +1164,13 @@ impl<L: List> Instance<L> {
     /// `list.pop()`.
     #[inline]
     pub fn pop(&self) -> L::Element {
-        self.elements().0.borrow_mut().pop()
+        self.elements().change().pop()
     }
 
     /// `list.shift()`.
     #[inline]
     pub fn shift(&self) -> L::Element {
-        self.elements().0.borrow_mut().shift()
+        self.elements().change().shift()
     }
 
     /// Goes through the elements for a `for`-`of` loop.
@@ -1175,9 +1196,9 @@ pub fn array_length(length: f64) -> Completion<u32> {
 impl<L: List> Instance<L> {
     /// `list.join(separator)`.
     pub fn join(&self, separator: &str) -> Completion<JsString> {
-        let length = self.elements().0.borrow().length();
+        let length = self.length();
         // Holes past the elements that are stored can be many.
-        let expected = self.elements().0.borrow().dense.len() * (separator.len() + 4);
+        let expected = self.elements().borrow().dense.len() * (separator.len() + 4);
         let mut text = StringBuilder::with_capacity(expected);
         let mut total = 0;
         for index in 0..length {
@@ -1292,12 +1313,8 @@ impl<L: List> Iterator for ListIteration<L> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let list = self.list.as_ref()?;
-        let value = list.elements().look(|elements| {
-            if elements.sparse.is_none() {
-                return elements.dense.at(self.next).cloned();
-            }
-            (self.next < elements.length()).then(|| elements.get(f64::from(self.next)))
-        });
+        let elements = list.elements();
+        let value = (self.next < elements.length()).then(|| elements.get(i64::from(self.next)));
         match value {
             Some(_) => self.next += 1,
             None => self.list = None,
@@ -1337,6 +1354,59 @@ mod tests {
         assert!(list.at(undefined).is_undefined());
         list.set_at(undefined, 2.0.into());
         assert!(list.at(undefined) == 2.0 && list.at(f64::NAN) == 1.0);
+    }
+
+    /// Does the same to one and to a `Vec`, so that a place noted for quick access that is no
+    /// longer right shows.
+    #[test]
+    fn has_the_same_elements_as_a_vec() -> crate::Completion<()> {
+        let list = Instance::new(Numbers(Elements::default()));
+        let mut vec: Vec<Option<f64>> = Vec::new();
+        let mut seed = 7_u64;
+        let of = |it: Option<f64>| it.map_or(OptionalNumber::UNDEFINED, OptionalNumber::from);
+        for step in 0..20_000_u32 {
+            seed = seed.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(11);
+            let index = usize::try_from(seed >> 32).expect("a small one") % (vec.len() + 2);
+            let key = i64::try_from(index).expect("a small one");
+            let value = f64::from(step);
+            // Long and short by turns.
+            let is_growing = step / 500 % 2 == 0;
+            match seed >> 24 & 15 {
+                0..=6 if is_growing => {
+                    list.push(value.into())?;
+                    vec.push(Some(value));
+                }
+                0..=2 => assert_eq!(list.pop(), of(vec.pop().flatten())),
+                3..=5 => {
+                    let first = (!vec.is_empty()).then(|| vec.remove(0));
+                    assert_eq!(list.shift(), of(first.flatten()));
+                }
+                6 | 7 => {
+                    list.unshift(vec![value.into()])?;
+                    vec.insert(0, Some(value));
+                }
+                8..=11 => {
+                    list.set_at(key, value.into());
+                    vec.resize(vec.len().max(index + 1), None);
+                    vec[index] = Some(value);
+                }
+                12 if index < vec.len() => {
+                    list.swap(key, 0_i64);
+                    vec.swap(index, 0);
+                }
+                13 => {
+                    list.reverse();
+                    vec.reverse();
+                }
+                _ => {
+                    let known = vec.get(index).copied().flatten();
+                    assert!(list.at(key) == of(known) && list.at(value + 0.5).is_undefined());
+                }
+            }
+            assert_eq!(list.length() as usize, vec.len());
+        }
+        assert!(list.iterate().eq(vec.into_iter().map(of)));
+        Ok(())
     }
 
     struct Item(f64);

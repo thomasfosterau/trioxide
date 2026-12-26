@@ -248,6 +248,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/typed_array.rs"),
     ),
     (
+        "builtins/typed_element.rs",
+        include_str!("../../trioxide_ecma/src/builtins/typed_element.rs"),
+    ),
+    (
         "builtins/web.rs",
         include_str!("../../trioxide_ecma/src/builtins/web.rs"),
     ),
@@ -325,6 +329,14 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "list/dense.rs",
         include_str!("../../trioxide_ecma/src/list/dense.rs"),
+    ),
+    (
+        "list/integer.rs",
+        include_str!("../../trioxide_ecma/src/list/integer.rs"),
+    ),
+    (
+        "list/view.rs",
+        include_str!("../../trioxide_ecma/src/list/view.rs"),
     ),
     (
         "list/lent.rs",

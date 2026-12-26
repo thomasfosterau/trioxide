@@ -337,6 +337,15 @@ impl Program {
                 }
                 continue;
             }
+            if let AstKind::CallExpression(it) = node.kind()
+                && source.analysis.structs.assigns.contains_key(&id)
+                && let Some((target, _)) = structs::object_assign(it)
+                && let Some(ty) = source.analysis.structs.types.get(&target.node_id())
+            {
+                let count = source.analysis.structs.all[ty.of.0].fields.len();
+                (0..count).for_each(|it| add(Effect::Change(self.place(ty.of, it))));
+                continue;
+            }
             if let Some(effect) = self.effect(source, node.kind(), is_known) {
                 add(effect);
             }

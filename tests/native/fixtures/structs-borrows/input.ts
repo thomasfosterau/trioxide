@@ -175,6 +175,26 @@ function assigned(out: string[]): void {
   out.push(`${second.shown()} ${one.leaves[1]!.shown()}`);
 }
 
+/** Sets several fields at once. */
+class Settings {
+  leaf = new Leaf('first', 1);
+  name = 'settings';
+
+  update(options: { leaf: Leaf; name: string }): void {
+    Object.assign(this, options);
+  }
+}
+
+function settings(out: string[]): void {
+  const one = new Settings();
+  const leaf = one.leaf;
+  one.update({ leaf: new Leaf('second', 2), name: 'updated' });
+  out.push(`${leaf.shown()} ${one.leaf.shown()} ${one.name}`);
+  const next = one.leaf;
+  Object.assign(one, { leaf: new Leaf('third', 3) });
+  out.push(`${next.shown()} ${one.leaf.shown()}`);
+}
+
 function callbacks(out: string[]): void {
   const one = tree(5, 1, 3);
   out.push(one.leaves.reduce((all, leaf) => all + leaf.shown(), ''));
@@ -315,6 +335,7 @@ export async function main(): Promise<string[]> {
   chains(out);
   loops(out);
   assigned(out);
+  settings(out);
   callbacks(out);
   unknown(out);
   implied(out);

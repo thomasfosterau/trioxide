@@ -21,7 +21,7 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
-use trioxide_translate::typed_name;
+use trioxide_translate::{letter_of, typed_name};
 use trioxide_types::{Type, TypeOracle};
 
 use crate::originals::Originals;
@@ -129,13 +129,14 @@ pub(crate) fn trusted_variables(program: &Program<'_>) -> Vec<Span> {
 /// How a name says that its variable is of this type, or `undefined`.
 fn letter(ty: &Type) -> Option<char> {
     match ty {
+        Type::TypedArray(kind) => letter_of(*kind),
         Type::Number(_) => Some('n'),
         Type::Boolean => Some('b'),
         Type::String => Some('s'),
         Type::Union(members) => {
             let mut others = members.iter().filter(|it| !matches!(it, Type::Undefined));
             match (others.next(), others.next()) {
-                (Some(ty), None) => letter(ty),
+                (Some(ty), None) if !matches!(ty, Type::TypedArray(_)) => letter(ty),
                 _ => None,
             }
         }
