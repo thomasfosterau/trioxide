@@ -339,6 +339,9 @@ impl Analysis {
                 let range = self.bigint_range_in(scoping, value, ranges)?;
                 range.is_exact().then_some(range)?
             }
+            Expression::CallExpression(it) if let Some(read) = self.view_read(scoping, it) => {
+                read.range?
+            }
             Expression::CallExpression(it) if self.inside.contains(&it.node_id.get()) => {
                 self.code_range(scoping, it, ranges)?
             }

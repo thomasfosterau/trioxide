@@ -5,9 +5,11 @@
 //! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
 //! whether its uses need the check.
 
+mod data_views;
 mod ranges;
 mod tags;
 
+pub use data_views::ViewRead;
 use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
 
 use oxc_ast::{
@@ -388,6 +390,8 @@ pub struct Analysis {
     pub patterns: FxHashMap<SymbolId, Pattern>,
     /// The constants whose array can be on the stack.
     pub arrays: FxHashSet<SymbolId>,
+    /// The variables that only ever hold a new `DataView`.
+    views: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
     pub argument_counts: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
@@ -2282,6 +2286,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             has_ranges: false,
             patterns: FxHashMap::default(),
             arrays: stack::arrays(&collector),
+            views: data_views::find(&collector),
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
@@ -3610,11 +3615,13 @@ impl Analysis {
             {
                 Type::Number
             }
+            it if self.view_read(scoping, it).is_some() => Type::Number,
             it if self.pattern_test(scoping, it).is_some() || self.own_test(it).is_some() => {
                 Type::Boolean
             }
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
             it if self.bigint_call(scoping, it).is_some() => Type::BigInt(Width::Unknown),
+            it if let Some(function) = self.built_in(scoping, it) => function.returns,
             it if self.to_fixed(scoping, it).is_some() => Type::String,
             it if let Some((list, method)) = self.list_call(it) => {
                 match method {
@@ -3643,6 +3650,11 @@ impl Analysis {
                 }
             }
             it if let Some(ty) = self.type_of_dispatch(it.node_id.get()) => ty,
+            it if let Some(call) = self.pattern_replace(scoping, it) => match call.ty {
+                Type::Unknown => Type::Unknown,
+                Type::String | Type::OptionalString => Type::String,
+                _ => Type::Any,
+            },
             it if let Some((object, method)) = self.string_call(scoping, it)
                 && has_string_methods(ty(object)) =>
             {

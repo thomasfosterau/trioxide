@@ -163,6 +163,40 @@ impl RegExp {
         found.is_some()
     }
 
+    /// `text` with what one that isn't sticky matches replaced: the first match, or all of them if
+    /// it is global.
+    pub fn replace(
+        &self,
+        text: &JsString,
+        replacement: &Value,
+        is_remembered: bool,
+    ) -> Completion<JsString> {
+        let template = match replacement {
+            Value::String(template) => template.clone(),
+            it if it.as_callable().is_some() => JsString::empty(),
+            it => to_string(it)?,
+        };
+        let matches = if self.has('g') {
+            self.find_all(text)
+        } else {
+            self.find(text, 0).into_iter().collect()
+        };
+        if is_remembered && let Some(last) = matches.last() {
+            remember(text, last);
+        }
+        substitute(matches, text, replacement, &template)
+    }
+
+    /// All matches.
+    fn find_all(&self, text: &JsString) -> Vec<Found> {
+        let mut matches = Vec::new();
+        self.find_each(text, 0, |found| {
+            matches.push(found);
+            true
+        });
+        matches
+    }
+
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
     fn find(&self, text: &JsString, start: usize) -> Option<Found> {
         let mut first = None;
@@ -310,6 +344,43 @@ macro_rules! regexp_test {
             }),
         }
     }};
+}
+
+/// `text.replace(/pattern/, replacement)`, whose last argument is as above.
+#[macro_export]
+macro_rules! regexp_replace {
+    ($source:literal, $flags:literal, $text:expr, $replacement:expr, $is_remembered:literal) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags)
+        );
+        // The function that replaces may run this again.
+        match PATTERN.with(::std::clone::Clone::clone) {
+            Ok(pattern) => pattern.replace($text, $replacement, $is_remembered),
+            Err(error) => Err(error),
+        }
+    }};
+}
+
+/// `object.replace(/pattern/, replacement)`, or with another method, whose last argument is the
+/// code of the function.
+#[macro_export]
+macro_rules! regexp_replace_in {
+    ($source:literal, $flags:literal, $method:literal, $object:expr, $replacement:expr, $is_remembered:literal, $code:literal) => {
+        match ($object, $replacement) {
+            (object, replacement) => {
+                if let $crate::Value::String(text) = object {
+                    $crate::regexp_replace!($source, $flags, text, replacement, $is_remembered)
+                        .map($crate::Value::String)
+                } else {
+                    $crate::Method::member(object, $crate::site!($method)).and_then(|method| {
+                        let pattern = $crate::regexp!($source, $flags)?;
+                        method.call(&[pattern, $crate::Value::clone(replacement)], $code)
+                    })
+                }
+            }
+        }
+    };
 }
 
 fn construct(call: &Call<'_>) -> Completion {
@@ -656,11 +727,7 @@ fn step_over_empty(object: &Object, text: &JsString, unicode: bool) -> Completio
 /// Every match of a global expression that isn't sticky, which leaves `lastIndex` at 0.
 fn all_matches(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Vec<Found>> {
     set_last_index(object, 0)?;
-    let mut matches = Vec::new();
-    regexp.find_each(text, 0, |found| {
-        matches.push(found);
-        true
-    });
+    let matches = regexp.find_all(text);
     if let Some(last) = matches.last() {
         remember(text, last);
     }
@@ -850,8 +917,18 @@ fn replace_unpatched(
     } else {
         find(object, regexp, text)?.into_iter().collect()
     };
+    substitute(matches, text, replacement, template).map(Value::from)
+}
+
+/// `text` with these matches replaced.
+fn substitute(
+    matches: Vec<Found>,
+    text: &JsString,
+    replacement: &Value,
+    template: &JsString,
+) -> Completion<JsString> {
     if matches.is_empty() {
-        return Ok(text.clone().into());
+        return Ok(text.clone());
     }
     let is_function = replacement.as_callable().is_some();
     let is_plain = template.index_of(&"$".into(), 0).is_none();
@@ -891,7 +968,7 @@ fn replace_unpatched(
         }
     }
     out.push_range(text, next, text.len());
-    Ok(out.finish().into())
+    Ok(out.finish())
 }
 
 /// `RegExp.prototype[Symbol.search]`.

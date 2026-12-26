@@ -5,7 +5,7 @@ use oxc_ast::{
     ast::{CallExpression, Expression, IdentifierReference, RegExpFlags, RegExpLiteral},
 };
 use oxc_semantic::Scoping;
-use oxc_syntax::symbol::SymbolId;
+use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::analysis::{Analysis, Assigned, Collector, Type};
@@ -20,6 +20,7 @@ pub enum GlobalFunction {
     IsNan,
     IsFinite,
     IsInteger,
+    Boolean,
 }
 
 impl GlobalFunction {
@@ -28,7 +29,7 @@ impl GlobalFunction {
         match self {
             Self::Number | Self::ParseFloat | Self::ParseInt => Type::Number,
             Self::String => Type::String,
-            Self::IsNan | Self::IsFinite | Self::IsInteger => Type::Boolean,
+            Self::IsNan | Self::IsFinite | Self::IsInteger | Self::Boolean => Type::Boolean,
         }
     }
 }
@@ -46,7 +47,7 @@ impl Pattern {
         is_stateless.then(|| Self::new(it))
     }
 
-    /// One that `split` uses, which doesn't change with `g` either.
+    /// One that `split` or `replace` uses, which doesn't change with `g` either.
     pub fn splitting(it: &RegExpLiteral<'_>) -> Option<Self> {
         let is_sticky = it.regex.flags.contains(RegExpFlags::Y);
         (!is_sticky).then(|| Self::new(it))
@@ -100,6 +101,24 @@ pub fn patterns(
     patterns
 }
 
+/// A built-in function that takes any values.
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltIn {
+    /// The runtime's function.
+    pub rust: &'static str,
+    pub returns: Type,
+}
+
+/// See [`Analysis::pattern_replace`].
+#[derive(Debug)]
+pub struct PatternReplace<'e, 'a> {
+    pub object: &'e Expression<'a>,
+    /// The type of the object.
+    pub ty: Type,
+    pub pattern: Pattern,
+    pub replacement: &'e Expression<'a>,
+}
+
 fn is_unresolved(scoping: &Scoping, id: &IdentifierReference<'_>) -> bool {
     let reference = id.reference_id.get();
     reference.is_some_and(|it| scoping.get_reference(it).symbol_id().is_none())
@@ -123,6 +142,7 @@ impl Analysis {
             Expression::Identifier(id) if is_unresolved(scoping, id) => match id.name.as_str() {
                 "Number" => GlobalFunction::Number,
                 "String" => GlobalFunction::String,
+                "Boolean" => GlobalFunction::Boolean,
                 "parseFloat" => GlobalFunction::ParseFloat,
                 "parseInt" => GlobalFunction::ParseInt,
                 "isNaN" => GlobalFunction::IsNan,
@@ -153,6 +173,70 @@ impl Analysis {
             1
         };
         (1..=most).contains(&it.arguments.len()).then_some(function)
+    }
+
+    /// What a call of a function of `Object` or `Array` calls, for arguments of any type.
+    pub fn built_in(&self, scoping: &Scoping, it: &CallExpression<'_>) -> Option<BuiltIn> {
+        // Lists and dictionaries have functions of their own.
+        let has_struct = |it: NodeId| self.structs.types.contains_key(&it);
+        if self.changes.globals || it.optional || has_struct(it.node_id.get()) {
+            return None;
+        }
+        let arguments = it.arguments.iter().map(|it| it.as_expression());
+        let arguments: Vec<&Expression<'_>> = arguments.collect::<Option<_>>()?;
+        if arguments.iter().any(|it| has_struct(it.node_id())) {
+            return None;
+        }
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        if member.optional {
+            return None;
+        }
+        let name = member.property.name.as_str();
+        let is_named = |it: &Expression<'_>, name: &str| {
+            matches!(it, Expression::Identifier(id)
+                if id.name == name && is_unresolved(scoping, id))
+        };
+        let (rust, count, returns) = match &member.object {
+            // `Object.prototype.toString.call(value)`.
+            Expression::StaticMemberExpression(function)
+                if name == "call"
+                    && !function.optional
+                    && self.is_object_prototype(scoping, &function.object) =>
+            {
+                match function.property.name.as_str() {
+                    "toString" => ("object_to_string", 1, Type::String),
+                    "hasOwnProperty" => ("has_own_property", 2, Type::Boolean),
+                    _ => return None,
+                }
+            }
+            object if is_named(object, "Array") && name == "isArray" => {
+                ("is_array", 1, Type::Boolean)
+            }
+            object if is_named(object, "Object") => match name {
+                "keys" => ("object_keys", 1, Type::Any),
+                "values" => ("object_values", 1, Type::Any),
+                "entries" => ("object_entries", 1, Type::Any),
+                "getOwnPropertyNames" => ("object_own_names", 1, Type::Any),
+                "getOwnPropertySymbols" => ("object_own_symbols", 1, Type::Any),
+                "getPrototypeOf" => ("object_prototype_of", 1, Type::Any),
+                "hasOwn" => ("object_has_own", 2, Type::Boolean),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        (arguments.len() == count).then_some(BuiltIn { rust, returns })
+    }
+
+    /// Whether this is `Object.prototype`, which nothing changes.
+    pub fn is_object_prototype(&self, scoping: &Scoping, it: &Expression<'_>) -> bool {
+        !self.changes.globals
+            && matches!(it, Expression::StaticMemberExpression(member)
+                if member.property.name == "prototype"
+                    && !member.optional
+                    && matches!(&member.object, Expression::Identifier(id)
+                        if id.name == "Object" && is_unresolved(scoping, id)))
     }
 
     /// The Number whose `toFixed` a call calls, and how many digits that is given.
@@ -203,5 +287,42 @@ impl Analysis {
             _ => return None,
         };
         Some((pattern, it.arguments.first()?.as_expression()?))
+    }
+
+    /// `object.replace(/pattern/, replacement)`, which needs no object for the pattern if `object`
+    /// is a String.
+    pub fn pattern_replace<'e, 'a>(
+        &self,
+        scoping: &Scoping,
+        it: &'e CallExpression<'a>,
+    ) -> Option<PatternReplace<'e, 'a>> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let [pattern, replacement] = &it.arguments[..] else {
+            return None;
+        };
+        let Expression::RegExpLiteral(pattern) = pattern.as_expression()? else {
+            return None;
+        };
+        let is_every = member.property.name == "replaceAll";
+        let is_plain = !self.changes.patterns
+            && !self.changes.strings
+            && !it.optional
+            && !member.optional
+            && !matches!(member.object, Expression::Super(_))
+            && (is_every || member.property.name == "replace")
+            && (!is_every || pattern.regex.flags.contains(RegExpFlags::G))
+            && !self.calls_directly(it.node_id.get());
+        let ty = self.type_of(scoping, &member.object);
+        if !is_plain || matches!(ty, Type::Instance(_)) {
+            return None;
+        }
+        Some(PatternReplace {
+            object: &member.object,
+            ty,
+            pattern: Pattern::splitting(pattern)?,
+            replacement: replacement.as_expression()?,
+        })
     }
 }

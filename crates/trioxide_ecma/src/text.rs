@@ -175,6 +175,14 @@ pub fn to_text(value: &Value) -> Completion<JsString> {
     }
 }
 
+/// `String(value)`.
+pub fn string_of(value: &Value) -> Completion<JsString> {
+    match value {
+        Value::Symbol(symbol) => Ok(symbol.descriptive_string().into()),
+        value => to_string(value),
+    }
+}
+
 /// The String in a value that the compiler proved to be one.
 #[inline]
 pub fn known_string(value: &Value) -> &JsString {

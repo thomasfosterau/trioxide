@@ -9,6 +9,7 @@ mod bigint;
 mod boolean;
 pub(crate) mod collections;
 pub(crate) mod date;
+pub mod direct;
 mod disposable;
 pub(crate) mod dom_exception;
 mod errors;
