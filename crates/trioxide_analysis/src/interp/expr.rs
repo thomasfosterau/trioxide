@@ -812,6 +812,8 @@ impl<'a> Cx<'_, '_, 'a> {
         }
         for element in &class.body.body {
             match element {
+                // An overload or abstract method, which only is a type.
+                ClassElement::MethodDefinition(method) if method.value.body.is_none() => {}
                 ClassElement::MethodDefinition(method) => {
                     if let Some(key) = method.key.as_expression() {
                         let key = self.expr(key);

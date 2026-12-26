@@ -45,19 +45,27 @@ impl js::Cyclic for Function {
         links.captures(&self.captures);
     }
 }
+impl js::CopyStruct for Listed {
+    fn empty(&self) -> js::Object {
+        js::Copies::instance_of("Listed")
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        object.literal_property(js::key!("x"), copies.copy(&(self.x.get() as f64)));
+    }
+}
 struct List {
-    elements: js::Elements<js::Value>,
+    elements: js::Elements<js::Nullable<Listed>>,
 }
 impl js::List for List {
-    type Element = js::Value;
-    fn holding(elements: js::Elements<js::Value>) -> Self {
+    type Element = js::Nullable<Listed>;
+    fn holding(elements: js::Elements<js::Nullable<Listed>>) -> Self {
         List { elements }
     }
-    fn elements(&self) -> &js::Elements<js::Value> {
+    fn elements(&self) -> &js::Elements<js::Nullable<Listed>> {
         &self.elements
     }
 }
-fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+fn list_new<const N: usize>(elements: [js::Nullable<Listed>; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_2 {
@@ -271,13 +279,19 @@ fn tree_new_2(argument_0: i64) -> js::Completion<js::Instance<Tree>> {
     self::tree_constructor_direct(&this, argument_0)?;
     Ok(this)
 }
-fn listed_constructor_direct(this: &js::Value, x: &js::Value) -> js::Completion {
-    let _depth = js::Depth::enter()?;
-    js::put_value_at(this, js::site!("x"), x.clone())?;
+struct Listed {
+    x: ::std::cell::Cell<i64>,
+}
+fn listed_constructor_direct(this: &js::Instance<Listed>, x: i64) -> js::Completion {
+    (this).x.set(x);
     Ok(js::Value::Undefined)
 }
-fn listed_new(class: &js::Value, argument_0: &js::Value) -> js::Completion {
-    js::construct_with(class, |this| self::listed_constructor_direct(this, argument_0))
+fn listed_new_2(argument_0: i64) -> js::Completion<js::Instance<Listed>> {
+    let this = js::Instance::new(Listed {
+        x: ::std::default::Default::default(),
+    });
+    self::listed_constructor_direct(&this, argument_0)?;
+    Ok(this)
 }
 struct Counter {
     header: js::Header,
@@ -369,22 +383,6 @@ fn branch_new_2(argument_0: js::Tag) -> js::Completion<js::Instance<Branch>> {
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let listed = {
-        let (constructor, prototype) = js::class_create(
-            &js::key!("Listed"),
-            None,
-            1,
-            [],
-            |call| js::Depth::replace(|| self::listed_constructor_direct(
-                call.this,
-                &call.argument(0),
-            )),
-        )?;
-        let mut fields = ::std::vec::Vec::new();
-        fields.push(js::FieldDefinition::new(js::key!("x"), None));
-        js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
-        js::Value::Object(constructor)
-    };
     {
         let value = js::Nullable::of(self::counter_new()?);
         COUNTER_2.with(|it| it.set(value));
@@ -436,7 +434,7 @@ pub fn evaluate() -> js::Completion<()> {
                         .copy(
                             &js::Nullable::of(
                                 self::list_new([
-                                    self::listed_new(&listed, &js::Value::number(1.0))?,
+                                    js::Nullable::of(self::listed_new_2(1_i64)?),
                                 ]),
                             ),
                         ),

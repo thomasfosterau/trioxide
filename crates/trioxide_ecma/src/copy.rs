@@ -9,7 +9,7 @@ use std::{collections::VecDeque, fmt};
 use rustc_hash::FxHashMap;
 
 use crate::{
-    Object, PropertyKey, Value,
+    Attributes, Object, PropertyKey, Value,
     instance::{Instance, Nullable},
     list::{List, OptionalBoolean, OptionalNumber, OptionalString},
     string::JsString,
@@ -48,7 +48,7 @@ pub trait Copied {
 /// A struct whose instances can be copied to objects.
 pub trait CopyStruct: Sized + 'static {
     /// The object without its properties.
-    fn empty() -> Object {
+    fn empty(&self) -> Object {
         Object::new()
     }
 
@@ -60,6 +60,24 @@ impl Copies {
     /// The copy of what an instance holds or a call is given, which has no properties yet.
     pub fn copy(&mut self, value: &impl Copied) -> Value {
         value.copied(self)
+    }
+
+    /// An object without properties that is printed as an instance of the class with this name.
+    #[must_use]
+    pub fn instance_of(class: &str) -> Object {
+        let prototype = Object::new();
+        let constructor = crate::function::builtin_constructor(class, 0, |_| Ok(Value::Undefined));
+        constructor.define(
+            crate::key!("prototype"),
+            (&prototype).into(),
+            Attributes::NONE,
+        );
+        prototype.define(
+            crate::key!("constructor"),
+            constructor.into(),
+            Attributes::HIDDEN,
+        );
+        Object::create(Some(prototype))
     }
 
     /// Adds the properties to all copies. `values` is what the call is given.
@@ -82,7 +100,7 @@ impl Copies {
         if let Some(object) = self.made.get(&place) {
             return object.into();
         }
-        let object = T::empty();
+        let object = instance.empty();
         self.made.insert(place, object.clone());
         let (instance, copy) = (instance.clone(), object.clone());
         let fill = move |copies: &mut Self| instance.fill(&copy, copies);
@@ -107,7 +125,7 @@ impl<T: CopyStruct> Copied for Instance<T> {
 }
 
 impl<L: List<Element: Copied>> CopyStruct for L {
-    fn empty() -> Object {
+    fn empty(&self) -> Object {
         crate::create_array_from_list([])
     }
 

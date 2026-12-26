@@ -10,6 +10,7 @@ const RESERVED: &[&str] = &[
     "js",
     "call",
     "coroutine",
+    "returned",
     "this",
     "arguments",
     "argument_count",

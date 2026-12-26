@@ -9,7 +9,10 @@ use oxc_syntax::{
 };
 
 use super::{Capture, Ex, Integer, Lowerer, assign::Place};
-use crate::integers::{Range, quotient};
+use crate::{
+    analysis::Type,
+    integers::{Range, quotient},
+};
 
 impl Ex {
     /// The Number as an `i64`, if it is made of an integer.
@@ -108,8 +111,11 @@ impl<'a> Lowerer<'_, 'a> {
     /// The range of what a target holds, if that is known.
     pub(super) fn place_range(&self, place: &Place) -> Option<Range> {
         match place {
-            Place::Variable(symbol) => self.variable(*symbol)?.range,
-            Place::Field(_, field) => field.range,
+            Place::Variable(symbol) => {
+                let variable = self.variable(*symbol)?;
+                variable.range.filter(|_| variable.ty == Type::Number)
+            }
+            Place::Field(_, field) => field.range.filter(|_| field.ty == Type::Number),
             _ => None,
         }
     }
@@ -150,7 +156,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let operator = it.operator.to_binary_operator()?;
         let right_range = analysis.operand_range(scoping, &it.right)?;
-        let (before, result) = analysis.compound_range(it, operator, all, right_range)?;
+        let (before, result) = analysis.compound_range(it, operator, all, Some(right_range))?;
         calculated(operator, (left, before), (right, right_range), result)
     }
 

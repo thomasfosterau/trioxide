@@ -8,20 +8,20 @@ js::module_environment! {
     NAMESPACE
 }
 struct Object {
-    amount: ::std::cell::Cell<f64>,
-    digits: ::std::cell::Cell<i64>,
+    amount: f64,
+    digits: i64,
 }
 fn object_new(argument_0: f64, argument_1: i64) -> js::Instance<Object> {
     js::Instance::new(Object {
-        amount: ::std::cell::Cell::new(argument_0),
-        digits: ::std::cell::Cell::new(argument_1),
+        amount: argument_0,
+        digits: argument_1,
     })
 }
 impl js::ToJsonStruct for Object {
     fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {
         let start = out.open();
-        out.property(start, "amount", ",\"amount\":", &self.amount.get())?;
-        out.property(start, "digits", ",\"digits\":", &(self.digits.get() as f64))?;
+        out.property(start, "amount", ",\"amount\":", &(self.amount))?;
+        out.property(start, "digits", ",\"digits\":", &((self.digits) as f64))?;
         out.close(start);
         Ok(())
     }
@@ -32,21 +32,27 @@ pub fn format_direct(
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let source = parameter0.clone();
-    let mut amount = source.amount.get();
-    let currency = source.currency.get().text(&crate::TAGS).known_string();
-    let note = js::into_string({
-        let value = source.note.get().text(&crate::TAGS).value();
-        if value.is_undefined() { js::string!("none") } else { value }
-    });
+    let mut amount = source.amount;
+    let currency = source.read_currency();
+    let note = js::Tag::of_string(
+        &crate::TAGS,
+        &js::OptionalString::declared({
+            let value = source.read_note().text(&crate::TAGS).value();
+            if value.is_undefined() { js::string!("none") } else { value }
+        })?,
+    );
     let digits = if default1.is_undefined() { 2.0 } else { default1.number() };
     let parts = self::object_new(amount, js::known_integer(digits));
     amount += 1.0;
     return Ok(
         self::join_1_direct(
-            &self::join_1_direct(&js::to_fixed(amount, digits)?, &currency)?,
+            &self::join_1_direct(
+                &js::to_fixed(amount, digits)?,
+                &currency.text(&crate::TAGS).known_string(),
+            )?,
             &js::concat(
                 &[
-                    js::Part::text(&note),
+                    js::Part::text(&note.text(&crate::TAGS).known_string()),
                     js::Part::text(
                         &js::json_stringify(&js::Nullable::of(parts.clone()), "")?
                             .known_string(),
@@ -58,18 +64,18 @@ pub fn format_direct(
 }
 pub fn guessed_direct(value: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let text = value.clone();
+    let text = value;
     return Ok(
         js::concat(
             &[
-                js::Part::text(&js::to_string(&text)?),
-                js::Part::text(&js::to_text(&js::add(&text, &text)?)?),
+                js::Part::text(&js::to_string(text)?),
+                js::Part::text(&js::to_text(&js::add(text, text)?)?),
             ],
         )?,
     );
 }
 pub fn repeat_direct(
-    left: &js::JsString,
+    left: js::Tag,
     count: i64,
     loud: js::OptionalBoolean,
 ) -> js::Completion<js::JsString> {
@@ -88,7 +94,7 @@ pub fn repeat_direct(
                                 right = js::OptionalNumber::from((index as f64));
                                 js::concat(
                                     &[
-                                        js::Part::text(left),
+                                        js::Part::text(&left.text(&crate::TAGS).known_string()),
                                         js::Part::number(right.number()),
                                         js::Part::ascii(";"),
                                     ],
@@ -105,12 +111,12 @@ pub fn repeat_direct(
 }
 pub fn cast_direct(value: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let count = value.clone();
+    let count = value;
     let inner = js::get_v_at(value, js::site!("size"))?;
     return Ok(
         js::concat(
             &[
-                js::Part::text(&js::to_string(&js::add(&count, &count)?)?),
+                js::Part::text(&js::to_string(&js::add(count, count)?)?),
                 js::Part::ascii(" "),
                 js::Part::text(&js::to_string(&js::add(&inner, &inner)?)?),
             ],
@@ -136,8 +142,8 @@ pub fn welcome_direct(
     return Ok(
         js::concat(
             &[
-                js::Part::text(&self::greet_direct(&user.name.get())?),
-                js::Part::text(&self::greet_direct(&user.name.get())?),
+                js::Part::text(&self::greet_direct((&user.name))?),
+                js::Part::text(&self::greet_direct((&user.name))?),
             ],
         )?,
     );

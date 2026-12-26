@@ -63,6 +63,9 @@ impl<'t> Part<'t> {
     #[inline]
     pub fn between(text: &'t JsString, start: Option<f64>, end: Option<f64>) -> Self {
         let (start, end) = between(text, start, end);
+        if end - start == text.len() {
+            return Self(Content::Text(text));
+        }
         Self(Content::Units(text.units().range(start, end)))
     }
 
@@ -146,7 +149,10 @@ pub fn append(text: &mut JsString, parts: &[Part<'_>]) -> Completion<()> {
 }
 
 fn copied(parts: &[Part<'_>], length: usize) -> JsString {
-    if let [Part(Content::Text(text))] = parts {
+    // Often nothing is before the last one.
+    if let [.., Part(Content::Text(text))] = parts
+        && text.len() == length
+    {
         return JsString::clone(text);
     }
     let units = parts.iter().map(Part::units);

@@ -45,6 +45,7 @@ mod key;
 mod lasting;
 mod list;
 mod literal;
+mod mixed;
 mod module;
 mod object;
 mod operations;
@@ -83,11 +84,11 @@ pub use self::{
         global::{parse_float, parse_int},
         message::{Message, pack},
         number::to_fixed,
-        regexp::{RegExp, regexp_create, regexp_literal},
+        regexp::{RegExp, regexp_create, regexp_literal, regexp_test_in},
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
-            ViewMethod, from_bytes as create_uint8_array, uint8_array, view_number, with_bytes,
-            with_bytes_mut,
+            ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes, view_number,
+            with_bytes, with_bytes_mut,
         },
     },
     class::{
@@ -104,7 +105,8 @@ pub use self::{
     context::{async_context, bind_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct},
     coroutine::{
-        Coroutine, async_function_run, async_function_start, async_generator_start, generator_start,
+        Coroutine, async_function_run, async_function_start, async_generator,
+        async_generator_start, generator, generator_start,
     },
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
@@ -129,7 +131,8 @@ pub use self::{
         set_inspect_defaults, set_inspect_function, string_width,
     },
     instance::{
-        Cyclic, Field, Instance, InstanceVariable, Link, Links, Nested, Nests, Nullable, ValueLink,
+        Cyclic, Field, Instance, InstanceVariable, Link, Links, MixedLink, MixedVariable, Nested,
+        Nests, Nullable, ValueLink,
     },
     items::Items,
     json::{
@@ -142,6 +145,7 @@ pub use self::{
         OptionalString, added, array_length, is_newer, is_newer_value,
     },
     literal::{Literal, object_literal},
+    mixed::{Mixed, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module,
         has_process_module, import_call, import_meta, import_module, process_module,

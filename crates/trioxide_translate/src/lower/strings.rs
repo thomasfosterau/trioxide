@@ -119,7 +119,7 @@ impl Ex {
 
     /// The `js::Part`s that this adds to a String. `convert` is what converts a value that
     /// isn't primitive.
-    fn string_parts(&self, convert: &str) -> Vec<String> {
+    pub(super) fn string_parts(&self, convert: &str) -> Vec<String> {
         if let Some(parts) = &self.parts {
             return parts.clone();
         }
@@ -208,7 +208,7 @@ impl<'a> Lowerer<'_, 'a> {
                 });
             }
             if let Some(expression) = it.expressions.get(index) {
-                let mut value = self.expression(expression);
+                let mut value = self.primitive(expression);
                 let later: Vec<&Expression<'a>> = it.expressions.iter().skip(index + 1).collect();
                 self.keep(&mut value, &later);
                 parts.extend(value.string_parts("to_string"));
@@ -371,7 +371,11 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             around.place.clone()
         };
-        if method.rust == "char_code_at" && operands[1].integer.is_some() {
+        // An index such as `1.9` isn't one.
+        if method.rust == "char_code_at"
+            && operands[1].integer.is_some()
+            && (operands[1].is_counted() || operands[1].whole().is_some())
+        {
             let view = self.view(object).filter(|_| !is_optional);
             let text = view.map_or(text, |view| view.place);
             let index = operands[1].index();

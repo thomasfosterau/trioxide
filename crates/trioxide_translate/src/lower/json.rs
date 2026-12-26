@@ -12,7 +12,7 @@ use crate::{
 };
 
 impl<'a> Lowerer<'_, 'a> {
-    /// Has `JSON.stringify` write instances of a struct that object literals make.
+    /// Has `JSON.stringify` write instances of a struct with properties.
     pub(super) fn write_json(&self, id: StructId) -> String {
         let properties = self.each_field(id, |name, field| {
             let (key, label) = (quote(name), quote(&format!(",\"{name}\":")));
@@ -34,15 +34,36 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
-    /// Has instances of a struct that object literals make be copied to objects.
+    /// Has instances of a struct with properties be copied to objects.
     pub(super) fn copy_object(&self, id: StructId) -> String {
         let properties = self.each_field(id, |name, field| {
             let name = quote(name);
             format!("object.literal_property(js::key!({name}), copies.copy(&{field})); ")
         });
         let name = self.type_name(id);
+        let classes = &self.structure(id).0.classes;
+        let empty = match &classes[..] {
+            [] => String::new(),
+            [class] => format!("js::Copies::instance_of({})", quote(&class.name)),
+            classes => {
+                let arms = classes.iter().enumerate().map(|(index, class)| {
+                    format!(
+                        "{index} => js::Copies::instance_of({}),",
+                        quote(&class.name)
+                    )
+                });
+                let arms: String = arms.collect();
+                format!("match self.class {{ {arms} _ => unreachable!() }}")
+            }
+        };
+        let empty = if empty.is_empty() {
+            empty
+        } else {
+            format!("fn empty(&self) -> js::Object {{ {empty} }}")
+        };
         format!(
             "\nimpl js::CopyStruct for {name} {{
+                {empty}
                 fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{ {properties} }}
             }}\n"
         )

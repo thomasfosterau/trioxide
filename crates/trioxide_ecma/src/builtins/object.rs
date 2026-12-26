@@ -329,6 +329,9 @@ pub fn object_names(value: &Value) -> Completion<Vec<JsString>> {
     if let Some(names) = object.plain_names() {
         return Ok(names.iter().flatten().map(text).collect());
     }
+    if let Some(indices) = object.plain_indices() {
+        return Ok(indices.iter().map(|it| text(&it.to_value())).collect());
+    }
     let mut names = Vec::new();
     for key in object.own_property_keys()? {
         if !key.is_symbol()

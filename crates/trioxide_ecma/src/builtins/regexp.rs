@@ -6,11 +6,11 @@ use std::{cell::RefCell, fmt, rc::Rc};
 
 use regress::{Match, Range, Regex};
 
-use self::simple::Simple;
+use self::simple::{First, Simple};
 
 use crate::{
-    Attributes, Call, Completion, JsString, Object, Property, PropertyKey, StringBuilder, Symbol,
-    Value,
+    Attributes, Call, Completion, JsString, Method, Object, Property, PropertyKey, StringBuilder,
+    Symbol, Value,
     builtins::{
         Slots,
         iterator::{self, Brand},
@@ -24,6 +24,7 @@ use crate::{
     operations::{set, species_constructor, to_length},
     realm::{Intrinsics, intrinsics},
     same_value, site,
+    site::Site,
     string::Units,
     to_boolean, to_integer_or_infinity, to_object, to_string, to_uint32,
 };
@@ -35,6 +36,8 @@ pub struct RegExp {
     regex: Regex,
     /// What runs instead of `regex`, if the pattern is that simple.
     simple: Option<Simple>,
+    /// What the text has to start with, if a match is only possible there.
+    first: Option<First>,
     is_ascii_safe: bool,
 }
 
@@ -135,6 +138,7 @@ impl RegExp {
             // Under these flags some characters outside ASCII match ones in it.
             is_ascii_safe: !(is_unicode && text.contains('i')),
             simple: Simple::new(source, &text),
+            first: First::new(source, &text),
             regex,
         }))
     }
@@ -216,6 +220,11 @@ impl RegExp {
                     return;
                 }
             }
+        }
+        if let Some(first) = &self.first
+            && (start > 0 || !first.is_in(text))
+        {
+            return;
         }
         if let Some(simple) = &self.simple {
             let mut next = start;
@@ -344,6 +353,28 @@ macro_rules! regexp_test {
             }),
         }
     }};
+}
+
+/// `object.test(argument)`, where nothing changed `RegExp.prototype`. The last argument is whether
+/// something could ask for `RegExp.$1`.
+pub fn regexp_test_in(
+    object: &Value,
+    argument: &Value,
+    site: &'static Site,
+    source: &str,
+    is_remembered: bool,
+) -> Completion {
+    if let Value::Object(object) = object
+        && let Slots::RegExp(regexp) = object.slots()
+        && object.has_only_first(&intrinsics().regexp_prototype)
+    {
+        let text = to_string(argument)?;
+        let regexp = regexp.borrow();
+        return Ok(find(object, &regexp, &text, is_remembered)?
+            .is_some()
+            .into());
+    }
+    Method::member(object, site)?.call(std::slice::from_ref(argument), source)
 }
 
 /// `text.replace(/pattern/, replacement)`, whose last argument is as above.
@@ -607,7 +638,12 @@ fn remember(text: &JsString, found: &Found) {
 }
 
 /// The start of `RegExpBuiltinExec`: matches, and updates `lastIndex`.
-fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<Found>> {
+fn find(
+    object: &Object,
+    regexp: &RegExp,
+    text: &JsString,
+    is_remembered: bool,
+) -> Completion<Option<Found>> {
     let start = last_index(object)?;
     let keeps_index = regexp.has('g') || regexp.has('y');
     let start = if keeps_index { start } else { 0 };
@@ -616,7 +652,7 @@ fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<
     } else {
         regexp.find(text, start)
     };
-    if let Some(found) = &found {
+    if is_remembered && let Some(found) = &found {
         remember(text, found);
     }
     if keeps_index {
@@ -643,7 +679,7 @@ fn named_groups(found: &Found, value: &dyn Fn(Option<Range>) -> Value) -> Value 
 
 /// `RegExpBuiltinExec`.
 fn builtin_exec(object: &Object, regexp: &RegExp, text: &JsString) -> Completion {
-    let Some(found) = find(object, regexp, text)? else {
+    let Some(found) = find(object, regexp, text, true)? else {
         return Ok(Value::Null);
     };
     let part = |range: Option<Range>| match range {
@@ -915,7 +951,7 @@ fn replace_unpatched(
     let matches = if regexp.has('g') {
         all_matches(object, regexp, text)?
     } else {
-        find(object, regexp, text)?.into_iter().collect()
+        find(object, regexp, text, true)?.into_iter().collect()
     };
     substitute(matches, text, replacement, template).map(Value::from)
 }
@@ -1282,7 +1318,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             if is_original_exec(&object.read(site!("exec"))?)
                 && let Some(regexp) = slots(call.this)
             {
-                return Ok(find(object, &regexp, &text)?.is_some().into());
+                return Ok(find(object, &regexp, &text, true)?.is_some().into());
             }
             Ok((!matches!(exec(object, &text)?, Value::Null)).into())
         }),

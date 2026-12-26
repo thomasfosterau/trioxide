@@ -1,0 +1,25 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/passes/review/open-arrow-result
+input_file: tests/fixtures/passes/review/open-arrow-result/input.ts
+---
+//- input.ts
+function defaults(extra) {
+	return {
+		cell: (context) => context.render()?.toString?.() ?? null,
+		...extra
+	};
+}
+function assign(target, methods) {
+	for (const [name, { fn }] of Object.entries(methods)) target[name] = fn;
+}
+export function main() {
+	const table = {};
+	assign(table, {
+		getDefaults: { fn: () => defaults({ width: 3 }) },
+		getSizes: { fn: () => ({ size: (context) => context.value ?? -1 }) }
+	});
+	const { cell, width } = { ...table.getDefaults() };
+	console.log(cell({ render: () => 5 }), cell({ render: () => undefined }), width);
+	console.log(table.getSizes().size({ value: 7 }), table.getSizes().size({}));
+}

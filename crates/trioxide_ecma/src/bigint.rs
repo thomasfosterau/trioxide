@@ -78,6 +78,11 @@ impl BigInt {
         }
     }
 
+    /// The same as an `i128`, which it has to fit in.
+    pub(crate) fn to_i128(&self) -> i128 {
+        self.large().to_i128().unwrap_or_default()
+    }
+
     /// The integer modulo 2^64, as `ToBigInt64` and `ToBigUint64` need.
     #[must_use]
     pub fn low_bits(&self) -> u64 {

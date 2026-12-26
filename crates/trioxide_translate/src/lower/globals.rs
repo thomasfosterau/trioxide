@@ -19,6 +19,13 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Some(_) => return None,
         };
+        if function == GlobalFunction::String && matches!(ty, Type::Instance(_)) {
+            let parts = self.primitive(arguments[0]).string_parts("to_string");
+            return Some(Ex::concatenation(parts));
+        }
+        if function == GlobalFunction::Number && matches!(ty, Type::Instance(_)) {
+            return Some(Ex::number(self.primitive(arguments[0]).to_number()));
+        }
         let is_handled = match function {
             GlobalFunction::Number => matches!(
                 ty,
@@ -103,6 +110,39 @@ impl<'a> Lowerer<'_, 'a> {
         let (source, flags) = (quote(&pattern.source), quote(&pattern.flags));
         let code = format!("js::regexp_test!({source}, {flags}, {text}, {is_remembered})?");
         Some(Ex::boolean(code).simple())
+    }
+
+    /// `object.test(argument)`, which mostly is a regular expression's.
+    pub(super) fn pattern_test_in(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let [argument] = &it.arguments[..] else {
+            return None;
+        };
+        let argument = argument.as_expression()?;
+        let changes = self.module.analysis.changes;
+        let is_plain = !changes.patterns
+            && !it.optional
+            && !member.optional
+            && member.property.name == "test"
+            && !matches!(member.object, Expression::Super(_))
+            && self.type_of(&member.object) == Type::Any
+            && !matches!(self.type_of(argument), Type::Instance(_))
+            // Finding the method comes first, which may throw.
+            && self.is_quiet(argument);
+        if !is_plain {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let site = super::site(&member.property.name);
+        let operands = self.operands(&[&member.object, argument]);
+        Some(Ex::value(format!(
+            "js::regexp_test_in({}, {}, {site}, {source}, {})?",
+            operands[0].by_ref(),
+            operands[1].by_ref(),
+            changes.last_match
+        )))
     }
 
     /// `text.replace(/pattern/, replacement)`.
