@@ -105,6 +105,7 @@ use crate::{
     integers::Range,
     intrinsics::{Changes, native_error},
     module::Variable,
+    named_callbacks,
 };
 
 /// A class whose instances are Rust structs: an index into [`Structs::all`].
@@ -4620,9 +4621,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let callback = Callback::of(it)?;
         let direct = &self.here().direct;
         let function = direct.get(&callback.function.node_id());
-        function
-            .is_some_and(Direct::is_callback)
-            .then_some(callback)
+        let (most, _) = callback.method.callback()?;
+        // The closure isn't given the array.
+        let is_plain = named_callbacks::relayed(callback.function, most).is_none_or(|call| {
+            self.ty(&call.callee) == Ty::default()
+                || self
+                    .called_kind(call)
+                    .is_some_and(|kind| self.parameter_count(kind) <= most)
+        });
+        (is_plain && function.is_some_and(Direct::is_callback)).then_some(callback)
     }
 
     /// The list whose element, or the dictionary whose property, a member expression reads or
@@ -5549,6 +5556,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.ty_of_results(property, it.optional, &targets)
             });
         }
+        if let Some(ty) = self.ty_of_assign(it) {
+            return ty;
+        }
         if let Some(ty) = self.ty_of_global_call(it) {
             return ty;
         }
@@ -5778,6 +5788,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             {
                 self.walk_function(expression, kind);
             }
+            // Its parts are done then.
+            Expression::CallExpression(it) if self.walk_assign(it) => {}
             Expression::CallExpression(it) => {
                 if self.is_checking
                     && let Some(result) = self.async_result(it)
@@ -6517,11 +6529,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         slots.collect()
     }
 
-    /// Goes through `Object.assign(target, source)` as a statement, if that assigns fields.
-    fn walk_assign(&mut self, it: &Expression<'a>) -> bool {
-        let Expression::CallExpression(call) = it else {
-            return false;
-        };
+    /// The type of `Object.assign(target, source)`, if that assigns fields.
+    fn ty_of_assign(&self, it: &CallExpression<'a>) -> Option<Ty> {
+        let (target, source) = object_assign(it)
+            .filter(|_| self.is_global_call(it) && !self.context.changes.globals)?;
+        let (to, from) = (self.ty(target), self.ty(source));
+        if !self.is_checking && (to == Ty::default() || from == Ty::default()) {
+            return Some(Ty::default());
+        }
+        self.assigned_slots(to, from).map(|_| to)
+    }
+
+    /// Goes through `Object.assign(target, source)`, if that assigns fields.
+    fn walk_assign(&mut self, call: &CallExpression<'a>) -> bool {
         let Some((target, source)) = object_assign(call)
             .filter(|_| self.is_global_call(call) && !self.context.changes.globals)
         else {
@@ -7960,9 +7980,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             // Calling the method does the same without this.
             return;
         }
-        if !self.walk_assign(&it.expression) {
-            self.walk_discarded(&it.expression);
-        }
+        self.walk_discarded(&it.expression);
     }
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {

@@ -60,7 +60,7 @@ impl Literals<'_> {
 
 impl<'a> Walker<'_, '_, 'a> {
     /// How many parameters the functions of a kind have at most.
-    fn parameter_count(&self, kind: usize) -> usize {
+    pub(super) fn parameter_count(&self, kind: usize) -> usize {
         self.counts.borrow()[kind - self.context.candidates.len()]
     }
 
