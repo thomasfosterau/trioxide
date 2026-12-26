@@ -8,7 +8,7 @@ use oxc_ast::{
     ast::{Argument, AssignmentExpression, Expression, UpdateExpression},
 };
 use oxc_semantic::{AstNodes, SymbolFlags};
-use oxc_syntax::{node::NodeId, symbol::SymbolId};
+use oxc_syntax::{node::NodeId, operator::AssignmentOperator, symbol::SymbolId};
 use rustc_hash::FxHashMap;
 
 use super::{Analysis, Assigned, Parts, Storage, Type};
@@ -53,6 +53,11 @@ enum How<'r, 'a> {
 impl<'a> How<'_, 'a> {
     /// The argument that a call passes to the parameter at `index`.
     fn argument(nodes: &AstNodes<'a>, call: NodeId, index: usize) -> Self {
+        if let AstKind::AssignmentExpression(it) = nodes.kind(call)
+            && it.operator == AssignmentOperator::Assign
+        {
+            return Self::Value(&it.right);
+        }
         let arguments: &[Argument<'a>] = match nodes.kind(call) {
             AstKind::CallExpression(call) => &call.arguments,
             AstKind::NewExpression(new) => &new.arguments,
