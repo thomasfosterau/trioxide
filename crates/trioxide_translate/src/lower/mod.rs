@@ -904,6 +904,8 @@ struct ProgramNames {
     recursive: FxHashSet<FunctionPlace>,
     /// The generators that loops go through without an object.
     looped: FxHashSet<FunctionPlace>,
+    /// The async functions that start without a promise's object somewhere.
+    joined: FxHashSet<FunctionPlace>,
     /// The kinds of functions without objects that can be async.
     async_kinds: FxHashSet<crate::structs::StructId>,
     structs: Vec<structs::StructNames>,
@@ -1171,6 +1173,7 @@ pub fn program(
         shared: calls.map(|it| (it.module, it.function)).collect(),
         recursive: awaits::recursive(graph),
         looped: awaits::looped(graph),
+        joined: awaits::joined(graph),
         async_kinds: awaits::async_kinds(graph),
         structs: Vec::new(),
     };

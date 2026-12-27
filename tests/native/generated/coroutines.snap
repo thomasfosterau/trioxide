@@ -21,6 +21,16 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+struct Tuple {
+    n0: f64,
+    n1: f64,
+}
+fn tuple_new(argument_0: f64, argument_1: f64) -> js::Instance<Tuple> {
+    js::Instance::new(Tuple {
+        n0: argument_0,
+        n1: argument_1,
+    })
+}
 struct Function {
     captures: js::Captures,
     code: fn(
@@ -78,24 +88,22 @@ async fn delayed_direct(
                         js::keeping(
                                 &coroutine,
                                 coroutine
-                                    .async_yield_value(
+                                    .async_yield_value({
+                                        let awaited = js::Method::member(
+                                                &js::global_at(js::site!("Promise"))?,
+                                                js::site!("resolve"),
+                                            )?
+                                            .call(
+                                                &[js::Value::number(value.number() * 2.0)],
+                                                "Promise.resolve",
+                                            )?;
                                         js::keeping(
                                                 &coroutine,
-                                                coroutine
-                                                    .await_value(
-                                                        js::Method::member(
-                                                                &js::global_at(js::site!("Promise"))?,
-                                                                js::site!("resolve"),
-                                                            )?
-                                                            .call(
-                                                                &[js::Value::number(value.number() * 2.0)],
-                                                                "Promise.resolve",
-                                                            )?,
-                                                    ),
+                                                coroutine.await_value(awaited),
                                                 js::variables![iterator, values],
                                             )
-                                            .await?,
-                                    ),
+                                            .await?
+                                    }),
                                 js::variables![iterator, values],
                             )
                             .await?;
@@ -127,6 +135,46 @@ fn delayed_direct_start(argument_0: &js::Value) -> js::Completion {
                 )
                 .await?,
         )
+    })
+}
+async fn half_direct(coroutine: &js::Coroutine, value: i64) -> js::Completion<f64> {
+    coroutine.await_value(js::Value::Null).await?;
+    return Ok((value as f64) / 2.0);
+}
+fn half_direct_task(argument_0: i64) -> js::Completion<js::Task<f64>> {
+    let _depth = js::Depth::enter()?;
+    Ok(
+        js::Task::start(move |coroutine| async move {
+            self::half_direct(&coroutine, argument_0).await
+        }),
+    )
+}
+fn half_direct_start(argument_0: i64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::async_function_start(move |coroutine| async move {
+        Ok(js::Value::number(self::half_direct(&coroutine, argument_0).await?))
+    })
+}
+async fn together_direct(coroutine: &js::Coroutine) -> js::Completion<f64> {
+    let source = {
+        let task = self::half_direct_task(1_i64)?;
+        let task_2 = self::half_direct_task(2_i64)?;
+        let results = js::keeping(
+                &coroutine,
+                coroutine.all([task.element(), task_2.element()]),
+                js::variables![task, task_2],
+            )
+            .await?;
+        self::tuple_new(task.result(), task_2.result())
+    };
+    let first = source.n0;
+    let second = source.n1;
+    return Ok(first + second);
+}
+fn together_direct_start() -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::async_function_start(move |coroutine| async move {
+        Ok(js::Value::number(self::together_direct(&coroutine).await?))
     })
 }
 /// Creates the module's functions.
@@ -197,6 +245,14 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                         js::variables![collect],
                     )
                     .await?,
+                js::Value::number(
+                    js::keeping(
+                            &coroutine,
+                            coroutine.call(self::together_direct(&coroutine)),
+                            js::variables![collect],
+                        )
+                        .await?,
+                ),
             ],
             "console.log",
         )?;
