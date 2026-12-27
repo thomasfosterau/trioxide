@@ -2443,7 +2443,17 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn get_known(&self, site: &Site, receiver: &Value) -> Option<Completion> {
-        match self.known_plain(site)? {
+        let slot = match self.known_slot(site)? {
+            Ok(slot) => slot,
+            Err(position) => {
+                let Slots::Instance(instance) = self.slots() else {
+                    return None;
+                };
+                let field = instance.field_at(position, site)?;
+                return Some(Ok(instance.read(field)));
+            }
+        };
+        match slot {
             Slot::Data(value) => Some(Ok(value.clone())),
             // Typed arrays give these without a call.
             Slot::Accessor(_) if site.is_length || site.is_byte_length => None,
@@ -2490,12 +2500,23 @@ impl Object {
     #[expect(clippy::inline_always, reason = "as for `get_known`")]
     #[inline(always)]
     fn known_plain(&self, site: &Site) -> Option<&Slot> {
-        if self.0.header.special.get().0 & site.special.0 != 0 {
+        self.known_slot(site)?.ok()
+    }
+
+    /// The same, but also the position of a property that the face of an instance has itself. It
+    /// may stand for a field.
+    #[expect(clippy::inline_always, reason = "as for `get_known`")]
+    #[inline(always)]
+    fn known_slot(&self, site: &Site) -> Option<Result<&Slot, usize>> {
+        // The face of an instance is only special where the property is its own.
+        let is_special = self.0.header.special.get().0 & site.special.0 != 0;
+        if is_special && !matches!(self.slots(), Slots::Instance(_)) {
             return None;
         }
         // SAFETY: as in `known_value`.
         let properties = unsafe { self.properties() };
         match site.known(properties.layout(), || self.chain())? {
+            Known::Own(position) if is_special => return Some(Err(position)),
             Known::Own(position) => properties.slot_at(position),
             Known::Inherited(holder, position) => {
                 // SAFETY: the chain is as it was, so it still holds the object.
@@ -2506,6 +2527,7 @@ impl Object {
             }
             Known::Missing => Some(&Slot::Data(Value::Undefined)),
         }
+        .map(Ok)
     }
 
     /// The method that `site` expects in the prototype chain, if it is a data property without
@@ -2521,7 +2543,19 @@ impl Object {
         }
     }
 
-    /// The same for any property.
+    /// The same for the face of an instance, whose class most often has the method.
+    #[inline]
+    pub(crate) fn known_method_of_class(&self, site: &Site) -> Option<&Self> {
+        if !matches!(self.slots(), Slots::Instance(_)) {
+            return None;
+        }
+        match self.known_plain(site)? {
+            Slot::Data(Value::Object(method)) => Some(method),
+            _ => None,
+        }
+    }
+
+    /// What [`known_method`](Self::known_method) finds, for any property.
     #[inline]
     fn first_inherited_slot(&self, site: &Site) -> Option<&Slot> {
         // SAFETY: as in `known_value`.

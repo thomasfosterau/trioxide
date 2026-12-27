@@ -689,6 +689,12 @@ fn call_other_method(
     arguments: &[Value],
     source: &&str,
 ) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(method) = object.known_method_of_class(site)
+    {
+        let method = method.clone();
+        return method.evaluate_call(value, arguments, source);
+    }
     Method::of(site::get_v_elsewhere(value, site)?, value).call(arguments, source)
 }
 

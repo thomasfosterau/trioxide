@@ -165,8 +165,8 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn ty_of_called(&self, it: &CallExpression<'a>) -> Ty {
         match self.called_kind(it) {
             Some(kind) => self.slot(Slot::Field(kind, RETURNS)),
-            None if self.ty(&it.callee) == Ty::default() => Ty::default(),
-            None => Ty::OTHER,
+            // Nothing yet, or only `undefined`, as in an array whose elements come later.
+            None => self.ty_of_unknown(&it.callee),
         }
     }
 
@@ -180,6 +180,7 @@ impl<'a> Walker<'_, '_, 'a> {
             self.callees.insert((self.module, it.callee.node_id()));
         }
         self.note_known_kind(kind);
+        self.note_kind_called(kind);
         if self.is_checking && self.settles(kind) {
             self.settling.push(((self.module, it.node_id.get()), kind));
         }
@@ -252,6 +253,7 @@ impl<'a> Walker<'_, '_, 'a> {
             return;
         };
         self.note_known_kind(kind);
+        self.note_kind_called(kind);
         if self.uses_this(kind) {
             self.join(Slot::Field(self.kind(kind), THIS), Ty::OTHER);
         }
@@ -303,9 +305,22 @@ impl<'a> Walker<'_, '_, 'a> {
         self.value(self.kind(kind), field, value);
     }
 
-    /// Goes through a function that is of a kind.
+    fn note_kind_called(&mut self, kind: usize) {
+        self.join(Slot::Called(self.kind(kind)), Ty::UNDEFINED);
+    }
+
+    /// Goes through a function that is of a kind. What one does that nothing calls says nothing
+    /// about the values it uses.
     pub(super) fn walk_function(&mut self, it: &Expression<'a>, kind: usize) {
         let place = (self.module, it.node_id());
+        if self.slot(Slot::Called(self.kind(kind))) == Ty::default() {
+            if self.is_checking {
+                self.evaluated.push(self.kind(kind));
+                self.functions.push(place);
+                self.uncalled.push(place);
+            }
+            return;
+        }
         let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             let variable = (self.module, *parameter);
@@ -381,6 +396,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through what code that doesn't know a kind of function can do with its functions, which
     /// is to call them.
     pub(super) fn expose_function(&mut self, kind: usize) {
+        self.note_kind_called(kind);
         for index in 0..self.parameter_count(kind) {
             let field = parameter_field(index);
             self.join(Slot::Field(kind, field), Ty::OTHER);

@@ -592,7 +592,9 @@ pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
 #[inline(never)]
 pub(crate) fn get_called_at(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value
-        && let Some(method) = object.known_method(site)
+        && let Some(method) = object
+            .known_method(site)
+            .or_else(|| object.known_method_of_class(site))
     {
         return Ok(Value::Object(method.clone()));
     }

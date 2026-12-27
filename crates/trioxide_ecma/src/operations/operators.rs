@@ -390,6 +390,13 @@ pub(crate) fn disproved() -> ! {
     panic!("a value doesn't have the type that the compiler proved")
 }
 
+/// The body of a function that nothing calls.
+#[cold]
+#[inline(never)]
+pub fn uncalled() -> ! {
+    panic!("something called a function that the compiler found no calls of")
+}
+
 /// The integer that a Number is, which the compiler proved it to be.
 #[cfg(target_arch = "x86_64")]
 #[inline]
