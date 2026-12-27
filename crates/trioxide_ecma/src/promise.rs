@@ -10,7 +10,7 @@ use crate::{
     Completion, Object, Symbol, Throw, Value,
     builtins::Slots,
     context::{self, async_context, bind_async_context, call_in, run_in},
-    coroutine::Waiting,
+    coroutine::{Waiting, async_generator_go_on},
     error,
     function::{closure, create_resolving_functions, get_prototype_from_constructor},
     get_v_at, hooks,
@@ -147,6 +147,8 @@ pub(crate) enum Handler {
     Functions(Value, Value),
     /// An async function goes on with the outcome.
     Await(Waiting),
+    /// An async generator goes on with the outcome.
+    Generator(Object),
     /// The runtime continues with the outcome.
     Native(Box<dyn FnOnce(Completion)>),
     /// Another promise of `%Promise%` was resolved to this one, and settles in the same way.
@@ -196,8 +198,9 @@ impl Trace for Reaction {
                 on_fulfilled.trace(tracer);
                 on_rejected.trace(tracer);
             }
-            Handler::Adopt(promise) => promise.trace(tracer),
-            Handler::Await(_) | Handler::Native(_) => {}
+            Handler::Adopt(object) | Handler::Generator(object) => object.trace(tracer),
+            Handler::Await(waiting) => waiting.trace(tracer),
+            Handler::Native(_) => {}
         }
     }
 }
@@ -476,7 +479,7 @@ pub(crate) fn promise_resolve(constructor: &Object, value: &Value) -> Completion
 
 fn perform_then(promise: &Object, reaction: Reaction) {
     let slots = slots(promise);
-    let can_be_traced = matches!(reaction.handler, Handler::Functions(..) | Handler::Adopt(_));
+    let can_be_traced = !matches!(reaction.handler, Handler::Native(_));
     if can_be_traced && is_pending(promise) {
         promise.add_candidate();
     }
@@ -588,6 +591,7 @@ impl Handler {
     pub(crate) fn run(self, outcome: Completion) {
         match self {
             Self::Await(waiting) => waiting.go_on_in_job(outcome),
+            Self::Generator(object) => async_generator_go_on(&object, outcome),
             Self::Native(handler) => handler(outcome),
             Self::Adopt(promise) => match outcome {
                 Ok(value) => resolve_promise(&promise, value),

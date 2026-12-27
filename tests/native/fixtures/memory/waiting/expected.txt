@@ -1,0 +1,9 @@
+variable 0
+resolver 0
+nested 0
+recursive 0
+method 0
+generator 0
+several waiting 0
+async generator 0
+true

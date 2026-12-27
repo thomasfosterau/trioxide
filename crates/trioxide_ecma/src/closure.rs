@@ -224,6 +224,13 @@ pub struct OwnCaptures<const N: usize, const M: usize, const K: usize> {
 }
 
 impl<const N: usize, const M: usize, const K: usize> OwnCaptures<N, M, K> {
+    pub(crate) fn report(&self, links: &mut Links<'_, '_>) {
+        let tracer = links.tracer();
+        self.bindings.trace(tracer);
+        self.values.trace(tracer);
+        self.instances.trace(tracer);
+    }
+
     /// [`Captures::captures`].
     #[inline]
     pub fn captures(&self) -> &[Binding; N] {

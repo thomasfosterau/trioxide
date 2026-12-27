@@ -700,6 +700,11 @@ impl<'a, 't> Links<'a, 't> {
         binding.trace(self.0);
     }
 
+    /// Reports an object.
+    pub(crate) fn object(&mut self, object: &crate::Object) {
+        object.trace(self.0);
+    }
+
     /// Reports a value that a table refers to.
     pub fn any(&mut self, value: &Value) {
         value.trace(self.0);
