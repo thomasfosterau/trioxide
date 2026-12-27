@@ -128,6 +128,9 @@ pub struct Frame {
     value_of: Option<SymbolId>,
     /// What it takes from outer frames.
     pub captures: Vec<Capture>,
+    /// The constant that always holds this very function while its code runs. It finds itself in
+    /// the call, as holding its own variable would be a reference cycle.
+    pub itself: Option<SymbolId>,
     /// Which of its own `this`, `arguments` and so on inner arrow functions use.
     pub shared: Vec<Capture>,
     /// Whether it uses `arguments` at all, other than to read its length.
@@ -478,6 +481,16 @@ impl Variable {
         matches!(self.storage, Storage::Local | Storage::Fixed)
     }
 
+    /// The variable for functions that have its value, see [`Analysis::values`].
+    pub fn as_value(self) -> Self {
+        Self {
+            storage: Storage::Fixed,
+            is_checked: false,
+            is_early: false,
+            ..self
+        }
+    }
+
     /// Whether its declaration gives it a value only for Rust.
     pub fn starts_blank(self) -> bool {
         self.is_set_first && self.ty.has_blank()
@@ -660,6 +673,9 @@ pub struct Analysis {
     pub quiet: FxHashSet<NodeId>,
     /// The parameters that are only called, and the functions without an object that they get.
     pub on_stack: passed::Passed,
+    /// Where functions have the value of a variable whose binding others share, which are the
+    /// frames in and below which nothing changes it.
+    pub values: FxHashSet<(FrameId, SymbolId)>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -936,6 +952,7 @@ impl<'a> Collector<'_, 'a> {
             uses_super: false,
             is_inlined: false,
             is_called: false,
+            itself: None,
             lends_this: false,
             returns: Vec::new(),
             names: FxHashMap::default(),
@@ -2457,6 +2474,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
             uses_super: false,
             is_inlined: false,
             is_called: false,
+            itself: None,
             lends_this: false,
             returns: Vec::new(),
             names: FxHashMap::default(),
@@ -3390,6 +3408,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             unchanged: FxHashSet::default(),
             quiet: FxHashSet::default(),
             on_stack: passed::Passed::default(),
+            values: FxHashSet::default(),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {
@@ -3454,7 +3473,10 @@ impl Analysis {
             let variable = variables.get(symbol);
             variable.is_some_and(|it| it.is_held() && it.stored() == Type::Any)
         });
+        let itselves = self.find_itselves(&collector, &parts.passed);
         self.slots = self.shared_slots(&collector);
+        self.slots
+            .retain(|symbol, _| !itselves.contains_key(symbol));
         let mut frames = collector.frames;
         for name in &mut self.private_names {
             name.frame = home(&frames, name.frame);
@@ -3505,7 +3527,117 @@ impl Analysis {
             }
         }
         self.frames = frames;
+        self.hold_values(&itselves);
         self.name(scoping);
+    }
+
+    /// The constants whose value is a function that uses them, with its frame.
+    fn find_itselves(
+        &self,
+        collector: &Collector<'_, '_>,
+        passed: &[Reference],
+    ) -> FxHashMap<SymbolId, FrameId> {
+        let (scoping, nodes, frames) = (collector.scoping, collector.nodes, &collector.frames);
+        let mut itselves = FxHashMap::default();
+        for reference in collector.references.iter().chain(passed) {
+            let symbol = reference.symbol;
+            let Some(variable) = self.variables.get(&symbol) else {
+                continue;
+            };
+            let from = home(frames, reference.frame);
+            if variable.storage != Storage::Shared
+                || variable.ty != Type::Any
+                || from == variable.frame
+                || itselves.contains_key(&symbol)
+                || scoping.symbol_is_mutated(symbol)
+                || !scoping.symbol_redeclarations(symbol).is_empty()
+            {
+                continue;
+            }
+            let declaration = scoping.symbol_declaration(symbol);
+            let function = match nodes.kind(declaration) {
+                AstKind::Function(it) if it.is_declaration() => {
+                    // Sloppy code can have another variable with its name around the block.
+                    let is_in_block = frames[variable.frame.0].is_sloppy
+                        && !matches!(nodes.parent_kind(declaration), AstKind::FunctionBody(_));
+                    if is_in_block {
+                        continue;
+                    }
+                    it.node_id.get()
+                }
+                AstKind::VariableDeclarator(it)
+                    if scoping
+                        .symbol_flags(symbol)
+                        .intersects(SymbolFlags::BlockScopedVariable)
+                        && it.id.is_binding_identifier() =>
+                {
+                    match &it.init {
+                        Some(Expression::FunctionExpression(it)) => it.node_id.get(),
+                        Some(Expression::ArrowFunctionExpression(it)) => it.node_id.get(),
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let Some(&own) = self.frame_of.get(&function) else {
+                continue;
+            };
+            // Others have no object, or no call to find it in.
+            let has_call = !frames[own.0].is_called
+                && !frames[own.0].is_inlined
+                && !self.direct.contains_key(&function)
+                && !self.on_stack.functions.contains(&function)
+                && !self.structs.types.contains_key(&function);
+            let is_inside = || {
+                let mut frame = Some(from);
+                while let Some(next) = frame.filter(|next| *next != own) {
+                    frame = parent(frames, next);
+                }
+                frame.is_some()
+            };
+            if has_call && is_inside() {
+                itselves.insert(symbol, own);
+            }
+        }
+        itselves
+    }
+
+    /// Has functions use the value of such constants, and not a binding, where they always have
+    /// one: in the function itself, and in those that are only called.
+    fn hold_values(&mut self, itselves: &FxHashMap<SymbolId, FrameId>) {
+        for (&symbol, &own) in itselves {
+            let capture = Capture::Symbol(symbol);
+            let Some(variable) = self.variables.get_mut(&symbol) else {
+                continue;
+            };
+            let frames = &mut self.frames;
+            let is_called = |it: &Frame| it.is_called && it.captures.contains(&capture);
+            if variable.is_checked && frames.iter().any(is_called) {
+                continue;
+            }
+            frames[own.0].captures.retain(|it| *it != capture);
+            frames[own.0].itself = Some(symbol);
+            let mut is_shared = variable.is_checked;
+            for index in 0..frames.len() {
+                let mut frame = Some(home(frames, FrameId(index)));
+                let has_value = loop {
+                    match frame {
+                        Some(it) if it == variable.frame => break false,
+                        Some(it) if it == own || frames[it.0].is_called => break true,
+                        Some(it) => frame = parent(frames, it),
+                        None => break false,
+                    }
+                };
+                if has_value {
+                    self.values.insert((FrameId(index), symbol));
+                } else {
+                    is_shared |= frames[index].captures.contains(&capture);
+                }
+            }
+            if !is_shared {
+                variable.storage = Storage::Local;
+            }
+        }
     }
 
     /// Whether the binding of a variable is made once in a call of the function with this frame.
@@ -6119,8 +6251,10 @@ impl Analysis {
                 .enumerate()
                 .filter(|(_, name)| !name.is_static && name.frame.0 == index)
                 .map(|(id, _)| Capture::Private(id));
+            let itself = self.frames[index].itself.map(Capture::Symbol);
             let mut all: Vec<Capture> = captures
                 .into_iter()
+                .chain(itself)
                 .chain(own.map(|(symbol, _)| Capture::Symbol(*symbol)))
                 .chain(private)
                 .collect();

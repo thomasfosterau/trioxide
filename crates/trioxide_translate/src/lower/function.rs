@@ -486,6 +486,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let is_coroutine = self.body.is_async || self.body.is_generator;
         if is_coroutine && !self.body.is_direct && !self.body.is_started {
             self.kept.names.push("own_call".to_owned());
+            if let Some(symbol) = self.module.analysis.frames[self.frame.0].itself {
+                let name = self.captured_name(Capture::Symbol(symbol));
+                self.kept.names.push(self.own_function(&name));
+            }
         }
         self.prologue(own_name, &mut start);
         // Parameters with expressions can use `arguments`, and aren't tied to it.
@@ -614,14 +618,28 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         [bindings, values, instances]
     }
 
+    /// The Rust variable that holds the active function, whose own variable has this name.
+    fn own_function(&self, name: &str) -> String {
+        self.temporary(&format!("itself_{name}"))
+    }
+
     /// `let [a, b] = call.captures();`
     fn capture_list(&self) -> String {
-        let captures = &self.module.analysis.frames[self.frame.0].captures;
+        let frame = &self.module.analysis.frames[self.frame.0];
+        let captures = &frame.captures;
+        let mut list = String::new();
+        if let Some(symbol) = frame.itself {
+            let name = self.captured_name(Capture::Symbol(symbol));
+            let own = self.own_function(&name);
+            let _ = writeln!(
+                list,
+                "let {own} = js::Value::from(call.function); let {name} = &{own};"
+            );
+        }
         // A function on the stack finds them there.
         if captures.is_empty() || self.body.is_direct || self.body.is_passed {
-            return String::new();
+            return list;
         }
-        let mut list = String::new();
         if let Some(of) = self.holders.get(&self.frame) {
             for capture in captures.iter().filter(|it| self.is_itself(**it, *of)) {
                 let _ = writeln!(list, "let {} = call;", self.captured_name(*capture));
@@ -1104,6 +1122,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     } else {
                         value.by_ref()
                     }
+                }
+                // The function has its value, and a binding that is initialised has it here.
+                Capture::Symbol(symbol)
+                    if analysis
+                        .values
+                        .contains(&(analysis.frame_of[&function], *symbol)) =>
+                {
+                    format!("{}.lasting()", self.captured_name(*capture))
                 }
                 _ if self.is_fixed(*capture) => self.captured_name(*capture),
                 _ => format!("&{}", self.captured_name(*capture)),
