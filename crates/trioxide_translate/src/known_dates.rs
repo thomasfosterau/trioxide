@@ -1,14 +1,11 @@
 //! What a program does with values that its types say are `Date`s, which the runtime's `js::Date`
 //! has Rust methods for.
 
-use oxc_ast::ast::{CallExpression, Expression, NewExpression};
+use oxc_ast::ast::{CallExpression, Expression};
 use oxc_semantic::Scoping;
 use trioxide_types::BuiltInClass;
 
-use crate::{
-    analysis::{Analysis, Type},
-    globals::is_unresolved,
-};
+use crate::analysis::{Analysis, Type};
 
 /// A call of a method of a `Date`, without arguments.
 #[derive(Debug, Clone, Copy)]
@@ -45,12 +42,6 @@ fn method(name: &str) -> Option<(&'static str, Type)> {
         _ => return None,
     };
     Some((method, Type::Number))
-}
-
-/// Whether this makes a `Date`, unless something replaced the global variable.
-pub fn is_new_date(scoping: &Scoping, it: &NewExpression<'_>) -> bool {
-    matches!(&it.callee, Expression::Identifier(id)
-        if id.name == "Date" && is_unresolved(scoping, id))
 }
 
 impl Analysis {
