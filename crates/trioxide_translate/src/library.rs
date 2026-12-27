@@ -119,7 +119,11 @@ const MODULES: &[Source] = sources![
         STATUS_CODES Server ServerResponse WebSocket _connectionListener createServer get globalAgent maxHeaderSize
         request setMaxIdleHTTPParsers validateHeaderName validateHeaderValue
     ],
-    "http2",
+    "http2" = http2::exports [
+        Http2ServerRequest Http2ServerResponse connect constants createSecureServer createServer
+        getDefaultSettings getPackedSettings getUnpackedSettings performServerHandshake
+        sensitiveHeaders
+    ],
     "https" = https::exports [Agent Server createServer get globalAgent request],
     "inspector",
     "inspector/promises",
@@ -183,28 +187,16 @@ const MODULES: &[Source] = sources![
     "internal/http/client" = http1_client::exports [
         Agent ClientRequest agents get globalAgent request
     ],
-    "internal/http/messages" = http1::internals [
-        _serve _serverMembers inherit validateHeaderName
-    ],
-    "internal/http2/client",
-    "internal/http2/compat",
-    "internal/http2/constants",
-    "internal/http2/errors",
-    "internal/http2/files",
-    "internal/http2/handles",
-    "internal/http2/headers",
-    "internal/http2/secure",
-    "internal/http2/server",
-    "internal/http2/session",
-    "internal/http2/settings",
-    "internal/http2/stream",
+    "internal/http2/client" = http2_client::exports [connect],
+    "internal/http2/files" = http2_files::exports [respondWithFD respondWithFile],
+    "internal/http2/secure" = http2_secure::exports [createSecureServer],
     "internal/ipc",
     "internal/ipc/handles",
     "internal/messaging",
     "internal/navigator",
     "internal/net" = net::internals [
-        _acceptWith _bind _consume _descriptorOf _detach _hasPending _hold _holdDescriptor
-        _normalize _passOn _putOnTopOf _refresh _socketOf _startReading _stopReading kConsume
+        _acceptWith _bind _descriptorOf _detach _hold _holdDescriptor _passOn _socketOf
+        _stopReading
     ],
     "internal/object_urls",
     "internal/optional" = optional::exports [builtInModules provide provided required],
@@ -259,7 +251,6 @@ const MODULES: &[Source] = sources![
     "internal/tls/passphrase",
     "internal/tls/pfx",
     "internal/tls/roots",
-    "internal/tls/server" = tls::server_exports [Server initialize],
     "internal/util/color_depth" = util::color_depths [getColorDepth hasColors],
     "internal/util/colors" = util::colors [hasColors palette],
     "internal/util/comparisons" = util::comparisons [
@@ -464,6 +455,17 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("https", "internal/tls/passphrase", &["passphrase"]),
     ("https", "internal/tls/pfx", &["pfx"]),
     (
+        "internal/http2/client",
+        "internal/tls/certificates",
+        CERTIFICATES,
+    ),
+    (
+        "internal/http2/client",
+        "internal/tls/passphrase",
+        &["passphrase"],
+    ),
+    ("internal/http2/client", "internal/tls/pfx", &["pfx"]),
+    (
         "internal/tls/client",
         "internal/tls/certificates",
         CERTIFICATES,
@@ -475,21 +477,21 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ),
     ("internal/tls/client", "internal/tls/pfx", &["pfx"]),
     (
-        "internal/tls/server",
+        "internal/http2/secure",
         "internal/tls/certificates",
         CERTIFICATES,
     ),
     (
-        "internal/tls/server",
+        "internal/http2/secure",
         "internal/tls/passphrase",
         &["passphrase"],
     ),
-    ("internal/tls/server", "internal/tls/pfx", &["pfx"]),
+    ("internal/http2/secure", "internal/tls/pfx", &["pfx"]),
     ("tls", "internal/tls/certificates", CERTIFICATES),
     ("tls", "internal/tls/passphrase", &["passphrase"]),
     ("tls", "internal/tls/pfx", &["pfx"]),
     (
-        "internal/http2/server",
+        "http2",
         "internal/http2/files",
         &["respondWithFD", "respondWithFile"],
     ),

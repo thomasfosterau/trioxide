@@ -4,7 +4,7 @@ use super::hpack::Header;
 
 /// What is known about the message that a stream receives.
 #[derive(Default)]
-pub(super) struct Message {
+pub(crate) struct Message {
     /// Whether values may begin and end with blanks.
     pub allows_blanks: bool,
     has: Fields,
@@ -35,7 +35,7 @@ struct Fields {
 
 /// What to do with a header.
 #[derive(Debug, PartialEq)]
-pub(super) enum Verdict {
+pub(crate) enum Verdict {
     Accept,
     /// It is as if it weren't there.
     Ignore,
@@ -45,7 +45,7 @@ pub(super) enum Verdict {
 
 /// What a block of headers is.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Role {
+pub(crate) enum Role {
     Request {
         allows_protocol: bool,
         is_pushed: bool,

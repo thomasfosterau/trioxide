@@ -261,6 +261,19 @@ fn functions_called_through_objects() {
     }
 }
 
+/// Functions that use the constant that holds them are no reference cycle, which no output shows.
+#[test]
+fn functions_that_use_themselves() {
+    let dir = repo().join("tests/native/fixtures/functions-own-name");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for name in ["cancel", "generate", "tick"] {
+        let own = format!("let itself_{name} = js::Value::from(call.function);");
+        assert!(text.contains(&own), "{own} is missing: {text}");
+        let binding = format!("let {name} = js::Binding::uninitialized();");
+        assert!(!text.contains(&binding), "{name} has a binding: {text}");
+    }
+}
+
 /// Closures stay structs where unknown functions go too, and so do options that lack a property,
 /// which no output shows.
 #[test]

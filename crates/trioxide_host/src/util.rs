@@ -185,7 +185,7 @@ fn to_well_formed(call: &Call<'_>) -> Completion {
     if text.is_well_formed() {
         return Ok(text.into());
     }
-    Ok(String::from_utf16_lossy(&text.to_units()).into())
+    Ok(text.to_string().into())
 }
 
 /// `node:util`.
