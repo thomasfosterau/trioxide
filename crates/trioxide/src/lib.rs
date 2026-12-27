@@ -28,6 +28,7 @@ mod calculated_names;
 mod complete;
 mod declared_names;
 mod declared_properties;
+mod declared_values;
 mod error;
 mod function_texts;
 mod generics;

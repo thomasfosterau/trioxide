@@ -194,41 +194,45 @@ pub fn named_key_0_d_direct(key: js::Tag) -> js::Completion<js::OptionalString> 
 pub fn search_key_0_a_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::OptionalString::declared(
-            if ({
-                let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
-                if left.is_nullish() { js::Value::Null } else { left }
-            })
-                .is_null()
+        if ({
+            let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
+            if left.is_nullish() { js::Value::Null } else { left }
+        })
+            .is_null()
+        {
+            js::OptionalString::from(js::text!("nobody"))
+        } else {
             {
-                js::string!("nobody")
-            } else {
-                {
-                    let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
-                    if left.is_nullish() { js::Value::Null } else { left }
+                let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
+                if left.is_nullish() {
+                    js::OptionalString::declared(js::Value::Null)?
+                } else {
+                    js::OptionalString::declared(left)?
                 }
-            },
-        )?,
+            }
+        },
     );
 }
 pub fn search_key_0_e_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::OptionalString::declared(
-            if ({
-                let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
-                if left.is_nullish() { js::Value::Null } else { left }
-            })
-                .is_null()
+        if ({
+            let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
+            if left.is_nullish() { js::Value::Null } else { left }
+        })
+            .is_null()
+        {
+            js::OptionalString::from(js::text!("nobody"))
+        } else {
             {
-                js::string!("nobody")
-            } else {
-                {
-                    let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
-                    if left.is_nullish() { js::Value::Null } else { left }
+                let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
+                if left.is_nullish() {
+                    js::OptionalString::declared(js::Value::Null)?
+                } else {
+                    js::OptionalString::declared(left)?
                 }
-            },
-        )?,
+            }
+        },
     );
 }
 pub fn source_direct() -> js::Completion<js::JsString> {

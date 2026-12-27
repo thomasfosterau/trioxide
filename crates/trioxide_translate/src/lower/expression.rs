@@ -1359,6 +1359,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let source = quote(&self.describe(&it.callee));
         let method = self.called_method(it)?;
+        let copies = self.temporary("copies");
         let operands = self.operands(&arguments).into_iter().map(|operand| {
             let Type::Instance(ty) = operand.ty else {
                 return operand.owned();
@@ -1367,11 +1368,11 @@ impl<'a> Lowerer<'_, 'a> {
                 is_nullable: true,
                 ..ty
             };
-            format!("copies.copy(&{})", operand.as_instance(nullable))
+            format!("{copies}.copy(&{})", operand.as_instance(nullable))
         });
         let operands = operands.collect::<Vec<_>>().join(", ");
         Some(Ex::value(format!(
-            "{method}.call(&{{ let mut copies = js::Copies::default(); let values = [{operands}]; copies.finish(values) }}, {source})?"
+            "{method}.call(&{{ let mut {copies} = js::Copies::default(); let values = [{operands}]; {copies}.finish(values) }}, {source})?"
         )))
     }
 

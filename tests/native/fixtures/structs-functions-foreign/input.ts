@@ -65,7 +65,7 @@ function apply(work: (writer: Writer) => unknown, writer: Writer): unknown {
   return work(writer);
 }
 
-function twice(work: (count: number) => number): unknown {
+function twice(work: (count: number) => any): unknown {
   return work(1) + work(2);
 }
 
