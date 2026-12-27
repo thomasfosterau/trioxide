@@ -819,7 +819,7 @@ fn objects_direct(ids: &js::Instance<List_14>) -> js::Completion<js::JsString> {
     );
 }
 const KEY: f64 = 2.0;
-fn main_direct() -> js::Completion {
+fn main_direct() -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     let mut state = self::load_direct(
         &self::list_new_7([
@@ -1117,15 +1117,14 @@ fn main_direct() -> js::Completion {
             ],
             "console.log",
         )?;
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 #[derive(Clone)]
 struct Id {
     value: ::std::cell::Cell<i64>,
 }
-fn id_constructor_direct(this: &js::Small<Id>, value: i64) -> js::Value {
+fn id_constructor_direct(this: &js::Small<Id>, value: i64) {
     (this).value.set(value);
-    js::Value::Undefined
 }
 fn id_to_string_direct(this: &js::Small<Id>) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
