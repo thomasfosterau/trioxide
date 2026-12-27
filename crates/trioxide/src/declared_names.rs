@@ -4,6 +4,8 @@
 //! its variables before them, which the passes keep: `amount: number` becomes `amount$trioxide_n`.
 //! `trioxide_translate::declared` reads these names.
 
+use std::borrow::Cow;
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
@@ -40,12 +42,53 @@ pub(crate) struct Classes {
     names: FxHashMap<ClassId, String>,
     /// The properties whose declared types can't be trusted.
     doubts: Doubts,
+    /// See [`Parents::made_by_language`].
+    made_by_language: FxHashSet<String>,
+}
+
+/// The names of the classes that others extend, by the names of those.
+#[derive(Default)]
+struct Parents(Vec<(String, String)>);
+
+impl Parents {
+    /// The classes whose constructor the language runs, with arguments of its own: `map` of an
+    /// array makes an instance of the array's class, with a length.
+    fn made_by_language(&self) -> FxHashSet<String> {
+        let mut found: FxHashSet<String> = FxHashSet::default();
+        loop {
+            let count = found.len();
+            let children = self.0.iter().filter(|(_, parent)| {
+                let is_own = matches!(&**parent, "Promise" | "RegExp" | "SharedArrayBuffer");
+                is_own
+                    || parent.ends_with("Array")
+                    || parent == "ArrayBuffer"
+                    || found.contains(parent)
+            });
+            let children: Vec<String> = children.map(|(name, _)| name.clone()).collect();
+            found.extend(children);
+            if found.len() == count {
+                return found;
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Parents {
+    fn visit_class(&mut self, it: &Class<'a>) {
+        if let (Some(id), Some(heritage)) = (&it.id, &it.heritage)
+            && let Expression::Identifier(parent) = heritage.expression.get_inner_expression()
+        {
+            self.0.push((id.name.to_string(), parent.name.to_string()));
+        }
+        walk::walk_class(self, it);
+    }
 }
 
 impl Classes {
     pub(crate) fn of(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Self {
         let mut finder = ClassFinder::default();
         let mut doubts = Doubts::default();
+        let mut parents = Parents::default();
         for module in modules {
             let allocator = Allocator::default();
             let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
@@ -56,6 +99,7 @@ impl Classes {
             finder.module = Some(module.id);
             finder.visit_program(&parsed.program);
             doubts.visit_program(&parsed.program);
+            parents.visit_program(&parsed.program);
         }
         let mut targets = finder.targets.into_iter();
         if finder.has_proxies
@@ -71,6 +115,7 @@ impl Classes {
         Self {
             names: finder.found,
             doubts,
+            made_by_language: parents.made_by_language(),
         }
     }
 
@@ -224,6 +269,18 @@ fn describe(
         .flat_map(|it| scoping.symbol_redeclarations(it))
         .map(|it| it.span)
         .collect();
+    let of_program = classes.map_or_else(
+        || {
+            let mut parents = Parents::default();
+            parents.visit_program(&parsed.program);
+            Cow::Owned(parents.made_by_language())
+        },
+        |classes| Cow::Borrowed(&classes.made_by_language),
+    );
+    let made_by_language = |name: &String| of_program.contains(name);
+    let constructors = finder.constructors.iter();
+    let constructors = constructors.filter(|(class, _)| made_by_language(class));
+    let constructors: Vec<Span> = constructors.map(|(_, span)| *span).collect();
     let mut names: FxHashMap<SymbolId, String> = FxHashMap::default();
     for symbol in scoping.symbol_ids() {
         let name = scoping.symbol_name(symbol);
@@ -235,7 +292,10 @@ fn describe(
             && scoping.symbol_redeclarations(symbol).is_empty()
             && !of_catches.contains(&scoping.symbol_span(symbol))
             && !finder.doubted.contains(&symbol)
-            && !finder.named.contains(name);
+            && !finder.named.contains(name)
+            && !constructors
+                .iter()
+                .any(|it| it.contains_inclusive(scoping.symbol_span(symbol)));
         if is_known && let Some(ty) = type_at(At::Name(scoping.symbol_span(symbol))) {
             let guesses = finder.guesses.get(&symbol);
             if let Some(classes) = classes
@@ -266,6 +326,9 @@ fn describe(
     }
     if let Some(classes) = classes {
         for field in &finder.fields {
+            if made_by_language(&field.class) {
+                continue;
+            }
             let Some(ty) = field.declared.and_then(|it| type_at(At::Name(it))) else {
                 continue;
             };
@@ -286,7 +349,10 @@ fn describe(
         }
     }
     if let Some(classes) = classes {
-        for (start, fields) in &finder.public_fields {
+        for (start, class, fields) in &finder.public_fields {
+            if made_by_language(class) {
+                continue;
+            }
             let typed = fields.iter().filter_map(|(name, declared)| {
                 let ty = type_at(At::Name(*declared))?;
                 if let Some(class) = classes.only(&ty) {
@@ -376,6 +442,8 @@ fn letter(ty: &Type) -> Option<char> {
 /// A private name of a class.
 #[derive(Default)]
 struct PrivateField {
+    /// The name of the class.
+    class: String,
     /// Without the `#`.
     name: String,
     /// Where a field that isn't static is declared.
@@ -428,6 +496,10 @@ impl Guesses {
     }
 }
 
+/// Where the statements of a method of a class start, the name of the class, and the names of its
+/// fields with where it declares them.
+type PublicFields = (u32, String, Vec<(String, Span)>);
+
 /// What a function returns.
 struct ResultOf {
     /// The name of the function.
@@ -456,8 +528,8 @@ struct Finder<'s> {
     /// The private names of classes.
     fields: Vec<PrivateField>,
     /// The names of other fields of each class with where it declares them, by where the statements
-    /// of one of its methods start.
-    public_fields: Vec<(u32, Vec<(String, Span)>)>,
+    /// of one of its methods start and the name of the class.
+    public_fields: Vec<PublicFields>,
     /// Those of the classes around, by name.
     around: Vec<FxHashMap<String, usize>>,
     /// Those of functions with statements and a name.
@@ -466,6 +538,10 @@ struct Finder<'s> {
     any_receivers: Vec<u32>,
     /// Where the statements of the last constructor start.
     constructor: Option<u32>,
+    /// The constructors of classes with a name.
+    constructors: Vec<(String, Span)>,
+    /// The names of the classes around.
+    classes: Vec<String>,
     /// The parameters that are properties too, with where the statements of their constructors
     /// start.
     properties: FxHashMap<SymbolId, u32>,
@@ -505,6 +581,8 @@ impl<'s> Finder<'s> {
             results: Vec::new(),
             any_receivers: Vec::new(),
             constructor: None,
+            constructors: Vec::new(),
+            classes: Vec::new(),
             properties: FxHashMap::default(),
             functions: FxHashMap::default(),
             returning: Vec::new(),
@@ -636,8 +714,13 @@ impl Finder<'_> {
             }
         }
         if let Some(start) = start.filter(|_| !fields.is_empty()) {
-            self.public_fields.push((start, fields));
+            self.public_fields.push((start, self.class(), fields));
         }
+    }
+
+    /// The name of the class around.
+    fn class(&self) -> String {
+        self.classes.last().cloned().unwrap_or_default()
     }
 
     /// Notes a value that a private field gets.
@@ -703,7 +786,10 @@ impl<'a> Visit<'a> for Finder<'_> {
                 self.any_receivers.push(body.span.start + 1);
             }
         }
+        let name = it.id.as_ref().map(|id| id.name.to_string());
+        self.classes.push(name.unwrap_or_default());
         walk::walk_class(self, it);
+        self.classes.pop();
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
@@ -739,6 +825,7 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
         if it.kind.is_constructor() {
             self.constructor = it.value.body.as_ref().map(|body| body.span.start + 1);
+            self.constructors.push((self.class(), it.span));
         }
         if it.key.is_identifier() && !it.kind.is_constructor() && !it.kind.is_set() {
             let name = (it.key.span(), it.kind.is_get());
@@ -761,7 +848,9 @@ impl<'a> Visit<'a> for Finder<'_> {
             if let Some(PropertyKey::PrivateIdentifier(key)) = element.property_key() {
                 let name = key.name.to_string();
                 let index = *own.entry(name.clone()).or_insert_with(|| {
+                    let class = self.classes.last().cloned().unwrap_or_default();
                     self.fields.push(PrivateField {
+                        class,
                         name,
                         ..PrivateField::default()
                     });
