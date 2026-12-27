@@ -251,12 +251,15 @@ fn construct_abort_error(call: &Call<'_>) -> Completion {
     Ok(error.into())
 }
 
-/// A new `AbortError` with this cause.
-pub(crate) fn abort_error(cause: Value) -> Completion {
-    let options = Object::new();
-    options.define_value("cause", cause, js::Attributes::ALL);
+/// A new `AbortError`, with a cause if there is one.
+pub(crate) fn abort_error(cause: Option<&Value>) -> Completion {
+    let mut given = vec![Value::Undefined];
+    if let Some(cause) = cause {
+        let options = js::object_literal(js::literal![js::key!("cause")], [cause.clone()]);
+        given.push(options.into());
+    }
     let class = js::get_v_at(&exports_object()?.into(), js::site!("AbortError"))?;
-    js::evaluate_new(&class, &[Value::Undefined, options.into()], "AbortError")
+    js::evaluate_new(&class, &given, "AbortError")
 }
 
 /// `codedError(Base, code, message)`: a new error of the class with a code, which its stack shows
@@ -513,31 +516,44 @@ fn system<const N: usize>(message: &str, properties: [(&str, Value); N]) -> Valu
 
 /// `systemError([code, errno], syscall, address, port)`: the error of a system call.
 fn system_error(call: &Call<'_>) -> Completion {
-    let code = js::get_element_at(call.borrowed(0), 0)?;
-    let errno = js::get_element_at(call.borrowed(0), 1)?;
-    let name = js::to_string(&code)?.to_string();
     let syscall = argument_text(call, 1)?;
+    failed_call(
+        call.borrowed(0),
+        &syscall,
+        call.argument(2),
+        call.argument(3),
+    )
+}
+
+/// The same for the code of a module. `address` and `port` can be `undefined`.
+pub(crate) fn failed_call(
+    failure: &Value,
+    syscall: &str,
+    address: Value,
+    port: Value,
+) -> Completion {
+    let code = js::get_element_at(failure, 0)?;
+    let errno = js::get_element_at(failure, 1)?;
+    let name = js::to_string(&code)?.to_string();
     let mut message = format!("{syscall} {name}");
-    let given = (call.argument(2), call.argument(3));
-    let (address, port) = match given {
-        (Value::Undefined, _) => (Value::Undefined, Value::Undefined),
-        (address, port) => {
-            // These report only the code.
-            if !matches!(&*syscall, "bind" | "connect" | "send") {
-                message = format!("{message}: {}", describe(&name));
-            }
-            message = format!("{message} {}", js::to_string(&address)?);
-            // Sockets with a path have no port, or -1 if a server fails.
-            if !port.is_undefined() && js::to_number(&port)? >= 0.0 {
-                message = format!("{message}:{}", js::to_string(&port)?);
-            }
-            (address, port)
+    let port = if address.is_undefined() {
+        Value::Undefined
+    } else {
+        // These report only the code.
+        if !matches!(syscall, "bind" | "connect" | "send") {
+            message = format!("{message}: {}", describe(&name));
         }
+        message = format!("{message} {}", js::to_string(&address)?);
+        // Sockets with a path have no port, or -1 if a server fails.
+        if !port.is_undefined() && js::to_number(&port)? >= 0.0 {
+            message = format!("{message}:{}", js::to_string(&port)?);
+        }
+        port
     };
     let properties = [
         ("errno", errno),
         ("code", code),
-        ("syscall", call.argument(1)),
+        ("syscall", syscall.into()),
         ("address", address),
         ("port", port),
     ];

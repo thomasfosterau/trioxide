@@ -82,22 +82,18 @@ struct Point {
     x: ::std::cell::Cell<i64>,
     y: ::std::cell::Cell<i64>,
 }
-fn point_constructor_direct(
-    this: &js::Instance<Point>,
-    x: i64,
-    y: i64,
-) -> js::Completion {
+fn point_constructor_direct(this: &js::Instance<Point>, x: i64, y: i64) -> js::Value {
     (this).x.set(x);
     (this).y.set(y);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
-fn point_new_2(argument_0: i64, argument_1: i64) -> js::Completion<js::Instance<Point>> {
+fn point_new_2(argument_0: i64, argument_1: i64) -> js::Instance<Point> {
     let this = js::Instance::new(Point {
         x: ::std::default::Default::default(),
         y: ::std::default::Default::default(),
     });
-    self::point_constructor_direct(&this, argument_0, argument_1)?;
-    Ok(this)
+    self::point_constructor_direct(&this, argument_0, argument_1);
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -109,7 +105,7 @@ pub fn evaluate() -> js::Completion<()> {
         while index < 5_i64 {
             {
                 points
-                    .push(js::Nullable::of(self::point_new_2((5_i64 - index), index)?))?;
+                    .push(js::Nullable::of(self::point_new_2((5_i64 - index), index)))?;
             }
             index += 1;
         }

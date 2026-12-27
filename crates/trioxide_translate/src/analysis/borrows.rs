@@ -437,6 +437,9 @@ impl Program {
             AstKind::AwaitExpression(_)
             | AstKind::YieldExpression(_)
             | AstKind::ImportExpression(_) => return Some(Effect::Suspend),
+            AstKind::CallExpression(it) if source.analysis.late.contains(&it.node_id.get()) => {
+                return Some(Effect::Suspend);
+            }
             AstKind::VariableDeclaration(it) => !it.kind.is_using(),
             AstKind::CallExpression(it) if !is_known => return self.effect_of_call(source, it),
             AstKind::NewExpression(it) => is_known || is_quiet_new(source, it),

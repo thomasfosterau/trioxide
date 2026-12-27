@@ -530,6 +530,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/list/dense.rs"),
     ),
     (
+        "list/held.rs",
+        include_str!("../../trioxide_ecma/src/list/held.rs"),
+    ),
+    (
         "list/integer.rs",
         include_str!("../../trioxide_ecma/src/list/integer.rs"),
     ),
@@ -1035,12 +1039,32 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/streams/state.rs"),
     ),
     (
+        "streams/classes.rs",
+        include_str!("../../trioxide_host/src/streams/classes.rs"),
+    ),
+    (
+        "streams/failures.rs",
+        include_str!("../../trioxide_host/src/streams/failures.rs"),
+    ),
+    (
+        "streams/legacy.rs",
+        include_str!("../../trioxide_host/src/streams/legacy.rs"),
+    ),
+    (
         "streams/writable.rs",
         include_str!("../../trioxide_host/src/streams/writable.rs"),
     ),
     (
         "events.rs",
         include_str!("../../trioxide_host/src/events.rs"),
+    ),
+    (
+        "events/waiting.rs",
+        include_str!("../../trioxide_host/src/events/waiting.rs"),
+    ),
+    (
+        "functions.rs",
+        include_str!("../../trioxide_host/src/functions.rs"),
     ),
     (
         "failure.rs",
@@ -1069,6 +1093,56 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "http/headers.rs",
         include_str!("../../trioxide_host/src/http/headers.rs"),
     ),
+    (
+        "access.rs",
+        include_str!("../../trioxide_host/src/access.rs"),
+    ),
+    (
+        "hidden.rs",
+        include_str!("../../trioxide_host/src/hidden.rs"),
+    ),
+    ("http1.rs", include_str!("../../trioxide_host/src/http1.rs")),
+    (
+        "http1/connection.rs",
+        include_str!("../../trioxide_host/src/http1/connection.rs"),
+    ),
+    (
+        "http1/head.rs",
+        include_str!("../../trioxide_host/src/http1/head.rs"),
+    ),
+    (
+        "http1/incoming.rs",
+        include_str!("../../trioxide_host/src/http1/incoming.rs"),
+    ),
+    (
+        "http1/outgoing.rs",
+        include_str!("../../trioxide_host/src/http1/outgoing.rs"),
+    ),
+    (
+        "http1/response.rs",
+        include_str!("../../trioxide_host/src/http1/response.rs"),
+    ),
+    (
+        "http1/server.rs",
+        include_str!("../../trioxide_host/src/http1/server.rs"),
+    ),
+    (
+        "http1/state.rs",
+        include_str!("../../trioxide_host/src/http1/state.rs"),
+    ),
+    (
+        "http1_client.rs",
+        include_str!("../../trioxide_host/src/http1_client.rs"),
+    ),
+    (
+        "http1_client/agent.rs",
+        include_str!("../../trioxide_host/src/http1_client/agent.rs"),
+    ),
+    (
+        "http1_client/client.rs",
+        include_str!("../../trioxide_host/src/http1_client/client.rs"),
+    ),
+    ("https.rs", include_str!("../../trioxide_host/src/https.rs")),
     ("http2.rs", include_str!("../../trioxide_host/src/http2.rs")),
     (
         "http2/frame.rs",
@@ -1148,6 +1222,27 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "sqlite/functions.rs",
         include_str!("../../trioxide_host/src/sqlite/functions.rs"),
     ),
+    (
+        "handles.rs",
+        include_str!("../../trioxide_host/src/handles.rs"),
+    ),
+    ("net.rs", include_str!("../../trioxide_host/src/net.rs")),
+    (
+        "net/connect.rs",
+        include_str!("../../trioxide_host/src/net/connect.rs"),
+    ),
+    (
+        "net/servers.rs",
+        include_str!("../../trioxide_host/src/net/servers.rs"),
+    ),
+    (
+        "net/socket.rs",
+        include_str!("../../trioxide_host/src/net/socket.rs"),
+    ),
+    (
+        "net/state.rs",
+        include_str!("../../trioxide_host/src/net/state.rs"),
+    ),
     ("tcp.rs", include_str!("../../trioxide_host/src/tcp.rs")),
     (
         "tcp/connection.rs",
@@ -1156,6 +1251,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "tcp/descriptor.rs",
         include_str!("../../trioxide_host/src/tcp/descriptor.rs"),
+    ),
+    (
+        "tcp/for_fetch.rs",
+        include_str!("../../trioxide_host/src/tcp/for_fetch.rs"),
     ),
     (
         "tcp/large_pages.rs",
@@ -1175,6 +1274,26 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ),
     ("roots.rs", include_str!("../../trioxide_host/src/roots.rs")),
     ("tls.rs", include_str!("../../trioxide_host/src/tls.rs")),
+    (
+        "tls/connect.rs",
+        include_str!("../../trioxide_host/src/tls/connect.rs"),
+    ),
+    (
+        "tls/exports.rs",
+        include_str!("../../trioxide_host/src/tls/exports.rs"),
+    ),
+    (
+        "tls/listener.rs",
+        include_str!("../../trioxide_host/src/tls/listener.rs"),
+    ),
+    (
+        "tls/options.rs",
+        include_str!("../../trioxide_host/src/tls/options.rs"),
+    ),
+    (
+        "tls/socket.rs",
+        include_str!("../../trioxide_host/src/tls/socket.rs"),
+    ),
     (
         "tls/server.rs",
         include_str!("../../trioxide_host/src/tls/server.rs"),

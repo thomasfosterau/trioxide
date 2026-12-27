@@ -4,7 +4,8 @@ import { EventEmitter } from 'events';
 import { codedError } from 'internal/errors';
 import { NativeHandle } from 'internal/handles';
 import { provide, provided } from 'internal/optional';
-import { Server, Socket, _detach, _hold, _socketOf } from 'net';
+import { _detach, _hold, _socketOf } from 'internal/net';
+import { Server, Socket } from 'net';
 
 /** The sockets of a server that this process sent to another one, which knows if they're open. */
 class SentSockets extends EventEmitter {

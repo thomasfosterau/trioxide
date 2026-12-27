@@ -44,7 +44,7 @@ fn heavier_direct(
 }
 fn weigh_direct(count: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let bag = self::bag_new()?;
+    let bag = self::bag_new();
     {
         let mut index = 0_i64;
         while js::is_less_than((index as f64), count)? {
@@ -57,7 +57,7 @@ fn weigh_direct(count: &js::Value) -> js::Completion<js::JsString> {
                         )?,
                         ((js::rounded_integer(index * 7_i64) as u64 % 5_i64 as u64)
                             as i64),
-                    )?,
+                    ),
                 )?;
             }
             index = js::rounded_integer(index + 1);
@@ -93,7 +93,7 @@ fn weigh_direct(count: &js::Value) -> js::Completion<js::JsString> {
                     &('chain3: {
                         js::OptionalString::from(
                             ({
-                                let base = self::bag_forget_direct(&bag)?;
+                                let base = self::bag_forget_direct(&bag);
                                 if base.is_nullish() {
                                     break 'chain3 js::OptionalString::UNDEFINED;
                                 }
@@ -117,21 +117,18 @@ fn item_constructor_direct(
     this: &js::Instance<Item>,
     name: &js::JsString,
     weight: i64,
-) -> js::Completion {
+) -> js::Value {
     (this).name.set(js::OptionalString::from(name.clone()));
     (this).weight.set(weight);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
-fn item_new_2(
-    argument_0: &js::JsString,
-    argument_1: i64,
-) -> js::Completion<js::Instance<Item>> {
+fn item_new_2(argument_0: &js::JsString, argument_1: i64) -> js::Instance<Item> {
     let this = js::Instance::new(Item {
         name: ::std::default::Default::default(),
         weight: ::std::default::Default::default(),
     });
-    self::item_constructor_direct(&this, argument_0, argument_1)?;
-    Ok(this)
+    self::item_constructor_direct(&this, argument_0, argument_1);
+    this
 }
 struct Bag {
     items: js::Field<js::Nullable<List>>,
@@ -141,7 +138,6 @@ fn bag_add_direct(
     this: &js::Instance<Bag>,
     item: &js::Instance<Item>,
 ) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     this.items.get().known().push(js::Nullable::of(item.clone()))?;
     if (!this.heaviest.get().is_object())
         || self::heavier_direct(item.as_nullable(), this.heaviest.peek())?
@@ -172,7 +168,6 @@ fn bag_total_direct(this: &js::Instance<Bag>) -> js::Completion<f64> {
     });
 }
 fn bag_is_sorted_direct(this: &js::Instance<Bag>) -> js::Completion<bool> {
-    let _depth = js::Depth::enter()?;
     {
         let mut index = 1_i64;
         while index < i64::from(this.items.look(|it| Ok(it.known_ref().length()))?) {
@@ -189,13 +184,12 @@ fn bag_is_sorted_direct(this: &js::Instance<Bag>) -> js::Completion<bool> {
     }
     return Ok(true);
 }
-fn bag_forget_direct(this: &js::Instance<Bag>) -> js::Completion<js::Nullable<Item>> {
+fn bag_forget_direct(this: &js::Instance<Bag>) -> js::Nullable<Item> {
     let heaviest = this.heaviest.get();
     (this).heaviest.set(js::Nullable::NULL);
-    return Ok(heaviest.clone());
+    return heaviest.clone();
 }
 fn bag_double_direct(this: &js::Instance<Bag>) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     let _ = {
         this.items
             .peek()
@@ -216,14 +210,14 @@ fn bag_double_direct(this: &js::Instance<Bag>) -> js::Completion {
     };
     Ok(js::Value::Undefined)
 }
-fn bag_new() -> js::Completion<js::Instance<Bag>> {
+fn bag_new() -> js::Instance<Bag> {
     let this = js::Instance::new(Bag {
         items: ::std::default::Default::default(),
         heaviest: ::std::default::Default::default(),
     });
     this.items.set(js::Nullable::of(self::list_new([])));
     this.heaviest.set(js::Nullable::NULL);
-    Ok(this)
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}

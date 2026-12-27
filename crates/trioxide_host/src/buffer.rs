@@ -14,6 +14,8 @@ use trioxide_ecma::{
 use crate::errors;
 #[cfg(feature = "tcp")]
 pub(crate) use encoding::append;
+#[cfg(feature = "http1")]
+pub(crate) use encoding::byte_length;
 pub(crate) use encoding::{BASE64, Encoding, decode, encode, encode_base64, latin1};
 
 /// The most bytes that a buffer can have according to Node.

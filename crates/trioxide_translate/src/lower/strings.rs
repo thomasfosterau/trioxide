@@ -1,5 +1,7 @@
 //! Strings whose type is known, which are `js::JsString`s.
 
+use std::collections::BTreeSet;
+
 use oxc_ast::ast::{
     CallExpression, ComputedMemberExpression, Expression, SimpleAssignmentTarget,
     StaticMemberExpression, TemplateLiteral,
@@ -487,10 +489,11 @@ impl<'a> Lowerer<'_, 'a> {
         Ex::concatenation(parts)
     }
 
-    /// `text[index]`, for a String and a Number.
+    /// `text[index]`, for a String or one that may be `undefined`, and a Number.
     pub(super) fn string_element(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let is_optional = self.type_of(&it.object) == Type::OptionalString;
         let is_known = !it.optional
-            && self.type_of(&it.object) == Type::String
+            && (is_optional || self.type_of(&it.object) == Type::String)
             && self.type_of(&it.expression) == Type::Number;
         if !is_known {
             return None;
@@ -500,17 +503,20 @@ impl<'a> Lowerer<'_, 'a> {
             Some(view) => view,
             None => self.text_place(&operands[0], &[&it.expression]),
         };
-        let text = &around.place;
         let index = operands[1].index();
+        let text = &around.place;
+        // Which throws for `undefined`.
+        let [unit, element] = if is_optional {
+            ["reading_unit", "reading_element"].map(|it| format!("{text}.{it}({index})?"))
+        } else {
+            ["unit", "element"].map(|it| format!("{text}.{it}({index})"))
+        };
         Some(Ex {
             unit: Some(Unit {
-                code: around.wrap(&format!("{text}.unit({index})")),
+                code: around.wrap(&unit),
                 or_empty: false,
             }),
-            ..returned(
-                Type::OptionalString,
-                around.wrap(&format!("{text}.element({index})")),
-            )
+            ..returned(Type::OptionalString, around.wrap(&element))
         })
     }
 
@@ -616,13 +622,37 @@ impl<'a> Lowerer<'_, 'a> {
         let expressions: Option<Vec<_>> =
             it.arguments.iter().map(|it| it.as_expression()).collect();
         let expressions = expressions?;
-        let types: Vec<Type> = expressions.iter().map(|it| self.type_of(it)).collect();
+        let types = expressions.iter().enumerate().map(|(index, it)| {
+            // `undefined` is a text there.
+            match self.type_of(it) {
+                Type::OptionalString if index < method.required.len() => Type::String,
+                ty => ty,
+            }
+        });
+        let types: Vec<Type> = types.collect();
         if !method.accepts(&types) {
             return None;
         }
         let mut all = vec![object];
         all.extend(&expressions);
         let operands = self.operands(&all);
+        if let ("includes", Type::String, [_, sought]) =
+            (method.rust, self.type_of(object), &operands[..])
+            && let Some(unit) = &sought.unit
+            && let Expression::StringLiteral(text) = object.without_parentheses()
+            && let Some(text) = text.value.as_str()
+            && let Some(code) = is_unit_among(unit, text)
+        {
+            return Some(Ex::boolean(code));
+        }
+        if let ("includes", Type::String, [text, sought]) =
+            (method.rust, self.type_of(object), &operands[..])
+            && let Some(unit) = sought.unit.as_ref().filter(|it| !it.or_empty)
+        {
+            let around = self.text_place(text, &expressions);
+            let code = format!("{}.includes_unit({})", around.place, unit.code);
+            return Some(Ex::boolean(around.wrap(&code)));
+        }
         let count = method.required.len() + method.optional.len();
         let arguments: Vec<String> = (0..count)
             .map(|index| {
@@ -631,6 +661,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let code = match value.ty {
                     Type::String => value.looked_ref(),
+                    Type::OptionalString => format!("&{}.or_undefined()", value.operand()),
                     _ => value.to_number(),
                 };
                 if index < method.required.len() {
@@ -707,4 +738,21 @@ impl<'a> Lowerer<'_, 'a> {
             ..returned(method.returns(&types), around.wrap(&code))
         })
     }
+}
+
+/// Whether a character, or `undefined` or an empty String, is in a short text of the program.
+fn is_unit_among(unit: &Unit, text: &str) -> Option<String> {
+    const MOST: usize = 64;
+    let units: BTreeSet<u16> = text.encode_utf16().collect();
+    // `undefined` is sought as a text.
+    if units.is_empty() || units.len() > MOST || text.contains("undefined") {
+        return None;
+    }
+    let units: Vec<String> = units.iter().map(u16::to_string).collect();
+    let (code, mut found) = (&unit.code, units.join(" | "));
+    found = format!("::std::option::Option::Some({found})");
+    if unit.or_empty {
+        found.push_str(" | ::std::option::Option::None");
+    }
+    Some(format!("::std::matches!({code}, {found})"))
 }

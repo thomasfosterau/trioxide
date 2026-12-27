@@ -1,0 +1,202 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod infallible;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
+        infallible::instantiate();
+        infallible::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 3] = [
+    js::StaticText::new("circle"),
+    js::StaticText::new("negative"),
+    js::StaticText::new("rect"),
+];
+
+//- infallible.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct Object {
+    variant: ObjectKind,
+}
+enum ObjectKind {
+    Circle { r: js::OptionalNumber },
+    Rect { w: js::OptionalNumber, h: js::OptionalNumber },
+}
+impl Object {
+    #[inline]
+    fn read_kind(&self) -> js::Tag {
+        match &self.variant {
+            ObjectKind::Circle { .. } => const { js::Tag::of(&crate::TAGS, "circle") }
+            ObjectKind::Rect { .. } => const { js::Tag::of(&crate::TAGS, "rect") }
+        }
+    }
+    #[inline]
+    fn read_w(&self) -> js::OptionalNumber {
+        match &self.variant {
+            ObjectKind::Rect { w: it, .. } => *it,
+            _ => ::std::default::Default::default(),
+        }
+    }
+    #[inline]
+    fn read_h(&self) -> js::OptionalNumber {
+        match &self.variant {
+            ObjectKind::Rect { h: it, .. } => *it,
+            _ => ::std::default::Default::default(),
+        }
+    }
+    #[inline]
+    fn read_r(&self) -> js::OptionalNumber {
+        match &self.variant {
+            ObjectKind::Circle { r: it, .. } => *it,
+            _ => ::std::default::Default::default(),
+        }
+    }
+}
+fn object_new_circle(argument_3: js::OptionalNumber) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        variant: ObjectKind::Circle {
+            r: argument_3,
+        },
+    })
+}
+fn object_new_rect(
+    argument_1: js::OptionalNumber,
+    argument_2: js::OptionalNumber,
+) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        variant: ObjectKind::Rect {
+            w: argument_1,
+            h: argument_2,
+        },
+    })
+}
+struct List {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_2 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_2 {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn area_direct(s: &js::Instance<Object>) -> f64 {
+    if s.read_kind() == const { js::Tag::of(&crate::TAGS, "circle") } {
+        let squared = s.read_r().number() * s.read_r().number();
+        return squared * 3.0;
+    }
+    return s.read_w().number() * s.read_h().number();
+}
+fn difference_direct(
+    a: &js::Instance<Object>,
+    b: &js::Instance<Object>,
+    scales: &js::Instance<List_2>,
+) -> js::Completion<f64> {
+    let between = self::area_direct(a) - self::area_direct(b);
+    let mut total = 0.0;
+    let _ = {
+        scales
+            .for_each(|
+                argument_0: js::OptionalNumber,
+                _: f64,
+            | -> js::Completion<js::Value> {
+                let it = argument_0.number();
+                total += self::area_direct(a) * it;
+                Ok(js::Value::Undefined)
+            })?;
+        js::Value::Undefined
+    };
+    return Ok(total + between);
+}
+fn halvings_direct(n: f64) -> js::Completion<i64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        (if n < 1.0 {
+            0_i64
+        } else {
+            js::rounded_integer(1_i64 + self::halvings_direct(n / 2.0)?)
+        }),
+    );
+}
+fn checked_direct(s: &js::Instance<Object>) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    if self::area_direct(s) < 0.0 {
+        return Err(
+            js::Throw::new(
+                    js::evaluate_new(
+                        &js::global_at(js::site!("RangeError"))?,
+                        &[js::string!("negative")],
+                        "RangeError",
+                    )?,
+                )
+                .into(),
+        );
+    }
+    return Ok(self::area_direct(s));
+}
+fn main_direct() -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let first = self::object_new_circle(js::OptionalNumber::from(2.0));
+    let second = self::object_new_rect(
+        js::OptionalNumber::from(3.0),
+        js::OptionalNumber::from(4.0),
+    );
+    return Ok(
+        self::list_new([
+                js::OptionalNumber::from(self::area_direct(&first)),
+                js::OptionalNumber::from(
+                    self::difference_direct(
+                        &first,
+                        &second,
+                        &self::list_new_2([
+                            js::OptionalNumber::from(1.0),
+                            js::OptionalNumber::from(2.0),
+                        ]),
+                    )?,
+                ),
+                js::OptionalNumber::from((self::halvings_direct(9.0)? as f64)),
+                js::OptionalNumber::from(self::checked_direct(&second)?),
+            ])
+            .join(",")?,
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

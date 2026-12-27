@@ -25,7 +25,7 @@ use crate::{
     heap::Header,
     instance::{Counted, Cyclic, Instance, Links},
     keeping::{Report, Variable},
-    promise::{self, Handler, Reaction, Reactions},
+    promise::{self, Follow, Handler, Reaction, Reactions},
     realm::intrinsics,
     site,
     trace::{Trace, Tracer},
@@ -145,6 +145,14 @@ impl Settlement {
         };
         self.state.replace(state);
         reactions.enqueue(outcome);
+    }
+
+    /// Fulfills this with a value that has no method `then`.
+    fn fulfill(&self, value: Value) {
+        let state = State::Fulfilled(value.clone());
+        if let State::Pending(reactions) = self.state.replace(state) {
+            reactions.enqueue(Ok(value));
+        }
     }
 
     /// What it is for, if it is fulfilled.
@@ -305,6 +313,34 @@ impl<T: 'static> Task<T> {
         Element(self.0.clone().into_rc())
     }
 
+    /// What a function gives that returns a `Promise.all(…)` which nothing else sees. Once all
+    /// promises in `group` are fulfilled, `make` turns what they gave into its value.
+    pub fn all<G: Group>(group: G, make: fn(G, &Results) -> Completion<T>) -> Self {
+        Self::all_with(group, make, leave)
+    }
+
+    fn all_with<G: Group>(
+        group: G,
+        make: fn(G, &Results) -> Completion<T>,
+        leave: fn(&Cell<Option<T>>, T) -> Value,
+    ) -> Self {
+        let task = Self::of(State::default(), None);
+        let mut elements = Vec::new();
+        group.elements(&mut elements);
+        let gathering = Gathering {
+            group,
+            make,
+            leave,
+            task: Self(task.0.clone()),
+        };
+        let all = All::of(
+            elements.len(),
+            Target::Task(Cell::new(Some(Box::new(gathering)))),
+        );
+        all.start(elements.into_iter());
+        task
+    }
+
     /// What the function returned, which can only be asked for once, after waiting for it.
     #[must_use]
     pub fn result(self) -> T {
@@ -324,6 +360,64 @@ impl<T: Clone + 'static> Task<T> {
         match value {
             Some(value) => value,
             None => unreachable!("only read once the function has returned"),
+        }
+    }
+}
+
+impl<T: 'static> Task<T> {
+    /// An object for this promise, for which `turn` makes any value of what it is for.
+    #[must_use]
+    pub fn object(self, turn: fn(T) -> Value) -> Value {
+        self.object_with(Some(turn))
+    }
+
+    fn object_with(self, turn: Option<fn(T) -> Value>) -> Value {
+        let promise = promise::new_promise();
+        let task = Self(self.0.clone());
+        let follower = Follower {
+            task,
+            turn,
+            promise: promise.clone(),
+        };
+        self.0.settlement.react(Reaction::new(
+            Handler::Object(Box::new(follower)),
+            async_context(),
+        ));
+        promise.into()
+    }
+}
+
+/// The object of a [`Task`].
+struct Follower<T: 'static> {
+    task: Task<T>,
+    /// `None` if the promise is for any value.
+    turn: Option<fn(T) -> Value>,
+    promise: Object,
+}
+
+impl<T> Trace for Follower<T> {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.instance(&self.task.0);
+        self.promise.trace(tracer);
+    }
+}
+
+impl<T> Follow for Follower<T> {
+    fn settle(self: Box<Self>, outcome: Completion) {
+        let Self {
+            task,
+            turn,
+            promise,
+        } = *self;
+        match outcome {
+            Ok(value) => {
+                let value = match turn {
+                    Some(turn) => turn(task.result()),
+                    None => value,
+                };
+                promise::fulfill_promise(&promise, value);
+            }
+            Err(throw) => promise::reject_promise(&promise, throw.into_value()),
         }
     }
 }
@@ -386,11 +480,22 @@ impl Task<Value> {
         Self::start_with(body, |_, value| value)
     }
 
+    /// [`object`](Self::object) for one that can be for anything.
+    #[must_use]
+    pub fn object_any(self) -> Value {
+        self.object_with(None)
+    }
+
     /// [`run`](Self::run) for a function that can return anything.
     pub fn run_any(body: impl Future<Output = Completion>) -> Self {
         let task = Self::of(State::default(), None);
         task.0.settlement.settle(run_through(body));
         task
+    }
+
+    /// [`all`](Self::all) for a value that can be anything.
+    pub fn all_any<G: Group>(group: G, make: fn(G, &Results) -> Completion) -> Self {
+        Self::all_with(group, make, |_, value| value)
     }
 
     /// Any value that `Promise.all` is given.
@@ -435,8 +540,94 @@ pub(crate) struct All {
     remaining: Cell<usize>,
     /// What those elements gave that aren't in their tasks, by their numbers.
     values: RefCell<Vec<Value>>,
-    /// The object that others see, which then gets a list of all values.
-    promise: Option<Object>,
+    target: Target,
+}
+
+/// What is settled together with an [`All`].
+#[derive(Default)]
+enum Target {
+    /// Nothing: the code that made it waits for it.
+    #[default]
+    None,
+    /// The object that others see, which gets a list of all values.
+    Promise(Object),
+    /// The [`Task`] that a function returned, until this is settled.
+    Task(Cell<Option<Box<dyn Gather>>>),
+}
+
+/// The tasks that a [`Task::all`] waits for: `(task, (task, ()))`, or [`Tasks`].
+pub trait Group: 'static {
+    #[doc(hidden)]
+    fn elements(&self, elements: &mut Vec<Element>);
+    #[doc(hidden)]
+    fn report(&self, links: &mut Links<'_, '_>);
+}
+
+impl Group for () {
+    fn elements(&self, _: &mut Vec<Element>) {}
+
+    fn report(&self, _: &mut Links<'_, '_>) {}
+}
+
+impl<T: 'static, G: Group> Group for (Task<T>, G) {
+    fn elements(&self, elements: &mut Vec<Element>) {
+        elements.push(self.0.element());
+        self.1.elements(elements);
+    }
+
+    fn report(&self, links: &mut Links<'_, '_>) {
+        links.instance(self.0.0.as_nullable());
+        self.1.report(links);
+    }
+}
+
+impl<T: 'static> Group for Tasks<T> {
+    fn elements(&self, elements: &mut Vec<Element>) {
+        elements.extend(self.elements());
+    }
+
+    fn report(&self, links: &mut Links<'_, '_>) {
+        Variable(self).report(links);
+    }
+}
+
+/// A [`Task::all`] that waits.
+struct Gathering<G, T: 'static> {
+    group: G,
+    make: fn(G, &Results) -> Completion<T>,
+    leave: fn(&Cell<Option<T>>, T) -> Value,
+    task: Task<T>,
+}
+
+/// The same, whatever it is for.
+trait Gather {
+    /// Settles the task.
+    fn finish(self: Box<Self>, all: Completion<Results>);
+    fn report(&self, links: &mut Links<'_, '_>);
+}
+
+impl<G: Group, T: 'static> Gather for Gathering<G, T> {
+    fn finish(self: Box<Self>, all: Completion<Results>) {
+        let Self {
+            group,
+            make,
+            leave,
+            task,
+        } = *self;
+        let fields = &task.0;
+        match all.and_then(|results| make(group, &results)) {
+            Ok(value) => {
+                let value = leave(&fields.result, value);
+                fields.settlement.fulfill(value);
+            }
+            Err(throw) => fields.settlement.settle(Err(throw)),
+        }
+    }
+
+    fn report(&self, links: &mut Links<'_, '_>) {
+        self.group.report(links);
+        links.instance(self.task.0.as_nullable());
+    }
 }
 
 impl Cyclic for All {
@@ -447,7 +638,16 @@ impl Cyclic for All {
     fn trace(&self, links: &mut Links<'_, '_>) {
         links.tracer().cell(&self.settlement.state);
         links.tracer().cell(&self.values);
-        self.promise.trace(links.tracer());
+        match &self.target {
+            Target::None => {}
+            Target::Promise(promise) => promise.trace(links.tracer()),
+            Target::Task(task) => {
+                if let Some(gathering) = task.take() {
+                    gathering.report(links);
+                    task.set(Some(gathering));
+                }
+            }
+        }
     }
 }
 
@@ -458,13 +658,21 @@ impl Settles for All {
 }
 
 impl All {
+    fn of(count: usize, target: Target) -> Instance<Self> {
+        Instance::new(Self {
+            remaining: Cell::new(count),
+            target,
+            ..Self::default()
+        })
+    }
+
     /// Has `promise` settled as `combinator` says for `promises`, which are ones of `%Promise%`.
     pub(crate) fn wait_for(promises: &[Object], promise: Object, combinator: Combinator) {
         let all = Instance::new(Self {
             combinator,
             remaining: Cell::new(promises.len()),
             values: RefCell::new(vec![Value::Undefined; promises.len()]),
-            promise: Some(promise),
+            target: Target::Promise(promise),
             ..Self::default()
         });
         for (index, promise) in promises.iter().enumerate() {
@@ -515,22 +723,38 @@ impl All {
             return;
         }
         self.settle_now(State::Fulfilled(Value::Undefined), Ok(Value::Undefined));
-        if let Some(promise) = &self.promise {
-            let values = create_array_from_list(self.values.take());
-            promise::resolve_promise(promise, values.into());
+        match &self.target {
+            Target::None => {}
+            Target::Promise(promise) => {
+                let values = create_array_from_list(self.values.take());
+                promise::resolve_promise(promise, values.into());
+            }
+            Target::Task(task) => {
+                if let Some(gathering) = task.take() {
+                    gathering.finish(Ok(Results(self.values.take().into())));
+                }
+            }
         }
     }
 
     fn resolve(&self, value: Value) {
         self.settle_now(State::Fulfilled(Value::Undefined), Ok(Value::Undefined));
-        if let Some(promise) = &self.promise {
+        if let Target::Promise(promise) = &self.target {
             promise::resolve_promise(promise, value);
         }
     }
 
     fn reject(&self, throw: Throw) {
-        if let Some(promise) = &self.promise {
-            promise::reject_promise(promise, throw.value().clone());
+        match &self.target {
+            Target::None => {}
+            Target::Promise(promise) => promise::reject_promise(promise, throw.value().clone()),
+            Target::Task(task) => {
+                self.settle_now(State::Rejected(throw.value().clone()), Ok(Value::Undefined));
+                if let Some(gathering) = task.take() {
+                    gathering.finish(Err(throw));
+                }
+                return;
+            }
         }
         self.settle_now(State::Rejected(throw.value().clone()), Err(throw));
     }
@@ -543,8 +767,23 @@ impl All {
     }
 }
 
-/// What the elements of a `Promise.all` gave.
-pub struct Results(Instance<All>);
+impl Instance<All> {
+    /// Waits for these elements, of which there are as many as it was made for.
+    fn start(&self, elements: impl ExactSizeIterator<Item = Element>) {
+        if elements.len() == 0 {
+            self.finish();
+        }
+        for (index, element) in elements.enumerate() {
+            element.0.settlement().react(Reaction::new(
+                Handler::Element(self.clone(), index),
+                async_context(),
+            ));
+        }
+    }
+}
+
+/// What the elements of a `Promise.all` gave that isn't in their tasks.
+pub struct Results(RefCell<Vec<Value>>);
 
 impl std::fmt::Debug for Results {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -556,7 +795,7 @@ impl Results {
     /// What the element with this number gave, if it is a task for any value.
     #[must_use]
     pub fn value(&self, index: usize) -> Value {
-        let mut values = self.0.values.borrow_mut();
+        let mut values = self.0.borrow_mut();
         values
             .get_mut(index)
             .map(std::mem::take)
@@ -585,6 +824,19 @@ impl Coroutine {
         })
     }
 
+    /// [`task`](Self::task) for the promise that an async function returns, which is waited for one
+    /// job later.
+    pub async fn task_late<T: Clone + 'static>(&self, task: &Task<T>) -> Completion<T> {
+        self.turn().await;
+        self.task(task).await
+    }
+
+    /// The same for a function that can return anything.
+    pub async fn task_any_late<T: 'static>(&self, task: &Task<T>) -> Completion {
+        self.turn().await;
+        self.task_any(task).await
+    }
+
     /// `await Promise.all([…])`.
     pub fn all<E: ExactSizeIterator<Item = Element> + Unpin>(
         &self,
@@ -594,6 +846,20 @@ impl Coroutine {
             coroutine: self,
             elements: Some(elements.into_iter()),
             all: None,
+            is_late: false,
+        }
+    }
+
+    /// `return Promise.all([…])` in an async function, which waits for the promise one job later.
+    pub fn all_late<E: ExactSizeIterator<Item = Element> + Unpin>(
+        &self,
+        elements: impl IntoIterator<IntoIter = E>,
+    ) -> impl Future<Output = Completion<Results>> {
+        Together {
+            coroutine: self,
+            elements: Some(elements.into_iter()),
+            all: None,
+            is_late: true,
         }
     }
 }
@@ -604,6 +870,8 @@ struct Together<'c, E> {
     /// Until it waits for them.
     elements: Option<E>,
     all: Option<Instance<All>>,
+    /// Whether it only starts to wait for the promise in the next job.
+    is_late: bool,
 }
 
 impl<E: ExactSizeIterator<Item = Element> + Unpin> Future for Together<'_, E> {
@@ -620,26 +888,26 @@ impl<E: ExactSizeIterator<Item = Element> + Unpin> Future for Together<'_, E> {
         }
         let Some(elements) = self.elements.take() else {
             let ended = function_result(self.coroutine.resumed());
+            if std::mem::take(&mut self.is_late)
+                && let Some(all) = &self.all
+            {
+                let own: Rc<dyn Settles> = all.clone().into_rc();
+                self.coroutine.will_suspend(Suspension::Task(own));
+                return Poll::Pending;
+            }
             let Some(all) = self.all.take() else {
                 unreachable!("nothing polls it once it is done");
             };
-            return Poll::Ready(ended.map(|_| Results(all)));
+            return Poll::Ready(ended.map(|_| Results(all.values.take().into())));
         };
-        let all = Instance::new(All {
-            remaining: Cell::new(elements.len()),
-            ..All::default()
+        let all = All::of(elements.len(), Target::None);
+        all.start(elements);
+        self.coroutine.will_suspend(if self.is_late {
+            Suspension::Turn
+        } else {
+            let own: Rc<dyn Settles> = all.clone().into_rc();
+            Suspension::Task(own)
         });
-        if elements.len() == 0 {
-            all.finish();
-        }
-        for (index, element) in elements.enumerate() {
-            element.0.settlement().react(Reaction::new(
-                Handler::Element(all.clone(), index),
-                async_context(),
-            ));
-        }
-        let own: Rc<dyn Settles> = all.clone().into_rc();
-        self.coroutine.will_suspend(Suspension::Task(own));
         self.all = Some(all);
         Poll::Pending
     }

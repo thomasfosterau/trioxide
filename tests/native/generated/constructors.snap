@@ -71,8 +71,8 @@ fn box_new(
         |this| self::box_constructor_direct(this, argument_0, argument_1),
     )
 }
-fn pick_direct(first: bool) -> js::Completion {
-    Ok(if first { POINT.lasting().clone() } else { BOX.lasting().clone() })
+fn pick_direct(first: bool) -> js::Value {
+    if first { POINT.lasting().clone() } else { BOX.lasting().clone() }
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -202,7 +202,7 @@ pub fn evaluate() -> js::Completion<()> {
                 &*js::passing(js::evaluate_new(&counts, &[], "Counts")?),
                 &*js::passing(
                     js::evaluate_new(
-                        &self::pick_direct(x > 1_i64)?,
+                        &self::pick_direct(x > 1_i64),
                         &[js::Value::number(1.0), js::Value::number(2.0)],
                         "pick(...)",
                     )?,

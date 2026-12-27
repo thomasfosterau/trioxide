@@ -74,22 +74,89 @@ impl Allowed {
     }
 }
 
+/// Which of the texts that are literals in the program something is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Texts<'a> {
+    /// The only ones that it can be, if that is known.
+    only: Option<Vec<&'a str>>,
+    not: Vec<&'a str>,
+}
+
+impl<'a> Texts<'a> {
+    /// Whether nothing is known.
+    fn is_open(&self) -> bool {
+        self.only.is_none() && self.not.is_empty()
+    }
+
+    pub fn allows(&self, text: &str) -> bool {
+        let only = self.only.as_ref();
+        only.is_none_or(|only| only.contains(&text)) && !self.not.contains(&text)
+    }
+
+    /// What is known if it is one of these too.
+    fn within(&mut self, texts: &[&'a str]) {
+        let texts = texts.iter().copied();
+        let only = texts.filter(|text| self.allows(text)).collect();
+        *self = Self {
+            only: Some(only),
+            not: Vec::new(),
+        };
+    }
+
+    /// The same if it is none of these.
+    fn without(&mut self, texts: &[&'a str]) {
+        match &mut self.only {
+            Some(only) => only.retain(|text| !texts.contains(text)),
+            None => self.not.extend_from_slice(texts),
+        }
+    }
+
+    /// What is known in both of two cases.
+    fn join(&self, other: &Self) -> Self {
+        if let (Some(one), Some(more)) = (&self.only, &other.only) {
+            let more = more.iter().filter(|it| !one.contains(it));
+            return Self {
+                only: Some(one.iter().chain(more).copied().collect()),
+                not: Vec::new(),
+            };
+        }
+        let mut not = self.not.clone();
+        not.extend_from_slice(&other.not);
+        not.sort_unstable();
+        not.dedup();
+        not.retain(|text| !self.allows(text) && !other.allows(text));
+        Self { only: None, not }
+    }
+}
+
 /// What is known of a variable or property somewhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Facts {
+pub struct Facts<'a> {
     pub allowed: Allowed,
     /// The variables of the classes that it isn't an instance of.
     pub not: Vec<SymbolId>,
     /// Those of the classes that it is one of.
     pub is: Vec<SymbolId>,
+    /// Which text it is, if it is one. For a property of a variable this only holds if nothing
+    /// ever assigns one with that name.
+    texts: Texts<'a>,
 }
 
-impl Facts {
+impl Facts<'_> {
     const NONE: Self = Self {
         allowed: Allowed::ANY,
         not: Vec::new(),
         is: Vec::new(),
+        texts: Texts {
+            only: None,
+            not: Vec::new(),
+        },
     };
+
+    /// Whether anything is known besides the texts.
+    fn has_more(&self) -> bool {
+        self.allowed != Allowed::ANY || !self.not.is_empty() || !self.is.is_empty()
+    }
 }
 
 /// What a test can be about.
@@ -110,7 +177,7 @@ impl From<SymbolId> for Place<'_> {
     }
 }
 
-type Known<'a> = FxHashMap<Place<'a>, Facts>;
+type Known<'a> = FxHashMap<Place<'a>, Facts<'a>>;
 
 /// What the program changes.
 #[derive(Debug, Clone, Copy)]
@@ -127,7 +194,10 @@ enum Change<'a> {
 #[derive(Debug, Default)]
 pub struct Narrowing<'a> {
     /// By the node of the identifier or member expression.
-    facts: FxHashMap<NodeId, Facts>,
+    facts: FxHashMap<NodeId, Facts<'a>>,
+    /// The texts that properties hold of what an expression evaluates to, of which the program reads
+    /// another property.
+    texts: FxHashMap<NodeId, Vec<(&'a str, Texts<'a>)>>,
     symbols: FxHashSet<SymbolId>,
     names: FxHashSet<&'a str>,
 }
@@ -147,8 +217,15 @@ impl<'a> Narrowing<'a> {
     }
 
     /// What is known of the variable or property that an expression reads.
-    pub fn facts(&self, expression: NodeId) -> Option<&Facts> {
+    pub fn facts(&self, expression: NodeId) -> Option<&Facts<'a>> {
         self.facts.get(&expression)
+    }
+
+    /// Whether the property `name` of what `object` evaluates to can hold this text, if the program
+    /// reads another property of that there and never assigns one called `name`.
+    pub fn allows(&self, object: NodeId, name: &str, text: &str) -> bool {
+        let mut all = self.texts.get(&object).into_iter().flatten();
+        all.all(|(of, texts)| *of != name || texts.allows(text))
     }
 
     /// Whether anything is known of a variable somewhere.
@@ -193,6 +270,7 @@ fn join<'a>(one: &Known<'a>, other: &Known<'a>) -> Known<'a> {
                 allowed: facts.allowed.or(others.allowed),
                 not: not.copied().collect(),
                 is: is.copied().collect(),
+                texts: facts.texts.join(&others.texts),
             },
         );
     }
@@ -239,14 +317,35 @@ impl<'a> Finder<'_, 'a> {
 
     /// Forgets what a change makes uncertain.
     fn forget(&self, known: &mut Known<'a>, change: Change<'a>) {
-        known.retain(|place, _| match change {
-            Change::Variable(symbol) => place.root != Some(symbol),
-            Change::Property(name) => !place.path.contains(&name),
-            Change::Properties => place.path.is_empty(),
-            Change::Call => {
-                place.path.is_empty() && place.root.is_some_and(|root| self.is_own(root))
-            }
+        known.retain(|place, facts| {
+            let is_kept = match change {
+                Change::Variable(symbol) => return place.root != Some(symbol),
+                Change::Property(name) => return !place.path.contains(&name),
+                Change::Properties => place.path.is_empty(),
+                Change::Call => {
+                    place.path.is_empty() && place.root.is_some_and(|root| self.is_own(root))
+                }
+            };
+            is_kept || Self::keeps_texts(place, facts, |root| self.is_own(root))
         });
+    }
+
+    /// Forgets all but the texts, and returns whether something is left: those of a property that
+    /// nothing assigns, of a variable that still holds the same.
+    fn keeps_texts(
+        place: &Place<'a>,
+        facts: &mut Facts<'a>,
+        is_same: impl Fn(SymbolId) -> bool,
+    ) -> bool {
+        if place.path.len() != 1 || facts.texts.is_open() || !place.root.is_none_or(is_same) {
+            return false;
+        }
+        let texts = std::mem::take(&mut facts.texts);
+        *facts = Facts {
+            texts,
+            ..Facts::NONE
+        };
+        true
     }
 
     fn change(&mut self, change: Change<'a>) {
@@ -301,6 +400,9 @@ impl<'a> Finder<'_, 'a> {
         let Some(facts) = self.known.get(place) else {
             return;
         };
+        if !facts.has_more() {
+            return;
+        }
         self.found.facts.insert(node, facts.clone());
         match (place.path.last(), place.root) {
             (Some(name), _) => {
@@ -311,6 +413,36 @@ impl<'a> Finder<'_, 'a> {
             }
             (None, None) => {}
         }
+    }
+
+    /// Notes which texts the properties hold of what an expression evaluates to, for the others
+    /// that the program reads.
+    fn note_texts(&mut self, object: &Expression<'a>) {
+        if self.known.is_empty() {
+            return;
+        }
+        let Some(place) = self.place(object) else {
+            return;
+        };
+        let known = self.known.iter().filter_map(|(it, facts)| {
+            let (name, path) = it.path.split_last()?;
+            let is_one = it.root == place.root && path == place.path && !facts.texts.is_open();
+            is_one.then(|| (*name, facts.texts.clone()))
+        });
+        let known: Vec<_> = known.collect();
+        if !known.is_empty() {
+            self.found.texts.insert(object.node_id(), known);
+        }
+    }
+
+    /// The variable or property that a comparison is about, and the text that it is compared to.
+    fn compared_text(&self, it: &BinaryExpression<'a>) -> Option<(Place<'a>, &'a str)> {
+        [(&it.left, &it.right), (&it.right, &it.left)]
+            .into_iter()
+            .find_map(|(left, right)| match right.get_inner_expression() {
+                Expression::StringLiteral(text) => Some((self.place(left)?, text.value.as_str()?)),
+                _ => None,
+            })
     }
 
     /// Notes that a variable or property was assigned what an expression evaluates to.
@@ -458,10 +590,25 @@ impl<'a> Finder<'_, 'a> {
                 .place(it)
                 .map(|place| (place, Allowed::TRUTHY, Allowed::FALSY)),
         };
-        match told {
+        let mut told = match told {
             Some((place, yes, no)) => [with(known, place.clone(), yes), with(known, place, no)],
             None => [known.clone(), known.clone()],
+        };
+        if let Expression::BinaryExpression(it) = it
+            && it.operator.is_equality()
+            && let Some((place, text)) = self.compared_text(it)
+        {
+            let [same, other] = &mut told;
+            let (same, other) = match it.operator {
+                BinaryOperator::Equality | BinaryOperator::StrictEquality => (same, other),
+                _ => (other, same),
+            };
+            let facts = same.entry(place.clone()).or_insert(Facts::NONE);
+            facts.texts.within(&[text]);
+            let facts = other.entry(place).or_insert(Facts::NONE);
+            facts.texts.without(&[text]);
         }
+        told
     }
 
     /// Goes through code of which nothing is known afterwards that isn't before it.
@@ -477,9 +624,10 @@ impl<'a> Finder<'_, 'a> {
         let was_left = std::mem::replace(&mut self.is_left, false);
         let (known, count) = self.before();
         let scoping = self.scoping;
-        self.known.retain(|place, _| {
+        self.known.retain(|place, facts| {
             let is_fixed = |root| !scoping.symbol_is_mutated(root);
             place.path.is_empty() && place.root.is_some_and(is_fixed)
+                || place.root.is_some() && Self::keeps_texts(place, facts, is_fixed)
         });
         let broken = self.broken.take();
         self.apart(visit);
@@ -651,6 +799,11 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
         self.note(it.node_id.get(), &symbol.into());
     }
 
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        self.note_texts(&it.object);
+        walk::walk_static_member_expression(self, it);
+    }
+
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
         walk::walk_simple_assignment_target(self, it);
         if let Some(change) = target(it) {
@@ -682,6 +835,9 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (Some(value), true) = (&it.init, it.id.is_object_pattern()) {
+            self.note_texts(value);
+        }
         walk::walk_variable_declarator(self, it);
         if let Some(value) = &it.init
             && let Some(id) = it.id.get_binding_identifier()
@@ -876,7 +1032,13 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             Expression::StringLiteral(name) => Some(Allowed::of_type(name.value.as_str()?)),
             _ => None,
         };
+        let text = |test: &Expression<'a>| match test {
+            Expression::StringLiteral(text) => text.value.as_str(),
+            _ => None,
+        };
+        let told = self.place(&it.discriminant);
         let tests = it.cases.iter().filter_map(|case| case.test.as_ref());
+        let texts: Vec<&'a str> = tests.clone().filter_map(text).collect();
         let named = tests.filter_map(name).fold(Allowed(0), Allowed::or);
         let before = self.before();
         let outer = self.broken.take();
@@ -891,6 +1053,17 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             if let Some((place, allowed)) = place.clone().zip(allowed) {
                 self.known = with(&self.known, place, allowed);
             }
+            if let Some(place) = told.clone() {
+                let facts = self.known.entry(place).or_insert(Facts::NONE);
+                match &case.test {
+                    Some(test) => {
+                        if let Some(text) = text(test) {
+                            facts.texts.within(&[text]);
+                        }
+                    }
+                    None => facts.texts.without(&texts),
+                }
+            }
             if !is_left {
                 // The case before goes on here.
                 self.known = join(&after, &self.known);
@@ -904,6 +1077,10 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             self.restore(&before);
             if let Some(place) = place {
                 self.known = with(&self.known, place, named.not());
+            }
+            if let Some(place) = told {
+                let facts = self.known.entry(place).or_insert(Facts::NONE);
+                facts.texts.without(&texts);
             }
             if !self.is_left {
                 self.known = join(&last, &self.known);
