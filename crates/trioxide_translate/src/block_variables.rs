@@ -95,7 +95,7 @@ fn declarators(scoping: &Scoping, nodes: &AstNodes<'_>, symbol: SymbolId) -> Opt
     if !flags.contains(SymbolFlags::FunctionScopedVariable)
         || flags.is_function()
         || flags.is_catch_variable()
-        || scoping.symbol_name(symbol) == "arguments"
+        || matches!(scoping.symbol_name(symbol), "arguments" | "let")
     {
         return None;
     }

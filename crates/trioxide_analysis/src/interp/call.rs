@@ -1,5 +1,6 @@
 //! Calls: to units of the program, to modelled builtins, and to unknown code.
 
+use oxc_ast::AstKind;
 use oxc_ast::ast::{
     Argument, CallExpression, Expression, MemberExpression, NewExpression, PrivateFieldExpression,
 };
@@ -373,7 +374,7 @@ impl<'a> Cx<'_, '_, 'a> {
     }
 
     fn callee_name(&self, site: NodeId) -> Option<String> {
-        let oxc_ast::AstKind::CallExpression(call) = self.module.kind(site) else {
+        let AstKind::CallExpression(call) = self.module.kind(site) else {
             return None;
         };
         match call.callee.without_parentheses().as_member_expression()? {
@@ -650,7 +651,7 @@ impl<'a> Cx<'_, '_, 'a> {
         };
         let mut classes = nodes.ancestor_kinds(member.node_id.get());
         let declared = classes.find_map(|kind| {
-            let oxc_ast::AstKind::Class(class) = kind else {
+            let AstKind::Class(class) = kind else {
                 return None;
             };
             Some((self.node(class.node_id.get()), declares(class)?))
@@ -788,7 +789,6 @@ impl<'a> Cx<'_, '_, 'a> {
     /// Whether the array made at `site` is at once the receiver of a whole-array `fill`
     /// (`new Array(n).fill(v)`), with `Array.prototype.fill` intact.
     fn filled_at_once(&self, site: NodeId) -> bool {
-        use oxc_ast::AstKind;
         use oxc_span::GetSpan;
         if self.an.patched.contains("Array") {
             return false;
@@ -1326,6 +1326,20 @@ impl<'a> Cx<'_, '_, 'a> {
         self.builtin_result(builtin, args, receiver, site, &Val::never())
     }
 
+    /// Whether what `text.split(…)` splits at could be a regular expression with groups.
+    fn may_have_groups(&self, args: &[Val], call: NodeId) -> bool {
+        if args.first().is_none_or(|it| it.is_primitive(true)) {
+            return false;
+        }
+        let AstKind::CallExpression(call) = self.module.semantic.nodes().kind(call) else {
+            return true;
+        };
+        match call.arguments.first() {
+            Some(Argument::RegExpLiteral(it)) => it.regex.pattern.text.contains('('),
+            _ => true,
+        }
+    }
+
     fn builtin_result(
         &mut self,
         builtin: &'static Builtin,
@@ -1395,6 +1409,12 @@ impl<'a> Cx<'_, '_, 'a> {
                 let element = match builtin.ret {
                     Ret::ReceiverElements => {
                         receiver.map_or_else(Val::unknown, |receiver| self.element(receiver, true))
+                    }
+                    // Groups that take no part in a match are `undefined`.
+                    Ret::StringArray
+                        if builtin.name == "split" && self.may_have_groups(args, site) =>
+                    {
+                        Val::proven(Type::union([Type::String, Type::Undefined]))
                     }
                     Ret::StringArray => Val::proven(Type::String),
                     _ if builtin.name == "map" => callback_results.clone(),
