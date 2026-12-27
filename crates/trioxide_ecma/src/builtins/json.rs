@@ -8,6 +8,7 @@ use crate::{
     builtins::Slots,
     call, create_array_from_list, error, get_v_at, is_array, key, length_of_array_like,
     operations::{NumberText, check_length},
+    properties::Shape,
     realm::Intrinsics,
     same_value, site,
     string::Units,
@@ -23,10 +24,10 @@ pub(super) fn set_up(realm: &Intrinsics) {
             if reviver.as_callable().is_none() {
                 return parse(&text);
             }
-            let mut parser = Parser::new(&text);
-            parser.keeps_records = true;
-            let value = parser.all()?;
-            let record = parser.record.take();
+            let (value, record) = match text.units() {
+                Units::Latin1(units) => Parser::new(units).recorded(),
+                Units::Utf16(units) => Parser::new(units).recorded(),
+            }?;
             let root = Object::new();
             root.define("", value, Attributes::ALL);
             internalize(&root, &"".into(), &reviver, record.as_ref())
@@ -140,18 +141,89 @@ fn enumerable_keys(object: &Object) -> Completion<Vec<PropertyKey>> {
     Ok(keys)
 }
 
-struct Parser {
-    units: Vec<u16>,
+struct Parser<'t, U> {
+    units: &'t [U],
     position: usize,
     depth: u32,
+    /// The elements and the values of properties of all containers that it is in.
+    values: Vec<Value>,
+    /// The shape that the last object at each depth had with its first name.
+    starts: Vec<Option<&'static Shape>>,
     /// Whether to make records, and that of the value parsed last.
     keeps_records: bool,
     record: Option<Record>,
 }
 
+/// A code unit of JSON text.
+trait Unit: Copy + Into<u16> {
+    fn text(units: &[Self]) -> JsString;
+    /// Whether these are the units of a text.
+    fn are(units: &[Self], text: Units<'_>) -> bool;
+    fn as_units(units: &[Self]) -> Units<'_>;
+}
+
+impl Unit for u8 {
+    #[inline]
+    fn text(units: &[Self]) -> JsString {
+        JsString::from_latin1(&[units])
+    }
+
+    #[inline]
+    fn are(units: &[Self], text: Units<'_>) -> bool {
+        matches!(text, Units::Latin1(text) if units == text)
+    }
+
+    #[inline]
+    fn as_units(units: &[Self]) -> Units<'_> {
+        Units::Latin1(units)
+    }
+}
+
+impl Unit for u16 {
+    fn text(units: &[Self]) -> JsString {
+        JsString::from_utf16(units)
+    }
+
+    fn are(units: &[Self], text: Units<'_>) -> bool {
+        match text {
+            Units::Latin1(text) => units.iter().copied().eq(text.iter().map(|it| (*it).into())),
+            Units::Utf16(text) => units == text,
+        }
+    }
+
+    fn as_units(units: &[Self]) -> Units<'_> {
+        Units::Utf16(units)
+    }
+}
+
+/// Text for an error message.
+fn lossy<U: Unit>(units: &[U]) -> String {
+    let units: Vec<u16> = units.iter().map(|unit| (*unit).into()).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// Whether a unit of a string has to be looked at.
+fn is_end<U: Unit>(unit: U) -> bool {
+    matches!(unit.into(), 0..0x20 | 0x22 | 0x5c)
+}
+
 /// Parses JSON text (`ParseJSON`).
 pub(crate) fn parse(text: &JsString) -> Completion {
-    Parser::new(text).all()
+    match text.units() {
+        Units::Latin1(units) => Parser::new(units).all(),
+        Units::Utf16(units) => Parser::new(units).all(),
+    }
+}
+
+/// A whole number with this many digits fits in 32 bits.
+const SURE_DIGITS: usize = 9;
+
+/// The object that a parser is at.
+enum Made {
+    /// It has a shape, and its values are the last of the parser's.
+    Shaped(&'static Shape),
+    /// It has a key that shapes can't have, or one twice.
+    Other(Object),
 }
 
 /// The elements of a long array literal, which the compiler wrote as JSON.
@@ -161,12 +233,14 @@ pub fn constants(json: &'static str) -> Vec<Value> {
     crate::operations::create_list_from_array_like(&array.into()).expect("it is an array")
 }
 
-impl Parser {
-    fn new(text: &JsString) -> Self {
+impl<'t, U: Unit> Parser<'t, U> {
+    fn new(units: &'t [U]) -> Self {
         Self {
-            units: text.to_units(),
+            units,
             position: 0,
             depth: 0,
+            values: Vec::new(),
+            starts: Vec::new(),
             keeps_records: false,
             record: None,
         }
@@ -182,8 +256,16 @@ impl Parser {
         Ok(value)
     }
 
+    /// The same, with its record.
+    fn recorded(&mut self) -> Completion<(Value, Option<Record>)> {
+        self.keeps_records = true;
+        let value = self.all()?;
+        Ok((value, self.record.take()))
+    }
+
+    #[inline]
     fn peek(&self) -> Option<u8> {
-        let unit = *self.units.get(self.position)?;
+        let unit: u16 = (*self.units.get(self.position)?).into();
         Some(u8::try_from(unit).ok().filter(u8::is_ascii).unwrap_or(0xff))
     }
 
@@ -191,10 +273,6 @@ impl Parser {
         while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
             self.position += 1;
         }
-    }
-
-    fn source(&self) -> String {
-        String::from_utf16_lossy(&self.units)
     }
 
     fn trailing(&self) -> Throw {
@@ -210,11 +288,11 @@ impl Parser {
         let before = &self.units[..self.position];
         let line_start = before
             .iter()
-            .rposition(|&unit| unit == u16::from(b'\n'))
+            .rposition(|&unit| unit.into() == u16::from(b'\n'))
             .map_or(0, |index| index + 1);
         let line = before
             .iter()
-            .filter(|&&unit| unit == u16::from(b'\n'))
+            .filter(|&&unit| unit.into() == u16::from(b'\n'))
             .count()
             + 1;
         (line, self.position - line_start + 1)
@@ -234,16 +312,16 @@ impl Parser {
             return error::syntax_error("Unexpected end of JSON input");
         };
         let length = self.units.len();
-        let token = String::from_utf16_lossy(&[unit]);
+        let token = lossy(&[unit]);
         let source = if length <= 20 {
-            format!("\"{}\"", self.source())
+            format!("\"{}\"", lossy(self.units))
         } else {
             let start = self.position.saturating_sub(10);
             let end = (self.position + 10).min(length);
             format!(
                 "{}\"{}\"{}",
                 if self.position >= 10 { "..." } else { "" },
-                String::from_utf16_lossy(&self.units[start..end]),
+                lossy(&self.units[start..end]),
                 if end < length { "..." } else { "" }
             )
         };
@@ -266,7 +344,7 @@ impl Parser {
             _ => Err(self.unexpected()),
         }?;
         self.keep(&value, |parser| {
-            Parts::Source(JsString::from_utf16(&parser.units[start..parser.position]))
+            Parts::Source(U::text(&parser.units[start..parser.position]))
         });
         Ok(value)
     }
@@ -303,24 +381,26 @@ impl Parser {
     }
 
     fn array(&mut self) -> Completion {
-        let mut values = Vec::new();
         let mut records = Vec::new();
         self.skip_space();
         if self.peek() == Some(b']') {
             self.position += 1;
-            let array = create_array_from_list(values).into();
+            let array = create_array_from_list(Vec::new()).into();
             self.keep(&array, |_| Parts::Elements(records));
             return Ok(array);
         }
+        let first = self.values.len();
         loop {
-            values.push(self.value()?);
+            let value = self.value()?;
+            self.values.push(value);
             records.extend(self.record.take());
             self.skip_space();
             match self.peek() {
                 Some(b',') => self.position += 1,
                 Some(b']') => {
                     self.position += 1;
-                    let array = create_array_from_list(values).into();
+                    let array = create_array_from_list(self.values.drain(first..));
+                    let array = array.into();
                     self.keep(&array, |_| Parts::Elements(records));
                     return Ok(array);
                 }
@@ -330,38 +410,82 @@ impl Parser {
     }
 
     fn object(&mut self) -> Completion {
-        let object = Object::new();
         let mut records = FxHashMap::default();
         self.skip_space();
         if self.peek() == Some(b'}') {
             self.position += 1;
-            let object = object.into();
+            let object = Object::new().into();
             self.keep(&object, |_| Parts::Entries(records));
             return Ok(object);
         }
-        let mut first = true;
+        let first = self.values.len();
+        let mut made = match Shape::start() {
+            Some(shape) => Made::Shaped(shape),
+            None => Made::Other(Object::new()),
+        };
+        let mut is_first = true;
         loop {
             self.skip_space();
             match self.peek() {
                 Some(b'"') => {}
-                _ if first => return Err(self.error_at("Expected property name or '}'")),
+                _ if is_first => return Err(self.error_at("Expected property name or '}'")),
                 _ => return Err(self.error_at("Expected double-quoted property name")),
             }
-            first = false;
-            let name = PropertyKey::from(&self.string()?);
+            let expected = match made {
+                Made::Shaped(_) if is_first => self.starts.get(self.depth as usize).copied(),
+                Made::Shaped(shape) => Some(shape.expected()),
+                Made::Other(_) => None,
+            };
+            let expected = expected.flatten().filter(|it| self.is_name_of(it));
+            let name = if let Some(next) = expected {
+                made = Made::Shaped(next);
+                None
+            } else {
+                let name = PropertyKey::from(&self.string()?);
+                if let Made::Shaped(shape) = made {
+                    let is_new = shape.position(&name).is_none();
+                    let next = is_new.then(|| shape.with(&name, Attributes::ALL));
+                    made = match next.flatten() {
+                        Some(next) => Made::Shaped(next),
+                        None => Made::Other(self.finish_shaped(shape, first)),
+                    };
+                }
+                if is_first && let Made::Shaped(shape) = made {
+                    let depth = self.depth as usize;
+                    if self.starts.len() <= depth {
+                        self.starts.resize(depth + 1, None);
+                    }
+                    self.starts[depth] = Some(shape);
+                }
+                Some(name)
+            };
+            is_first = false;
             self.skip_space();
             match self.peek() {
                 Some(b':') => self.position += 1,
                 _ => return Err(self.error_at("Expected ':' after property name")),
             }
             let value = self.value()?;
-            object.define(&name, value, Attributes::ALL);
-            records.extend(self.record.take().map(|record| (name, record)));
+            if let Some(record) = self.record.take() {
+                let name = match (&name, &made) {
+                    (None, Made::Shaped(shape)) => shape.entries().last().map(|(key, _)| key),
+                    (name, _) => name.as_ref(),
+                };
+                records.insert(name.expect("one or the other").clone(), record);
+            }
+            match (&made, name) {
+                (Made::Other(object), Some(name)) => object.define(name, value, Attributes::ALL),
+                _ => self.values.push(value),
+            }
             self.skip_space();
             match self.peek() {
                 Some(b',') => self.position += 1,
                 Some(b'}') => {
                     self.position += 1;
+                    let object = match made {
+                        Made::Shaped(shape) => self.finish_shaped(shape, first),
+                        Made::Other(object) => object,
+                    };
                     let object = object.into();
                     self.keep(&object, |_| Parts::Entries(records));
                     return Ok(object);
@@ -369,6 +493,29 @@ impl Parser {
                 _ => return Err(self.error_at("Expected ',' or '}' after property value")),
             }
         }
+    }
+
+    /// Goes past a name if it is the last of a shape, which most objects in a text get next that
+    /// are where that one was found.
+    #[inline]
+    fn is_name_of(&mut self, shape: &'static Shape) -> bool {
+        let Some((PropertyKey::String(key), _)) = shape.entries().last() else {
+            return false;
+        };
+        let start = self.position + 1;
+        let end = start + key.text_ref().len();
+        let is_it = matches!(self.units.get(end), Some(unit) if (*unit).into() == 0x22)
+            && U::are(&self.units[start..end], key.text_ref().units())
+            && !self.units[start..end].iter().any(|unit| is_end(*unit));
+        if is_it {
+            self.position = end + 1;
+        }
+        is_it
+    }
+
+    /// The object of a shape with the values since the first of them.
+    fn finish_shaped(&mut self, shape: &'static Shape, first: usize) -> Object {
+        Object::with_values(shape, self.values.drain(first..))
     }
 
     fn digits(&mut self) -> usize {
@@ -415,7 +562,17 @@ impl Parser {
                 return Err(self.error_at("Exponent part is missing a number"));
             }
         }
-        let text = String::from_utf16_lossy(&self.units[start..self.position]);
+        let units = &self.units[start..self.position];
+        if units.len() <= SURE_DIGITS {
+            let mut digits = units.iter().map(|unit| (*unit).into().wrapping_sub(0x30));
+            let whole = digits.try_fold(0, |whole: u32, digit| {
+                (digit < 10).then(|| whole * 10 + u32::from(digit))
+            });
+            if let Some(whole) = whole {
+                return Ok(f64::from(whole).into());
+            }
+        }
+        let text = lossy(units);
         Ok(text.parse::<f64>().expect("a decimal literal").into())
     }
 
@@ -424,15 +581,21 @@ impl Parser {
         let start = self.position;
         let mut text: Option<StringBuilder> = None;
         loop {
-            let Some(&unit) = self.units.get(self.position) else {
+            let from = self.position;
+            let rest = &self.units[from..];
+            let Some(count) = rest.iter().position(|unit| is_end(*unit)) else {
+                self.position = self.units.len();
                 return Err(self.error_at("Unterminated string"));
             };
-            match unit {
+            self.position += count;
+            if let Some(text) = &mut text {
+                text.push_units(U::as_units(&rest[..count]));
+            }
+            match rest[count].into() {
                 0x22 => {
-                    let raw = &self.units[start..self.position];
                     let string = match text {
                         Some(text) => text.finish(),
-                        None => JsString::from_utf16(raw),
+                        None => U::text(&self.units[start..self.position]),
                     };
                     self.position += 1;
                     return Ok(string);
@@ -440,11 +603,11 @@ impl Parser {
                 0x5c => {
                     let text = text.get_or_insert_with(|| {
                         let mut text = StringBuilder::default();
-                        text.push(&JsString::from_utf16(&self.units[start..self.position]));
+                        text.push_units(U::as_units(&self.units[start..self.position]));
                         text
                     });
                     self.position += 1;
-                    let escaped = self.units.get(self.position).copied();
+                    let escaped = self.units.get(self.position).map(|unit| (*unit).into());
                     let unit = match escaped.and_then(|unit| u8::try_from(unit).ok()) {
                         Some(byte @ (b'"' | b'\\' | b'/')) => u16::from(byte),
                         Some(b'b') => 8,
@@ -464,23 +627,13 @@ impl Parser {
                             }
                             u16::try_from(unit).expect("four digits")
                         }
-                        _ if escaped.is_none() => {
-                            return Err(self.error_at("Unterminated string"));
-                        }
+                        _ if escaped.is_none() => return Err(self.unexpected()),
                         _ => return Err(self.error_at("Bad escaped character")),
                     };
                     text.push_unit(unit);
                     self.position += 1;
                 }
-                0..0x20 => {
-                    return Err(self.error_at("Bad control character in string literal"));
-                }
-                unit => {
-                    if let Some(text) = &mut text {
-                        text.push_unit(unit);
-                    }
-                    self.position += 1;
-                }
+                _ => return Err(self.error_at("Bad control character in string literal")),
             }
         }
     }
