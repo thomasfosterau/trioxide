@@ -18,4 +18,14 @@ const collect = async () => {
   return all;
 };
 
-console.log(await collect());
+async function half(value: number): Promise<number> {
+  await null;
+  return value / 2;
+}
+
+async function together() {
+  const [first, second] = await Promise.all([half(1), half(2)]);
+  return first + second;
+}
+
+console.log(await collect(), await together());

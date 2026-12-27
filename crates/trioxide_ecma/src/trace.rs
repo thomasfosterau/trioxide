@@ -8,8 +8,9 @@
 //! The rules for an implementation:
 //!
 //! - Report a reference once for each time it is counted. One that isn't reported only keeps
-//!   its cycle in memory, so what can't be looked into (a Rust closure, a suspended body) is
-//!   left out. One reported too often would empty an object that is in use.
+//!   its cycle in memory, so what can't be looked into (a Rust closure) is left out. A
+//!   suspended body reports its variables through [`keeping`](crate::keeping()). One reported too
+//!   often would empty an object that is in use.
 //! - Report what is behind an `Rc` of its own only while nothing else shares that `Rc`.
 //! - What a [`RefCell`] holds goes through [`Tracer::cell`], so that it can be dropped.
 

@@ -145,7 +145,7 @@ impl<'v> Path<'v> {
 
     #[inline(never)]
     fn read_element_at(self, index: i64) -> Completion {
-        get_element_at(&self.value(), index)
+        get_element_at(self.look(), index)
     }
 
     #[inline(never)]

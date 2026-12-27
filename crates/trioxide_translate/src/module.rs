@@ -15,6 +15,7 @@ use oxc_ast::{
 use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder};
 use oxc_span::{GetSpan as _, Span};
+use oxc_str::Ident;
 use oxc_syntax::{
     node::NodeId,
     symbol::{SymbolFlags, SymbolId},
@@ -119,6 +120,68 @@ pub struct Module<'a> {
     /// Whether it uses `await` outside functions.
     pub is_async: bool,
     pub is_typescript: bool,
+}
+
+/// What a module's program is and what was found out about it, besides its analysis.
+pub struct Syntaxes<'a> {
+    program: &'a Program<'a>,
+    scoping: Scoping,
+    nodes: AstNodes<'a>,
+    /// Those that it adds to the ones that it has, or all of them.
+    requests: FxHashMap<String, ModuleId>,
+    imports: FxHashMap<SymbolId, (String, ImportName)>,
+    helpers: FxHashMap<SymbolId, &'static str>,
+    block_assignments: FxHashMap<NodeId, SymbolId>,
+    exports: Vec<(String, ExportEntry)>,
+}
+
+impl<'a> Syntaxes<'a> {
+    /// `requests` are what the module imports from besides what its source does, and `exports` the
+    /// names of the variables that other modules of the program import.
+    pub fn new(
+        parsed: Parsed<'a>,
+        requests: FxHashMap<String, ModuleId>,
+        names: Vec<(String, String)>,
+    ) -> Self {
+        let mut exports = parsed.exports;
+        for (export, name) in names {
+            let symbol = parsed.scoping.get_root_binding(Ident::from(name.as_str()));
+            exports.extend(symbol.map(|it| (export, ExportEntry::Local(it))));
+        }
+        Self {
+            program: parsed.program,
+            scoping: parsed.scoping,
+            nodes: parsed.nodes,
+            requests,
+            imports: parsed.imports,
+            helpers: parsed.helpers,
+            block_assignments: parsed.block_assignments,
+            exports,
+        }
+    }
+}
+
+impl<'a> Module<'a> {
+    /// Gives the module another program, and returns what it had.
+    pub fn replace(&mut self, mut with: Syntaxes<'a>) -> Syntaxes<'a> {
+        let had = self.requests.iter();
+        let had = had.map(|(specifier, id)| (specifier.clone(), *id));
+        // Requests that nothing uses do no harm.
+        with.requests.extend(had);
+        Syntaxes {
+            program: std::mem::replace(&mut self.program, with.program),
+            scoping: std::mem::replace(&mut self.scoping, with.scoping),
+            nodes: std::mem::replace(&mut self.nodes, with.nodes),
+            requests: std::mem::replace(&mut self.requests, with.requests),
+            imports: std::mem::replace(&mut self.imports, with.imports),
+            helpers: std::mem::replace(&mut self.helpers, with.helpers),
+            block_assignments: std::mem::replace(
+                &mut self.block_assignments,
+                with.block_assignments,
+            ),
+            exports: std::mem::replace(&mut self.exports, with.exports),
+        }
+    }
 }
 
 impl Module<'_> {

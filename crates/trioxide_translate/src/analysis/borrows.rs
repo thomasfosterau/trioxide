@@ -538,7 +538,10 @@ impl Program {
                     ListMethod::Concat => true,
                     method if method.takes_elements() => true,
                     // These need the text of each element.
-                    ListMethod::Join => has_primitives && are_inert,
+                    ListMethod::Join => {
+                        let calls = list.is_some_and(|(_, it)| matches!(it, Type::Instance(_)));
+                        has_primitives && !calls && are_inert
+                    }
                     method if method.is_sort() && it.arguments.is_empty() => has_primitives,
                     _ => are_inert,
                 };

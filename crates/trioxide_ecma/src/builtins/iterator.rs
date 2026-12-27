@@ -34,11 +34,16 @@ pub(crate) enum Brand {
     WrapForValid,
 }
 
+/// A key and its value.
+type Entry = (Value, Value);
+
 /// What gives an iterator's values.
 enum Source {
     Closure(Box<dyn FnMut() -> Completion<Option<Value>>>),
     /// One that can run while it is already running.
     Shared(Rc<dyn Fn() -> Completion<Option<Value>>>),
+    /// The same for entries, whose arrays are only made if something needs them.
+    Entries(Rc<dyn Fn() -> Completion<Option<Entry>>>),
     Helper(Box<dyn FnMut(Resumption) -> Completion<Option<Value>>>),
     Collection(Cursor, Items),
 }
@@ -131,6 +136,11 @@ impl BuiltinIterator {
             return Err(already_running());
         };
         self.is_started.set(true);
+        if let Some(Source::Entries(_)) = &*slot {
+            drop(slot);
+            let entry = self.advance_entry()?;
+            return Ok(entry.map(|(key, value)| create_entry(key, value)));
+        }
         if let Some(Source::Shared(next)) = &*slot {
             let next = next.clone();
             drop(slot);
@@ -144,7 +154,7 @@ impl BuiltinIterator {
             Some(Source::Helper(resume)) => resume(Resumption::Next),
             Some(Source::Closure(next)) => next(),
             Some(Source::Collection(cursor, items)) => Ok(cursor.next().map(|it| items.of(it))),
-            Some(Source::Shared(_)) | None => Ok(None),
+            Some(Source::Shared(_) | Source::Entries(_)) | None => Ok(None),
         };
         if !matches!(value, Ok(Some(_))) {
             *slot = None;
@@ -174,14 +184,24 @@ impl BuiltinIterator {
         closed
     }
 
-    /// Whether it gives the entries of a `Map` or `Set`.
+    /// Whether it gives the entries of a `Map`, a `Set` or an array.
     pub(crate) fn has_entries(&self) -> bool {
         self.items.is_some_and(Items::are_entries)
+            || matches!(&*self.source.borrow(), Some(Source::Entries(_)))
     }
 
     /// The next entry of one that [has them](Self::has_entries), without an array for it.
-    pub(crate) fn advance_entry(&self) -> Option<(Value, Value)> {
+    pub(crate) fn advance_entry(&self) -> Completion<Option<(Value, Value)>> {
         let mut slot = self.source.borrow_mut();
+        if let Some(Source::Entries(next)) = &*slot {
+            let next = next.clone();
+            drop(slot);
+            let entry = next();
+            if !matches!(entry, Ok(Some(_))) {
+                *self.source.borrow_mut() = None;
+            }
+            return entry;
+        }
         let entry = match &mut *slot {
             Some(Source::Collection(cursor, items)) => cursor.next().map(|it| items.entry(it)),
             _ => None,
@@ -189,7 +209,7 @@ impl BuiltinIterator {
         if entry.is_none() {
             *slot = None;
         }
-        entry
+        Ok(entry)
     }
 }
 
@@ -225,6 +245,19 @@ pub(crate) fn create_shared(
     next: impl Fn() -> Completion<Option<Value>> + 'static,
 ) -> Value {
     build(brand, Vec::new(), None, Some(Source::Shared(Rc::new(next))))
+}
+
+/// The same for one that gives entries.
+pub(crate) fn create_of_entries(
+    brand: Brand,
+    next: impl Fn() -> Completion<Option<(Value, Value)>> + 'static,
+) -> Value {
+    build(
+        brand,
+        Vec::new(),
+        None,
+        Some(Source::Entries(Rc::new(next))),
+    )
 }
 
 /// An iterator over a `Map` or `Set`.

@@ -49,6 +49,7 @@ mod instance;
 mod interpret;
 mod items;
 mod json;
+mod keeping;
 mod key;
 mod lasting;
 mod list;
@@ -71,6 +72,7 @@ mod site;
 mod string;
 mod table;
 mod tag;
+mod task;
 mod text;
 mod thin;
 mod thread;
@@ -181,6 +183,7 @@ pub use self::{
         JsonKind, JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
         json_stringify,
     },
+    keeping::{Report, ReportNothing, Variable, keeping},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
         Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,
@@ -214,6 +217,7 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
+    task::{Element, Results, Task},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
         concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,

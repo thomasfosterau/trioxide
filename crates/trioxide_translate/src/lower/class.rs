@@ -14,6 +14,7 @@ use crate::{
     analysis::{Capture, Storage, Type},
     declared::untyped_name,
     older_fields::function_name,
+    statics::original_name,
 };
 
 /// Names of the variables a class definition's code uses.
@@ -62,7 +63,10 @@ impl<'a> Lowerer<'_, 'a> {
         });
         match method {
             Some(method) => {
-                let class = it.id.as_ref().map_or("anonymous", |id| id.name.as_str());
+                let class = it
+                    .id
+                    .as_ref()
+                    .map_or("anonymous", |id| original_name(&id.name));
                 let receiver = if method.r#static {
                     format!("class {class}")
                 } else {
@@ -178,7 +182,7 @@ impl<'a> Lowerer<'_, 'a> {
             None => "None".to_owned(),
         };
         let key = match &it.id {
-            Some(id) => format!("js::key!({})", quote(&id.name)),
+            Some(id) => format!("js::key!({})", quote(original_name(&id.name))),
             None => key.to_owned(),
         };
         let is_decorated = crate::analysis::is_decorated(it);

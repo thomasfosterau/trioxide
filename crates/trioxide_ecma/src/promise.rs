@@ -10,12 +10,14 @@ use crate::{
     Completion, Object, Symbol, Throw, Value,
     builtins::Slots,
     context::{self, async_context, bind_async_context, call_in, run_in},
-    coroutine::Waiting,
+    coroutine::{Waiting, async_generator_go_on},
     error,
     function::{closure, create_resolving_functions, get_prototype_from_constructor},
     get_v_at, hooks,
+    instance::Instance,
     realm::intrinsics,
     site,
+    task::All,
     trace::{Trace, Tracer},
 };
 
@@ -57,7 +59,7 @@ pub(crate) enum Reactions {
 }
 
 impl Reactions {
-    fn push(&mut self, reaction: Box<Reaction>) {
+    pub(crate) fn push(&mut self, reaction: Box<Reaction>) {
         *self = match std::mem::take(self) {
             Self::None => Self::One(reaction),
             Self::One(first) => Self::Many(vec![first, reaction]),
@@ -66,6 +68,21 @@ impl Reactions {
                 Self::Many(all)
             }
         };
+    }
+}
+
+impl IntoIterator for Reactions {
+    type Item = Box<Reaction>;
+    type IntoIter =
+        std::iter::Chain<std::option::IntoIter<Box<Reaction>>, std::vec::IntoIter<Box<Reaction>>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let (one, many) = match self {
+            Self::None => (None, Vec::new()),
+            Self::One(reaction) => (Some(reaction), Vec::new()),
+            Self::Many(all) => (None, all),
+        };
+        one.into_iter().chain(many)
     }
 }
 
@@ -136,6 +153,22 @@ pub(crate) struct Reaction {
     context: Value,
 }
 
+impl Reaction {
+    /// One of the runtime, whose handler runs in `context`.
+    pub(crate) fn new(handler: Handler, context: Value) -> Self {
+        Self {
+            capability: None,
+            handler,
+            context,
+        }
+    }
+
+    /// Runs the handler of the runtime as part of what runs now.
+    pub(crate) fn run_now(self, outcome: Completion) {
+        self.handler.run(outcome);
+    }
+}
+
 impl std::fmt::Debug for Reaction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Reaction").finish_non_exhaustive()
@@ -147,6 +180,10 @@ pub(crate) enum Handler {
     Functions(Value, Value),
     /// An async function goes on with the outcome.
     Await(Waiting),
+    /// An async generator goes on with the outcome.
+    Generator(Object),
+    /// The element of a `Promise.all` with this number has the outcome.
+    Element(Instance<All>, usize),
     /// The runtime continues with the outcome.
     Native(Box<dyn FnOnce(Completion)>),
     /// Another promise of `%Promise%` was resolved to this one, and settles in the same way.
@@ -196,8 +233,10 @@ impl Trace for Reaction {
                 on_fulfilled.trace(tracer);
                 on_rejected.trace(tracer);
             }
-            Handler::Adopt(promise) => promise.trace(tracer),
-            Handler::Await(_) | Handler::Native(_) => {}
+            Handler::Adopt(object) | Handler::Generator(object) => object.trace(tracer),
+            Handler::Await(waiting) => waiting.trace(tracer),
+            Handler::Element(all, _) => tracer.instance(all),
+            Handler::Native(_) => {}
         }
     }
 }
@@ -474,9 +513,9 @@ pub(crate) fn promise_resolve(constructor: &Object, value: &Value) -> Completion
     Ok(capability.promise)
 }
 
-fn perform_then(promise: &Object, reaction: Reaction) {
+pub(crate) fn perform_then(promise: &Object, reaction: Reaction) {
     let slots = slots(promise);
-    let can_be_traced = matches!(reaction.handler, Handler::Functions(..) | Handler::Adopt(_));
+    let can_be_traced = !matches!(reaction.handler, Handler::Native(_));
     if can_be_traced && is_pending(promise) {
         promise.add_candidate();
     }
@@ -579,7 +618,7 @@ pub(crate) fn enqueue_handler(handler: Handler, outcome: Completion) {
     enqueue_reaction(Box::new(reaction), outcome);
 }
 
-fn enqueue_reaction(reaction: Box<Reaction>, outcome: Completion) {
+pub(crate) fn enqueue_reaction(reaction: Box<Reaction>, outcome: Completion) {
     JOBS.with_borrow_mut(|jobs| jobs.push_back(Job::Reaction(reaction, outcome)));
 }
 
@@ -588,6 +627,8 @@ impl Handler {
     pub(crate) fn run(self, outcome: Completion) {
         match self {
             Self::Await(waiting) => waiting.go_on_in_job(outcome),
+            Self::Generator(object) => async_generator_go_on(&object, outcome),
+            Self::Element(all, index) => all.element_settled(index, outcome),
             Self::Native(handler) => handler(outcome),
             Self::Adopt(promise) => match outcome {
                 Ok(value) => resolve_promise(&promise, value),
