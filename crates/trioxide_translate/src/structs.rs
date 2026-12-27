@@ -3413,6 +3413,8 @@ struct Walker<'w, 'c, 'a> {
     settled: FxHashSet<(usize, NodeId)>,
     /// Those for the property of a literal's object: the module, the `in`, the kind and the name.
     searched: Vec<(usize, NodeId, usize, &'a str)>,
+    /// The calls of `Object.values` and the like that list the fields of a kind of object.
+    listed: Vec<(usize, NodeId, usize)>,
     /// The kinds of objects of which something calculates the name of a property, with what the
     /// program's types say of that.
     by_calculated_name: BTreeMap<usize, Dictionaries>,
@@ -3557,6 +3559,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             valueless: FxHashSet::default(),
             settled: FxHashSet::default(),
             searched: Vec::new(),
+            listed: Vec::new(),
             by_calculated_name: BTreeMap::new(),
             held: FxHashMap::default(),
             parses: Vec::new(),
@@ -4181,6 +4184,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.cloned = done;
         self.check_species();
         self.check_searched();
+        self.check_listed();
     }
 
     /// Has the objects be dictionaries in which `in` looks for something, if their literals don't
@@ -5001,6 +5005,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 let holders = &mut found[it.module].0.holders;
                 holders.entry(place.1).or_default().push(place.1);
             }
+            // Any module can catch an instance.
+            it.is_shared |= it.boxing.is_some() && self.context.modules.len() > 1;
             all.push(it);
         }
         for &class in self.by_symbol.values() {

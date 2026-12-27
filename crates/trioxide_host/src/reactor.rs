@@ -94,7 +94,7 @@ impl js::EventSource for Reactor {
 
 /// Does what takes long here, or on another thread if `done` is a function. What comes of it
 /// then is an event that calls that.
-#[cfg(any(feature = "codec", feature = "crypto", feature = "dns"))]
+#[cfg(any(feature = "codec", feature = "crypto"))]
 pub(crate) fn run<T: Send + 'static>(
     done: &Value,
     work: impl FnOnce() -> T + Send + 'static,
@@ -155,7 +155,7 @@ impl Reactor {
     }
 
     /// Queues an event, and ends the wait for one.
-    fn queue(&self, task: impl FnOnce() -> js::Completion + 'static) {
+    pub fn queue(&self, task: impl FnOnce() -> js::Completion + 'static) {
         js::queue_event(task);
         if let Some(waiter) = self.waiter.take() {
             waiter.wake();

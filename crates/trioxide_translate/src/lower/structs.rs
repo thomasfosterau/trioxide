@@ -1207,10 +1207,16 @@ impl<'a> Lowerer<'_, 'a> {
         if it.property.name != "length" || !is_known || analysis.record(object).is_some() {
             return None;
         }
+        let listed = analysis.listed_object(object);
         let object = self.expression(object).by_ref();
-        Some(Ex::integer(Integer::Unsigned(format!(
-            "js::count_object_names({object})?"
-        ))))
+        let code = match listed {
+            Some(of) => {
+                let count = self.structure(of).0.fields.len();
+                format!("{{ let _ = {object}; {count}_u32 }}")
+            }
+            None => format!("js::count_object_names({object})?"),
+        };
+        Some(Ex::integer(Integer::Unsigned(code)))
     }
 
     /// A call of a list's method.

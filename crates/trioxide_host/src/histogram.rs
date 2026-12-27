@@ -1,13 +1,18 @@
-//! `native:histogram`: a high dynamic range histogram, for `node:perf_hooks`.
+//! The histograms of `node:perf_hooks`, which have a high dynamic range.
 //!
 //! It counts values in buckets whose width doubles as the values do, so that each value keeps the
 //! same number of significant figures. The layout is that of `HdrHistogram`, which Node uses, so
 //! that what comes out is the same.
 
-use std::sync::{Mutex, PoisonError};
+mod class;
 
-use trioxide_ecma::{self as js, BigInt, Call, Completion, Value};
+use trioxide_ecma as js;
 
+#[cfg(feature = "performance")]
+pub(crate) use class::is_recordable;
+pub use class::{exports, perf_hooks};
+
+#[derive(Debug)]
 struct Histogram {
     highest: i64,
     /// Values are counted in units of this power of two.
@@ -114,6 +119,25 @@ impl Histogram {
         }
     }
 
+    /// Records how long ago this was last called.
+    fn record_delta(&mut self) {
+        let now = (js::now() * 1e6) as i64;
+        if self.previous > 0 {
+            self.record(now - self.previous);
+        }
+        self.previous = now;
+    }
+
+    /// Adds what another one has.
+    fn add(&mut self, other: &[(i64, i64)], recorded: i64, exceeds: i64, previous: i64) {
+        for &(value, count) in other {
+            self.count(value, count);
+        }
+        self.recorded += recorded;
+        self.exceeds += exceeds;
+        self.previous = self.previous.max(previous);
+    }
+
     fn min(&self) -> i64 {
         if self.counts[0] > 0 {
             0
@@ -198,85 +222,5 @@ impl Histogram {
         self.recorded = 0;
         self.exceeds = 0;
         self.previous = 0;
-    }
-}
-
-/// `histogram(lowest, highest, figures)`: a function of the name of an operation and its arguments.
-/// Integers are returned as `BigInt`s. Threads can share it.
-pub fn histogram(call: &Call<'_>) -> Completion {
-    let figures = js::to_uint32(&call.argument(2))?.clamp(1, 5);
-    let (lowest, highest) = (integer(call, 0)?, integer(call, 1)?);
-    let state = Mutex::new(Histogram::new(lowest, highest, figures));
-    Ok(js::shared_closure(move |call| {
-        operate(
-            &mut state.lock().unwrap_or_else(PoisonError::into_inner),
-            call,
-        )
-    }))
-}
-
-fn operate(histogram: &mut Histogram, call: &Call<'_>) -> Completion {
-    match &*crate::text(call, 0)?.to_string() {
-        "record" => histogram.record(integer(call, 1)?),
-        "recordDelta" => {
-            #[expect(clippy::cast_possible_truncation, reason = "centuries")]
-            let now = (js::now() * 1e6) as i64;
-            if histogram.previous > 0 {
-                histogram.record(now - histogram.previous);
-            }
-            histogram.previous = now;
-        }
-        // Adds a value of another histogram, and `merge` the rest.
-        "add" => {
-            histogram.count(integer(call, 1)?, integer(call, 2)?);
-        }
-        "merge" => {
-            histogram.recorded += integer(call, 1)?;
-            histogram.exceeds += integer(call, 2)?;
-            histogram.previous = histogram.previous.max(integer(call, 3)?);
-        }
-        "reset" => histogram.reset(),
-        "count" => return Ok(big(histogram.recorded)),
-        "exceeds" => return Ok(big(histogram.exceeds)),
-        "previous" => return Ok(big(histogram.previous)),
-        "min" => return Ok(big(histogram.min())),
-        "max" => return Ok(big(histogram.max())),
-        "mean" => return Ok(histogram.mean().into()),
-        "stddev" => return Ok(histogram.deviation().into()),
-        "percentile" => {
-            let percentile = js::to_number(&call.argument(1))?;
-            return Ok(big(histogram.percentile(percentile)));
-        }
-        "percentiles" => {
-            let all = histogram.percentiles().into_iter();
-            return Ok(pairs(
-                all.map(|(percentile, value)| (percentile.into(), value)),
-            ));
-        }
-        "values" => {
-            return Ok(pairs(
-                histogram.values().map(|(value, count)| (big(value), count)),
-            ));
-        }
-        name => unreachable!("histograms have no {name}"),
-    }
-    Ok(Value::Undefined)
-}
-
-fn big(value: i64) -> Value {
-    BigInt::from(value).into()
-}
-
-fn pairs(all: impl Iterator<Item = (Value, i64)>) -> Value {
-    let pairs = all.map(|(key, value)| js::create_array_from_list([key, big(value)]).into());
-    js::create_array_from_list(pairs).into()
-}
-
-/// An argument that is an integer or a `BigInt`.
-#[expect(clippy::cast_possible_truncation, reason = "saturates")]
-fn integer(call: &Call<'_>, index: usize) -> Completion<i64> {
-    match call.argument(index) {
-        Value::BigInt(value) => Ok(value.to_i64().unwrap_or(i64::MAX)),
-        value => Ok(js::to_number(&value)? as i64),
     }
 }
