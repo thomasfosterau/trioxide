@@ -6,12 +6,13 @@
 //!
 //! Which properties that takes isn't known, so no struct or dictionary could have it. This writes
 //! what a dictionary has operations for: `const others = { ...this.items }; delete others[id];`.
+//! A key that has to be made, `[String(item.id)]`, gets a variable.
 //!
 //! Where something uses what `_` stands for, that is read before. This reads it twice then, so it
 //! needs a program without getters that belong to objects. Node throws where there is no object to take from, but such
 //! programs don't type check, and where TypeScript would miss it (`all[name]`) this leaves them.
 
-use std::{cell::OnceCell, fmt::Write as _};
+use std::{borrow::Cow, cell::OnceCell, fmt::Write as _};
 
 use oxc_ast::{
     AstKind,
@@ -116,10 +117,16 @@ fn copied(
             return None;
         };
         let key = property.key.as_expression()?;
-        if !matches!(key, Expression::StringLiteral(_)) && !is_path(key) {
+        let text = key.span().source_text(source);
+        let key = if matches!(key, Expression::StringLiteral(_)) || is_path(key) {
+            Cow::Borrowed(text)
+        } else if is_text_of_path(semantic, key) {
+            let name = format!("trioxide$key{}", key.span().start);
+            let _ = write!(reads, "const {name} = {text}; ");
+            Cow::Owned(name)
+        } else {
             return None;
-        }
-        let key = key.span().source_text(source);
+        };
         let symbol = id.symbol_id.get()?;
         if semantic
             .scoping()
@@ -135,6 +142,22 @@ fn copied(
         let _ = write!(deletes, " delete {rest}[{key}];");
     }
     Some(format!("{reads}{kind} {rest} = {{ ...{from} }};{deletes}"))
+}
+
+/// Whether this makes a text of a variable or property, as `String(item.id)` does.
+fn is_text_of_path(semantic: &Semantic<'_>, it: &Expression<'_>) -> bool {
+    match it.get_inner_expression() {
+        Expression::CallExpression(it) => {
+            let is_global = matches!(&it.callee, Expression::Identifier(id)
+                if id.name == "String" && semantic.is_reference_to_global_variable(id));
+            let [argument] = it.arguments.as_slice() else {
+                return false;
+            };
+            is_global && !it.optional && argument.as_expression().is_some_and(is_path)
+        }
+        Expression::TemplateLiteral(it) => it.expressions.iter().all(is_path),
+        _ => false,
+    }
 }
 
 /// Whether this is a variable or a property with a fixed name of one.

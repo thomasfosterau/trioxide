@@ -21,6 +21,27 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+struct Function {
+    captures: js::Captures,
+    code: fn(&js::Captures) -> js::Completion<js::Value>,
+}
+struct List {
+    elements: js::Elements<js::Nullable<Function>>,
+}
+impl js::List for List {
+    type Element = js::Nullable<Function>;
+    fn holding(elements: js::Elements<js::Nullable<Function>>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Function>> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(
+    elements: [js::Nullable<Function>; N],
+) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
 fn count_down_direct(
     total: &::std::cell::Cell<f64>,
     step: f64,
@@ -51,24 +72,20 @@ fn early_direct(label: &js::Value) -> js::Value {
 fn later_direct(label: &js::Value) -> js::Value {
     label.clone()
 }
-fn kept_direct(label: &js::Value) -> js::Completion {
+fn kept_direct(label: &js::Value) -> js::Completion<js::Instance<List>> {
     let _depth = js::Depth::enter()?;
-    let passed = js::Value::Object(
-        js::function_create(
-            js::FunctionKind::Method,
-            &js::key!("passed"),
-            0,
-            js::captured([], [label], []),
-            |call| {
-                let [label] = call.values();
-                Ok(label.clone())
-            },
-        ),
-    );
+    let passed = js::Instance::new(Function {
+        captures: js::Captures::new([], [label], []),
+        code: |call| {
+            let _depth = js::Depth::enter()?;
+            js::uncalled()
+        },
+    });
     return Ok(
-        js::Value::Object(
-            js::create_array_from_list([self::early_direct(label), passed.clone()]),
-        ),
+        self::list_new([
+            js::Nullable::from_nullish(&self::early_direct(label)),
+            js::Nullable::of(passed.clone()),
+        ]),
     );
 }
 /// Creates the module's functions.

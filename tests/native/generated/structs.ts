@@ -43,6 +43,7 @@ const counter = new Counter();
 function increment(): number {
   const own = new Counter();
   own.changed = () => own.count++;
+  own.changed(0);
   return ++counter.count;
 }
 console.log(increment(), counter.later());
