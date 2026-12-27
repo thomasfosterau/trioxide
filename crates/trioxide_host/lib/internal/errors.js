@@ -8,12 +8,12 @@ import {
   invalid_argument_type,
   invalid_argument_value,
   not_in_range,
-  received,
+  received as received_value,
   system_error,
 } from 'native:errors';
 
 export const codedError = coded;
-export { received };
+export const received = received_value;
 export const invalidArgumentType = invalid_argument_type;
 export const invalidArgumentValue = invalid_argument_value;
 export const outOfRange = not_in_range;

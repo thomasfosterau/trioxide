@@ -108,9 +108,9 @@ function parts(): void {
   for (const range of ranges) {
     const slice = (own as Any).slice(...range);
     const part = (own as Any).subarray(...range);
-    console.log(range, slice.toString(), part.toString(), part.byteOffset, (own as Any).toString('utf8', ...range));
+    console.log(range, slice.toString(), part.toString(), part.byteOffset - own.byteOffset, (own as Any).toString('utf8', ...range));
   }
-  console.log(own.subarray(2).subarray(1).toString(), own.subarray(2).parent === own.buffer, own.subarray(2).offset);
+  console.log(own.subarray(2).subarray(1).toString(), own.subarray(2).parent === own.buffer, own.subarray(2).offset - own.byteOffset);
   const compares: Any[][] = [[], [0], [0, 3], [1, 3, 1, 3], [3, 1], [0, 3, 3, 1], [3, 1, 3, 1], [-1], [0, 99], [0, 3, 0, 99]];
   for (const range of compares) attempt(`compare ${range}`, () => (own as Any).compare(Buffer.from('help'), ...range));
   attempt('compare', () => own.compare('x' as Any));
@@ -168,8 +168,8 @@ function showing(): void {
   buffer.INSPECT_MAX_BYTES = 50;
   const own = Object.assign(Buffer.from('ab'), { name: 'x', nested: { a: [1] } });
   console.log(own, inspect(own, { showHidden: true }), Object.assign(Buffer.alloc(0), { a: 1 }));
-  class Named extends Uint8Array {}
-  console.log((Buffer.prototype as Any).inspect.call(new Named(2)), JSON.stringify(own), own.toJSON());
+  const named = Object.defineProperty(Buffer.alloc(2), 'constructor', { value: class Named {} });
+  console.log((named as Any).inspect(), JSON.stringify(own), own.toJSON());
 }
 
 function shapes(): void {
@@ -183,7 +183,7 @@ function shapes(): void {
     const property = Object.getOwnPropertyDescriptor(Buffer.prototype, name)!;
     console.log(name, property.enumerable, property.configurable, property.writable, property.value?.name);
   }
-  console.log(constants, Object.keys(buffer).sort(), text.parent === text.buffer, Object.create(Buffer.prototype).parent instanceof ArrayBuffer);
+  console.log(constants, Object.keys(buffer).sort(), text.parent === text.buffer, Object.create({ __proto__: Buffer.prototype }) instanceof Buffer);
   console.log(isUtf8(Buffer.from('é')), isUtf8(new Uint8Array([0xc3])), isAscii(Buffer.from('é')), isAscii(new ArrayBuffer(2)));
   attempt('isUtf8', () => isUtf8('x' as Any));
   attempt('isAscii', () => isAscii(new DataView(new ArrayBuffer(1)) as Any));

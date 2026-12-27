@@ -1,6 +1,6 @@
 //! The methods of buffers that read and write numbers: `readUInt16LE` and so on.
 
-use trioxide_ecma::{self as js, Call, Completion, Object, Throw, Value};
+use trioxide_ecma::{self as js, Call, Code, Completion, Object, Throw, Value};
 
 use super::{change_bytes, index, number, out_of_bounds, own_bytes};
 use crate::errors;
@@ -44,23 +44,38 @@ pub(super) fn define(prototype: &Object) {
         ("writeUIntBE", 3, |call| write_sized(call, false, true)),
         ("writeIntLE", 3, |call| write_sized(call, true, false)),
         ("writeIntBE", 3, |call| write_sized(call, true, true)),
-        ("readFloatLE", 0, |call| {
+    ]);
+    // Node writes these once for each order, and their names tell which.
+    let floats: [(&str, &str, u32, Code); 8] = [
+        ("readFloatLE", "readFloatForwards", 0, |call| {
             Ok(f64::from(f32::from_le_bytes(read(call, false)?)).into())
         }),
-        ("readFloatBE", 0, |call| {
+        ("readFloatBE", "readFloatBackwards", 0, |call| {
             Ok(f64::from(f32::from_le_bytes(read(call, true)?)).into())
         }),
-        ("readDoubleLE", 0, |call| {
+        ("readDoubleLE", "readDoubleForwards", 0, |call| {
             Ok(f64::from_le_bytes(read(call, false)?).into())
         }),
-        ("readDoubleBE", 0, |call| {
+        ("readDoubleBE", "readDoubleBackwards", 0, |call| {
             Ok(f64::from_le_bytes(read(call, true)?).into())
         }),
-        ("writeFloatLE", 1, |call| write_float(call, false)),
-        ("writeFloatBE", 1, |call| write_float(call, true)),
-        ("writeDoubleLE", 1, |call| write_double(call, false)),
-        ("writeDoubleBE", 1, |call| write_double(call, true)),
-    ]);
+        ("writeFloatLE", "writeFloatForwards", 1, |call| {
+            write_float(call, false)
+        }),
+        ("writeFloatBE", "writeFloatBackwards", 1, |call| {
+            write_float(call, true)
+        }),
+        ("writeDoubleLE", "writeDoubleForwards", 1, |call| {
+            write_double(call, false)
+        }),
+        ("writeDoubleBE", "writeDoubleBackwards", 1, |call| {
+            write_double(call, true)
+        }),
+    ];
+    for (name, own_name, length, code) in floats {
+        let method = js::native_method(own_name, length, code);
+        prototype.define_value(name, method, js::Attributes::ALL);
+    }
     alias(prototype);
 }
 

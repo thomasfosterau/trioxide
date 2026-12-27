@@ -361,6 +361,9 @@ fn search_start(size: usize, offset: f64, needle: usize, is_first: bool) -> Resu
 fn search(bytes: &[u8], needle: &[u8], start: usize, step: usize, is_first: bool) -> Option<usize> {
     let last = bytes.len().checked_sub(needle.len())?;
     let (&head, _) = needle.split_first()?;
+    if is_first && start > last {
+        return None;
+    }
     let is_match = |at: usize| bytes[at..].starts_with(needle);
     if step == 1 && is_first {
         let mut from = start;
