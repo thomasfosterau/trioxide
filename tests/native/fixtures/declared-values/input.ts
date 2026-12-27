@@ -1,6 +1,6 @@
 // Values from code that the compiler knows nothing of, whose types only declarations say. They go
 // to fields, elements and results, and are computed with.
-import { Store, later, read, rows, settings } from './library.js';
+import { type Row, table, Store, later, read, rows, settings } from './library.js';
 
 interface Item {
   id: number;
@@ -59,6 +59,57 @@ const first = (): string => settings.tags[0];
 const beyond = (): string | undefined => settings.tags[5];
 const text = (split: string) => settings.nested.code.split(')')[0] + split;
 
+interface Entry {
+  id: number;
+  label: string;
+}
+
+const entry = (row: Row): Entry => ({ id: row.id, label: row.name.toUpperCase() });
+
+function sum(entries: Entry[]): number {
+  let sum = 0;
+  for (const entry of entries) sum += entry.id * 2 + entry.label.length;
+  return sum;
+}
+
+class Table {
+  #rows = table(2);
+  entries(): Entry[] {
+    return this.#rows.map((row, index) => ({ id: row.id + index, label: row.name }));
+  }
+}
+
+async function named(row: Row): Promise<string> {
+  await null;
+  return row.name;
+}
+
+// `map` of arrays that a library made.
+async function lists(): Promise<void> {
+  const rows = table(4);
+  const entries = rows.map((row) => ({ id: row.id, label: row.name }));
+  entries.push({ id: 9, label: 'nine' });
+  console.log(sum(entries), entries, sum(rows.map(entry)));
+  console.log(new Table().entries(), table(0).map(entry), sum(table(3, 'frozen').map(entry)));
+  console.log(table(3, 'proxy').map(entry));
+  console.log(rows.map((row) => row.id * 2).filter((id) => id > 1).reduce((all, id) => all + id, 0));
+  console.log(rows.map((row) => row.name).join(), rows.map((row) => row.tags.map((tag) => tag.length)));
+  console.log(await Promise.all(rows.map((row) => named(row))));
+  console.log(await Promise.all(rows.map(async (row) => row.id)));
+  const count = rows
+    .map((row) => (row.id > 1 ? { row } : null))
+    .filter((it) => it !== null).length;
+  // What a callback does to the array itself.
+  const lengths = rows.map((row) => rows.push(row));
+  const ids = rows.map((row, at) => {
+    rows[at + 1] = rows[0];
+    return row.id;
+  });
+  console.log(count, lengths, rows.length, ids);
+  const text = String((all: Row[]) => all.map((row) => row.id));
+  console.log(text.includes('...'), text.includes('trioxide'));
+}
+
 async function waited(): Promise<{ name: string }> {
   return { name: await later('name') };
 }
@@ -108,4 +159,5 @@ export async function main(): Promise<void> {
   output.push(read('name'));
   output.push(settings.name);
   console.log(output.end(), noted(notes));
+  await lists();
 }
