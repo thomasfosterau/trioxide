@@ -4,7 +4,8 @@ use rustc_hash::FxHashSet;
 
 use super::{call, get_v, to_boolean};
 use crate::{
-    Abrupt, Attributes, Completion, Object, PropertyKey, StatementCompletion, Symbol, Throw, Value,
+    Abrupt, Attributes, Completion, Instance, List, Object, PropertyKey, StatementCompletion,
+    Symbol, Throw, Value,
     builtins::{Slots, collections::Cursor, iterator::Items},
     coroutine::{self, Next},
     error,
@@ -33,7 +34,7 @@ pub struct Iterator {
 
 /// The first `N` elements of a value that is only taken apart. They are `undefined` where it has
 /// fewer.
-pub(crate) fn take_elements<const N: usize>(value: &Value) -> Completion<[Value; N]> {
+pub fn take_elements<const N: usize>(value: &Value) -> Completion<[Value; N]> {
     let mut elements = iterate(value, ".for")?;
     let mut taken = [const { Value::Undefined }; N];
     for place in &mut taken {
@@ -714,6 +715,50 @@ pub fn add_iterable(
         values.push(value);
     }
     Ok(())
+}
+
+/// The value of `[...value].map(…)` that a program has as `value.map(…)`, where it declares `value`
+/// to be an array.
+pub fn declared_list(value: Value) -> Completion<Value> {
+    if crate::is_array(&value)? {
+        Ok(value)
+    } else {
+        Err(not_a_list(&value))
+    }
+}
+
+/// The elements of such an array as a list, with its holes.
+pub fn declared_elements<L: List<Element = Value>>(value: &Value) -> Completion<Instance<L>> {
+    let (true, Value::Object(object)) = (crate::is_array(value)?, value) else {
+        return Err(not_a_list(value));
+    };
+    let mut elements = Vec::new();
+    if object.copy_dense_elements(&mut elements, 0) {
+        return Ok(Instance::collected(elements));
+    }
+    // Arrays have no more.
+    let length = u32::try_from(super::length_of_array_like(object)?).unwrap_or(u32::MAX);
+    let list = Instance::<L>::with_length(f64::from(length))?;
+    for index in 0..length {
+        let key = PropertyKey::Index(index);
+        if object.has_property(&key)? {
+            list.set_at(i64::from(index), object.get(&key, value)?);
+        }
+    }
+    Ok(list)
+}
+
+#[cold]
+fn not_a_list(value: &Value) -> Throw {
+    if !value.is_nullish() {
+        return crate::list::wrong_type(value, "list");
+    }
+    match crate::to_string(value) {
+        Ok(value) => error::type_error(&format!(
+            "Cannot read properties of {value} (reading 'map')"
+        )),
+        Err(thrown) => thrown,
+    }
 }
 
 /// The array of what `...value` passes to a rest parameter.

@@ -280,8 +280,8 @@ pub fn promises(_: &Call<'_>) -> Completion {
     Ok(promises_object().into())
 }
 
-/// `node:timers`.
-pub fn exports(_: &Call<'_>) -> Completion {
+/// What `node:timers` exports.
+pub(crate) fn exports_object() -> Completion<Object> {
     let own = crate::exports!({
         let global = js::host_global();
         let own = Object::new();
@@ -291,5 +291,10 @@ pub fn exports(_: &Call<'_>) -> Completion {
         own.define_value("promises", promises_object(), Attributes::ALL);
         own
     });
-    Ok(own.into())
+    Ok(own)
+}
+
+/// `node:timers`.
+pub fn exports(_: &Call<'_>) -> Completion {
+    Ok(exports_object()?.into())
 }

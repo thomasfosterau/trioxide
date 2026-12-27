@@ -21,9 +21,11 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    complete, declared_names, function_texts, function_values, generics, groups, helpers, islands,
-    iterated, json_types, mixins, named_keys, omitted, one_or_many,
+    called_functions, complete, declared_names, function_texts, function_values, generics, groups,
+    helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys, omitted,
+    one_or_many,
     originals::Originals,
+    own_iterators,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
 };
@@ -577,9 +579,15 @@ impl Project {
                 }
             }
             if !changed {
+                let named = called_functions::declare(project.graph.modules());
+                if project.replace_sources(named) {
+                    project.analyse();
+                }
                 return Some((project, entry, workers));
             }
         }
+        let named = called_functions::declare(project.graph.modules());
+        project.replace_sources(named);
         // The translation needs facts about the last round's output.
         project.analyse();
         Some((project, entry, workers))
@@ -619,6 +627,14 @@ impl Project {
         }
         let ends = complete::declare(&mut *self.oracle, self.graph.modules());
         if self.replace_sources(ends) {
+            self.analyse();
+        }
+        let generators = own_iterators::declare(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(generators) {
+            self.analyse();
+        }
+        let loops = iterator_methods::declare(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(loops) {
             self.analyse();
         }
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());

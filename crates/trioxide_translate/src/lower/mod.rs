@@ -15,6 +15,7 @@ mod deriving;
 mod expression;
 mod faces;
 mod function;
+mod generators;
 mod globals;
 mod integers;
 mod iterables;
@@ -913,6 +914,13 @@ struct Body {
     returns: Type,
     /// What it yields as it is, for loops that get that. Other generators yield any value.
     yields: Option<Type>,
+    /// Whether it is a generator that gives what it yields to the body of a loop, `loop_body`,
+    /// instead of suspending.
+    runs_loop: bool,
+    /// Whether that body is behind a pointer, because the generator can go through its own.
+    is_recursive: bool,
+    /// Whether this is in a closure for the body of a loop, which never suspends.
+    is_in_loop: bool,
     /// Whether it is called directly, with what it captures as parameters.
     is_direct: bool,
     /// Whether it is on the stack of the code around it, whose variables it refers to.
@@ -953,6 +961,9 @@ impl Body {
         is_derived_constructor: false,
         returns: Type::Any,
         yields: None,
+        runs_loop: false,
+        is_recursive: false,
+        is_in_loop: false,
         is_direct: false,
         is_passed: false,
         is_started: false,
@@ -967,6 +978,11 @@ impl Body {
     };
 
     fn suspends(self) -> bool {
+        !self.runs_loop && !self.is_in_loop && self.can_wait()
+    }
+
+    /// Whether code that isn't part of it can run in the middle of it.
+    fn can_wait(self) -> bool {
         self.is_async || self.is_generator
     }
 }
@@ -990,6 +1006,8 @@ struct ProgramNames {
     recursive: FxHashSet<FunctionPlace>,
     /// The generators that loops go through without an object.
     looped: FxHashSet<FunctionPlace>,
+    /// How the generators that are called directly run.
+    generators: generators::Generators,
     /// The async functions that start without a promise's object somewhere.
     joined: FxHashSet<FunctionPlace>,
     /// The kinds of functions without objects that can be async.
@@ -1024,7 +1042,7 @@ struct Lowerer<'g, 'a> {
     /// The calls of generators that need no object, until they are lowered, with the coroutine
     /// that each gets, and where it puts instances that it yields, unless its code runs as part of
     /// the caller's.
-    generating: RefCell<FxHashMap<NodeId, Option<(String, String)>>>,
+    generating: RefCell<FxHashMap<NodeId, generators::Runs>>,
     /// The expression being lowered whose value goes where any can be, though it is an instance.
     own: Option<NodeId>,
     /// What objects of literals hold for their functions that are Rust functions.
@@ -1270,6 +1288,7 @@ pub fn program(
         shared: calls.map(|it| (it.module, it.function)).collect(),
         recursive: awaits::recursive(graph),
         looped: awaits::looped(graph),
+        generators: generators::Generators::of(graph),
         joined: awaits::joined(graph),
         async_kinds: awaits::async_kinds(graph),
         structs: Vec::new(),
@@ -1810,7 +1829,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             && !module.scoping.symbol_is_mutated(symbol)
             && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
                 // Its declaration can run while code here waits.
-                || !self.body.suspends() && module.is_declared_once(symbol))
+                || !self.body.can_wait() && module.is_declared_once(symbol))
     }
 
     /// Whether code can refer to the instance in a variable where the variable has it.

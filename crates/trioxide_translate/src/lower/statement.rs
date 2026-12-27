@@ -16,6 +16,7 @@ use super::{
     Destructured, Ex, Exits, Jump, Kind, Lender, Lowerer,
     collections::Iteration,
     expression::returned,
+    generators::Runs,
     list_views::Opened,
     quote,
     shared_rounds::SharedRounds,
@@ -461,7 +462,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether the statement was left with `break`, and with `continue`.
-    fn pop_target(&mut self) -> (bool, bool) {
+    pub(super) fn pop_target(&mut self) -> (bool, bool) {
         match self.jumps.pop() {
             Some(Jump::Target {
                 is_broken,
@@ -716,8 +717,11 @@ impl<'a> Lowerer<'_, 'a> {
             self.for_of_items(it, labels, out);
             return;
         }
-        let id = self.id();
         let head = self.uninitialized_head(&it.left);
+        if self.for_of_running(it, &labels, &head, out) {
+            return;
+        }
+        let id = self.id();
         let suspends = self.module.analysis.suspending.contains(&it.node_id.get());
         let entries = if suspends {
             None
@@ -735,7 +739,8 @@ impl<'a> Lowerer<'_, 'a> {
         let generating = if entries.is_some() {
             None
         } else {
-            self.generating(&it.right, it.r#await, Some((&coroutine, &yields)))
+            let runs = Runs::With(coroutine.clone(), yields.clone());
+            self.generating(&it.right, it.r#await, runs)
         };
         let has_iterator = generating.is_none();
         let start = if generating.is_some() {
@@ -1063,6 +1068,44 @@ impl<'a> Lowerer<'_, 'a> {
         value
     }
 
+    /// Lowers the body of a loop over a generator for something that calls it with each value.
+    /// Returns the Rust pattern for that. `yielded` is the type of instances.
+    pub(super) fn iteration_of_generator(
+        &mut self,
+        it: &ForOfStatement<'a>,
+        yielded: Option<Type>,
+        out: &mut String,
+    ) -> String {
+        let using = match &it.left {
+            ForStatementLeft::VariableDeclaration(it) if it.kind.is_using() => {
+                Some(it.kind.is_await_using())
+            }
+            _ => None,
+        };
+        let mut pattern = String::new();
+        let mut body = |this: &mut Self, out: &mut String| {
+            pattern = match (yielded, loop_variable(&it.left)) {
+                (Some(ty), Some(id)) => this.yielded_item(it, id, ty, out),
+                _ => match plain_elements(&it.left) {
+                    Some(elements) if yielded.is_none() => {
+                        let entry = this.unique("entry");
+                        let mut code = String::new();
+                        let names = this.for_elements(&it.left, &elements, &mut code);
+                        let _ = write!(out, "let {names} = js::take_elements(&{entry})?; {code}");
+                        entry
+                    }
+                    _ => this.for_left(&it.left, out),
+                },
+            };
+            this.nested(&it.body, out);
+        };
+        match using {
+            Some(is_async) => self.disposing(is_async, out, body),
+            None => body(self, out),
+        }
+        pattern
+    }
+
     /// The same for an instance that a generator yields, which a pattern can take apart.
     fn yielded_item(
         &mut self,
@@ -1378,7 +1421,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Goes on with a completion a boundary kept: leaves the statement the way it says.
     /// `catch` is the variable and code of a `catch` clause.
-    fn propagate(
+    pub(super) fn propagate(
         &mut self,
         completion: &str,
         exits: &Exits,
@@ -1564,7 +1607,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 }
 
-fn label(id: u32, is_used: bool) -> String {
+pub(super) fn label(id: u32, is_used: bool) -> String {
     if is_used {
         format!("'l{id}: ")
     } else {

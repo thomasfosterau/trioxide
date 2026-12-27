@@ -147,7 +147,7 @@ fn define_functions(exports: &Object) {
 fn make_exports() -> Completion<Object> {
     let ports = messaging::exported()?;
     let channel = broadcast::class()?;
-    let is_main_thread = threads::number() == 0;
+    let is_main_thread = is_main_thread();
     let start = start()?;
     let exports = object([
         ("isInternalThread", false.into()),
@@ -186,6 +186,11 @@ fn make_exports() -> Completion<Object> {
         }),
     ]);
     Ok(exports)
+}
+
+/// Whether this is the thread that the program started with.
+pub(crate) fn is_main_thread() -> bool {
+    threads::number() == 0
 }
 
 /// `node:worker_threads`.

@@ -30,7 +30,7 @@ struct Function {
 }
 impl Function {
     fn closure(&self) -> impl Fn(f64) -> js::Completion<f64> + '_ {
-        |it_0: f64| (self.code)(&self.captures, it_0)
+        |it_0: f64| Ok((self.code)(&self.captures, it_0)?)
     }
     fn called<'a>(
         it: &'a js::Nullable<Self>,
@@ -38,7 +38,7 @@ impl Function {
     ) -> impl Fn(f64) -> js::Completion<f64> + 'a {
         move |it_0: f64| {
             let it = it.callable(source)?;
-            (it.code)(&it.captures, it_0)
+            Ok((it.code)(&it.captures, it_0)?)
         }
     }
 }
@@ -49,7 +49,7 @@ struct Function_2 {
 }
 impl Function_2 {
     fn closure(&self) -> impl Fn(f64) -> js::Completion<f64> + '_ {
-        |it_0: f64| (self.code)(&self.captures, it_0)
+        |it_0: f64| Ok((self.code)(&self.captures, it_0)?)
     }
     fn called<'a>(
         it: &'a js::Nullable<Self>,
@@ -57,7 +57,7 @@ impl Function_2 {
     ) -> impl Fn(f64) -> js::Completion<f64> + 'a {
         move |it_0: f64| {
             let it = it.callable(source)?;
-            (it.code)(&it.captures, it_0)
+            Ok((it.code)(&it.captures, it_0)?)
         }
     }
 }

@@ -1717,7 +1717,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `spawn(process.execPath, ['./child.js'])`) is compiled into the same binary, which is started
   again with the module's name in `TRIOXIDE_MODULE`. The compiler has to find the path in the
   source, as for workers. Such processes send each other lines of JSON over a socket, as Node's do.
-- `node:test` (`lib/internal/test`) runs the tests of the program itself. The test some code belongs
+- `node:test` (`src/test_runner`) runs the tests of the program itself. The test some code belongs
   to is part of the async context, instead of a hook on every asynchronous operation. It takes its
   flags (`--test-only`, `--test-reporter`, `--test-name-pattern`, …) from `NODE_OPTIONS`, as the
   command line is the program's own. It has no `run()`, coverage or mocks of modules, and reports no
@@ -1840,7 +1840,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   Node's scanner finds in the source. The strict file that the program starts with runs at once, so its
   code is at the top of the second one, unless it has something there that only a function can (`return`,
   `arguments`, `new.target`): its functions and classes are then analysed like those of an ES module, and its classes can be
-  structs. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
+  structs. `require` is `src/commonjs.rs`, with Node's cache, cycles
   and errors. A specifier that isn't constant finds the files that are in the program anyway. An ES module that is
   required runs then, not before. A file without `'use strict'` is sloppy
   (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in

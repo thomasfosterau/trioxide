@@ -17,6 +17,7 @@ use oxc_syntax::{
 
 use super::{
     Chain, Ex, Integer, Kind, Lasts, Lender, Lowerer, Unit, argument_expressions,
+    generators::Runs,
     integers::compared,
     js_string, literal_to_uint32, quote,
     structs::{self, FieldAccess, numbers, tag_as},
@@ -1160,6 +1161,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(text) = self.stringify(it) {
             return text;
         }
+        if let Some(copy) = self.clone_value(it) {
+            return copy;
+        }
         if let Some(kind) = self.object_tag(it) {
             return kind;
         }
@@ -1967,6 +1971,13 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.list_literal(it) {
             return list;
         }
+        if let Some(list) = self.copied_list(it) {
+            let value = self.expression(list);
+            if value.ty != Type::Any {
+                return value;
+            }
+            return Ex::value(format!("js::declared_list({})?", value.owned()));
+        }
         if let Some(values) = self.constants(it) {
             return Ex::value(format!(
                 "js::Value::Object(js::create_array_from_list({values}))"
@@ -2571,7 +2582,8 @@ impl<'a> Lowerer<'_, 'a> {
         let right_is_undefined = is_undefined(self, &it.right);
         let ty = self.type_of(&it.left);
         if (right_is_undefined || is_null(&it.right))
-            && matches!(ty, Type::Number | Type::Boolean | Type::String)
+            && (matches!(ty, Type::Number | Type::Boolean | Type::String)
+                || matches!(ty, Type::Instance(ty) if !ty.is_nullable))
             && matches!(it.left, Expression::Identifier(_))
             && self.expression(&it.left).is_simple
         {
@@ -2936,6 +2948,22 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn yield_expression(&mut self, it: &YieldExpression<'a>) -> Ex {
         let delegated = it.argument.as_ref().filter(|_| it.delegate);
+        if self.body.runs_loop {
+            let run = if let Some(values) = delegated {
+                self.delegated_loop(values)
+            } else {
+                let value = match &it.argument {
+                    Some(argument) => self.expression(argument),
+                    None => Ex::undefined(),
+                };
+                let value = value.represented_as(self.body.yields.unwrap_or(Type::Any));
+                Some(format!("loop_body.run({value})"))
+            };
+            return match run {
+                Some(run) => self.resumed(run),
+                None => self.unsupported(it.span, "this `yield*` can't be compiled to Rust"),
+            };
+        }
         if let Some(resumed) = delegated.and_then(|values| self.delegated(it, values)) {
             return self.resumed(resumed + ".await");
         }
@@ -2978,7 +3006,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn delegated(&mut self, it: &YieldExpression<'a>, values: &Expression<'a>) -> Option<String> {
         let is_async = self.body.is_async;
         let prefix = if is_async { "async_" } else { "" };
-        let future = if let Some((body, _)) = self.generating(values, is_async, None) {
+        let future = if let Some((body, _)) = self.generating(values, is_async, Runs::Inside) {
             format!("coroutine.{prefix}delegate_to({body})")
         } else {
             let (.., items) = self.module.analysis.iterated(values)?;
