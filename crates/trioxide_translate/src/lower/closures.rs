@@ -1022,7 +1022,7 @@ fn passed_as(argument: &Ex, ty: Type) -> String {
         (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
             argument.string_ref()
         }
-        (Type::Any, _) => argument.by_ref(),
+        (Type::Any, _) => argument.clone().mixed_handed().by_ref(),
         (ty, _) => format!("&{}", argument.represented_as(ty)),
     }
 }

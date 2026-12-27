@@ -205,6 +205,47 @@ pub struct Struct {
     pub reassigned: Vec<usize>,
 }
 
+/// The number of [`Struct::primitives`] among the kinds, and where that is in the graph.
+const NONE: usize = usize::MAX;
+
+impl Struct {
+    /// What stands for the instances in unions of primitive types, like `number | null`, which
+    /// have none: `js::Primitives` of the runtime.
+    fn primitives() -> Self {
+        Self {
+            name: String::new(),
+            module: NONE,
+            is_shared: true,
+            classes: Vec::new(),
+            form: Form::Object,
+            fields: Vec::new(),
+            shapes: Vec::new(),
+            variants: Vec::new(),
+            is_cyclic: false,
+            is_captured: false,
+            is_written: false,
+            json_call: None,
+            is_shown: false,
+            is_searched: false,
+            called: None,
+            has_captures: false,
+            boxing: None,
+            is_small: false,
+            is_opened: false,
+            is_foreign: false,
+            is_adopting: false,
+            given: Vec::new(),
+            late: None,
+            reassigned: Vec::new(),
+        }
+    }
+
+    /// Whether this is for unions that have no instances, which the runtime declares.
+    pub fn is_primitives(&self) -> bool {
+        self.module == NONE
+    }
+}
+
 /// What an object literal gives its objects.
 #[derive(Debug, Clone)]
 pub struct Shape {
@@ -1615,6 +1656,12 @@ impl Ty {
         self.class.is_none() && !self.is_mixed && self != Self::default() && self.is_closed()
     }
 
+    /// Whether it is `null` or of one primitive type, and maybe `undefined`.
+    fn is_nullable_primitive(self) -> bool {
+        let of_one = [Kinds::NUMBER, Kinds::BOOLEAN, Kinds::STRING];
+        self.null && self.class.is_none() && !self.is_mixed && of_one.contains(&self.others.whole())
+    }
+
     /// Whether all that it can be besides instances is one of those.
     fn is_closed(self) -> bool {
         !self.others.has(Kinds::UNKNOWN.join(Kinds::BIGINT))
@@ -2813,9 +2860,12 @@ impl<'a> Literals<'a> {
         self.declared.insert((self.module, node), (first, declared));
     }
 
-    /// The candidate or kind of the instances in a union with primitive values. The literals come
-    /// after `count` candidates.
+    /// The candidate or kind of the instances in a union with primitive values, or [`NONE`] in a
+    /// union of a primitive type and `null`. The literals come after `count` candidates.
     fn union(&self, ty: Ty, count: usize) -> Option<usize> {
+        if ty.is_nullable_primitive() {
+            return Some(NONE);
+        }
         let is_union = ty.has_others() && ty.is_closed();
         let is_function = |class: &usize| {
             let literal = class.checked_sub(count);
@@ -3725,7 +3775,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ..Narrowed::default()
         };
         for (slot, ty) in &self.slots {
-            if ty.class.is_none() || !ty.has_others() {
+            let is_union = ty.class.is_some() && ty.has_others() || ty.is_nullable_primitive();
+            if !is_union {
                 continue;
             }
             match slot {
@@ -4742,6 +4793,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let id = StructId(all.len() + ids.len(), small.contains(&class));
             ids.insert(class, id);
         }
+        let has_primitives = self.slots.values().any(|ty| ty.is_nullable_primitive())
+            || self.types.values().any(|ty| ty.is_nullable_primitive());
+        if has_primitives {
+            ids.insert(NONE, StructId(all.len() + ids.len(), false));
+        }
         let (called, itselves) = self.called_fields(&roots);
         for (module, symbol, literal) in itselves {
             found[module].0.itselves.insert(symbol, literal);
@@ -4961,6 +5017,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Any module can catch an instance.
             it.is_shared |= it.boxing.is_some() && self.context.modules.len() > 1;
             all.push(it);
+        }
+        if has_primitives {
+            all.push(Struct::primitives());
         }
         for &class in self.by_symbol.values() {
             if !ids.contains_key(&families.root(class)) {
@@ -5697,7 +5756,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return ty;
         }
         let name = self.context.modules[module].scoping.symbol_name(symbol);
-        if holds_objects(name) {
+        if ty.class.is_some() && holds_objects(name) {
             return Ty {
                 others: Kinds::NONE,
                 ..ty
@@ -6738,7 +6797,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             let ty = self.ty(expression);
-            if ty.class.is_some() || self.is_narrowed(expression) {
+            // `x ?? 0`, say, where `x` is in a union.
+            let is_defined = matches!(expression, Expression::LogicalExpression(it)
+                if !ty.undefined && ty.primitive().is_some() && self.union(self.ty(&it.left)).is_some());
+            // The value of `x ? 1 : null` is made as any value where it is used as one.
+            let is_made = matches!(
+                expression,
+                Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)
+            ) && self.faced.contains(&(self.module, expression.node_id()));
+            if ty.class.is_some()
+                || ty.is_nullable_primitive() && !is_made
+                || is_defined
+                || self.is_narrowed(expression)
+            {
                 self.types.insert((self.module, expression.node_id()), ty);
             }
         }
@@ -7885,10 +7956,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         } else if let Some((ty, has_groups)) = self.split_list(it) {
             walk::walk_call_expression(self, it);
-            let Some(list) = ty.class else {
+            let Some(list) = ty.class.or_else(|| self.made(it.node_id.get())) else {
                 return;
             };
             self.join(Slot::Element(list), Ty::STRING);
+            if ty.class.is_none() {
+                return;
+            }
             if has_groups {
                 self.join(Slot::Element(list), Ty::UNDEFINED);
             }

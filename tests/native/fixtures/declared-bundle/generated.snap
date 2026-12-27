@@ -283,14 +283,14 @@ pub fn n04_plus_direct(default0: i64, default1: js::Tag) -> js::Completion {
 }
 pub fn n05_plus_direct(default0: &js::Value, default1: bool) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    let left = if default0.is_undefined() {
-        js::Value::number(1.0)
+    let left: js::Mixed<js::Primitives> = if default0.is_undefined() {
+        js::Mixed::<js::Primitives>::from(1.0)
     } else {
-        default0.clone()
+        js::Mixed::from(default0.clone())
     };
     let right = js::Value::boolean(default1);
     let mut sum = js::Value::number(0.0);
-    sum = js::add(&left, &right)?;
+    sum = js::add(&*js::passing(js::handed(&left)), &right)?;
     return Ok(js::add(&sum, &sum)?);
 }
 pub fn welcome_direct(
