@@ -180,6 +180,44 @@ export async function waits(log) {
   log([both].map((it) => it()).join());
 }
 
+/** The functions keep objects alive while nothing else does. */
+export async function waitsInTurn(log, collect) {
+  const list = [{ name: "a" }, { name: "b" }];
+  await null;
+  collect();
+  for (const it of list) {
+    await null;
+    log(it.name);
+  }
+  const suffix = { text: "!" };
+  function name(it) {
+    return it.name + suffix.text;
+  }
+  function last() {
+    return [list[1]].map(name);
+  }
+  for (let i = 0; i < 2; i++) {
+    collect();
+    await null;
+    log(list.map(name).join(), [last].map((it) => it()).join());
+  }
+  return last;
+}
+
+export async function* yieldsInTurn(count) {
+  const list = [];
+  for (let i = 0; i < count; i++) {
+    list.push({ i });
+    yield i;
+  }
+  function read(it) {
+    return it.i + list.length;
+  }
+  yield list.map(read).join();
+  await null;
+  yield [read, read].map((it) => it(list[0])).join();
+}
+
 export function* yields() {
   const before = 1;
   yield before;

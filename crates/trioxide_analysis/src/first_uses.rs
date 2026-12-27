@@ -21,21 +21,13 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 const MOST_FUNCTIONS: usize = 64;
 
 /// The first statement that mentions a function, itself or through other functions declared next
-/// to it. Nothing if the function isn't declared at the top level of a function that runs in one
-/// go, or if nothing mentions it.
+/// to it. Nothing if the function isn't declared at the top level of another one, or if nothing
+/// mentions it.
 pub fn first_use(scoping: &Scoping, nodes: &AstNodes<'_>, function: NodeId) -> Option<NodeId> {
     let body = nodes.parent_id(function);
     let AstKind::FunctionBody(_) = nodes.kind(body) else {
         return None;
     };
-    let is_interrupted = match nodes.kind(nodes.parent_id(body)) {
-        AstKind::Function(it) => it.r#async || it.generator,
-        AstKind::ArrowFunctionExpression(it) => it.r#async,
-        _ => true,
-    };
-    if is_interrupted {
-        return None;
-    }
     let mut first: Option<NodeId> = None;
     let mut functions = vec![function];
     let mut at = 0;

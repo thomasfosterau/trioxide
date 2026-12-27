@@ -80,6 +80,17 @@ export async function main(): Promise<unknown> {
   const call = (it: () => unknown): unknown => it();
   const waited: string[] = [];
   await declared.waits((...args: unknown[]) => waited.push(args.join(" ")));
+  const garbage: unknown[] = [];
+  const collect = (): void => {
+    for (let i = 0; i < 5000; i++) {
+      const it: { self?: unknown } = {};
+      it.self = it;
+      garbage[i % 10] = it;
+    }
+  };
+  const last = await declared.waitsInTurn((...args: unknown[]) => waited.push(args.join(" ")), collect);
+  waited.push(last().join());
+  for await (const it of declared.yieldsInTurn(3)) waited.push(String(it));
   return {
     count: [count.total(), seen],
     walks: [text, function_(shared), function_([1, { b: 2 }]), failure],

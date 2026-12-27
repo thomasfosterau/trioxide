@@ -208,6 +208,14 @@ impl Counted for Rc<dyn Settles> {
     fn share(&self) -> Rc<dyn Cyclic> {
         self.clone()
     }
+
+    fn is_only(&self) -> bool {
+        Rc::strong_count(self) == 1
+    }
+
+    fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        crate::instance::trace_contents(&**self, tracer);
+    }
 }
 
 /// The promise of a call of an async function that returns a `T`.

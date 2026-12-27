@@ -2301,7 +2301,8 @@ impl ViewBytes {
     #[inline(always)]
     pub fn read<const N: usize>(&self, index: impl ListKey) -> Option<[u8; N]> {
         let index = index.place()?;
-        if self.count.checked_sub(index)? < N {
+        // One comparison is enough, as the compiler knows that no index is large enough to overflow.
+        if index.checked_add(N)? > self.count {
             return None;
         }
         // SAFETY: there are `N` bytes from there on, and any are such an array.

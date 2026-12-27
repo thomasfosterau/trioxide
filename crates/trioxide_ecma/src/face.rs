@@ -498,6 +498,14 @@ impl Counted for Rc<dyn Behind> {
     fn share(&self) -> Rc<dyn Cyclic> {
         self.clone()
     }
+
+    fn is_only(&self) -> bool {
+        Rc::strong_count(self) == 1
+    }
+
+    fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        crate::instance::trace_contents(&**self, tracer);
+    }
 }
 
 impl std::fmt::Debug for dyn Behind {
@@ -692,6 +700,14 @@ impl Counted for Rc<dyn Callable> {
 
     fn share(&self) -> Rc<dyn Cyclic> {
         self.clone()
+    }
+
+    fn is_only(&self) -> bool {
+        Rc::strong_count(self) == 1
+    }
+
+    fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        crate::instance::trace_contents(&**self, tracer);
     }
 }
 
