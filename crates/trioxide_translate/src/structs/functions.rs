@@ -140,7 +140,8 @@ impl<'a> Walker<'_, '_, 'a> {
         {
             let is_known = match self.called_kind(call) {
                 Some(called) => self.settles(called),
-                None => self.ty(&call.callee) == Ty::default(),
+                // In the end that is only what doesn't return, such as `undefined.name()`.
+                None => !self.is_checking && self.ty(&call.callee) == Ty::default(),
             };
             let index = self.kind(kind) - self.context.candidates.len();
             if !is_known && !std::mem::replace(&mut self.plain.get_mut()[index], true) {
