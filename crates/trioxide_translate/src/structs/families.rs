@@ -75,7 +75,9 @@ pub fn find<'a>(
                 && candidate.has_plain_keys()
                 && (candidate.native.is_none() || candidate.fits_errors(&[]))
                 && (!candidate.is_emitter || candidate.fits_emitter(true))
-                && (candidate.keeps.is_none() || candidate.fits_kept(true))
+                && candidate
+                    .keeps
+                    .is_none_or(|it| candidate.fits_kept(it, true))
                 && parent.is_none_or(|it| families.fits(&candidates, it, &candidate))
             {
                 let index = candidates.len();
@@ -117,7 +119,8 @@ impl<'a> Families<'a> {
         if self.emitter(all, parent).is_some() && !candidate.fits_emitter(false) {
             return false;
         }
-        if self.keeper(all, parent).is_some() && !candidate.fits_kept(false) {
+        let form = self.keeper(all, parent).and_then(|it| all[it].keeps);
+        if form.is_some_and(|it| !candidate.fits_kept(it, false)) {
             return false;
         }
         self.line(parent).all(|ancestor| {

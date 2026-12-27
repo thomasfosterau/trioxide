@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    CallExpression, Expression, ForOfStatement, NewExpression, StaticMemberExpression,
+    Argument, CallExpression, Expression, ForOfStatement, NewExpression, StaticMemberExpression,
 };
 
 use super::{
@@ -16,8 +16,8 @@ use super::{
 use crate::{
     analysis::Type,
     structs::{
-        self, Callback, Form, InstanceType, Items, MapMethod, Struct, StructId, array_from,
-        first_call, iterator_call, map_entries,
+        self, Callback, Form, InstanceType, Items, LoopVariables, MapMethod, Struct, StructId,
+        array_from, first_call, iterator_call, map_entries,
     },
 };
 
@@ -130,7 +130,7 @@ impl<'a> Lowerer<'_, 'a> {
                 _ => owned,
             };
             self.kept_in(object, &collection, &owned)
-                .map_or(owned, |it| it.operand())
+                .map_or(owned, |it| Ex::value(it.owned()).operand())
         };
         let (read, items) = match items {
             Items::Entries => ("|key, value| (key.clone(), value.clone())", types),
@@ -143,16 +143,44 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
+    /// An iterator over the indexes of a list, with its elements unless the loop has no variables
+    /// for those.
+    pub(super) fn numbered_iteration(
+        &mut self,
+        object: &Expression<'a>,
+        variables: LoopVariables,
+    ) -> Option<Iteration> {
+        let (_, element) = self.module.analysis.list(object)?;
+        let list = self.object_of(object, false);
+        let (name, pair) = match variables {
+            LoopVariables::Item(_) => ("keys", "|(_, index)| f64::from(index)"),
+            LoopVariables::Entry(_) => ("entries", "|(it, index)| (f64::from(index), it)"),
+        };
+        let list = method_receiver(&list, name);
+        Some(Iteration {
+            code: format!("{list}.clone().iterate().zip(0_u32..).map({pair})"),
+            items: match variables {
+                LoopVariables::Item(_) => vec![Type::Number],
+                LoopVariables::Entry(_) => vec![Type::Number, stored_element(element)],
+            },
+        })
+    }
+
     /// The list that a loop goes through, if it can use the elements where they are, and how to
     /// check that there is one.
     pub(super) fn lent_list(&mut self, it: &ForOfStatement<'a>) -> Option<(Iteration, String)> {
         let analysis = &self.module.analysis;
-        let (_, element) = analysis.list(&it.right)?;
+        let numbered = analysis.numbered_loop(it);
+        if matches!(numbered, Some((.., LoopVariables::Item(_)))) {
+            return None;
+        }
+        let of = numbered.map_or(&it.right, |(_, _, object, _)| object);
+        let (_, element) = analysis.list(of)?;
         let element = stored_element(element);
         if element.is_copied() || !analysis.unchanged.contains(&it.node_id.get()) {
             return None;
         }
-        let list = self.expression(&it.right);
+        let list = self.expression(of);
         let code = match list.kind {
             Kind::Variable(Some(symbol)) if !self.module.scoping.symbol_is_mutated(symbol) => {
                 list.by_ref()
@@ -161,6 +189,9 @@ impl<'a> Lowerer<'_, 'a> {
             _ => list.owned(),
         };
         let check = match list.ty {
+            Type::Instance(ty) if ty.is_nullable && numbered.is_some() => {
+                format!(".reading({})?", quote("entries"))
+            }
             Type::Instance(ty) if ty.is_nullable => {
                 format!(".iterated_list({})?", quote(&self.describe(&it.right)))
             }
@@ -322,6 +353,76 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::number(format!("{collection}.size()")).simple())
     }
 
+    /// The property that the use of an expression as a list reads, if the expression evaluates to an
+    /// instance of a class that extends `Array`.
+    fn used_as_list(&self, it: &Expression<'a>) -> Option<&str> {
+        let analysis = &self.module.analysis;
+        let name = analysis.structs.kept.get(&it.node_id())?;
+        analysis.list(it).map(|_| &**name)
+    }
+
+    /// The list of such an instance, or `value` itself for any other expression.
+    pub(super) fn used_part(&self, it: &Expression<'a>, value: Ex) -> Ex {
+        let field = match value.ty {
+            Type::Instance(ty) => self.kept_field(ty.of),
+            _ => None,
+        };
+        let (Some(name), Some((_, mut access))) = (self.used_as_list(it), field) else {
+            return value;
+        };
+        // The instance has the same list for good.
+        access.is_lent = true;
+        access.key = quote(name);
+        Ex {
+            is_fleeting: value.kind == Kind::Owned || value.is_fleeting,
+            ..access.read(&value)
+        }
+    }
+
+    /// A new list of an instance of a class that extends `Array`, for what that constructor gets.
+    pub(super) fn new_elements(
+        &mut self,
+        ty: InstanceType,
+        arguments: &[Argument<'a>],
+    ) -> Option<Ex> {
+        let element = self.structure(ty.of).0.element()?;
+        let name = self.type_name(ty.of);
+        if let [argument] = arguments
+            && let Some(length) = argument.as_expression()
+            && self.type_of(length) == Type::Number
+        {
+            let length = self.expression(length).represented_as(Type::Number);
+            let code = format!("js::Instance::<{name}>::with_length({length})?");
+            return Some(Ex::instance(code, ty));
+        }
+        if !arguments.iter().any(Argument::is_spread) {
+            let elements: Vec<_> = arguments
+                .iter()
+                .filter_map(|it| it.as_expression())
+                .collect();
+            let elements = self.list_values(&elements, element);
+            let code = format!("{}([{elements}])", self.maker(ty.of));
+            return Some(Ex::instance(code, ty));
+        }
+        let elements = arguments.iter().map(|it| match it {
+            Argument::SpreadElement(it) => (&it.argument, true),
+            it => (it.to_expression(), false),
+        });
+        let elements = self.spread_values(elements, element, false);
+        let code = format!("js::Instance::<{name}>::collected({elements})");
+        let stored = stored_element(element);
+        if matches!(stored, Type::Instance(_) | Type::String | Type::Boolean) {
+            return Some(Ex::instance(code, ty));
+        }
+        // A Number that is all that there is, is the length.
+        let given = self.temporary("given");
+        let first = returned(stored, format!("{given}.at(0_f64)")).represented_as(Type::Any);
+        let code = format!(
+            "{{ let {given} = {code}; if {given}.length() == 1 {{ {given}.constructed(&{first})? }} else {{ {given} }} }}"
+        );
+        Some(Ex::instance(code, ty))
+    }
+
     /// The object of a use of a collection, or of an instance of a class that extends one.
     fn keeper(&mut self, object: &Expression<'a>, optional: bool) -> Ex {
         match object {
@@ -341,17 +442,21 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The collection of an instance that `receiver` is, if this is what something uses of
     /// `object`, which was lowered to `value`.
-    fn kept_in(&self, object: &Expression<'a>, value: &Ex, receiver: &str) -> Option<Ex> {
-        let is_kept = self
-            .module
-            .analysis
-            .structs
-            .kept
-            .contains(&object.node_id());
+    pub(super) fn kept_in(
+        &self,
+        object: &Expression<'a>,
+        value: &Ex,
+        receiver: &str,
+    ) -> Option<Ex> {
+        let kept = &self.module.analysis.structs.kept;
+        let is_kept = kept.contains_key(&object.node_id());
         let Type::Instance(ty) = value.ty else {
             return None;
         };
-        Some(self.kept_field(ty.of).filter(|_| is_kept)?.1.get(receiver))
+        let (_, mut access) = self.kept_field(ty.of).filter(|_| is_kept)?;
+        // The instance has the same collection for good.
+        access.is_lent = true;
+        Some(access.get(receiver))
     }
 
     /// Code that can be the receiver of a method of the collection that `value` is or has.
@@ -388,7 +493,7 @@ impl<'a> Lowerer<'_, 'a> {
                 .analysis
                 .collection(&member.object)
                 .is_some_and(|(_, _, value)| value.is_none());
-            let closure = self.closure(function, &[value, key], &|_| false, Type::Any);
+            let closure = self.closure(function, &[value, key], &|_| false, None, Type::Any);
             let visit = if is_set {
                 "visit_elements"
             } else {

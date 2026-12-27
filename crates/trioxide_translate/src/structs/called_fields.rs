@@ -126,6 +126,7 @@ impl Walker<'_, '_, '_> {
                 others.insert(kind);
             }
         }
+        others.extend(self.foreign().into_iter().map(|it| it.1));
         let is_other = |it: &CalledField| others.contains(&it.kind);
         // A function that stays an object needs the constant that holds its object.
         let mut given_up = FxHashSet::default();

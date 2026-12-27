@@ -32,7 +32,7 @@ pub fn argument<'e, 'a>(call: &'e CallExpression<'a>) -> Option<(&'e Expression<
     let (most, _) = method.callback()?;
     let function = match &call.arguments[..] {
         [function] => function,
-        [function, _] if method == ListMethod::Reduce => function,
+        [function, _] if method.is_reduction() => function,
         _ => return None,
     };
     let is_name = matches!(

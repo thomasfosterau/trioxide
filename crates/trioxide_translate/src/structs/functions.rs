@@ -120,6 +120,7 @@ impl<'a> Walker<'_, '_, 'a> {
         }
         self.note_known_kind(kind);
         self.give_this(&it.callee, kind);
+        self.count_arguments(it, kind);
         for (index, argument) in it.arguments.iter().enumerate() {
             let kind = self.kind(kind);
             match argument.as_expression() {

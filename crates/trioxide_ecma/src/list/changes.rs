@@ -83,7 +83,7 @@ impl<L: List> Nullable<L> {
     }
 }
 
-fn invalid_length() -> crate::Throw {
+pub(super) fn invalid_length() -> crate::Throw {
     error::range_error("Invalid array length")
 }
 

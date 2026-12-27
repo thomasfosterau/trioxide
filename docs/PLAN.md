@@ -1006,7 +1006,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that would be lost, such as an added property. All other code uses the struct. Public methods can then
   be called with any arguments, and public fields can be assigned wherever the program assigns a
   property of that name to an object it knows nothing of. A method with such a name can be replaced for one instance too, by a
-  property of the object, so calls of it go through the object. Assigning a value that doesn't fit the
+  property of the object, so calls of it go through the object. That isn't so if the program only
+  assigns new objects and instances to that name, as those are for a field of something else. Assigning a value that doesn't fit the
   field's type, deleting a field or replacing any other method throws. A
   class and those that extend it share a struct, and have this together or not at all. An instance
   notes the order in which it gets the public fields that a method assigns first, or that
@@ -1053,7 +1054,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   language's methods, called on an instance or by `super`, are those of that collection, and a
   method that the class overrides is called directly. No object can stand for such an instance, so
   the class stays an object if something needs one, like `console.log(it)` or a parameter that also
-  gets other `Map`s. A class that extends `Array` is an object, but others stay structs then.
+  gets other `Map`s.
+- A class that extends `Array` holds a typed list in the same way. Where `map`, `filter` and the like
+  make an instance of the class, the struct is a plain list, if making one does nothing else
+  (`note_species`) and the program neither prints the result nor tests its class.
 - `new` of a value that can only be one of certain classes, as in `new makers[kind](size)` with
   `const makers = { circle: Circle, square: Square }`, compares it with each of them and calls that
   class's maker directly (`new_of_value` in `lower/expression.rs`). The result is an instance of the
@@ -1202,7 +1206,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
   `pop`, `shift`, `unshift`, `splice`, `concat`, `at`, `indexOf`, `includes`, `slice`, `fill`,
   `reverse` and, except for instances, `join` and `sort` without a function. Its elements can be
-  assigned with `+=`, `??=` and so on. A list that would hold instances and other values makes
+  assigned with `+=`, `??=` and so on. The methods that return changed copies (`with`, `toSorted`,
+  `toReversed`, `toSpliced`), `lastIndexOf`, `flat` of a list of lists, `[first, ...rest] = list`, and
+  loops over `list.entries()` and `list.keys()` work as well. A list that would hold instances and other values makes
   objects of the instances (`Walker::check_list`), and stays a list. Assigning its `length` works too,
   and one that isn't 0 may leave holes. It can be spread into another array literal, into `push`,
   `unshift` and `splice`, and into `Math.max` and the like (`trioxide_ecma`'s
@@ -1229,12 +1235,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `BigInt.asUintN(64, …)`, `asIntN` or a mask keeps only needs the lowest bits of its operands,
   so that is calculated with wrapping operators on `u64`s, however large the `BigInt`s would get.
   Those with no such range, such as a factorial, can be of any size.
-- A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
-  `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
+- A function in the source that a call passes to `forEach`, `some`, `every`, `find`, `findLast`,
+  `findIndex`, `findLastIndex`, `map`, `flatMap`, `filter`, `reduce`, `reduceRight`, `sort` or
+  `toSorted` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
   which stay on the stack, and `this` directly, as nothing calls it once the method is done.
-  `map` makes a list of what the function returns, if anything is known of that. Functions
-  that are async, take the array itself, or have patterns, default values or `var`s stay
+  `map` makes a list of what the function returns, if anything is known of that, and `flatMap` does
+  if that is always a list. A last parameter can get the list itself. `Boolean`, `Number` and
+  `String` count as such functions (`global_function` in `statics.rs`). Functions
+  that are async or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
 - What only ever holds a few literals (`'asc' | 'desc'`), or tells the kinds of a union apart
@@ -1360,6 +1369,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`js::Called`), which runs in place of the caller until it ends, and the microtask queue takes the
   same turns. Bodies that await each other are a stack of which only the last is resumed. A
   function that only returns such a call, as `() => next()` does, passes the body on.
+  A parameter that a function only calls, or passes on to one that does, can also get functions
+  that the program knows nothing of: those become such a struct, whose code calls the value
+  (`structs/foreign.rs`).
 - `await f(…)` of an async function that can be called directly runs its body as part of the
   caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
   that the promise would take. So there is no promise and no second coroutine, and other code runs

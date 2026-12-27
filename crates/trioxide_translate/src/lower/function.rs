@@ -1059,13 +1059,34 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     ) -> String {
         let analysis = &self.graph.0[place].analysis;
         let (symbol, ty) = analysis.parameter(function, index);
-        if ty != Type::Any && analysis.on_stack.parameters.contains(&symbol) {
-            return if argument.is_closure {
-                argument.by_ref()
-            } else {
-                format!("&{}.closure()", argument.operand())
+        let source = || {
+            let name = self.graph.0[place].scoping.symbol_name(symbol);
+            quote(crate::declared::untyped_name(name))
+        };
+        if let Type::Instance(to) = ty
+            && analysis.on_stack.parameters.contains(&symbol)
+        {
+            let name = self.type_name(to.of);
+            return match argument.ty {
+                _ if argument.is_closure => argument.by_ref(),
+                Type::Instance(it) if it.is_nullable => {
+                    format!("&{name}::called({}, {})", argument.by_ref(), source())
+                }
+                Type::Instance(_) => format!("&{}.closure()", argument.operand()),
+                _ if self.structure(to.of).0.is_foreign => {
+                    format!(
+                        "&{name}::foreign_closure({}, {})",
+                        argument.by_ref(),
+                        source()
+                    )
+                }
+                _ => {
+                    let argument = argument.represented_as(ty);
+                    format!("&{name}::called(&{argument}, {})", source())
+                }
             };
         }
+        let argument = &self.as_function(argument, ty);
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
