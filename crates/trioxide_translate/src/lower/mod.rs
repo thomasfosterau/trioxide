@@ -1425,7 +1425,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     fn variable(&self, symbol: SymbolId) -> Option<Variable> {
-        self.module.analysis.variables.get(&symbol).copied()
+        let analysis = &self.module.analysis;
+        let variable = analysis.variables.get(&symbol).copied()?;
+        if analysis.values.contains(&(self.frame, symbol)) {
+            return Some(variable.as_value());
+        }
+        Some(variable)
     }
 
     fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
