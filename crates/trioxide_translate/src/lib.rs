@@ -33,6 +33,8 @@ mod facts;
 mod features;
 mod forwards;
 mod globals;
+mod guards;
+mod infallible;
 mod integers;
 mod intrinsics;
 mod keys;
@@ -433,6 +435,11 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             original
         }
     };
+    // Any module may be another one by now.
+    let all: Vec<usize> = (0..graph.0.len()).collect();
+    let analyse = |graph: &Graph<'_>, _: &[usize]| reanalyse(&known, graph, &all);
+    let settled = guards::settle(&allocator, &mut graph, &analyses, &analyse, &parse);
+    let analyses = settled.unwrap_or(analyses);
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());
         module.analysis = analysis;

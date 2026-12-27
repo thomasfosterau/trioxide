@@ -2564,6 +2564,7 @@ pub fn analyse(
         forget_calls(&mut drafts, place, &dropped);
         drafts[place].inline_callbacks();
     }
+    let mut before = None;
     let (structs, found) = loop {
         for place in 0..drafts.len() {
             drafts[place].find_variables();
@@ -2579,15 +2580,13 @@ pub fn analyse(
         }
         find_passing(&mut drafts);
         drafts.iter_mut().for_each(Draft::add_values);
-        let (structs, found) = find_structs(graph, &drafts, changes);
-        // Those that something else than a list's method calls need objects after all.
-        let mut is_done = true;
-        for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
-            is_done &= !draft.drop_callbacks(&structs.callbacks);
-            is_done &= !draft.drop_mapped(&structs.mapped);
-        }
-        if is_done {
-            break (structs, found);
+        match find_structs(graph, &drafts, changes, &mut before) {
+            Ok(found) => break found,
+            Err(inlined) => {
+                for (place, node) in inlined {
+                    drafts[place].drop_inlined(node);
+                }
+            }
         }
     };
     for (place, draft) in drafts.iter_mut().enumerate() {
@@ -2849,50 +2848,34 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
     }
 
-    /// Has those functions that aren't in `callbacks` be no closures. Returns whether there were
-    /// any.
-    fn drop_callbacks(&mut self, callbacks: &FxHashSet<NodeId>) -> bool {
-        let count = self.direct.len();
-        let collector = &mut self.collector;
-        self.direct.retain(|function, direct| {
-            let is_kept = direct.callback.is_none() || callbacks.contains(function);
-            if !is_kept {
-                collector.frames[collector.frame_of[function].0].is_inlined = false;
-            }
-            is_kept
-        });
-        self.direct.len() != count
-    }
-
-    /// Has the calls and functions in those that aren't in `known` make promises. Returns whether
-    /// there were any.
-    fn drop_mapped(&mut self, known: &FxHashSet<NodeId>) -> bool {
+    /// Has what the method of a list doesn't get be a function of its own, or a call with the
+    /// functions in it make promises.
+    fn drop_inlined(&mut self, node: NodeId) {
         let Collector {
             mapped,
             together,
             late,
             passing,
+            frame_of,
+            frames,
             ..
         } = &mut self.collector;
         let direct = &mut self.direct;
-        let count = mapped.len();
-        mapped.retain(|nodes| {
-            let is_kept = known.contains(&nodes[0]);
-            if !is_kept {
-                together.retain(|it| !nodes.contains(it));
-                late.remove(&nodes[0]);
-                passing.retain(|it| {
-                    let is_kept = it.call != nodes[0];
-                    if !is_kept && let Some(function) = direct.get_mut(&it.function) {
-                        function.passes = None;
-                    }
-                    is_kept
-                });
-                direct.retain(|it, _| *it != nodes[2]);
-            }
-            is_kept
-        });
-        mapped.len() != count
+        if let Some(index) = mapped.iter().position(|nodes| nodes[0] == node) {
+            let nodes = mapped.swap_remove(index);
+            together.retain(|it| !nodes.contains(it));
+            late.remove(&node);
+            passing.retain(|it| {
+                let is_kept = it.call != node;
+                if !is_kept && let Some(function) = direct.get_mut(&it.function) {
+                    function.passes = None;
+                }
+                is_kept
+            });
+            direct.remove(&nodes[2]);
+        } else if direct.remove(&node).is_some() {
+            frames[frame_of[&node].0].is_inlined = false;
+        }
     }
 
     /// Finds where each variable lives, and which need checks that they are initialised.
@@ -3642,7 +3625,8 @@ fn find_structs<'a>(
     graph: &Graph<'a>,
     drafts: &[Draft<'_, 'a>],
     changes: Changes,
-) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
+    before: &mut Option<structs::Earlier<'a>>,
+) -> Result<structs::Found<'a>, Vec<FunctionPlace>> {
     let mut candidates = Vec::new();
     let mut modules = Vec::new();
     let mut private_names = 0;
@@ -3721,6 +3705,7 @@ fn find_structs<'a>(
             }),
             direct: &draft.direct,
             direct_calls: &draft.direct_calls,
+            mapped: &collector.mapped,
             imported_calls: &draft.imported_calls,
             together: &collector.together,
             late: &collector.late,
@@ -3781,7 +3766,7 @@ fn find_structs<'a>(
             first_private: first,
         });
     }
-    structs::find(structs::Context {
+    let context = structs::Context {
         modules,
         candidates,
         families: structs::Families::default(),
@@ -3790,7 +3775,8 @@ fn find_structs<'a>(
         has_plain_classes: false,
         named_writes: NamedWrites::default(),
         claims: structs::Uses::default(),
-    })
+    };
+    structs::find(context, before)
 }
 
 /// Whether variables of a module are declared to be of a class.
@@ -5830,6 +5816,15 @@ impl Analysis {
             Type::Instance(kept) => Some(kept),
             _ => None,
         }
+    }
+
+    /// The struct of an object whose fields `Object.values(object)` and the like list. Of one that
+    /// other code can get, that takes the object that stands for it.
+    pub fn listed_object(&self, it: &Expression<'_>) -> Option<StructId> {
+        let ty = self.structs.types.get(&it.node_id())?;
+        let structure = &self.structs.all[ty.of.0];
+        let is_known = structure.form == Form::Object && !structure.is_opened && !ty.is_nullable;
+        is_known.then_some(ty.of)
     }
 
     /// The type of an expression that evaluates to a dictionary, and that of its properties.

@@ -1,0 +1,577 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+js::instance_environment! {
+    PAGES : List_2,
+}
+struct Object {
+    name: js::Tag,
+}
+fn object_new(argument_0: js::Tag) -> js::Instance<Object> {
+    js::Instance::new(Object { name: argument_0 })
+}
+struct Function {
+    captures: js::Captures,
+    code: fn(
+        &js::Captures,
+        &js::Instance<Renderer>,
+        &js::Instance<Object>,
+    ) -> js::Completion<js::Value>,
+}
+pub struct Function_2 {
+    pub captures: js::Captures,
+    pub code: fn(&js::Captures, &js::Instance<Renderer>) -> js::Completion<js::Value>,
+}
+impl Function_2 {
+    pub fn foreign(value: &js::Value) -> js::Nullable<Self> {
+        if value.is_undefined() {
+            return js::Nullable::UNDEFINED;
+        }
+        if value.as_callable().is_none() {
+            return js::Nullable::NULL;
+        }
+        js::Nullable::of(
+            js::Instance::new(Function_2 {
+                captures: js::Captures::new([], [value], []),
+                code: |call, it_0: &js::Instance<Renderer>| {
+                    let [value] = call.values();
+                    Ok(js::call_function(value, &[js::handed(it_0)], "")?)
+                },
+            }),
+        )
+    }
+    pub fn foreign_closure<'a>(
+        value: &'a js::Value,
+        source: &'a str,
+    ) -> impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value> + 'a {
+        move |it_0: &js::Instance<Renderer>| Ok(
+            js::call_function(value, &[js::handed(it_0)], source)?,
+        )
+    }
+}
+impl Function_2 {
+    pub fn closure(
+        &self,
+    ) -> impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value> + '_ {
+        |it_0: &js::Instance<Renderer>| (self.code)(&self.captures, it_0)
+    }
+    pub fn called<'a>(
+        it: &'a js::Nullable<Self>,
+        source: &'a str,
+    ) -> impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value> + 'a {
+        move |it_0: &js::Instance<Renderer>| {
+            let it = it.callable(source)?;
+            (it.code)(&it.captures, it_0)
+        }
+    }
+}
+pub struct List {
+    header: js::Header,
+    pub elements: js::Elements<js::Mixed<Renderer>>,
+}
+impl js::List for List {
+    type Element = js::Mixed<Renderer>;
+    fn holding(elements: js::Elements<js::Mixed<Renderer>>) -> Self {
+        List {
+            header: js::Header::new(),
+            elements,
+        }
+    }
+    fn elements(&self) -> &js::Elements<js::Mixed<Renderer>> {
+        &self.elements
+    }
+    fn is_newer(&self, value: &js::Mixed<Renderer>) -> bool {
+        js::is_newer_mixed(self, value)
+    }
+    fn added(list: &js::Instance<Self>, is_newer: bool) {
+        js::added(list, is_newer);
+    }
+}
+pub fn list_new<const N: usize>(
+    elements: [js::Mixed<Renderer>; N],
+) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+impl js::Cyclic for List {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.mixed_elements(&self.elements);
+    }
+}
+struct List_2 {
+    elements: js::Elements<js::Nullable<Function>>,
+}
+impl js::List for List_2 {
+    type Element = js::Nullable<Function>;
+    fn holding(elements: js::Elements<js::Nullable<Function>>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Function>> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::Nullable<Function>; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+pub fn renderer_join_direct(
+    other: &js::Nullable<Renderer>,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let mut text = self::state_1_next_direct(
+        other.reading("global")?.global.peek().known_ref(),
+    )?;
+    {
+        let list = other.reading("#out")?.out.peek().known_ref();
+        let mut iterator = list.lend();
+        while let Some(value) = iterator.next() {
+            let item = value;
+            text = js::concat(
+                &[
+                    js::Part::text(&text),
+                    js::Part::text(
+                        &(if item.is_text() {
+                            item.known_text().clone()
+                        } else {
+                            js::concat(
+                                &[
+                                    js::Part::ascii("("),
+                                    js::Part::text(
+                                        &self::renderer_join_direct(item.nullable())?,
+                                    ),
+                                    js::Part::ascii(")"),
+                                ],
+                            )?
+                        }),
+                    ),
+                ],
+            )?;
+        }
+    }
+    return Ok(text);
+}
+fn renderer_size_direct(other: &js::Nullable<Renderer>) -> js::Completion<i64> {
+    return Ok(
+        (if other.is_null() {
+            -1_i64
+        } else {
+            (i64::from(
+                other.reading("#out")?.out.look(|it| Ok(it.known_ref().length()))?,
+            )
+                + i64::from(
+                    other.reading("#out")?.out.look(|it| Ok(it.known_ref().length()))?,
+                ))
+        }),
+    );
+}
+pub fn render_direct(page: i64, name: js::Tag) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let renderer = self::renderer_new_2(&self::state_1_new(), &js::Nullable::UNDEFINED);
+    let _ = {
+        let callee = PAGES.with(|it| it.lasting("pages"))?.at(page);
+        match (&renderer, &self::object_new(name)) {
+            (passed_0, passed_1) => {
+                let function = callee.callable("pages[page]")?;
+                (function.code)(&function.captures, passed_0, passed_1)?
+            }
+        }
+    };
+    return Ok(self::renderer_join_direct(renderer.as_nullable())?);
+}
+pub fn sizes_direct(value: &js::Instance<Renderer>) -> js::Completion<i64> {
+    let renderer = value;
+    return Ok(
+        (self::renderer_size_direct(renderer.as_nullable())?
+            + self::renderer_size_direct(&js::Nullable::NULL)?),
+    );
+}
+pub fn n02_sizes_direct(value: &js::Value) -> js::Completion<i64> {
+    let renderer: js::Nullable<Renderer> = js::Nullable::declared(value)?;
+    return Ok(
+        (self::renderer_size_direct(&renderer)?
+            + self::renderer_size_direct(&js::Nullable::NULL)?),
+    );
+}
+pub struct State {
+    pub count: ::std::cell::Cell<f64>,
+}
+pub fn state_double_direct(this: &js::Instance<State>) -> f64 {
+    return {
+        let assigned = (this).count.get() * 2.0;
+        (this).count.set(assigned);
+        assigned
+    };
+}
+pub fn state_new() -> js::Instance<State> {
+    let this = js::Instance::new(State {
+        count: ::std::default::Default::default(),
+    });
+    this.count.set(1.0);
+    this
+}
+pub struct State1 {
+    pub header: js::Header,
+    pub face: js::Face,
+    pub uid: ::std::cell::Cell<i64>,
+    pub title: ::std::cell::Cell<js::Tag>,
+}
+impl js::Cyclic for State1 {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.face(&self.face);
+    }
+}
+fn state_1_next_direct(this: &js::Instance<State1>) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::concat(
+            &[
+                js::Part::ascii("s"),
+                js::Part::number(
+                    (({
+                        let old = (this).uid.get();
+                        let updated = js::rounded_integer(old + 1);
+                        (this).uid.set(updated);
+                        updated
+                    }) as f64),
+                ),
+            ],
+        )?,
+    );
+}
+impl js::Standing for State1 {
+    fn object(this: &js::Instance<Self>) -> js::Object {
+        js::face(this)
+    }
+    fn behind(value: &js::Value) -> ::std::option::Option<js::Instance<Self>> {
+        js::instance_behind(value)
+    }
+}
+impl js::Faced for State1 {
+    fn face(&self) -> &js::Face {
+        &self.face
+    }
+    fn class(&self) -> &'static ::std::thread::LocalKey<js::FacedClass> {
+        match () {
+            _ => &self::STATE_1_OBJECTS,
+        }
+    }
+    fn read(this: &js::Instance<Self>, field: usize) -> js::Value {
+        match ((), field) {
+            (_, 0) => {
+                js::Value::String(this.title.get().text(&crate::TAGS).known_string())
+            }
+            _ => js::Value::Undefined,
+        }
+    }
+    fn position(&self, name: &[u8]) -> ::std::option::Option<usize> {
+        Some(
+            match ((), name) {
+                (_, b"title") => 0,
+                _ => return None,
+            },
+        )
+    }
+    fn write(
+        this: &js::Instance<Self>,
+        field: usize,
+        value: js::Value,
+    ) -> js::Completion<()> {
+        match ((), field) {
+            (_, 0) => {
+                this.title
+                    .set(
+                        js::Tag::of_string(
+                            &crate::TAGS,
+                            &js::OptionalString::from(
+                                js::fitting::<js::JsString>(&value, "title")?,
+                            ),
+                        ),
+                    );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn is_assigned(&self, field: usize) -> bool {
+        match ((), field) {
+            _ => false,
+        }
+    }
+}
+::std::thread_local! {
+    pub static STATE_1_OBJECTS : js::FacedClass = js::FacedClass::of_struct("State$1", 0,
+    js::Extends::Nothing, ::std::vec![js::key!("title"),],
+    js::FacedClass::construct_nothing, | prototype | { js::define_method(prototype, &
+    js::key!("next"), & js::function_create(js::FunctionKind::Method, & js::key!("next"),
+    0, [], | call | Ok(js::Value::String(self::state_1_next_direct(&
+    js::known_instance::< State1 > (& call.this, "State$1", | _ | true) ?) ?))), false)
+    ?; Ok(()) },);
+}
+pub fn state_1_new() -> js::Instance<State1> {
+    let this = js::Instance::new(State1 {
+        header: js::Header::new(),
+        face: ::std::default::Default::default(),
+        uid: ::std::default::Default::default(),
+        title: ::std::default::Default::default(),
+    });
+    this.uid.set(0_i64);
+    this.title.set(const { js::Tag::of(&crate::TAGS, "") });
+    this
+}
+pub struct Renderer {
+    pub header: js::Header,
+    pub face: js::Face,
+    pub out: js::Link<List>,
+    pub parent: js::Link<Renderer>,
+    pub global: js::Link<State1>,
+}
+impl js::Cyclic for Renderer {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.face(&self.face);
+        links.link(&self.out);
+        links.link(&self.parent);
+        links.link(&self.global);
+    }
+}
+pub fn renderer_constructor_direct(
+    this: &js::Instance<Renderer>,
+    global: &js::Instance<State1>,
+    parent: &js::Nullable<Renderer>,
+) -> js::Value {
+    (this).start_link(|it| &it.global, js::Nullable::of(global.clone()));
+    (this).start_link(|it| &it.parent, parent.clone());
+    js::Value::Undefined
+}
+pub fn renderer_push_direct(
+    this: &js::Instance<Renderer>,
+    text: &js::OptionalString,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    this.out.get().known().push(js::Mixed::from(text.clone().value()))?;
+    Ok(js::Value::Undefined)
+}
+pub fn renderer_child_direct(
+    this: &js::Instance<Renderer>,
+    fill: &impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value>,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let child = self::renderer_new_2(this.global.peek().known_ref(), this.as_nullable());
+    this.out.get().known().push(js::Mixed::Object(child.clone()))?;
+    let _ = { fill(&child)? };
+    Ok(js::Value::Undefined)
+}
+pub fn renderer_depth_direct(this: &js::Instance<Renderer>) -> js::Completion<i64> {
+    let mut depth = 0_i64;
+    let mut at = this.parent.peek().clone();
+    while at.is_object() {
+        {
+            depth = js::rounded_integer(depth + 1_i64);
+            at = at.reading("#parent")?.parent.get();
+        }
+    }
+    return Ok(depth);
+}
+impl js::Standing for Renderer {
+    fn object(this: &js::Instance<Self>) -> js::Object {
+        js::face(this)
+    }
+    fn behind(value: &js::Value) -> ::std::option::Option<js::Instance<Self>> {
+        js::instance_behind(value)
+    }
+}
+impl js::Faced for Renderer {
+    fn face(&self) -> &js::Face {
+        &self.face
+    }
+    fn class(&self) -> &'static ::std::thread::LocalKey<js::FacedClass> {
+        match () {
+            _ => &self::RENDERER_OBJECTS,
+        }
+    }
+    fn read(this: &js::Instance<Self>, field: usize) -> js::Value {
+        match ((), field) {
+            (_, 0) => js::handed(&this.global.get().known()),
+            _ => js::Value::Undefined,
+        }
+    }
+    fn position(&self, name: &[u8]) -> ::std::option::Option<usize> {
+        Some(
+            match ((), name) {
+                (_, b"global") => 0,
+                _ => return None,
+            },
+        )
+    }
+    fn write(
+        this: &js::Instance<Self>,
+        field: usize,
+        value: js::Value,
+    ) -> js::Completion<()> {
+        match ((), field) {
+            (_, 0) => {
+                this.link(
+                    |it| &it.global,
+                    js::Nullable::of(
+                        js::fitting::<js::Instance<State1>>(&value, "global")?,
+                    ),
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn is_assigned(&self, field: usize) -> bool {
+        match ((), field) {
+            _ => false,
+        }
+    }
+}
+::std::thread_local! {
+    pub static RENDERER_OBJECTS : js::FacedClass = js::FacedClass::of_struct("Renderer",
+    2, js::Extends::Nothing, ::std::vec![js::key!("global"),],
+    js::FacedClass::construct_nothing, | prototype | { js::define_method(prototype, &
+    js::key!("push"), & js::function_create(js::FunctionKind::Method, & js::key!("push"),
+    1, [], | call | self::renderer_push_direct(& js::known_instance::< Renderer > (& call
+    .this, "Renderer", | _ | true) ?, & js::OptionalString::declared(call.borrowed(0)
+    .clone()) ?)), false) ?; js::define_method(prototype, & js::key!("child"), &
+    js::function_create(js::FunctionKind::Method, & js::key!("child"), 1, [], | call |
+    self::renderer_child_direct(& js::known_instance::< Renderer > (& call.this,
+    "Renderer", | _ | true) ?, & Function_2::foreign_closure(call.borrowed(0), "fill"))),
+    false) ?; js::define_method(prototype, & js::key!("depth"), &
+    js::function_create(js::FunctionKind::Method, & js::key!("depth"), 0, [], | call |
+    Ok(js::Value::number((self::renderer_depth_direct(& js::known_instance::< Renderer >
+    (& call.this, "Renderer", | _ | true) ?) ? as f64)))), false) ?; Ok(()) },);
+}
+pub fn renderer_new_2(
+    argument_0: &js::Instance<State1>,
+    argument_1: &js::Nullable<Renderer>,
+) -> js::Instance<Renderer> {
+    let this = js::Instance::new(Renderer {
+        header: js::Header::new(),
+        face: ::std::default::Default::default(),
+        out: ::std::default::Default::default(),
+        parent: ::std::default::Default::default(),
+        global: ::std::default::Default::default(),
+    });
+    this.start_link(|it| &it.out, js::Nullable::of(self::list_new([])));
+    self::renderer_constructor_direct(&this, argument_0, argument_1);
+    this
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    {
+        let value = js::Nullable::of(
+            self::list_new_2([
+                js::Nullable::of(
+                    js::Instance::new(Function {
+                        captures: js::Captures::new([], [], []),
+                        code: |
+                            call,
+                            renderer: &js::Instance<Renderer>,
+                            props: &js::Instance<Object>|
+                        {
+                            let _depth = js::Depth::enter()?;
+                            Ok(
+                                self::renderer_push_direct(
+                                    renderer,
+                                    &js::OptionalString::from(
+                                        js::concat(
+                                            &[
+                                                js::Part::ascii("hello "),
+                                                js::Part::text(
+                                                    &props.name.text(&crate::TAGS).known_string(),
+                                                ),
+                                            ],
+                                        )?,
+                                    ),
+                                )?,
+                            )
+                        },
+                    }),
+                ),
+                js::Nullable::of(
+                    js::Instance::new(Function {
+                        captures: js::Captures::new([], [], []),
+                        code: |
+                            call,
+                            renderer: &js::Instance<Renderer>,
+                            props: &js::Instance<Object>|
+                        {
+                            let _depth = js::Depth::enter()?;
+                            self::renderer_push_direct(
+                                renderer,
+                                &js::OptionalString::from(js::text!("<")),
+                            )?;
+                            self::renderer_child_direct(
+                                renderer,
+                                &|
+                                    inner: &js::Instance<Renderer>,
+                                | -> js::Completion<js::Value> {
+                                    let (props,): (&js::Instance<Object>,) = (props,);
+                                    self::renderer_push_direct(
+                                        inner,
+                                        &js::OptionalString::from(
+                                            js::concat(
+                                                &[
+                                                    js::Part::text(
+                                                        &props.name.text(&crate::TAGS).known_string(),
+                                                    ),
+                                                    js::Part::ascii(" at "),
+                                                    js::Part::number(
+                                                        (self::renderer_depth_direct(inner)? as f64),
+                                                    ),
+                                                ],
+                                            )?,
+                                        ),
+                                    )?;
+                                    self::renderer_child_direct(
+                                        inner,
+                                        &|
+                                            last: &js::Instance<Renderer>,
+                                        | -> js::Completion<js::Value> {
+                                            Ok(
+                                                self::renderer_push_direct(
+                                                    last,
+                                                    &js::OptionalString::from(
+                                                        js::number_to_string(
+                                                            (self::renderer_depth_direct(last)? as f64),
+                                                        ),
+                                                    ),
+                                                )?,
+                                            )
+                                        },
+                                    )?;
+                                    Ok(js::Value::Undefined)
+                                },
+                            )?;
+                            self::renderer_push_direct(
+                                renderer,
+                                &js::OptionalString::from(js::text!(">")),
+                            )?;
+                            Ok(js::Value::Undefined)
+                        },
+                    }),
+                ),
+            ]),
+        );
+        PAGES.with(|it| it.set(value));
+    }
+    Ok(())
+}

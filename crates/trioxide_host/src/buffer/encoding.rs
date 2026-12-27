@@ -183,7 +183,7 @@ pub(crate) fn decode(bytes: &[u8], encoding: Encoding) -> JsString {
 }
 
 /// The bytes of a string in an encoding, or of a view.
-#[cfg(feature = "tcp")]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) fn append(out: &mut Vec<u8>, data: &Value, encoding: &Value) {
     if let Value::String(text) = data {
         let encoding = match encoding {
