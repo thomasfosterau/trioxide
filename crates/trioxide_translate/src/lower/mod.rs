@@ -898,6 +898,19 @@ struct Body {
     is_joined: bool,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
     receiver: Option<Type>,
+    /// Whether it is a constructor that [makes](Lowerer::makes) the object.
+    /// `None` once the code for that is there.
+    makes: Option<Maker>,
+    /// Whether that isn't all of its code, so that it has to return the object at the end.
+    has_made: bool,
+}
+
+/// A constructor that makes the object itself, all at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    /// A `function`, which can be called without `new` too.
+    Function,
+    Class,
 }
 
 impl Body {
@@ -914,6 +927,8 @@ impl Body {
         results: crate::structs::Results::Value,
         is_joined: false,
         receiver: None,
+        makes: None,
+        has_made: false,
     };
 
     fn suspends(self) -> bool {
@@ -996,6 +1011,8 @@ struct Lowerer<'g, 'a> {
     names: &'g ProgramNames,
     /// Those that make an instance and call its constructor, by the constructor.
     new_names: FxHashMap<NodeId, String>,
+    /// The constructors that make the object.
+    makers: FxHashMap<NodeId, Maker>,
     /// The frames whose `this` is an instance of a struct.
     struct_frames: FxHashMap<FrameId, crate::structs::StructId>,
     /// The private names of the classes without objects, with their values.
@@ -1274,6 +1291,7 @@ pub fn program(
             item_names,
             names: &names,
             new_names,
+            makers: FxHashMap::default(),
             struct_frames: FxHashMap::default(),
             unused_private_names: Vec::new(),
             used_private_names: RefCell::default(),

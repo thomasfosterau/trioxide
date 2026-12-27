@@ -988,6 +988,14 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "url/ordinary.rs",
         include_str!("../../trioxide_host/src/url/ordinary.rs"),
     ),
+    (
+        "url/params.rs",
+        include_str!("../../trioxide_host/src/url/params.rs"),
+    ),
+    (
+        "url/site.rs",
+        include_str!("../../trioxide_host/src/url/site.rs"),
+    ),
     ("tty.rs", include_str!("../../trioxide_host/src/tty.rs")),
     ("udp.rs", include_str!("../../trioxide_host/src/udp.rs")),
     ("usage.rs", include_str!("../../trioxide_host/src/usage.rs")),

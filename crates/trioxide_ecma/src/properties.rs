@@ -564,6 +564,18 @@ impl Properties {
         }
     }
 
+    /// The same with room for those that such objects are likely to get.
+    #[inline]
+    pub(crate) fn starting<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
+        debug_assert_eq!(shape.len(), N);
+        let mut slots = ThinVec::from(Vec::with_capacity(N + shape.likely_more()));
+        slots.push_all(values.map(Slot::Data));
+        Self {
+            keys: Keys::shared(shape, false),
+            slots,
+        }
+    }
+
     /// Whether there is one property only, one that can be assigned and holds a Number.
     pub(crate) fn is_one_writable_number(&self) -> bool {
         matches!(&*self.slots, [Slot::Data(Value::Number(_))]) && self.is_writable(0)

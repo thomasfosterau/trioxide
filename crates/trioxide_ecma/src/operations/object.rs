@@ -829,6 +829,9 @@ pub fn call_function(function: &Value, arguments: &[Value], source: &str) -> Com
 
 /// `EvaluateNew`.
 pub fn evaluate_new(constructor: &Value, arguments: &[Value], source: &str) -> Completion {
+    if let Some(made) = crate::function::make(constructor, arguments) {
+        return made;
+    }
     match constructor.as_constructor() {
         Some(constructor) => Ok(constructor.construct(arguments, constructor)?.into()),
         None => Err(error::type_error(&format!("{source} is not a constructor"))),
