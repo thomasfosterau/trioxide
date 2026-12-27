@@ -1755,16 +1755,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .filter(|capture| self.captured_instance(**capture).is_none())
             .map(|capture| {
                 let name = self.captured_name(*capture);
-                if let Capture::Symbol(symbol) = capture
-                    && let Some(variable) = self.variable(*symbol)
-                    && variable.ty != Type::Any
-                {
-                    let value = Ex {
-                        ty: variable.ty,
-                        ..Ex::reference(name)
-                    };
-                    return format!("&{}", value.owned());
-                }
                 let is_reference = match capture {
                     Capture::Symbol(symbol) => {
                         self.module.analysis.by_reference.contains(symbol)
@@ -1775,6 +1765,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     }
                     _ => true,
                 };
+                if let Capture::Symbol(symbol) = capture
+                    && let Some(variable) = self.variable(*symbol)
+                    && variable.ty != Type::Any
+                {
+                    let value = Ex {
+                        ty: variable.ty,
+                        kind: match variable.ty {
+                            Type::BuiltIn(_) if !is_reference => Kind::Variable(Some(*symbol)),
+                            _ => Kind::Reference,
+                        },
+                        ..Ex::reference(name)
+                    };
+                    return format!("&{}", value.owned());
+                }
                 if is_reference {
                     name
                 } else {

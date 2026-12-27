@@ -608,7 +608,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     Type::Number => format!("js::known_number({name})"),
                     Type::Boolean => format!("js::known_boolean({name})"),
                     Type::String => format!("js::known_string({name})"),
-                    ty @ Type::OptionalString => {
+                    ty @ (Type::OptionalString | Type::BuiltIn(_)) => {
                         format!("&{}", Ex::reference(name.clone()).represented_as(ty))
                     }
                     ty => Ex::reference(name.clone()).represented_as(ty),
