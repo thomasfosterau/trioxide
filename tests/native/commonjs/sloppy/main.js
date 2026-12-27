@@ -390,6 +390,10 @@ function spreads() {
   return arguments;
 }
 console.log(spreads());
+async function inLoop() {
+  for ([arguments] of [[6]]) return arguments;
+}
+inLoop().then(console.log);
 function takes() {
   ({ arguments } = { arguments: 5 });
   ({ arguments = arguments + 1 } = {});

@@ -191,6 +191,9 @@ pub struct Struct {
     pub is_opened: bool,
     /// Whether functions that nothing is known of become ones of this kind.
     pub is_foreign: bool,
+    /// Whether what each function of this kind returns is a promise. The field for that is of the
+    /// type that the promise is for.
+    pub settles: bool,
     /// Whether other objects can become such objects of a literal, as untyped code can call their
     /// methods on those.
     pub is_adopting: bool,
@@ -231,6 +234,7 @@ impl Struct {
             is_shown: false,
             is_searched: false,
             called: None,
+            settles: false,
             has_captures: false,
             boxing: None,
             is_small: false,
@@ -1117,6 +1121,12 @@ pub struct Structs {
     pub functions: FxHashSet<NodeId>,
     /// Those of them that nothing calls.
     pub uncalled: FxHashSet<NodeId>,
+    /// Those that return a promise which has to be an object after all.
+    pub plain: FxHashSet<NodeId>,
+    /// The calls of kinds of functions whose calls all [give promises](Struct::settles).
+    pub settling: FxHashMap<NodeId, StructId>,
+    /// Those whose promise is what a function of such a kind returns.
+    pub forwarded: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
     pub parsed: FxHashMap<NodeId, Parsed>,
 }
@@ -2396,12 +2406,20 @@ fn static_key<'a>(
 /// The structs of the program, and what each module has of them.
 pub type Found<'a> = (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>);
 
-/// Finds the structs of the program, or else what isn't called directly after all (see [`inlined`]).
-/// `before` is how far it got when those were still taken to be called directly.
+/// What was taken to need no object, but does.
+pub struct Undone {
+    /// What isn't called directly after all (see [`inlined`]).
+    pub inlined: Vec<FunctionPlace>,
+    /// For each module the functions that return a promise which has to be an object.
+    pub passed: Vec<FxHashSet<NodeId>>,
+}
+
+/// Finds the structs of the program, or else what needs objects after all. `before` is how far it got
+/// when that was still taken to need none.
 pub fn find<'a>(
     mut context: Context<'_, 'a>,
     before: &mut Option<Earlier<'a>>,
-) -> Result<Found<'a>, Vec<FunctionPlace>> {
+) -> Result<Found<'a>, Undone> {
     let classes: Vec<_> = context.candidates.iter().map(Candidate::place).collect();
     let earlier = before.take().filter(|it| it.classes == classes);
     let mut states = FxHashMap::default();
@@ -2464,8 +2482,15 @@ pub fn find<'a>(
         families: context.families,
         states: kept,
     });
-    if !unserved.is_empty() {
-        return Err(unserved);
+    let passed = found
+        .iter_mut()
+        .map(|(it, _)| std::mem::take(&mut it.plain));
+    let passed: Vec<_> = passed.collect();
+    if !unserved.is_empty() || passed.iter().any(|it| !it.is_empty()) {
+        return Err(Undone {
+            inlined: unserved,
+            passed,
+        });
     }
     let mut open: Vec<usize> = (0..all.len()).collect();
     // What a shared one holds is as public as it is.
@@ -2612,6 +2637,7 @@ impl<'a> State<'a> {
         for &module in modules {
             literals.module = module;
             literals.add_functions(context.modules[module].direct);
+            literals.set_passing(context.modules[module].direct);
         }
         if !used_this && literals.uses_this.contains(&true) {
             for module in &context.modules {
@@ -2806,6 +2832,10 @@ struct Literals<'a> {
     counts: Vec<usize>,
     /// Whether each function uses `this`.
     uses_this: Vec<bool>,
+    /// Whether each function returns something else than a promise, as far as is known.
+    plain: Vec<bool>,
+    /// The calls whose value is all that a function without an object returns, with that function.
+    forwards: FxHashMap<FunctionPlace, NodeId>,
     /// How the program can get methods to other objects, if it has functions that use `this`.
     borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
@@ -2838,6 +2868,7 @@ impl<'a> Literals<'a> {
         self.texts.push(Vec::new());
         self.counts.push(0);
         self.uses_this.push(false);
+        self.plain.push(true);
         self.turns.push(None);
     }
 
@@ -3264,6 +3295,8 @@ struct Walker<'w, 'c, 'a> {
     counts: RefCell<Vec<usize>>,
     /// Whether one of the functions uses `this`, for each kind of function.
     uses_this: RefCell<Vec<bool>>,
+    /// Whether some function of a kind returns something else than a promise.
+    plain: RefCell<Vec<bool>>,
     /// Whether kinds turned out to be the same.
     has_merged: Cell<bool>,
     /// The types of member expressions and calls, which chains of them ask for again and again,
@@ -3439,6 +3472,8 @@ struct Walker<'w, 'c, 'a> {
     functions: Vec<FunctionPlace>,
     /// Those of them that nothing calls.
     uncalled: Vec<FunctionPlace>,
+    /// The calls of kinds of functions that return promises, with those.
+    settling: Vec<(FunctionPlace, usize)>,
     /// Those that use `this`, with the kind of literal that it is.
     receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
@@ -3530,6 +3565,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             records: RefCell::new(literals.records.clone()),
             counts: RefCell::new(literals.counts.clone()),
             uses_this: RefCell::new(literals.uses_this.clone()),
+            plain: RefCell::new(literals.plain.clone()),
             has_merged: Cell::new(false),
             known: RefCell::default(),
             units: RefCell::default(),
@@ -3618,6 +3654,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             callees: FxHashSet::default(),
             functions: Vec::new(),
             uncalled: Vec::new(),
+            settling: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
@@ -4632,6 +4669,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             counts[to - count] = counts[to - count].max(counts[from - count]);
             let mut uses_this = self.uses_this.borrow_mut();
             uses_this[to - count] |= uses_this[from - count];
+            let mut plain = self.plain.borrow_mut();
+            plain[to - count] |= plain[from - count];
             self.kinds.borrow_mut()[from - count] = to - count;
             self.has_merged.set(true);
             self.known.borrow_mut().clear();
@@ -5001,11 +5040,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             });
             found[module].0.dispatches.insert(node, targets.collect());
         }
+        let mut waiting = Vec::new();
         for &kind in &self.evaluated {
             let mut it = self.literal_struct(kind, kept);
             it.is_small = small.contains(&kind);
             if let Some(called) = called.iter().find(|it| it.kind == kind) {
                 it.called = Some(called.passed);
+                let function = self.direct((it.module, called.function));
+                if function.is_some_and(Direct::is_async) {
+                    // What waits for something holds the object.
+                    waiting.push(called.of);
+                }
                 let name = self.field_name(called.of, called.field);
                 let name = name.map_or_else(
                     || families.private_field(called.of, called.field),
@@ -5032,6 +5077,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Any module can catch an instance.
             it.is_shared |= it.boxing.is_some() && self.context.modules.len() > 1;
             all.push(it);
+        }
+        for of in waiting {
+            all[ids[&of].0].is_captured = true;
         }
         if has_primitives {
             all.push(Struct::primitives());
@@ -5168,6 +5216,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &(module, function) in &self.uncalled {
             found[module].0.uncalled.insert(function);
         }
+        self.finish_settling(&ids, found);
         for &((module, function), of) in &self.receivers {
             let of = ids[&self.kind(of)];
             found[module].0.receivers.insert(function, of);
@@ -5290,6 +5339,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             late: None,
             is_opened: self.opened.contains(&root),
             is_foreign: false,
+            settles: false,
             is_adopting: false,
             first_names: Vec::new(),
             reassigned: self
@@ -5377,6 +5427,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             late,
             is_opened: self.is_opened(kind),
             is_foreign: false,
+            settles: form == Form::Function && self.settles(kind),
             is_adopting: self.is_adopting(kind),
             reassigned: names
                 .iter()
@@ -6982,12 +7033,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.walk_awaited(it, result);
             }
             Expression::CallExpression(it) => {
-                if self.is_checking
-                    && let Some(result) = self.async_result(it)
-                {
-                    // What the promise is for is any value.
-                    self.hand_out(result);
-                }
+                self.hand_out_result(it);
                 self.note_frozen(it);
                 let outer = self.note_given(it);
                 self.walk_call(it);
@@ -7017,7 +7063,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 ChainElement::PrivateFieldExpression(it) => self.walk_private(it),
                 ChainElement::ComputedMemberExpression(it) => self.walk_element(it),
-                ChainElement::CallExpression(it) => self.walk_call(it),
+                ChainElement::CallExpression(it) => {
+                    self.hand_out_result(it);
+                    self.walk_call(it);
+                }
                 ChainElement::TSNonNullExpression(_) => walk::walk_expression(self, expression),
             },
             Expression::BinaryExpression(it) if it.operator == BinaryOperator::In => {

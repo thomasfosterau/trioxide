@@ -23,6 +23,7 @@ mod array;
 mod bigint;
 mod boxed;
 mod builtins;
+mod called;
 #[cfg(feature = "callers")]
 mod callers;
 mod class;
@@ -139,6 +140,7 @@ pub use self::{
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
         wire::{WireHooks, WireReader, WireSource, WireWriter},
     },
+    called::CalledAs,
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
         default_constructor, default_derived_constructor, define_field_accessor, define_getter,
@@ -250,7 +252,7 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    task::{Element, Group, Results, Task, Tasks},
+    task::{Element, Group, Reports, Results, Task, Tasks},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
         concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,
