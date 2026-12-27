@@ -1,5 +1,10 @@
 objects 0
 tree 0
+member 0
+member of its own note 0
+member of its last note 0
+member that its note knew first 0
+first of a group 0
 closure 0
 recursion 0
 map 0
