@@ -1351,7 +1351,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   replace them. What `Object.keys` returns is a list of Strings, like that of `split`. Calls through
   variables that only ever hold such a function, as after `var isArray = Array.isArray` or
   `const { hasOwnProperty } = Object.prototype`, are the same calls (`natives.rs`).
-- `view.getInt32(…)` and the like give a Rust integer where `view` only ever holds a new `DataView`.
+- `view.getInt32(…)` and the like give a Rust integer where the program just made `view` or TypeScript
+  declares it to be a `DataView`.
 - `date.getTime()`, `date.getMonth()`, `date.toISOString()` and the like give a Number or String of
   Rust where TypeScript declares a `Date` or the program just made one (`known_dates.rs`). They go
   through `js::Date`, a type for a value that should be a `Date`, as `wasm_bindgen` has them for

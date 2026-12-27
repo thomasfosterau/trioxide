@@ -290,7 +290,8 @@ pub fn declared_elements(name: &str) -> Option<Elements> {
 }
 
 /// The letters that stand for the language's classes.
-const BUILT_INS: [(char, BuiltInClass); 1] = [('t', BuiltInClass::Date)];
+const BUILT_INS: [(char, BuiltInClass); 2] =
+    [('t', BuiltInClass::Date), ('v', BuiltInClass::DataView)];
 
 /// The letter for one of the language's classes.
 pub fn letter_of_class(class: BuiltInClass) -> Option<char> {
