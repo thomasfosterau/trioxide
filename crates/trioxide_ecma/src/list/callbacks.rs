@@ -71,7 +71,7 @@ pub struct JoinedText<'s> {
 }
 
 impl<'s> JoinedText<'s> {
-    pub(super) fn new(separator: &'s str, count: usize) -> Self {
+    pub(crate) fn new(separator: &'s str, count: usize) -> Self {
         Self {
             separator,
             separator_length: separator.encode_utf16().count(),
@@ -82,7 +82,7 @@ impl<'s> JoinedText<'s> {
     }
 
     /// Adds the separators before an index.
-    pub(super) fn separate(&mut self, index: u32) {
+    pub(crate) fn separate(&mut self, index: u32) {
         while self.separators < index {
             self.separators += 1;
             self.length += self.separator_length;
@@ -110,7 +110,7 @@ impl<'s> JoinedText<'s> {
     }
 
     /// The text of a list of this length.
-    pub(super) fn finish(mut self, length: u32) -> Completion<JsString> {
+    pub(crate) fn finish(mut self, length: u32) -> Completion<JsString> {
         self.separate(length.saturating_sub(1));
         check_length(self.length)?;
         Ok(self.text.finish())

@@ -24,7 +24,7 @@ use crate::{
     heap::{self, Header},
     key,
     operations::exact_index,
-    properties::{Extended, Layout, Properties, Shape, Slot},
+    properties::{Extended, Layout, Names, Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
     site::{Chain, InstanceSite, Known, Place, Run, Site},
@@ -922,6 +922,16 @@ impl Object {
         match self.slots() {
             Slots::Ordinary => properties.enumerable_names(of),
             Slots::Array(array) if properties.is_empty() => Some(array.index_names(of)),
+            _ => None,
+        }
+    }
+
+    /// The names that [`plain_names`](Self::plain_names) gives, without a list where that is
+    /// possible.
+    #[inline]
+    pub(crate) fn shared_names(&self) -> Option<Names> {
+        match self.slots() {
+            Slots::Ordinary => self.0.properties.borrow().shared_names(),
             _ => None,
         }
     }

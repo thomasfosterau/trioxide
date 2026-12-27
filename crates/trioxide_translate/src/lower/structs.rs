@@ -1035,6 +1035,13 @@ impl<'a> Lowerer<'_, 'a> {
             }
             return format!("{list}.concat([{}])?", parts.join(", "));
         }
+        if let (ListMethod::Push, [Argument::SpreadElement(spread)]) = (method, &it.arguments[..])
+            && self.module.analysis.list(&spread.argument).is_some()
+        {
+            let lowered = self.expression(&spread.argument);
+            let items = self.spread_list(&spread.argument, &lowered);
+            return format!("{list}.push_list(&{items})?");
+        }
         let items = method.items(&it.arguments);
         let others = it.arguments.len() - items.len();
         let others = it.arguments[..others].iter();
@@ -1073,6 +1080,9 @@ impl<'a> Lowerer<'_, 'a> {
             && let Some(field) = self.instance_field(&it.object, name)
         {
             return Some(self.field_of(it.node_id.get(), &it.object, it.optional, field));
+        }
+        if let Some(part) = self.part_at(it) {
+            return Some(part);
         }
         let (object, access) = self.element_access(it)?;
         if self.module.analysis.unchanged.contains(&it.node_id.get())
@@ -1230,6 +1240,12 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return Some(Ex::integer(Integer::Unsigned(length)));
         }
+        if it.property.name == "length"
+            && !it.optional
+            && let Some((parts, _)) = self.texts(&it.object)
+        {
+            return Some(Ex::integer(Integer::Unsigned(format!("{parts}.length()"))));
+        }
         let object = self.object_of(&it.object, it.optional);
         let around = object.place();
         let list = Ex {
@@ -1286,6 +1302,9 @@ impl<'a> Lowerer<'_, 'a> {
             && let Expression::NewExpression(new) = member.object.get_inner_expression()
         {
             return self.filled_list(new, arguments[0]);
+        }
+        if let Some(value) = self.parts_call(it, method, (ty, element)) {
+            return Some(value);
         }
         let returns_it = matches!(
             method,
@@ -1380,7 +1399,7 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         self.keep(&mut object, &arguments);
         if method.callback().is_some() && !arguments.is_empty() {
-            return self.callback_call(it, &object, ty, element);
+            return self.callback_call(it, &object, ty, element, false);
         }
         let list = method_receiver(&object, &member.property.name);
         let element = stored_element(element);
@@ -2179,6 +2198,10 @@ impl<'a> Lowerer<'_, 'a> {
         if is_array && !matches!(self.structure(ty.of).0.form, Form::List | Form::Tuple) {
             return false;
         }
+        if is_array && let Some((parts, _)) = self.texts(object) {
+            self.take_parts(&taken, ty, &parts, out);
+            return true;
+        }
         let value = self.expression(object);
         let source = self.unique("source");
         // A variable that nothing changes still has it for as long as these are in scope.
@@ -2289,21 +2312,66 @@ impl<'a> Lowerer<'_, 'a> {
                 self.declare(it.symbol, &value, out);
                 continue;
             }
-            let holds = self.variable(it.symbol).map(|it| it.ty);
             let index = INDEXES.iter().position(|name| *name == it.name);
-            let mut value = self.element_of(ty, source, index.unwrap_or_default());
-            if let Some(default) = it.default {
-                let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
-                value = match value.ty {
-                    _ if let Some(ty @ Type::Mixed(_)) = holds => {
-                        self.mixed_or(&value, default, &key, ty)
-                    }
-                    Type::Number | Type::Boolean | Type::String => value,
-                    Type::Instance(field) if !field.is_nullable => value,
-                    Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
-                    _ => self.with_default(&value, default, &key),
-                };
+            let value = self.element_of(ty, source, index.unwrap_or_default());
+            let value = self.taken_element(it, value);
+            self.declare(it.symbol, &value, out);
+        }
+    }
+
+    /// The element that a variable of an array pattern gets, or its default value.
+    fn taken_element(&mut self, it: &Taken<'_, 'a>, mut value: Ex) -> Ex {
+        let holds = self.variable(it.symbol).map(|it| it.ty);
+        if let Some(default) = it.default {
+            let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
+            value = match value.ty {
+                _ if let Some(ty @ Type::Mixed(_)) = holds => {
+                    self.mixed_or(&value, default, &key, ty)
+                }
+                Type::Number | Type::Boolean | Type::String => value,
+                Type::Instance(field) if !field.is_nullable => value,
+                Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
+                _ => self.with_default(&value, default, &key),
+            };
+        }
+        value
+    }
+
+    /// Declares the variables that an array pattern gives parts of a text.
+    fn take_parts(
+        &mut self,
+        taken: &[Taken<'_, 'a>],
+        ty: InstanceType,
+        parts: &str,
+        out: &mut String,
+    ) {
+        let name = self.unique("parts");
+        let _ = writeln!(out, "let mut {name} = {parts};");
+        let element = stored_element(self.element_type(ty).unwrap_or(Type::Any));
+        let mut next = 0;
+        for it in taken {
+            let index = it
+                .rest
+                .map_or_else(|| INDEXES.iter().position(|name| *name == it.name), Some);
+            let index = index.unwrap_or_default();
+            for _ in next..index {
+                let _ = writeln!(out, "{name}.skip_part();");
             }
+            next = index + 1;
+            let value = if it.rest.is_some() {
+                let list = self.type_name(ty.of);
+                let ty = InstanceType {
+                    is_nullable: false,
+                    ..ty
+                };
+                Ex::instance(
+                    format!("js::Instance::<{list}>::collected({name}.collect())"),
+                    ty,
+                )
+            } else {
+                let value = returned(element, format!("{name}.take_part()"));
+                self.taken_element(it, value)
+            };
             self.declare(it.symbol, &value, out);
         }
     }

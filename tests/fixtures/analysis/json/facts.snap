@@ -7,6 +7,8 @@ input_file: tests/fixtures/analysis/json/input.ts
 functions:
   <module> (1:1): allocates
   main (7:8) open: reads writes allocates throws calls-unknown
+  write (15:12) open: pure
+  revive (16:13) open: pure
 nodes:
   3:11 bind `Settings`: unknown
   7:17 bind `main`: function@proven
@@ -32,3 +34,35 @@ nodes:
   12:3 member `console.log`: unknown
   12:3 ref `console`: unknown
   12:15 ref `text`: string@declared
+  14:9 bind `callbacks`: {| write: function, revive: function |}@proven
+  14:21 object `{ write: (key: string, value: unknown...`: {| write: function, revive: function |}@proven escape=none stable-shape
+  15:13 bind `key`: string@declared
+  15:26 bind `value`: unknown
+  15:46 cond `key === 'n' ? 'x' : value`: unknown
+  15:46 binary `key === 'n'`: boolean@proven
+  15:46 ref `key`: string@declared
+  15:66 ref `value`: unknown
+  16:14 bind `key`: string@declared
+  16:27 bind `value`: unknown
+  16:47 cond `key === 'n' ? 1 : value`: unknown
+  16:47 binary `key === 'n'`: boolean@proven
+  16:47 ref `key`: string@declared
+  16:65 ref `value`: unknown
+  18:3 call `console.log(JSON.stringify({ n: 4, m:...`: unknown
+  18:3 member `console.log`: unknown
+  18:3 ref `console`: unknown
+  18:15 call `JSON.stringify({ n: 4, m: 5 }, callba...`: string@declared
+  18:15 member `JSON.stringify`: unknown
+  18:15 ref `JSON`: unknown
+  18:30 object `{ n: 4, m: 5 }`: object@proven escape=unknown
+  18:46 member `callbacks.write`: function@proven
+  18:46 ref `callbacks`: {| write: function, revive: function |}@proven
+  19:3 call `console.log(JSON.parse('{"n":4,"m":"y...`: unknown
+  19:3 member `console.log`: unknown
+  19:3 ref `console`: unknown
+  19:15 member `JSON.parse('{"n":4,"m":"y"}', callbac...`: unknown
+  19:15 call `JSON.parse('{"n":4,"m":"y"}', callbac...`: unknown
+  19:15 member `JSON.parse`: unknown
+  19:15 ref `JSON`: unknown
+  19:45 member `callbacks.revive`: function@proven
+  19:45 ref `callbacks`: {| write: function, revive: function |}@proven

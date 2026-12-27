@@ -79,6 +79,7 @@ mod table;
 mod tag;
 mod task;
 mod text;
+mod texts;
 mod thin;
 mod thread;
 mod trace;
@@ -262,6 +263,7 @@ pub use self::{
         known_string, owned_string_of, owned_to_string, owned_to_text, string_of, surround,
         to_text, unit_of,
     },
+    texts::{ObjectNames, Parts, Texts, names_of},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
         start_worker,

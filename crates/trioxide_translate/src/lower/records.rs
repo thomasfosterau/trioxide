@@ -3,10 +3,10 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    BinaryExpression, CallExpression, Expression, ForInStatement, ObjectExpression,
-    StaticMemberExpression,
+    Argument, BinaryExpression, CallExpression, ComputedMemberExpression, Expression,
+    ForInStatement, ObjectExpression, StaticMemberExpression,
 };
-use oxc_syntax::operator::BinaryOperator;
+use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 
 use super::{
     Ex, Kind, Lowerer,
@@ -19,8 +19,8 @@ use crate::{
     analysis::Type,
     globals::Pattern,
     structs::{
-        InstanceType, Items, MatchMethod, Part, Separator, StructId, from_entries, is_bare_object,
-        match_call, name_variable, object_items, parts, plain_name, split_call,
+        InstanceType, Items, ListMethod, MatchMethod, Part, Separator, StructId, from_entries,
+        is_bare_object, match_call, name_variable, object_items, parts, plain_name, split_call,
     },
 };
 
@@ -433,6 +433,116 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::instance(code, ty))
     }
 
+    /// The Strings that `text.split(separator)` or `Object.keys(object)` gives as an iterator,
+    /// where nothing else needs the list, with the type of its elements.
+    pub(super) fn texts(&mut self, it: &Expression<'a>) -> Option<(String, Type)> {
+        if let Some((object, element)) = self.names_of(it) {
+            let object = self.expression(object).by_ref();
+            return Some((format!("js::names_of({object})?"), element));
+        }
+        let (text, separator, element) = self.split_of(it)?;
+        let operands = self.operands(&[text, separator]);
+        let (text, separator) = (split_text(&operands[0]), operands[1].string_ref());
+        Some((format!("{text}.parts({separator})"), element))
+    }
+
+    /// Whether [`Self::texts`] can give the elements of an expression.
+    pub(super) fn has_texts(&self, it: &Expression<'a>) -> bool {
+        self.names_of(it).is_some() || self.split_of(it).is_some()
+    }
+
+    /// The object of `Object.keys(object)` with names that are only known when the program runs,
+    /// and the type of the elements.
+    fn names_of<'e>(&self, it: &'e Expression<'a>) -> Option<(&'e Expression<'a>, Type)> {
+        let Expression::CallExpression(call) = it.get_inner_expression() else {
+            return None;
+        };
+        let (object, Items::Keys) = object_items(call)? else {
+            return None;
+        };
+        let analysis = &self.module.analysis;
+        let ty = *analysis.structs.types.get(&call.node_id.get())?;
+        let element = stored_element(self.element_type(ty)?);
+        let is_dynamic =
+            analysis.record(object).is_none() && analysis.listed_object(object).is_none();
+        (is_dynamic && element == Type::OptionalString).then_some((object, element))
+    }
+
+    /// The text and separator of `text.split(separator)` with Strings, and the type of the
+    /// elements.
+    fn split_of<'e>(
+        &self,
+        it: &'e Expression<'a>,
+    ) -> Option<(&'e Expression<'a>, &'e Expression<'a>, Type)> {
+        let Expression::CallExpression(call) = it.get_inner_expression() else {
+            return None;
+        };
+        let (text, Separator::Text(separator)) = split_call(call)? else {
+            return None;
+        };
+        let ty = *self
+            .module
+            .analysis
+            .structs
+            .types
+            .get(&call.node_id.get())?;
+        let element = stored_element(self.element_type(ty)?);
+        (element == Type::OptionalString && self.type_of(separator) == Type::String)
+            .then_some((text, separator, element))
+    }
+
+    /// A call of a method of `text.split(separator)` or `Object.keys(object)` that needs no list.
+    pub(super) fn parts_call(
+        &mut self,
+        it: &CallExpression<'a>,
+        method: ListMethod,
+        (ty, element): (InstanceType, Type),
+    ) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        if it.optional || member.optional {
+            return None;
+        }
+        let read = match (method, &it.arguments[..]) {
+            (ListMethod::At, [Argument::NumericLiteral(index)]) => {
+                format!("part_at({})", whole_index(index.value)?)
+            }
+            (ListMethod::At, [Argument::UnaryExpression(index)])
+                if index.operator == UnaryOperator::UnaryNegation
+                    && matches!(&index.argument, Expression::NumericLiteral(it) if whole_index(it.value) == Some(1)) =>
+            {
+                "last_part()".to_owned()
+            }
+            (ListMethod::Pop, []) => "last_part()".to_owned(),
+            (ListMethod::Shift, []) => "part_at(0)".to_owned(),
+            (ListMethod::Map | ListMethod::Filter | ListMethod::ForEach, [function])
+                if takes_two(function)
+                    // Not to an array, which `map` of a list can also make.
+                    && (method != ListMethod::Map
+                        || self.module.analysis.structs.types.contains_key(&it.node_id.get()))
+                    && self.module.analysis.given_function(it).is_none()
+                    && !self.module.analysis.gives_tasks(function.to_expression()) =>
+            {
+                let (parts, _) = self.texts(&member.object)?;
+                return self.callback_call(it, &Ex::value(parts), ty, element, true);
+            }
+            _ => return None,
+        };
+        let (parts, element) = self.texts(&member.object)?;
+        Some(returned(element, format!("{parts}.{read}")))
+    }
+
+    /// `text.split(separator)[index]` and the like, which need no list.
+    pub(super) fn part_at(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let Expression::NumericLiteral(index) = &it.expression else {
+            return None;
+        };
+        let index = whole_index(index.value).filter(|_| !it.optional)?;
+        let (parts, element) = self.texts(&it.object)?;
+        Some(returned(element, format!("{parts}.part_at({index})")))
+    }
+
     /// The pattern, the flags and the matcher of a regular expression, as the macros take them.
     pub(super) fn regexp(&mut self, source: &str, flags: &str) -> String {
         let key = (source.to_owned(), flags.to_owned());
@@ -569,6 +679,25 @@ impl<'a> Lowerer<'_, 'a> {
             items,
         }
     }
+}
+
+/// A Number that is a small index.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "it is checked"
+)]
+fn whole_index(index: f64) -> Option<u32> {
+    (index.fract() == 0.0 && (0.0..1000.0).contains(&index)).then_some(index as u32)
+}
+
+/// Whether a function written there can't use a third argument, which is the list.
+fn takes_two(function: &Argument<'_>) -> bool {
+    matches!(
+        function,
+        Argument::ArrowFunctionExpression(it)
+            if it.params.rest.is_none() && it.params.items.len() <= 2
+    )
 }
 
 /// The String that `split` is called on, which throws for `undefined`.
