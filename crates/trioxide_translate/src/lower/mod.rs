@@ -938,6 +938,10 @@ struct Lowerer<'g, 'a> {
     generating: RefCell<FxHashMap<NodeId, Option<(String, String)>>>,
     /// The expression being lowered whose value goes where any can be, though it is an instance.
     own: Option<NodeId>,
+    /// What objects of literals hold for their functions that are Rust functions.
+    held: FxHashMap<crate::structs::StructId, Vec<closures::Held>>,
+    /// The objects that hold it, by the frames of those functions.
+    holders: FxHashMap<FrameId, crate::structs::StructId>,
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
@@ -1205,6 +1209,8 @@ pub fn program(
             awaited: FxHashSet::default(),
             generating: RefCell::default(),
             own: None,
+            held: FxHashMap::default(),
+            holders: FxHashMap::default(),
             next_id: 0,
             items: String::new(),
             regexps: FxHashMap::default(),
@@ -1997,10 +2003,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let mut instantiate = String::new();
         let mut evaluate = String::new();
         self.find_struct_frames();
-        let literals = self.literal_structs();
-        self.items.push_str(&literals);
+        let start = self.items.len();
         self.hoist(&program.body, &mut evaluate, &mut instantiate);
         self.scoped_statements(&program.body, &mut evaluate);
+        let literals = self.literal_structs();
+        self.items.insert_str(start, &literals);
 
         evaluate.insert_str(0, &self.register_modules());
 

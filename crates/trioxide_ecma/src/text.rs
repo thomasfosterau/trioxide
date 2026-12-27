@@ -217,18 +217,31 @@ fn length_of(pieces: &[Piece<'_>]) -> Completion<usize> {
 )]
 #[inline(always)]
 fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
-    std::array::from_fn(|index| parts[index].piece())
+    // Unlike a loop, `array::from_fn` isn't always inlined.
+    let mut pieces = [Piece::Units(Units::Latin1(&[])); N];
+    for (piece, part) in pieces.iter_mut().zip(parts) {
+        *piece = part.piece();
+    }
+    pieces
 }
 
 /// The string-concatenation of all parts.
 ///
-/// This is inlined, as the compiler then knows most lengths and what each part is.
-#[inline]
+/// This is inlined, as the compiler then knows what each part is.
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
 pub fn concat<const N: usize>(parts: &[Part<'_>; N]) -> Completion<JsString> {
-    let pieces = pieces(parts);
-    match JsString::of_short_pieces(&pieces) {
+    concat_pieces(&pieces(parts))
+}
+
+#[inline]
+fn concat_pieces<const N: usize>(pieces: &[Piece<'_>; N]) -> Completion<JsString> {
+    match JsString::of_short_pieces(pieces) {
         Some(text) => Ok(text),
-        None => concat_any(&pieces),
+        None => concat_any(pieces),
     }
 }
 

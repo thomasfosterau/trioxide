@@ -270,6 +270,22 @@ fn rest_parameters_of_methods() {
     }
 }
 
+/// The functions of objects that factories make are Rust functions, and the objects hold what those
+/// capture. No output shows that.
+#[test]
+fn functions_called_through_objects() {
+    let dir = repo().join("tests/native/fixtures/structs-called-functions");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for expected in [
+        "last: ::std::cell::Cell<js::OptionalNumber>,",
+        "fn object_describe(call: &js::Instance<Object>)",
+        // The constant that holds the object is the object of the call.
+        "let node = call;",
+    ] {
+        assert!(text.contains(expected), "{expected} is missing: {text}");
+    }
+}
+
 /// Closures stay structs where unknown functions go too, and so do options that lack a property,
 /// which no output shows.
 #[test]

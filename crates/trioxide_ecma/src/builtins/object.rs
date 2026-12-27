@@ -317,7 +317,7 @@ fn define_properties(object: &Object, properties: &Value) -> Completion {
 /// `Object.keys`.
 pub(super) fn keys(value: &Value) -> Completion {
     if let Value::Object(object) = value
-        && let Some(names) = object.plain_names()
+        && let Some(names) = object.plain_names(|name| Some(name.into()))
     {
         return Ok(create_array_from_literal(names).into());
     }
@@ -329,15 +329,8 @@ pub(super) fn keys(value: &Value) -> Completion {
 pub fn object_names(value: &Value) -> Completion<Vec<JsString>> {
     let object = object_for(value)?;
     let text = |key: PropertyKey| crate::into_string(key.into_value());
-    if let Some(names) = object.plain_names() {
-        return Ok(names
-            .into_iter()
-            .flatten()
-            .map(crate::into_string)
-            .collect());
-    }
-    if let Some(indices) = object.plain_indices() {
-        return Ok(indices.into_iter().map(text).collect());
+    if let Some(names) = object.plain_names(|name| name) {
+        return Ok(names);
     }
     let mut names = Vec::new();
     for key in object.own_property_keys()? {

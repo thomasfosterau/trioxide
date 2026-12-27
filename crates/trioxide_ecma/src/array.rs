@@ -3,9 +3,10 @@
 use std::cell::{Cell, RefCell};
 
 use crate::{
-    Completion, Object, PropertyKey, Value,
+    Completion, JsString, Object, PropertyKey, Value,
     builtins::Slots,
     error,
+    operations::number_to_string,
     realm::intrinsics,
     trace::{Trace, Tracer},
 };
@@ -23,8 +24,22 @@ pub(crate) struct Array {
 pub(crate) enum Elements {
     /// Here, all with the attributes assignment gives; `None` is a hole.
     Dense(Vec<Option<Value>>),
+    /// Here, all as `Object.freeze` leaves them. The array isn't extensible.
+    Frozen(Box<[Option<Value>]>),
     /// Among the object's properties. The length.
     Sparse(u32),
+}
+
+impl Elements {
+    /// Those that are here, to read them.
+    #[inline]
+    pub(crate) fn here(&self) -> Option<&[Option<Value>]> {
+        match self {
+            Self::Dense(elements) => Some(elements),
+            Self::Frozen(elements) => Some(elements),
+            Self::Sparse(_) => None,
+        }
+    }
 }
 
 impl Trace for Array {
@@ -41,8 +56,8 @@ impl Default for Elements {
 
 impl Trace for Elements {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        if let Self::Dense(elements) = self {
-            elements.trace(tracer);
+        for value in self.here().into_iter().flatten().flatten() {
+            value.trace(tracer);
         }
     }
 }
@@ -57,6 +72,7 @@ impl Array {
         // SAFETY: reading the length doesn't change the elements.
         match unsafe { self.elements.try_borrow_unguarded() } {
             Ok(Elements::Dense(elements)) => u32::try_from(elements.len()).unwrap_or(u32::MAX),
+            Ok(Elements::Frozen(elements)) => u32::try_from(elements.len()).unwrap_or(u32::MAX),
             Ok(Elements::Sparse(length)) => *length,
             Err(_) => unreachable!("nothing reads an array while it changes"),
         }
@@ -65,18 +81,14 @@ impl Array {
     /// The element at `index`, if it is here.
     #[inline]
     pub(crate) fn get(&self, index: u32) -> Option<Value> {
-        match &*self.elements.borrow() {
-            Elements::Dense(elements) => elements.get(index as usize).cloned().flatten(),
-            Elements::Sparse(_) => None,
-        }
+        self.elements.borrow().here()?.get(index as usize)?.clone()
     }
 
     /// Whether it has no such element, and its elements are here if it has any.
     pub(crate) fn is_without(&self, index: u32) -> bool {
-        match &*self.elements.borrow() {
-            Elements::Dense(elements) => !matches!(elements.get(index as usize), Some(Some(_))),
-            Elements::Sparse(_) => false,
-        }
+        let elements = self.elements.borrow();
+        let elements = elements.here();
+        elements.is_some_and(|it| !matches!(it.get(index as usize), Some(Some(_))))
     }
 
     /// The same, where it is stored. Nothing may change the array while the reference is used, as
@@ -85,8 +97,8 @@ impl Array {
     pub(crate) fn peek(&self, index: u32) -> Option<&Value> {
         // SAFETY: callers keep to the above.
         match unsafe { self.elements.try_borrow_unguarded() } {
-            Ok(Elements::Dense(elements)) => elements.get(index as usize)?.as_ref(),
-            _ => None,
+            Ok(elements) => elements.here()?.get(index as usize)?.as_ref(),
+            Err(_) => None,
         }
     }
 
@@ -139,7 +151,7 @@ impl Array {
         Ok(())
     }
 
-    /// Removes an element that is here.
+    /// Removes an element that is here, or returns false if that takes more.
     pub(crate) fn remove(&self, index: u32) -> bool {
         match &mut *self.elements.borrow_mut() {
             Elements::Dense(elements) => {
@@ -148,8 +160,22 @@ impl Array {
                 }
                 true
             }
-            Elements::Sparse(_) => false,
+            Elements::Frozen(_) | Elements::Sparse(_) => false,
         }
+    }
+
+    /// Whether its elements are here and frozen.
+    pub(crate) fn is_frozen(&self) -> bool {
+        matches!(&*self.elements.borrow(), Elements::Frozen(_))
+    }
+
+    /// Freezes the elements that are here, and the length.
+    pub(crate) fn freeze(&self) {
+        let elements = &mut *self.elements.borrow_mut();
+        if let Elements::Dense(dense) = elements {
+            *elements = Elements::Frozen(std::mem::take(dense).into());
+        }
+        self.length_writable.set(false);
     }
 
     /// Makes a sparse array long enough for an element at `index`.
@@ -172,16 +198,29 @@ impl Array {
         true
     }
 
+    /// The Strings of the indices of its elements, unless they are elsewhere.
+    pub(crate) fn index_names<T>(&self, of: impl Fn(JsString) -> T) -> Vec<T> {
+        let elements = self.elements.borrow();
+        let Elements::Dense(elements) = &*elements else {
+            return Vec::new();
+        };
+        let mut names = Vec::with_capacity(elements.len());
+        for (index, element) in (0_u32..).zip(elements) {
+            if element.is_some() {
+                names.push(of(number_to_string(index.into())));
+            }
+        }
+        names
+    }
+
     /// The keys of the elements that are here.
     pub(crate) fn indices(&self) -> Vec<PropertyKey> {
-        match &*self.elements.borrow() {
-            Elements::Dense(elements) => (0..)
-                .zip(elements)
-                .filter(|(_, element)| element.is_some())
-                .map(|(index, _)| PropertyKey::Index(index))
-                .collect(),
-            Elements::Sparse(_) => Vec::new(),
-        }
+        let elements = self.elements.borrow();
+        (0..)
+            .zip(elements.here().unwrap_or_default())
+            .filter(|(_, element)| element.is_some())
+            .map(|(index, _)| PropertyKey::Index(index))
+            .collect()
     }
 }
 

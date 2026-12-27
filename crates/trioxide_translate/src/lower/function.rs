@@ -513,6 +513,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         last.is_some_and(leaves) && !Self::has_using(statements)
     }
 
+    /// The bindings, values and instances among what a function made here captures.
+    fn captured_parts(&self, captures: &[Capture]) -> [Vec<Capture>; 3] {
+        let (instances, others): (Vec<Capture>, Vec<Capture>) = captures
+            .iter()
+            .partition(|capture| self.captured_instance(**capture).is_some());
+        let (values, bindings) = others
+            .into_iter()
+            .partition(|capture| self.is_fixed(*capture));
+        [bindings, values, instances]
+    }
+
     /// `let [a, b] = call.captures();`
     fn capture_list(&self) -> String {
         let captures = &self.module.analysis.frames[self.frame.0].captures;
@@ -520,20 +531,23 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if captures.is_empty() || self.body.is_direct || self.body.is_passed {
             return String::new();
         }
-        let (instances, others): (Vec<&Capture>, Vec<&Capture>) = captures
-            .iter()
-            .partition(|capture| self.captured_instance(**capture).is_some());
-        let (values, bindings): (Vec<&Capture>, Vec<&Capture>) = others
-            .into_iter()
-            .partition(|capture| self.is_fixed(**capture));
         let mut list = String::new();
-        for (captures, method) in [
-            (bindings, "captures"),
-            (values, "values"),
-            (instances, "instances"),
-        ] {
-            if !captures.is_empty() {
-                let names = captures.into_iter().map(|it| self.captured_name(*it));
+        if let Some(of) = self.holders.get(&self.frame) {
+            for capture in captures.iter().filter(|it| self.is_itself(**it, *of)) {
+                let _ = writeln!(list, "let {} = call;", self.captured_name(*capture));
+            }
+            let held = self.held[of].iter();
+            for it in held.filter(|it| captures.contains(&it.capture)) {
+                let name = self.captured_name(it.capture);
+                let reference = if it.is_copied { "" } else { "&" };
+                let _ = writeln!(list, "let {name} = {reference}call.{};", it.field);
+            }
+            return list;
+        }
+        let parts = self.captured_parts(captures);
+        for (all, method) in parts.into_iter().zip(["captures", "values", "instances"]) {
+            if !all.is_empty() {
+                let names = all.into_iter().map(|it| self.captured_name(it));
                 let names: Vec<String> = names.collect();
                 let _ = writeln!(list, "let [{}] = call.{method}();", names.join(", "));
             }

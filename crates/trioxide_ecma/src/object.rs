@@ -723,17 +723,12 @@ impl Object {
             },
             _ => return false,
         };
-        let are_elements_older = match elements.as_deref() {
-            Some(Elements::Dense(all)) => {
-                all.len() <= FEW
-                    && all
-                        .iter()
-                        .flatten()
-                        .all(|value| is_older(value.as_object()))
-            }
-            Some(Elements::Sparse(_)) => false,
-            None => true,
-        };
+        let are_elements_older = elements.as_deref().is_none_or(|elements| {
+            elements.here().is_some_and(|all| {
+                let mut present = all.iter().flatten();
+                all.len() <= FEW && present.all(|value| is_older(value.as_object()))
+            })
+        });
         let Ok(properties) = self.0.properties.try_borrow() else {
             return false;
         };
@@ -831,12 +826,16 @@ impl Object {
         array.store(index, value)
     }
 
-    /// The names of the enumerable properties of an ordinary object, if none is an array index.
-    pub(crate) fn plain_names(&self) -> Option<Vec<Option<Value>>> {
-        if !matches!(self.slots(), Slots::Ordinary) {
-            return None;
+    /// What `Object.keys` gives for an ordinary object without array indices, or for an array with
+    /// nothing but its elements.
+    #[inline]
+    pub(crate) fn plain_names<T>(&self, of: impl Fn(JsString) -> T) -> Option<Vec<T>> {
+        let properties = self.0.properties.borrow();
+        match self.slots() {
+            Slots::Ordinary => properties.enumerable_names(of),
+            Slots::Array(array) if properties.is_empty() => Some(array.index_names(of)),
+            _ => None,
         }
-        self.0.properties.borrow().enumerable_names()
     }
 
     /// Whether it is an ordinary object or an array, and none of its keys is a Symbol. Only looks
@@ -844,13 +843,6 @@ impl Object {
     pub(crate) fn is_without_symbols(&self) -> bool {
         matches!(self.slots(), Slots::Ordinary | Slots::Array(_))
             && self.0.properties.borrow().has_no_symbols()
-    }
-
-    /// The keys of an array's elements, if it has no other properties than those and its length.
-    pub(crate) fn plain_indices(&self) -> Option<Vec<PropertyKey>> {
-        let array = self.as_array()?;
-        let is_plain = self.0.properties.borrow().is_empty();
-        is_plain.then(|| array.indices())
     }
 
     /// Stores a property without any checks.
@@ -862,6 +854,10 @@ impl Object {
                 && property.attributes == Attributes::ALL
                 && array.store(*index, value.clone()).is_ok()
             {
+                return;
+            }
+            if array.is_frozen() {
+                // Only the same can be defined again.
                 return;
             }
             self.make_sparse(array);
@@ -1327,27 +1323,18 @@ impl Object {
 
     /// The array's length, if all of its elements are in one list.
     pub(crate) fn dense_length(&self) -> Option<usize> {
-        match &*self.as_array()?.elements.borrow() {
-            Elements::Dense(elements) => Some(elements.len()),
-            Elements::Sparse(_) => None,
-        }
+        Some(self.as_array()?.elements.borrow().here()?.len())
     }
 
     /// Some of an array's elements, if they are all there and in one list.
     pub(crate) fn dense_range(&self, range: std::ops::Range<usize>) -> Option<Vec<Option<Value>>> {
-        match &*self.as_array()?.elements.borrow() {
-            Elements::Dense(elements) => {
-                let elements = elements.get(range)?;
-                elements
-                    .iter()
-                    .all(Option::is_some)
-                    .then(|| elements.to_vec())
-            }
-            Elements::Sparse(_) => None,
-        }
+        let elements = self.as_array()?.elements.borrow();
+        let elements = elements.here()?.get(range)?;
+        let is_whole = elements.iter().all(Option::is_some);
+        is_whole.then(|| elements.to_vec())
     }
 
-    /// The array's elements, if it is an array without holes, accessors or changed attributes.
+    /// The array's elements, if it is an array without holes or accessors.
     pub(crate) fn dense_elements(&self) -> Option<Vec<Value>> {
         let mut values = Vec::new();
         self.copy_dense_elements(&mut values, 0).then_some(values)
@@ -1358,8 +1345,8 @@ impl Object {
         let Some(array) = self.as_array() else {
             return false;
         };
-        match &*array.elements.borrow() {
-            Elements::Dense(elements) if elements.iter().all(Option::is_some) => {
+        match array.elements.borrow().here() {
+            Some(elements) if elements.iter().all(Option::is_some) => {
                 values.reserve_exact(elements.len() + more);
                 values.extend(elements.iter().flatten().cloned());
                 true
@@ -1566,6 +1553,38 @@ impl Object {
         Ok(true)
     }
 
+    /// `SetIntegrityLevel`, if that runs no code and all properties are in lists of their own.
+    /// Returns whether it is done.
+    pub(crate) fn restrict(&self, frozen: bool) -> bool {
+        match self.slots() {
+            Slots::Ordinary => {}
+            Slots::Array(array) if frozen => array.freeze(),
+            _ => return false,
+        }
+        self.changed();
+        self.0.properties.borrow_mut().restrict(frozen);
+        self.0
+            .header
+            .special
+            .set(Special(self.0.header.special.get().0 | Special::FIXED.0));
+        true
+    }
+
+    /// `TestIntegrityLevel` for the same objects, if this one isn't extensible.
+    pub(crate) fn is_restricted(&self, frozen: bool) -> Option<bool> {
+        let are_elements = match self.slots() {
+            Slots::Ordinary => true,
+            Slots::Array(array) => {
+                matches!(
+                    &*array.elements.borrow(),
+                    Elements::Frozen(_) | Elements::Sparse(_)
+                ) && !(frozen && array.length_writable.get())
+            }
+            _ => return None,
+        };
+        Some(are_elements && self.0.properties.borrow().is_restricted(frozen))
+    }
+
     /// `[[GetOwnProperty]]`.
     pub fn get_own_property(&self, key: &PropertyKey) -> Completion<Option<Property>> {
         self.materialize();
@@ -1574,7 +1593,12 @@ impl Object {
             Slots::Array(array) => {
                 if let PropertyKey::Index(index) = key {
                     if let Some(value) = array.get(*index) {
-                        return Ok(Some(Property::data(value, Attributes::ALL)));
+                        let attributes = if array.is_frozen() {
+                            Attributes::ENUMERABLE
+                        } else {
+                            Attributes::ALL
+                        };
+                        return Ok(Some(Property::data(value, attributes)));
                     }
                 } else if key.is_length() {
                     return Ok(Some(Property::data(
@@ -1805,7 +1829,7 @@ impl Object {
             return Ok(false);
         }
         let mut deleted_all = true;
-        if !array.set_dense_length(length) {
+        if !array.is_frozen() && !array.set_dense_length(length) {
             self.make_sparse(array);
             let mut last = length;
             if length < array.length() {
