@@ -5,7 +5,7 @@ use std::ops::Range;
 use trioxide_ecma::{self as js, Attributes, Call, Completion, JsString, Object, Value};
 
 use super::{
-    Bytes, add_normal, basename, bytes::decode, extname, find_base, format, is_any_slash,
+    Bytes, add_normal, all, basename, bytes::decode, extname, find_base, format, is_any_slash,
     matches_glob, only, parse_after, working_directory,
 };
 use crate::errors::check_string;
@@ -162,7 +162,7 @@ fn directory_of(device: &[u8]) -> Completion<JsString> {
 }
 
 /// The absolute path of several.
-fn resolved(paths: &[Value]) -> Completion<Vec<u8>> {
+pub(super) fn resolved(paths: &[Value]) -> Completion<Vec<u8>> {
     let mut device = Vec::new();
     let mut parts: Vec<Vec<u8>> = Vec::new();
     let mut is_absolute = false;
@@ -286,18 +286,14 @@ fn normal(path: &[u8]) -> Vec<u8> {
 }
 
 fn join(call: &Call<'_>) -> Completion {
-    for path in call.arguments {
-        check_string(path, "path")?;
-    }
-    let mut paths = Vec::with_capacity(call.arguments.len());
-    for path in call.arguments {
-        let path = check_string(path, "path")?;
-        if !path.is_empty() {
-            paths.push(Bytes::of(path));
-        }
-    }
+    Ok(joined(&all(call)?).into())
+}
+
+/// The normal path of several one after the other.
+pub(super) fn joined(paths: &[Bytes<'_>]) -> JsString {
+    let paths: Vec<_> = paths.iter().filter(|path| !path.is_empty()).collect();
     let Some(first) = paths.first() else {
-        return Ok(".".into());
+        return ".".into();
     };
     // Only a first path that is `\\server` itself begins a share.
     let is_share = is_slash_at(first, 0)
@@ -305,7 +301,7 @@ fn join(call: &Call<'_>) -> Completion {
         && first.get(2).is_some_and(|it| !is_any_slash(*it));
     let mut joined = paths
         .iter()
-        .map(|it| &**it)
+        .map(|it| &***it)
         .collect::<Vec<_>>()
         .join(&b'\\');
     if !is_share {
@@ -321,9 +317,9 @@ fn join(call: &Call<'_>) -> Completion {
                 *byte = b'\\';
             }
         }
-        return Ok(decode(&joined).into());
+        return decode(&joined);
     }
-    Ok(decode(&normal(&joined)).into())
+    decode(&normal(&joined))
 }
 
 /// The parts of a path between backslashes, without those around it.

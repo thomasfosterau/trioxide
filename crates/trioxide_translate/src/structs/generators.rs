@@ -205,6 +205,25 @@ impl<'a> Walker<'_, '_, 'a> {
         true
     }
 
+    /// Whether going through the value of `it` gives the characters of a String.
+    pub(super) fn gives_characters(&self, it: &Expression<'a>) -> bool {
+        self.ty(it).is_string() && !self.context.changes.strings
+    }
+
+    /// Goes through `from`, if that is a String whose characters go to `to`.
+    pub(super) fn walk_characters(&mut self, from: &Expression<'a>, to: Slot) -> bool {
+        if !self.gives_characters(from) {
+            return false;
+        }
+        self.visit_expression(from);
+        self.join(to, Ty::STRING);
+        self.check_fits(Ty::STRING, to, true);
+        if self.is_checking {
+            self.characters.push((self.module, from.node_id()));
+        }
+        true
+    }
+
     /// Goes through a loop that gets values of which nothing is known. `ty` is the type of what it
     /// goes through.
     pub(super) fn walk_loop(

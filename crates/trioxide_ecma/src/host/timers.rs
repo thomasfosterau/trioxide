@@ -9,9 +9,9 @@ use rustc_hash::FxHashMap;
 
 use super::{EventLoop, Immediate, LOOP, elapsed, embedded, function_argument, now, run_task};
 use crate::{
-    Attributes, Call, Completion, Object, Symbol, Value,
+    Attributes, Call, Completion, Object, Symbol, Value, bind_async_context,
     builtins::Slots,
-    call, error,
+    call, error, hooks,
     realm::Intrinsics,
     to_number,
     trace::{Trace, Tracer},
@@ -255,14 +255,7 @@ fn prototype(name: &str) -> Object {
             Ok(slots.is_some_and(|it| it.is_referenced.get()).into())
         }),
         ("refresh", 0, |call| {
-            if let Value::Object(object) = call.this
-                && let Some(slots) = slots_of(object)
-                && slots.kind != Kind::Immediate
-                && slots.call.borrow().is_some()
-            {
-                stop(object);
-                start(object, started_at());
-            }
+            refresh_host_timer(call.this);
             Ok(call.this.clone())
         }),
         ("close", 0, |call| {
@@ -333,15 +326,50 @@ fn clear_timer(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
-fn set_timer(call: &Call<'_>, kind: Kind) -> Completion {
-    thread_local! {
-        static TIMEOUT: OnceCell<Object> = const { OnceCell::new() };
-        static IMMEDIATE: OnceCell<Object> = const { OnceCell::new() };
+thread_local! {
+    static TIMEOUT: OnceCell<Object> = const { OnceCell::new() };
+    static IMMEDIATE: OnceCell<Object> = const { OnceCell::new() };
+}
+
+fn timeout_prototype() -> Object {
+    TIMEOUT.with(|it| it.get_or_init(|| prototype("Timeout")).clone())
+}
+
+/// `setTimeout(callback, delay)` for the code of a host. The timer doesn't keep the program running.
+/// `callback` is a function, and `delay` is at least 1.
+#[must_use]
+pub fn set_host_timer(callback: Value, delay: u64) -> Value {
+    let object = new_timer(Kind::Once, delay, Some(timeout_prototype()));
+    slots(&object).is_referenced.set(false);
+    let resource = (&object).into();
+    let callback = hooks::bind_operation(bind_async_context(callback), "Timeout", false, resource);
+    set_call(&object, callback, &[]);
+    start(&object, started_at());
+    object.into()
+}
+
+/// `timer.refresh()`: starts its delay again.
+pub fn refresh_host_timer(timer: &Value) {
+    if let Value::Object(object) = timer
+        && let Some(slots) = slots_of(object)
+        && slots.kind != Kind::Immediate
+        && slots.call.borrow().is_some()
+    {
+        stop(object);
+        start(object, started_at());
     }
-    let (inherited, name, first) = if kind == Kind::Immediate {
-        (&IMMEDIATE, "Immediate", 1)
+}
+
+/// `clearTimeout(timer)`.
+pub fn clear_host_timer(timer: &Value) {
+    clear(timer);
+}
+
+fn set_timer(call: &Call<'_>, kind: Kind) -> Completion {
+    let (name, first) = if kind == Kind::Immediate {
+        ("Immediate", 1)
     } else {
-        (&TIMEOUT, "Timeout", 2)
+        ("Timeout", 2)
     };
     let mut delay = 1;
     if kind != Kind::Immediate {
@@ -360,7 +388,11 @@ fn set_timer(call: &Call<'_>, kind: Kind) -> Completion {
             }
         }
     }
-    let prototype = inherited.with(|it| it.get_or_init(|| prototype(name)).clone());
+    let prototype = if kind == Kind::Immediate {
+        IMMEDIATE.with(|it| it.get_or_init(|| prototype(name)).clone())
+    } else {
+        timeout_prototype()
+    };
     let object = new_timer(kind, delay, Some(prototype));
     let callback = function_argument(call, name, kind != Kind::Repeats, (&object).into())?;
     set_call(

@@ -3,17 +3,15 @@
 import { systemError } from 'internal/errors';
 import { is_header_value, response_parser } from 'native:http';
 import {
+  addresses,
   close,
-  connect,
+  connect_socket,
+  find_addresses,
   ip_version,
-  keep_alive,
-  local_address,
-  lookup,
-  no_delay,
-  peer_address,
   read_start,
   read_stop,
   reference,
+  stay_open,
   write,
 } from 'native:tcp';
 import { client as secure } from 'native:tls';
@@ -118,7 +116,7 @@ function open(host, port, done) {
       else finish(errors.length === 1 ? errors[0] : combined(errors));
     };
     if (others.length > 0) timer = setTimeout(() => fail(['ETIMEDOUT', -110]), ATTEMPT_TIMEOUT);
-    connect(address, port, (failure, handle) => {
+    connect_socket(address, port, (failure, handle) => {
       if (failure !== undefined) fail(failure);
       else if (isCurrent) finish(undefined, handle);
       else close(handle);
@@ -127,7 +125,7 @@ function open(host, port, done) {
   if (ip_version(host)) {
     attempt([host]);
   } else {
-    lookup(host, (addresses) => {
+    find_addresses(host, (addresses) => {
       if (isDone) return;
       if (addresses !== undefined) {
         attempt(alternating(addresses));
@@ -261,11 +259,9 @@ class Connection {
         return;
       }
       this.#handle = handle;
-      const [localAddress, localPort] = local_address(handle) ?? [];
-      const [remoteAddress, remotePort, remoteFamily] = peer_address(handle) ?? [];
+      const [localAddress, localPort, , remoteAddress, remotePort, remoteFamily] = addresses(handle);
       this.#names = { localAddress, localPort, remoteAddress, remotePort, remoteFamily };
-      no_delay(handle, true);
-      keep_alive(handle, true, 60);
+      stay_open(handle);
       this.#parse = response_parser();
       this.resume();
       if (!isEncrypted) {

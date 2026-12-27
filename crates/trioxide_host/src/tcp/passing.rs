@@ -18,7 +18,7 @@ use tokio::{
     io::Interest,
     net::{TcpListener, UnixListener, UnixStream},
 };
-use trioxide_ecma::{self as js, Call, Completion, Value};
+use trioxide_ecma::{Call, Completion, Value};
 
 use super::{Connection, Kind, Listener, Place, bind, number, sockets, submit};
 use crate::{failure::failure, held, reactor::reactor};
@@ -91,7 +91,7 @@ fn receive(
 /// `take_descriptors(stream)`: from then on what `read_start` calls also gets the numbers that
 /// `native:held` has for the descriptors that came.
 pub fn take_descriptors(call: &Call<'_>) -> Completion {
-    if let Some(stream) = sockets().stream(&call.argument(0)) {
+    if let Some(stream) = sockets().stream(number(call.borrowed(0))) {
         stream.takes_descriptors.set(true);
     }
     Ok(Value::Undefined)
@@ -102,16 +102,15 @@ pub fn take_descriptors(call: &Call<'_>) -> Completion {
 pub fn write_with(call: &Call<'_>) -> Completion {
     let sent = held::copy(&call.argument(2))?;
     let bytes = super::chunks(&call.argument(1))?;
-    Ok(submit(&call.argument(0), bytes, sent, false, call.argument(3)).into())
+    let stream = number(call.borrowed(0));
+    Ok(submit(stream, bytes, sent, false, || call.argument(3)).into())
 }
 
-/// `hold(handle)`: a descriptor of the stream or the listener, for another process, or
-/// `undefined`.
-pub fn hold(call: &Call<'_>) -> Completion {
+/// A descriptor of a stream or a listener, for another process, or `undefined`.
+pub(crate) fn hold(handle: u32) -> Value {
     let sockets = sockets();
     let handles = sockets.handles.borrow();
-    let own = handles.get(&number(&call.argument(0)));
-    let copy = own.and_then(|own| match &own.kind {
+    let copy = handles.get(&handle).and_then(|own| match &own.kind {
         Kind::Listener { listener, .. } => match &**listener {
             Listener::Tcp(own) => own.as_fd().try_clone_to_owned().ok(),
             Listener::Unix(own) => own.as_fd().try_clone_to_owned().ok(),
@@ -123,48 +122,41 @@ pub fn hold(call: &Call<'_>) -> Completion {
             Connection::Descriptor(_) => None,
         },
     });
-    Ok(copy.map(held::hold).unwrap_or_default())
+    copy.map(held::hold).unwrap_or_default()
 }
 
-/// `hold_bound(ip, port, isOnlyV6)`: a socket with an address that nothing listens on yet, or an
-/// error.
-pub fn hold_bound(call: &Call<'_>) -> Completion {
-    let at = super::socket_address(call)?;
-    let is_only_v6 = js::to_boolean(&call.argument(2));
+/// A socket with an address that nothing listens on yet, or an error.
+pub(crate) fn hold_bound(ip: &str, port: u16, is_only_v6: bool) -> Result<Value, Value> {
     let _guard = reactor().runtime.enter();
-    let bound = at
-        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+    let bound = super::parsed(ip, port)
         .and_then(|at| bind(at, is_only_v6, false)?.as_fd().try_clone_to_owned());
-    Ok(bound.map_or_else(|error| failure(&error), held::hold))
+    bound.map(held::hold).map_err(|error| failure(&error))
 }
 
-/// `hold_path(path, mode)`: like [`hold_bound`], but a Unix socket.
-pub fn hold_path(call: &Call<'_>) -> Completion {
-    let path = PathBuf::from(crate::text(call, 0)?.to_string());
-    let mode = js::to_uint32(&call.argument(1))?;
-    let bound = Listener::bind_path(&path, mode);
-    Ok(bound.map_or_else(|error| failure(&error), |own| held::hold(own.into())))
+/// Like [`hold_bound`], but a Unix socket.
+pub(crate) fn hold_path(path: &str, mode: u32) -> Result<Value, Value> {
+    let bound = Listener::bind_path(&PathBuf::from(path), mode);
+    let bound = bound.map(|own| held::hold(own.into()));
+    bound.map_err(|error| failure(&error))
 }
 
-/// `open_held(held)`: the stream of a connection, or an error.
-pub fn open_held(call: &Call<'_>) -> Completion {
-    let own = held::take(&call.argument(0))?;
+fn taken(held: &Value) -> io::Result<OwnedFd> {
+    let own = held::take(held).ok().flatten();
+    own.ok_or_else(|| rustix::io::Errno::BADF.into())
+}
+
+/// The stream of a connection that something held, or an error.
+pub(crate) fn open_held(held: &Value) -> Result<u32, Value> {
     let _guard = reactor().runtime.enter();
-    let opened = own
-        .ok_or_else(bad_descriptor)
-        .and_then(Connection::of_owned);
-    Ok(match opened {
-        Ok(connection) => sockets().insert_stream(connection, None).into(),
-        Err(error) => failure(&error),
-    })
+    let opened = taken(held).and_then(Connection::of_owned);
+    let opened = opened.map(|connection| sockets().insert_stream(connection, None));
+    opened.map_err(|error| failure(&error))
 }
 
-/// `listen_held(held, backlog, connected)`, like [`super::listen`].
-pub fn listen_held(call: &Call<'_>) -> Completion {
-    let own = held::take(&call.argument(0))?;
-    let backlog = crate::size(call, 1, 511)?;
+/// Like [`super::listen`], on a socket that something held.
+pub(crate) fn listen_held(held: &Value, backlog: u32, connected: Value) -> Result<u32, Value> {
     let _guard = reactor().runtime.enter();
-    let listening = own.ok_or_else(bad_descriptor).and_then(|own| {
+    let listening = taken(held).and_then(|own| {
         let socket = SockRef::from(&own);
         socket.listen(i32::try_from(backlog).unwrap_or(i32::MAX))?;
         socket.set_nonblocking(true)?;
@@ -176,12 +168,8 @@ pub fn listen_held(call: &Call<'_>) -> Completion {
         };
         Ok((listener, place.unwrap_or(Place::Elsewhere)))
     });
-    Ok(match listening {
-        Ok((listener, place)) => super::serve(listener, Arc::new(place), call.argument(2)),
-        Err(error) => failure(&error),
-    })
-}
-
-fn bad_descriptor() -> io::Error {
-    rustix::io::Errno::BADF.into()
+    match listening {
+        Ok((listener, place)) => Ok(super::serve(listener, Arc::new(place), connected)),
+        Err(error) => Err(failure(&error)),
+    }
 }

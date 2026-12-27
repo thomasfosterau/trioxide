@@ -38,7 +38,7 @@ use crate::{
     default_exports, direct_evals, keys, methods,
     names::Names,
     namespaces::{Namespaces, given_specifiers},
-    older_fields, parameter_scopes, patterns, scripts,
+    older_fields, parameter_scopes, patterns, scripts, sequences,
     statics::is_hidden_export,
     tail_calls, with_statements,
 };
@@ -378,6 +378,7 @@ pub fn parse<'a>(
     }
     keys::unquote(allocator, program);
     comparisons::turn(program);
+    sequences::unwrap(allocator, program);
     methods::lower(allocator, program);
     class_variables::separate(allocator, program);
     class_variables::declare(allocator, program);

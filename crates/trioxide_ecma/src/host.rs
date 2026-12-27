@@ -27,6 +27,8 @@ use crate::{
 mod embedded;
 mod timers;
 
+pub use timers::{clear_host_timer, refresh_host_timer, set_host_timer};
+
 pub(crate) use embedded::embedded;
 pub use embedded::{Embedder, embed, enter, run_timer};
 pub(crate) use timers::{TimerSlots, set_background_timer};
@@ -650,6 +652,12 @@ fn function_argument(call: &Call<'_>, kind: &str, once: bool, object: Value) -> 
     ))
 }
 
+/// `setImmediate` for the code of a host.
+pub fn set_immediate(task: impl FnOnce() -> Completion + 'static) {
+    let immediate = Immediate::Task(Box::new(task));
+    LOOP.with(|own| own.immediates.borrow_mut().push_back(immediate));
+}
+
 /// Defines the host's globals.
 pub(crate) fn set_up(realm: &Intrinsics) {
     timers::set_up(realm);
@@ -673,23 +681,31 @@ pub fn loop_times() -> LoopTimes {
 
 /// `process.nextTick` for the code of a host.
 pub fn next_tick(task: impl FnOnce() -> Completion + 'static) {
-    let task: Task = if crate::async_context().is_undefined() && !hooks::is_told() {
-        Box::new(task)
-    } else {
-        let task = Cell::new(Some(task));
-        let function = crate::function::closure(0, move |_| match task.take() {
-            Some(task) => task(),
-            None => Ok(Value::Undefined),
-        });
-        let function = hooks::bind_operation(
-            bind_async_context(function.into()),
-            "TickObject",
-            true,
-            Value::Undefined,
-        );
-        Box::new(move || call(&function, &Value::Undefined, &[]))
-    };
+    let task = bind_task("TickObject", task);
     LOOP.with(|own| own.ticks.borrow_mut().push_back(task));
+}
+
+/// Something of a host to do later, in the async context of now. `kind` is what `async_hooks`
+/// calls it.
+pub fn bind_task(
+    kind: &str,
+    task: impl FnOnce() -> Completion + 'static,
+) -> Box<dyn FnOnce() -> Completion> {
+    if crate::async_context().is_undefined() && !hooks::is_told() {
+        return Box::new(task);
+    }
+    let task = Cell::new(Some(task));
+    let function = crate::function::closure(0, move |_| match task.take() {
+        Some(task) => task(),
+        None => Ok(Value::Undefined),
+    });
+    let function = hooks::bind_operation(
+        bind_async_context(function.into()),
+        kind,
+        true,
+        Value::Undefined,
+    );
+    Box::new(move || call(&function, &Value::Undefined, &[]))
 }
 
 /// Throws in a later tick, where nothing can catch it.

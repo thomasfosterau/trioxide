@@ -19,8 +19,8 @@ use crate::{
     analysis::Type,
     globals::Pattern,
     structs::{
-        InstanceType, MatchMethod, Part, Separator, StructId, is_bare_object, match_call,
-        name_variable, object_items, parts, plain_name, split_call,
+        InstanceType, MatchMethod, Part, Separator, StructId, from_entries, is_bare_object,
+        match_call, name_variable, object_items, parts, plain_name, split_call,
     },
 };
 
@@ -239,6 +239,24 @@ impl<'a> Lowerer<'_, 'a> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
         let name = self.type_name(ty.of);
         Some(Ex::instance(format!("js::Instance::<{name}>::bare()"), ty))
+    }
+
+    /// `Object.fromEntries(entries)`, if that makes a dictionary.
+    pub(super) fn record_from(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let from = from_entries(it)?;
+        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        let (key, value) = self.structure(ty.of).0.entry()?;
+        let entries = self.pairs(from, stored_element(key), stored_element(value?))?;
+        let name = if self.has_tags(ty) {
+            format!("key.or_name({})", super::tag_of("\"undefined\""))
+        } else {
+            "key.or_undefined()".to_owned()
+        };
+        let struct_name = self.type_name(ty.of);
+        let code = format!(
+            "js::Instance::<{struct_name}>::with_properties({entries}.map(|(key, value)| ({name}, value)))?"
+        );
+        Some(Ex::instance(code, ty))
     }
 
     /// What JSON and `console.log` need of a dictionary.

@@ -310,6 +310,13 @@ impl Site {
         site.set(Self::new(name))
     }
 
+    /// The same for a Symbol.
+    #[cold]
+    #[inline(never)]
+    pub fn first_symbol(symbol: crate::Symbol, site: &crate::Made<Self>) -> &'static Self {
+        site.set(Self::of(symbol.into()))
+    }
+
     /// The access to the property under `key`, which must not be an array index.
     pub(crate) fn of(key: PropertyKey) -> &'static Self {
         crate::lasting::keep(Self::with(key, false))
@@ -536,12 +543,17 @@ impl Place {
     }
 }
 
-/// The [`Site`] of a property access.
+/// The [`Site`] of a property access: `site!("name")`, or `site!(symbol own)` for the property under
+/// a Symbol that is always the same.
 #[macro_export]
 macro_rules! site {
     ($text:literal) => {{
         ::std::thread_local!(static SITE: $crate::Made<$crate::Site> = const { $crate::Made::new() });
         SITE.with(|site| site.get_or(|site| $crate::Site::first($text, site)))
+    }};
+    (symbol $symbol:expr) => {{
+        ::std::thread_local!(static SITE: $crate::Made<$crate::Site> = const { $crate::Made::new() });
+        SITE.with(|site| site.get_or(|site| $crate::Site::first_symbol($symbol, site)))
     }};
 }
 
@@ -606,7 +618,9 @@ fn get_other_length(value: &Value) -> Completion {
 #[inline(never)]
 pub(crate) fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value
-        && let Some(found) = object.get_known(site, value)
+        && let Some(found) = object
+            .get_first_inherited(site, value)
+            .or_else(|| object.get_known(site, value))
     {
         return found;
     }

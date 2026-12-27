@@ -203,10 +203,29 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// An iterator over what `it` evaluates to, with items of type `ty`.
     pub(super) fn iteration_of(&mut self, it: &Expression<'a>, ty: Type) -> Option<String> {
+        if let Some(characters) = self.characters(it, ty) {
+            return Some(characters);
+        }
         match self.iteration(it) {
             Some(iteration) => Some(self.converted(iteration, ty)),
             None => self.generated_items(it, ty),
         }
+    }
+
+    /// The same for the characters of a String that go to a list or `Set`.
+    pub(super) fn characters(&mut self, it: &Expression<'a>, ty: Type) -> Option<String> {
+        let is_text = self
+            .module
+            .analysis
+            .structs
+            .characters
+            .contains(&it.node_id());
+        is_text.then(|| {
+            let text = self.expression(it).string_owned();
+            let code = format!("js::Characters::new({text})");
+            let items = vec![Type::String];
+            self.converted(Iteration { code, items }, ty)
+        })
     }
 
     /// The same for an iterator that there is already.
@@ -223,7 +242,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Goes through the first two elements of the arrays that a list holds, for a `Map` with keys
     /// and values of these types.
-    fn pairs(&mut self, it: &Expression<'a>, key: Type, value: Type) -> Option<String> {
+    pub(super) fn pairs(&mut self, it: &Expression<'a>, key: Type, value: Type) -> Option<String> {
         let Iteration { mut code, items } = self.iteration(it)?;
         if let [own_key, own_value] = items[..] {
             if self.representation(own_key) != self.representation(key)
@@ -273,7 +292,14 @@ impl<'a> Lowerer<'_, 'a> {
             (None, _) => "[]".to_owned(),
             // `super(entries)` where nothing passes any.
             (Some(from), _)
-                if structs::is_plain(from) && self.module.analysis.iterated(from).is_none() =>
+                if structs::is_plain(from)
+                    && self.module.analysis.iterated(from).is_none()
+                    && !self
+                        .module
+                        .analysis
+                        .structs
+                        .characters
+                        .contains(&from.node_id()) =>
             {
                 "[]".to_owned()
             }

@@ -67,14 +67,31 @@ const MODULES: &[Source] = sources![
     "cluster",
     "console",
     "constants",
-    "crypto",
+    "crypto" = crypto::exports [
+        Cipheriv Decipheriv DiffieHellman DiffieHellmanGroup ECDH Hash Hmac KeyObject Sign Verify
+        X509Certificate checkPrime checkPrimeSync constants createCipheriv createDecipheriv
+        createDiffieHellman createDiffieHellmanGroup createECDH createHash createHmac
+        createPrivateKey createPublicKey createSecretKey createSign createVerify diffieHellman
+        generateKey generateKeyPair generateKeyPairSync generateKeySync generatePrime
+        generatePrimeSync getCipherInfo getCiphers getCurves getDiffieHellman getFips getHashes
+        getRandomValues hash hkdf hkdfSync pbkdf2 pbkdf2Sync privateDecrypt privateEncrypt
+        publicDecrypt publicEncrypt randomBytes randomFill randomFillSync randomInt randomUUID
+        scrypt scryptSync secureHeapUsed setEngine setFips sign subtle timingSafeEqual verify
+        webcrypto
+    ],
     "dgram",
     "diagnostics_channel",
     "dns",
     "dns/promises",
     "domain",
-    "events",
-    "fs",
+    "events" = events::exports [
+        EventEmitter EventEmitterAsyncResource addAbortListener captureRejectionSymbol
+        captureRejections defaultMaxListeners errorMonitor getEventListeners getMaxListeners init
+        listenerCount on once setMaxListeners usingDomains
+    ],
+    "fs" = fs::exports [
+        Dir Dirent F_OK FileReadStream FileWriteStream R_OK ReadStream Stats W_OK WriteStream X_OK _toUnixTimestamp access accessSync appendFile appendFileSync chmod chmodSync chown chownSync close closeSync constants copyFile copyFileSync cp cpSync createReadStream createWriteStream exists existsSync fchmod fchmodSync fchown fchownSync fdatasync fdatasyncSync fstat fstatSync fsync fsyncSync ftruncate ftruncateSync futimes futimesSync glob globSync lchown lchownSync link linkSync lstat lstatSync lutimes lutimesSync mkdir mkdirSync mkdtemp mkdtempSync open openAsBlob openSync opendir opendirSync promises read readFile readFileSync readSync readdir readdirSync readlink readlinkSync readv readvSync realpath realpathSync rename renameSync rm rmSync rmdir rmdirSync stat statSync statfs statfsSync symlink symlinkSync truncate truncateSync unlink unlinkSync unwatchFile utimes utimesSync watch watchFile write writeFile writeFileSync writeSync writev writevSync
+    ],
     "fs/promises",
     "http" ts,
     "http2",
@@ -91,24 +108,29 @@ const MODULES: &[Source] = sources![
     "internal/cluster/servers",
     "internal/cluster/worker",
     "internal/commonjs",
-    "internal/crypto/asymmetric",
-    "internal/crypto/cipher",
-    "internal/crypto/common",
-    "internal/crypto/derive",
-    "internal/crypto/diffie_hellman",
-    "internal/crypto/hash",
-    "internal/crypto/key",
-    "internal/crypto/keys",
-    "internal/crypto/primes",
-    "internal/crypto/random",
-    "internal/crypto/signatures",
+    "internal/crypto/asymmetric" = asymmetric::exports [
+        ECDH Sign Verify createECDH createPrivateKey createPublicKey createSign createVerify
+        diffieHellman generateKeyPair generateKeyPairSync privateDecrypt privateEncrypt
+        publicDecrypt publicEncrypt sign verify
+    ],
+    "internal/crypto/common" = crypto::common_exports [
+        Cipheriv Decipheriv Hash Hmac KeyObject createCipheriv createDecipheriv createHash
+        createHmac createSecretKey generateKey generateKeySync getCipherInfo getCiphers getHashes
+        getRandomValues hash hkdf hkdfSync pbkdf2 pbkdf2Sync randomBytes randomFill randomFillSync
+        randomInt randomUUID scrypt scryptSync timingSafeEqual
+    ],
+    "internal/crypto/diffie_hellman" = exchange::exports [
+        DiffieHellman DiffieHellmanGroup createDiffieHellman createDiffieHellmanGroup
+    ],
+    "internal/crypto/key" = crypto::key_exports [CryptoKey],
+    "internal/crypto/primes" = primes::exports [
+        checkPrime checkPrimeSync generatePrime generatePrimeSync
+    ],
     "internal/crypto/streams",
-    "internal/crypto/subtle",
-    "internal/crypto/subtle_common",
-    "internal/crypto/web",
-    "internal/crypto/web_keys",
-    "internal/crypto/webidl",
-    "internal/crypto/x509",
+    "internal/crypto/subtle" = web_crypto::exports [SubtleCrypto subtle],
+    "internal/crypto/web" = crypto::globals [Crypto crypto],
+    "internal/crypto/web_keys" = web_keys::exports [],
+    "internal/crypto/x509" = certificate::exports [X509Certificate],
     "internal/dns/errors",
     "internal/dns/lookup",
     "internal/dns/resolver",
@@ -130,15 +152,11 @@ const MODULES: &[Source] = sources![
     "internal/fetch/webidl",
     "internal/file_url" = file_url::exports [checkFileUrl isUrl pathOf],
     "internal/fs/blob",
-    "internal/fs/cp",
-    "internal/fs/dir",
-    "internal/fs/glob",
-    "internal/fs/handle",
-    "internal/fs/operations",
-    "internal/fs/stats",
+    "internal/fs/operations" = fs::operations [checkDescriptor checkOptions checkPath],
+    "internal/fs/stats" = fs::stats [Dirent Stats constants emptyStats],
     "internal/fs/streams",
     "internal/fs/watch",
-    "internal/handles",
+    "internal/handles" = handles::exports [NativeHandle],
     "internal/http/agent",
     "internal/http/client" ts,
     "internal/http/messages" ts,
@@ -160,7 +178,10 @@ const MODULES: &[Source] = sources![
     "internal/ipc/handles",
     "internal/messaging",
     "internal/navigator",
-    "internal/net/connect",
+    "internal/net" = net::internals [
+        _acceptWith _bind _consume _descriptorOf _detach _hasPending _hold _holdDescriptor
+        _normalize _passOn _putOnTopOf _refresh _socketOf _startReading _stopReading kConsume
+    ],
     "internal/object_urls",
     "internal/optional" = optional::exports [builtInModules provide provided required],
     "internal/package_json",
@@ -239,14 +260,18 @@ const MODULES: &[Source] = sources![
     "internal/workers/globals",
     "internal/workers/module",
     "internal/workers/process",
-    "internal/x509",
+    "internal/x509" = x509::exports [canonicalIp fromPem isIssuedBy read toLegacy toPem],
     "internal/zlib/base",
     "internal/zlib/brotli",
     "internal/zlib/constants",
     "internal/zlib/deflate",
     "internal/zlib/zstd",
     "module",
-    "net",
+    "net" = net::exports [
+        BlockList Server Socket SocketAddress Stream connect createConnection createServer
+        getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6
+        setDefaultAutoSelectFamily setDefaultAutoSelectFamilyAttemptTimeout
+    ],
     "os" = os::exports [
         EOL arch availableParallelism constants cpus devNull endianness freemem getPriority homedir
         hostname loadavg machine networkInterfaces platform release setPriority tmpdir totalmem
@@ -274,7 +299,12 @@ const MODULES: &[Source] = sources![
     "readline/promises",
     "sea",
     "sqlite",
-    "stream" ts,
+    "stream" = streams::exports [
+        Duplex PassThrough Readable Stream Transform Writable _isArrayBufferView _isUint8Array
+        _uint8ArrayToBuffer addAbortSignal compose destroy duplexPair finished
+        getDefaultHighWaterMark isDestroyed isDisturbed isErrored isReadable isWritable pipeline
+        promises setDefaultHighWaterMark
+    ],
     "stream/consumers",
     "stream/promises",
     "stream/web",
@@ -348,7 +378,7 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ),
     ("buffer", "internal/object_urls", &["resolveObjectURL"]),
     ("crypto", "internal/crypto/streams", TRANSFORMS),
-    ("crypto", "internal/crypto/signatures", ASYMMETRIC),
+    ("crypto", "internal/crypto/asymmetric", ASYMMETRIC),
     ("crypto", "internal/crypto/x509", &["X509Certificate"]),
     ("crypto", "internal/crypto/diffie_hellman", DIFFIE_HELLMAN),
     (
@@ -360,6 +390,11 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
             "generatePrime",
             "generatePrimeSync",
         ],
+    ),
+    (
+        "crypto",
+        "internal/crypto/subtle",
+        &["subtle", "toCryptoKey"],
     ),
     ("internal/crypto/web", "internal/crypto/subtle", &["subtle"]),
     (
@@ -374,16 +409,12 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ),
     ("fs", "fs/promises", &["promises"]),
     ("fs", "internal/fs/blob", &["openAsBlob"]),
-    ("fs", "internal/fs/cp", &["cp", "cpSync"]),
-    ("fs", "internal/fs/glob", &["glob", "globSync"]),
     ("fs", "internal/fs/streams", STREAMS),
     (
         "fs",
         "internal/fs/watch",
         &["unwatchFile", "watch", "watchFile"],
     ),
-    ("fs/promises", "internal/fs/cp", &["cp"]),
-    ("fs/promises", "internal/fs/glob", &["glob"]),
     ("fs/promises", "internal/fs/streams", STREAMS),
     ("fs/promises", "internal/fs/watch", &["watch"]),
     ("fs/promises", "stream/web", &["readableWebStream"]),
@@ -479,7 +510,7 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("worker_threads", "internal/crypto/key", &["subtle"]),
     (
         "worker_threads",
-        "internal/crypto/keys",
+        "internal/crypto/common",
         &["createSecretKey", "generateKey", "generateKeySync"],
     ),
     (
@@ -569,6 +600,19 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
+/// What the modules in Rust assign that may be properties of a program's objects: the states of
+/// streams of other libraries, errors and sockets.
+pub(crate) const ASSIGNED: &[&str] = &[
+    "_httpMessage",
+    "code",
+    "errorEmitted",
+    "errored",
+    "host",
+    "hostname",
+    "message",
+    "port",
+    "server",
+];
 /// What tells more of the certificates of a TLS connection.
 const CERTIFICATES: &[&str] = &[
     "checkServerIdentity",

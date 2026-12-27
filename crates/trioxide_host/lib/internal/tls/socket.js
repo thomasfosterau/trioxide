@@ -1,7 +1,8 @@
 // `tls.TLSSocket`: a socket whose data goes through a filter that encrypts and decrypts it. What it
 // encrypts goes to a connection of its own, or to another stream.
 
-import { Socket, _refresh, _stopReading, kConsume } from 'net';
+import { _putOnTopOf, _refresh, _stopReading, kConsume } from 'internal/net';
+import { Socket } from 'net';
 import { checkString, codedError, invalidArgumentType } from 'internal/errors';
 import { required } from 'internal/optional';
 import { SUITES, checked, unsupported } from 'internal/tls/options';
@@ -32,6 +33,7 @@ export class TLSSocket extends Socket {
       signal,
       ...(handle === undefined ? {} : { handle, pauseOnCreate }),
     });
+    super[kConsume] = receive;
     const isReady = Array.isArray(own);
     this[kFilter] = isReady ? own[0] : null;
     this[kAbout] = isReady ? own[1] : null;
@@ -60,9 +62,9 @@ export class TLSSocket extends Socket {
     else if (!isServer) this.once('connect', () => decrypt(this, undefined));
   }
 
-  // `net` gives what arrives to this function, and `node:http` sets the one that gets the rest.
+  // `net` gives what arrives to `receive`, and `node:http` sets the one that gets the rest.
   get [kConsume]() {
-    return receive;
+    return this[kPlain];
   }
 
   set [kConsume](consume) {
@@ -232,14 +234,7 @@ const certificates = (name) => required('certificates', `${name}() of tls.TLSSoc
 function adopt(socket, inner) {
   socket[kInner] = inner;
   socket.connecting = inner.connecting === true;
-  Object.defineProperty(socket, '_names', {
-    get: () => ({
-      local: [inner.localAddress, inner.localPort, inner.localFamily],
-      peer: [inner.remoteAddress, inner.remotePort, inner.remoteFamily],
-    }),
-    set() {},
-    configurable: true,
-  });
+  _putOnTopOf(socket, inner);
   inner.on('error', (error) => socket.destroy(error));
   inner.on('close', () => socket.destroy());
   // The program can still add its listeners.

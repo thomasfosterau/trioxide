@@ -29,7 +29,7 @@ use crate::{
     structs::{
         ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, Items, ListMethod, Others, Part,
         Place, Struct, StructClass, StructId, Taken, element_name, implied_call_at, object_assign,
-        object_items, parts, taken_apart,
+        object_items, parts, property_name, taken_apart,
     },
 };
 use trioxide_types::BuiltInClass;
@@ -835,7 +835,9 @@ impl<'a> Lowerer<'_, 'a> {
             // At least so many follow.
             let more = values[index + 1..].iter().filter(|(_, it)| !it).count();
             let items = match is_spread {
-                true if is_call => self.generated_items(value, stored),
+                true if is_call => self
+                    .characters(value, stored)
+                    .or_else(|| self.generated_items(value, stored)),
                 true => self.iteration_of(value, stored),
                 false => None,
             };
@@ -1687,7 +1689,7 @@ impl<'a> Lowerer<'_, 'a> {
             .position(|other| std::ptr::eq(other, field))?;
         Some(FieldAccess {
             name: names.fields[index].clone(),
-            key: quote(untyped_name(&field.name)),
+            key: quote(untyped_name(property_name(&field.name))),
             object,
             ty: field.ty,
             is_link: field.is_link,
@@ -1881,7 +1883,7 @@ impl<'a> Lowerer<'_, 'a> {
         let each = |fields: &mut dyn Iterator<Item = usize>| {
             let fields = fields.map(|index| {
                 let value = self.field_access(id, index).stored_value();
-                code(&structure.fields[index].name, &value)
+                code(property_name(&structure.fields[index].name), &value)
             });
             fields.collect::<String>()
         };
@@ -2005,7 +2007,7 @@ impl<'a> Lowerer<'_, 'a> {
         let field = &structure.fields[index];
         FieldAccess {
             name: names.fields[index].clone(),
-            key: quote(untyped_name(&field.name)),
+            key: quote(untyped_name(property_name(&field.name))),
             object: InstanceType {
                 of,
                 is_nullable: false,
@@ -2114,7 +2116,8 @@ impl<'a> Lowerer<'_, 'a> {
         for it in taken {
             let holds = self.variable(it.symbol).map(|it| it.ty);
             let fields = &self.structure(ty.of).0.fields;
-            let Some(index) = fields.iter().position(|field| field.name == it.name) else {
+            let name = self.module.analysis.field_name(object.node_id(), it.name);
+            let Some(index) = fields.iter().position(|field| field.name == name) else {
                 let accessor = Accessor {
                     call: it.node,
                     member: it.node,
@@ -2254,10 +2257,15 @@ impl<'a> Lowerer<'_, 'a> {
         let is_function: Vec<bool> = functions.map(|it| it.place == Place::Called).collect();
         let is_told = |index: &usize| told == Some(*index) || is_function[*index];
         let held = self.called_functions(&parts, ty.of);
+        let analysis = &self.module.analysis;
+        let place = |name: &str| {
+            let name = analysis.field_name(it.node_id.get(), name);
+            fields.iter().position(|field| field == name)
+        };
         let places: Option<Vec<_>> = parts
             .iter()
             .map(|part| match part {
-                Part::Property(name, _) => fields.iter().position(|field| field == name),
+                Part::Property(name, _) => place(name),
                 Part::Computed(..) | Part::Spread(_) => None,
             })
             .collect();
@@ -2268,7 +2276,7 @@ impl<'a> Lowerer<'_, 'a> {
             let mut values = Vec::new();
             for part in parts {
                 if let Part::Property(name, value) = part
-                    && let Some(field) = fields.iter().position(|field| field == name)
+                    && let Some(field) = place(name)
                     && !is_told(&field)
                 {
                     values.push(self.given_value(ty.of, field, name, value));
@@ -2288,7 +2296,7 @@ impl<'a> Lowerer<'_, 'a> {
         for (index, part) in parts.iter().copied().enumerate() {
             match part {
                 Part::Property(name, value) => {
-                    let Some(field) = fields.iter().position(|field| field == name) else {
+                    let Some(field) = place(name) else {
                         continue;
                     };
                     if self.is_called(value) {

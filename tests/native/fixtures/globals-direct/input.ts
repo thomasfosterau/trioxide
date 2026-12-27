@@ -37,6 +37,7 @@ export function main(): void {
     console.log(String(error));
   }
   remembered();
+  randoms();
 }
 
 /** The last match can be asked for. */
@@ -45,4 +46,22 @@ function remembered(): void {
   console.log(RegExp.$1, RegExp.lastMatch);
   const global = /a/g;
   console.log(global.test("aa"), global.lastIndex, global.test("aa"), global.test("aa"));
+}
+
+/** Each call of `Math.random` gives something else. */
+function randoms(): void {
+  const { random } = Math;
+  const found = new Set<number>();
+  const counts = [0, 0, 0, 0];
+  for (let i = 0; i < 1000; i++) {
+    const it = Math.random();
+    const index = Math.floor(random() * 4);
+    counts[index] = counts[index]! + 1;
+    if (it >= 0 && it < 1) found.add(it);
+  }
+  console.log(found.size, counts.every((count) => count > 100), Math.random() === Math.random());
+  let calls = 0;
+  // An argument is still evaluated.
+  const given = (Math.random as (seed: number) => number)(++calls);
+  console.log(given < 1, calls);
 }

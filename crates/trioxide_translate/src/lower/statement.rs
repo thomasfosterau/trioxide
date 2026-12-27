@@ -868,9 +868,15 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             };
             let value = self.unique("value");
-            let bound = Ex {
-                kind: Kind::Variable(None),
-                ..Ex::value(value.clone())
+            let bound = Ex::value(value.clone());
+            // A variable takes the element, and nothing else reads it.
+            let bound = if matches!(element, BindingPattern::BindingIdentifier(_)) {
+                bound
+            } else {
+                Ex {
+                    kind: Kind::Variable(None),
+                    ..bound
+                }
             };
             self.bind(element, &bound, out);
             names.push(value);
@@ -907,9 +913,15 @@ impl<'a> Lowerer<'_, 'a> {
             }
         } else {
             let iteration = if is_text {
-                let text = self.expression(&it.right).string_owned();
+                let text = self.expression(&it.right);
+                let code = if text.ty == Type::OptionalString {
+                    let (text, name) = (text.operand(), quote(&self.describe(&it.right)));
+                    format!("js::Characters::of(&{text}, {name})?")
+                } else {
+                    format!("js::Characters::new({})", text.string_owned())
+                };
                 Some(Iteration {
-                    code: format!("js::Characters::new({text})"),
+                    code,
                     items: vec![Type::String],
                 })
             } else if let Some((object, variables)) = numbered {

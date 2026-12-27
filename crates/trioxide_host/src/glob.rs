@@ -1,13 +1,13 @@
-//! `native:glob`: patterns of paths, as `fs.glob` and `path.matchesGlob` have them. They are those
+//! Patterns of paths, as `fs.glob` and `path.matchesGlob` have them. They are those
 //! of minimatch, with the options that Node gives it.
 
 use std::rc::Rc;
 
-use trioxide_ecma::{self as js, Call, Completion, JsString, RegExp, Value};
+use trioxide_ecma::{self as js, Completion, JsString, RegExp};
 
 /// A part of a pattern, between slashes.
 #[derive(Debug)]
-enum Part {
+pub(crate) enum Part {
     /// `**`.
     Globstar,
     Name(String),
@@ -17,7 +17,7 @@ enum Part {
 
 /// The patterns that one with braces stands for.
 #[derive(Debug)]
-pub(crate) struct Globs(Vec<Vec<Part>>);
+pub(crate) struct Globs(pub(crate) Vec<Vec<Part>>);
 
 /// What a class such as `[:alpha:]` has, in a regular expression.
 fn class_named(name: &str) -> Option<&'static str> {
@@ -366,7 +366,7 @@ pub(crate) fn parse(pattern: &str, is_windows: bool) -> Completion<Globs> {
 }
 
 impl Part {
-    fn matches(&self, name: &str) -> bool {
+    pub(crate) fn matches(&self, name: &str) -> bool {
         match self {
             Self::Globstar => false,
             Self::Name(own) => own == name,
@@ -405,37 +405,4 @@ impl Globs {
         let names = simplify(&parts);
         self.0.iter().any(|parts| matches_parts(&names, parts))
     }
-}
-
-fn parse_arguments(call: &Call<'_>) -> Completion<Globs> {
-    let pattern = crate::text(call, 0)?.to_string();
-    parse(&pattern, cfg!(windows))
-}
-
-/// `parse_glob(pattern)`: the parts of each of the patterns that one stands for: strings, regular
-/// expressions, and `null` for `**`.
-pub fn parse_glob(call: &Call<'_>) -> Completion {
-    let globs = parse_arguments(call)?;
-    let globs = globs.0.into_iter().map(|parts| {
-        let parts = parts.into_iter().map(|part| match part {
-            Part::Globstar => Value::Null,
-            Part::Name(name) => name.into(),
-            Part::Names(regexp) => js::regexp_create(&regexp),
-        });
-        Value::from(js::create_array_from_list(parts))
-    });
-    Ok(js::create_array_from_list(globs).into())
-}
-
-/// `compile_glob(pattern)`: what `matches_glob` takes.
-pub fn compile_glob(call: &Call<'_>) -> Completion {
-    let globs = parse_arguments(call)?;
-    Ok(js::host_object(&Value::Null, Box::new(globs)).into())
-}
-
-/// `matches_glob(path, compiled)`.
-pub fn matches_glob(call: &Call<'_>) -> Completion {
-    let path = crate::text(call, 0)?.to_string();
-    let globs = js::host_data::<Globs>(call.borrowed(1));
-    Ok(globs.is_some_and(|globs| globs.matches(&path)).into())
 }

@@ -1,7 +1,7 @@
 // What is between the protocol (`native:http2`), a session's connection and the classes of
 // `node:http2`: when to read, when to write, and whom to tell what happened.
 
-import { _startReading, _stopReading, kConsume } from 'net';
+import { _startReading, _stopReading, kConsume } from 'internal/net';
 import { systemError } from 'internal/errors';
 import { NghttpError, TOO_MANY_INVALID_FRAMES } from 'internal/http2/errors';
 import {

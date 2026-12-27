@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 use super::{call, get_v, to_boolean};
 use crate::{
     Abrupt, Attributes, Completion, Object, PropertyKey, StatementCompletion, Symbol, Throw, Value,
-    builtins::Slots,
+    builtins::{Slots, collections::Cursor, iterator::Items},
     coroutine::{self, Next},
     error,
     function::native_closure,
@@ -16,7 +16,7 @@ use crate::{
     properties::{Layout, Shape},
     realm::intrinsics,
     site,
-    site::symbol_site,
+    site::{get_called_at, symbol_site},
     trace::Trace as _,
 };
 
@@ -55,7 +55,8 @@ impl Iterator {
                     value.trace(tracer);
                 }
             }
-            Steps::Call | Steps::Generator | Steps::BuiltIn => {}
+            // An iterator in progress shares the entries, and doesn't report them.
+            Steps::Collection(..) | Steps::Call | Steps::Generator | Steps::BuiltIn => {}
         }
     }
 }
@@ -73,6 +74,49 @@ enum Steps {
     Array(Object, u32),
     /// The same for an array of entries that nothing else has, so that it needn't be made.
     Entries(std::vec::IntoIter<(PropertyKey, Value)>),
+    /// A `Map` or `Set` is being iterated by its own unpatched iterator, which nothing else has.
+    Collection(Cursor, Items),
+}
+
+/// What [`Iterator::step_entry`] finds.
+pub(crate) enum Step {
+    /// The elements of an array of two.
+    Entry(Value, Value),
+    /// A value as it is.
+    Value(Value),
+    Done,
+}
+
+impl Steps {
+    /// Those over a value whose iterator needn't be an object, as nothing changed how such values
+    /// are iterated.
+    #[inline]
+    fn over(value: &Value) -> Option<Self> {
+        let Value::Object(object) = value else {
+            return None;
+        };
+        let intrinsics = intrinsics();
+        let (table, prototype, iterator, items) = match object.slots() {
+            Slots::Map(table) => (
+                table,
+                &intrinsics.map_prototype,
+                &intrinsics.map_iterator_prototype,
+                Items::Entries,
+            ),
+            Slots::Set(table) => (
+                table,
+                &intrinsics.set_prototype,
+                &intrinsics.set_iterator_prototype,
+                // A `Set` has its values as keys.
+                Items::Keys,
+            ),
+            _ => return None,
+        };
+        (object.has_only_inherited(prototype)
+            && iterator.is_as_set_up()
+            && intrinsics.iterator_prototype.is_as_set_up())
+        .then(|| Self::Collection(table.cursor(), items))
+    }
 }
 
 /// `CreateIterResultObject`.
@@ -91,6 +135,9 @@ pub fn get_iterator(value: &Value, name: &str) -> Completion<Iterator> {
     {
         return Ok(Iterator::without_object(Steps::Array(object.clone(), 0)));
     }
+    if let Some(steps) = Steps::over(value) {
+        return Ok(Iterator::without_object(steps));
+    }
     let method = get_method_for(value, name)?;
     get_iterator_with(value, &method)
 }
@@ -103,6 +150,9 @@ pub(crate) fn get_iterator_with(value: &Value, method: &Value) -> Completion<Ite
     {
         return Ok(Iterator::without_object(Steps::Array(object.clone(), 0)));
     }
+    if let Some(steps) = Steps::over(value) {
+        return Ok(Iterator::without_object(steps));
+    }
     get_iterator_from_method(value, method)
 }
 
@@ -110,7 +160,7 @@ fn get_method_for(value: &Value, name: &str) -> Completion {
     if value.is_nullish() {
         return Err(not_iterable(value, name));
     }
-    let method = get_v_at(value, symbol_site!(iterator))?;
+    let method = get_called_at(value, symbol_site!(iterator))?;
     if method.as_callable().is_none() {
         return Err(not_iterable(value, name));
     }
@@ -181,7 +231,7 @@ fn with_iterator(symbol: Symbol, iterator: Value) -> Value {
 
 /// `GetIteratorDirect`.
 pub(crate) fn get_iterator_direct(iterator: Value) -> Completion<Iterator> {
-    let next = get_v_at(&iterator, site!("next"))?;
+    let next = get_called_at(&iterator, site!("next"))?;
     let steps = match (&iterator, &next) {
         (Value::Object(iterator), Value::Object(next)) => match iterator.slots() {
             Slots::Generator(_) if coroutine::is_original_next(next) => Steps::Generator,
@@ -338,6 +388,11 @@ impl Iterator {
             self.done = entry.is_none();
             return Ok(entry.map(|(key, value)| create_entry(key.to_value(), value)));
         }
+        if let Steps::Collection(cursor, items) = &mut self.steps {
+            let entry = cursor.next();
+            self.done = entry.is_none();
+            return Ok(entry.map(|entry| items.of(entry)));
+        }
         let step = || -> Completion<Option<Value>> {
             let slots = self.iterator.as_object().map(Object::slots);
             let result = match (&self.steps, slots) {
@@ -371,32 +426,47 @@ impl Iterator {
     /// [`step_value`](Self::step_value), and the first `N` elements of that value, which is only
     /// taken apart. They are `undefined` where it has fewer.
     pub fn step_elements<const N: usize>(&mut self) -> Completion<Option<[Value; N]>> {
-        let mut pair = None;
-        if let Steps::Entries(entries) = &mut self.steps {
-            let Some((key, value)) = entries.next() else {
-                self.done = true;
-                return Ok(None);
-            };
-            pair = Some((key.to_value(), value));
-        } else if matches!(self.steps, Steps::BuiltIn)
-            && let Some(Slots::Iterator(iterator)) = self.iterator.as_object().map(Object::slots)
-            && iterator.has_entries()
-            && intrinsics().iterates_arrays_as_set_up()
-        {
-            pair = iterator.advance_entry().inspect_err(|_| self.done = true)?;
-            if pair.is_none() {
-                self.done = true;
-                return Ok(None);
+        match self.step_entry()? {
+            Step::Entry(key, value) => {
+                let mut taken = [const { Value::Undefined }; N];
+                // These are known when `N` is, unlike with an iterator over both.
+                if N > 0 {
+                    taken[0] = key;
+                }
+                if N > 1 {
+                    taken[1] = value;
+                }
+                Ok(Some(taken))
             }
+            Step::Value(value) => take_elements(&value).map(Some),
+            Step::Done => Ok(None),
         }
-        if let Some((key, value)) = pair {
-            let mut entry = [key, value].into_iter();
-            return Ok(Some(std::array::from_fn(|_| {
-                entry.next().unwrap_or_default()
-            })));
-        }
-        let value = self.step_value()?;
-        value.map(|it| take_elements(&it)).transpose()
+    }
+
+    /// [`step_value`](Self::step_value) for a caller that only wants the first two elements of
+    /// each value, by reading them or by iterating it. If the value is an array of two that nothing
+    /// else has, it isn't made.
+    #[inline]
+    pub(crate) fn step_entry(&mut self) -> Completion<Step> {
+        let entry = match &mut self.steps {
+            Steps::Entries(entries) => entries.next().map(|(key, value)| (key.to_value(), value)),
+            Steps::Collection(cursor, Items::Entries)
+                if intrinsics().iterates_arrays_as_set_up() =>
+            {
+                cursor.next()
+            }
+            Steps::BuiltIn
+                if let Some(Slots::Iterator(iterator)) =
+                    self.iterator.as_object().map(Object::slots)
+                    && iterator.has_entries()
+                    && intrinsics().iterates_arrays_as_set_up() =>
+            {
+                iterator.advance_entry().inspect_err(|_| self.done = true)?
+            }
+            _ => return Ok(self.step_value()?.map_or(Step::Done, Step::Value)),
+        };
+        self.done = entry.is_none();
+        Ok(entry.map_or(Step::Done, |(key, value)| Step::Entry(key, value)))
     }
 
     /// The next value while destructuring: `undefined` once it is done.
@@ -418,7 +488,10 @@ impl Iterator {
 
     /// `IteratorClose` with a normal completion.
     pub fn close(&self) -> Completion<()> {
-        if matches!(self.steps, Steps::Array(..) | Steps::Entries(_)) {
+        if matches!(
+            self.steps,
+            Steps::Array(..) | Steps::Entries(_) | Steps::Collection(..)
+        ) {
             return Ok(());
         }
         let method = get_method_at(&self.iterator, site!("return"))?;

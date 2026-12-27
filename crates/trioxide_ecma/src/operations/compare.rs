@@ -309,7 +309,7 @@ pub fn instanceof_operator(value: &Value, target: &Value) -> Completion<bool> {
 }
 
 /// `OrdinaryHasInstance`.
-pub(crate) fn ordinary_has_instance(constructor: &Value, value: &Value) -> Completion<bool> {
+pub fn ordinary_has_instance(constructor: &Value, value: &Value) -> Completion<bool> {
     let Some(function) = constructor.as_callable() else {
         return Ok(false);
     };
