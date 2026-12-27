@@ -954,7 +954,11 @@ pub(crate) fn then(promise: &Value, on_fulfilled: Value, on_rejected: Value) -> 
         own_capability(Some(object))
     } else {
         let constructor = crate::species_constructor(object, &intrinsics().promise())?;
-        new_promise_capability(&constructor.into())?
+        if constructor == intrinsics().promise() {
+            own_capability(Some(object))
+        } else {
+            new_promise_capability(&constructor.into())?
+        }
     };
     let result = capability.promise.clone();
     perform_promise_then(object, on_fulfilled, on_rejected, Some(capability));

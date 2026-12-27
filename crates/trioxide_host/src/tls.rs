@@ -43,19 +43,19 @@ mod server;
 mod sessions;
 mod socket;
 
-/// `tls.Server`, for that of `node:https`.
-#[cfg(feature = "https")]
+/// `tls.Server`, for those of `node:http2` and `node:https`.
+#[cfg(any(feature = "http2_secure", feature = "https"))]
 pub(crate) fn server() -> Completion<js::Object> {
     Ok(socket::classes()?.server.constructor.clone())
 }
 
-pub use self::exports::{client_exports, exports, option_exports, server_exports};
+#[cfg(any(feature = "http2_client", feature = "https"))]
+pub(crate) use self::connect::connect_with;
+pub use self::exports::{client_exports, exports, option_exports};
+#[cfg(any(feature = "http2_secure", feature = "https"))]
+pub(crate) use self::listener::start as start_server;
 #[cfg(feature = "https")]
-pub(crate) use self::{
-    connect::{connect_with, is_usual_check},
-    listener::start as start_server,
-    options::is_view,
-};
+pub(crate) use self::{connect::is_usual_check, options::is_view};
 
 fn provider() -> Arc<CryptoProvider> {
     #[expect(

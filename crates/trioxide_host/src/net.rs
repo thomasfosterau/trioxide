@@ -10,8 +10,10 @@ mod state;
 
 #[cfg(any(feature = "http1", feature = "tls"))]
 pub(crate) use self::servers::start as start_server;
+#[cfg(any(feature = "http1_client", feature = "http2"))]
+pub(crate) use self::socket::can_consume;
 #[cfg(feature = "http1_client")]
-pub(crate) use self::socket::{can_consume, connect_by, has_pending};
+pub(crate) use self::socket::{connect_by, has_pending};
 #[cfg(feature = "http1")]
 pub(crate) use self::{
     servers::close as close_server,
@@ -146,13 +148,6 @@ pub(crate) fn normalize(arguments: &[Value]) -> Completion<(Value, Option<Value>
     Ok((options.into(), callback))
 }
 
-/// `_normalize(args)`: the same as a list.
-fn normalize_list(call: &Call<'_>) -> Completion {
-    let arguments = js::create_list_from_array_like(call.borrowed(0))?;
-    let (options, callback) = normalize(&arguments)?;
-    Ok(js::create_array_from_list([options, callback.unwrap_or(Value::Null)]).into())
-}
-
 fn version_of(call: &Call<'_>) -> Completion<u32> {
     let text = js::to_string(call.borrowed(0))?.to_string();
     Ok(tcp::version_of(&text).into())
@@ -257,23 +252,15 @@ pub fn exports(_: &Call<'_>) -> Completion {
 pub fn internals(_: &Call<'_>) -> Completion {
     let exports = crate::exports!({
         let exports = Object::new();
-        let consume = socket::CONSUME.with(Clone::clone);
-        exports.define_value("kConsume", consume, Attributes::ALL);
         exports.define_functions(&[
             ("_acceptWith", 2, servers::accept_with),
             ("_bind", 4, servers::bind),
-            ("_consume", 2, socket::consume),
             ("_descriptorOf", 1, socket::descriptor_of),
             ("_detach", 1, socket::detach),
-            ("_hasPending", 1, socket::has_pending_of),
             ("_hold", 1, servers::hold),
             ("_holdDescriptor", 2, servers::hold_descriptor_of),
-            ("_normalize", 1, normalize_list),
             ("_passOn", 1, servers::pass_on),
-            ("_putOnTopOf", 2, socket::put_on_top_of),
-            ("_refresh", 1, socket::refresh_socket),
             ("_socketOf", 1, socket::socket_of),
-            ("_startReading", 1, socket::start_reading_of),
             ("_stopReading", 1, socket::stop_reading_of),
         ]);
         exports

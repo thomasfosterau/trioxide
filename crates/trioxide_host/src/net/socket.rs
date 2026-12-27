@@ -179,12 +179,6 @@ fn refresh(state: &State) {
     }
 }
 
-/// `_refresh(socket)`: something happened, so its timeout starts again.
-pub(super) fn refresh_socket(call: &Call<'_>) -> Completion {
-    refresh_timeout(call.borrowed(0))?;
-    Ok(Value::Undefined)
-}
-
 /// The same for the library.
 pub(crate) fn refresh_timeout(socket: &Value) -> Completion<()> {
     if let Some(state) = state_of!(socket) {
@@ -250,12 +244,6 @@ pub(crate) fn hold_reading(socket: &Value) -> Completion<()> {
     Ok(())
 }
 
-/// `_startReading(socket)`.
-pub(super) fn start_reading_of(call: &Call<'_>) -> Completion {
-    read_on(call.borrowed(0))?;
-    Ok(Value::Undefined)
-}
-
 /// `_stopReading(socket)`.
 pub(super) fn stop_reading_of(call: &Call<'_>) -> Completion {
     hold_reading(call.borrowed(0))?;
@@ -263,7 +251,7 @@ pub(super) fn stop_reading_of(call: &Call<'_>) -> Completion {
 }
 
 /// Whether `consume_with` has an effect on a socket, which can be any stream of a program.
-#[cfg(feature = "http1_client")]
+#[cfg(any(feature = "http1_client", feature = "http2"))]
 pub(crate) fn can_consume(socket: &Value) -> Completion<bool> {
     js::has_property_at(socket, js::site!(symbol CONSUME.with(Clone::clone)))
 }
@@ -272,19 +260,6 @@ pub(crate) fn can_consume(socket: &Value) -> Completion<bool> {
 pub(crate) fn consume_with(socket: &Value, receive: Value) -> Completion<()> {
     let site = js::site!(symbol CONSUME.with(Clone::clone));
     js::put_value_at(socket, site, receive)
-}
-
-/// `_consume(socket, receive)`: gives the socket's data to `receive`, or back to its stream if that
-/// is null.
-pub(super) fn consume(call: &Call<'_>) -> Completion {
-    consume_with(call.borrowed(0), call.argument(1))?;
-    Ok(Value::Undefined)
-}
-
-/// `_hasPending(socket)`: whether something arrived that the program doesn't know of yet, even if
-/// it's the end.
-pub(super) fn has_pending_of(call: &Call<'_>) -> Completion {
-    Ok(has_pending(call.borrowed(0))?.into())
 }
 
 /// The same for the library.
@@ -303,12 +278,6 @@ pub(super) fn descriptor_of(call: &Call<'_>) -> Completion {
     } else {
         tcp::descriptor(handle).into()
     })
-}
-
-/// `_putOnTopOf(socket, inner)`: gives a socket the addresses of the stream that has its data.
-pub(super) fn put_on_top_of(call: &Call<'_>) -> Completion {
-    put_on(call.borrowed(0), call.argument(1))?;
-    Ok(Value::Undefined)
 }
 
 /// The same for the library.

@@ -12,7 +12,7 @@ use trioxide_ecma::{
 };
 
 use crate::errors;
-#[cfg(feature = "tcp")]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) use encoding::append;
 #[cfg(feature = "http1")]
 pub(crate) use encoding::byte_length;

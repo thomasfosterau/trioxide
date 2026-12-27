@@ -19,7 +19,11 @@ use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, JsStrin
 
 pub(crate) use self::response::{detail, timeline};
 #[cfg(feature = "https")]
-pub(crate) use self::server::{define_methods as define_server_methods, serve};
+pub(crate) use self::server::define_methods as define_server_methods;
+#[cfg(any(feature = "http2_secure", feature = "https"))]
+pub(crate) use self::server::serve;
+#[cfg(feature = "http2_secure")]
+pub(crate) use self::server::{close as close_server, close_idle as close_idle_connections};
 use crate::{
     access::{get, put},
     errors::{MAX_SAFE_INTEGER, check_integer},
@@ -307,39 +311,6 @@ pub fn exports(_: &Call<'_>) -> Completion {
             }),
             Attributes::ALL,
         );
-        exports
-    });
-    Ok(exports.into())
-}
-
-/// `inherit(constructor, parent, members)`: makes a function a class with these methods.
-fn inherit(call: &Call<'_>) -> Completion {
-    let (constructor, parent) = (call.borrowed(0), call.borrowed(1));
-    let prototype = get!(constructor, "prototype");
-    let (Value::Object(own), Value::Object(class)) = (&prototype, constructor) else {
-        return Ok(Value::Undefined);
-    };
-    own.set_prototype_of(get!(parent, "prototype").as_object().cloned())?;
-    class.set_prototype_of(parent.as_object().cloned())?;
-    let members = js::to_object(call.borrowed(2))?;
-    for key in members.own_property_keys()? {
-        if let Some(member) = members.get_own_property(&key)? {
-            own.define_own_property(&key, member.into())?;
-        }
-    }
-    Ok(Value::Undefined)
-}
-
-/// `internal/http/messages`: what the modules of `node:https` and `node:http2` need of this one.
-pub fn internals(_: &Call<'_>) -> Completion {
-    let exports = crate::exports!({
-        let exports = Object::new();
-        exports.define_functions(&[
-            ("_serve", 3, server::serve_any),
-            ("inherit", 3, inherit),
-            ("validateHeaderName", 2, validate_name),
-        ]);
-        exports.define_value("_serverMembers", server::members(), Attributes::ALL);
         exports
     });
     Ok(exports.into())

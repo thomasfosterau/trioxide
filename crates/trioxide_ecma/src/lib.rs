@@ -72,6 +72,7 @@ mod realm;
 mod record;
 mod replicas;
 mod site;
+mod small;
 mod string;
 mod table;
 mod tag;
@@ -105,7 +106,7 @@ pub use self::{
         known_unboxed, unboxed,
     },
     builtins::{
-        collections::map_with,
+        collections::{map_delete, map_get, map_with},
         common::CommonMethod,
         direct::{
             call_has_own_property, count_object_names, has_own_property, is_object_of,
@@ -135,6 +136,7 @@ pub use self::{
         },
         typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
+        wire::{WireHooks, WireReader, WireSource, WireWriter},
     },
     called::CalledAs,
     class::{
@@ -178,7 +180,10 @@ pub use self::{
         make_or_start, native_closure, native_function, passing, shared_closure,
     },
     heap::{Header, collect_garbage},
-    hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
+    hooks::{
+        AsyncHooks, AsyncOperation, bind_async_operation, end_operation, set_async_hooks,
+        set_hears_promises,
+    },
     host::{
         Embedder, EventSource, LoopTimes, begin_with_ticks, bind_task, clear_host_timer, embed,
         enter, flush_output, has_events, keep_running, loop_times, next_tick, now,
@@ -203,15 +208,15 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        Deferred, ErrorKind, async_iterator_prototype, coded_error, dom_exception, error_object,
-        iterator_prototype, native_class, native_method, prototype_for, set_error_code,
-        shared_symbol,
+        Deferred, ErrorKind, WeakReference, async_iterator_prototype, coded_error, describe,
+        dom_exception, error_object, iterator_prototype, native_class, native_method,
+        prototype_for, set_error_code, shared_symbol,
     },
     list::{
-        Elements, JoinedText, List, ListIteration, ListKey, ListPart, ListView, OptionalBigInt,
-        OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed, added,
-        array_length, is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value,
-        limit_below, limit_up_to, spread_into,
+        Elements, JoinedText, List, ListIteration, ListKey, ListPart, ListView, Local,
+        OptionalBigInt, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed,
+        added, array_length, is_at_least, is_at_most, is_greater, is_less, is_newer,
+        is_newer_value, limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
@@ -238,6 +243,7 @@ pub use self::{
         InstanceSite, Run, Site, get_length, get_number_at, get_numbers_length, get_v_at,
         has_property_at, put_number_at, put_value_at, put_values_at,
     },
+    small::{NullableSmall, Small, SmallVariable},
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},

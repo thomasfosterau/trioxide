@@ -1184,7 +1184,10 @@ impl Inspector {
         let mut stack = match get_v_at(&this, site!("stack")) {
             Ok(Value::String(stack)) if !stack.is_empty() => stack.to_string(),
             // The prototype doesn't have it.
-            Ok(Value::Undefined) if let Some(stack) = crate::error::stack_of(object) => {
+            Ok(Value::Undefined)
+                if !matches!(object.get_own_property(&key!("stack")), Ok(Some(_)))
+                    && let Some(stack) = crate::error::stack_of(object) =>
+            {
                 stack.to_string()
             }
             _ => {

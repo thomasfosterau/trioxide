@@ -114,26 +114,23 @@ fn matches_1(
 }
 fn year_direct(text: js::Tag) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
-    return Ok(
-        js::OptionalString::declared('chain1: {
-            ({
-                let base = js::Instance::<
-                    List,
-                >::found(
-                    js::regexp_exec!(
-                        "^(\\d{4})-\\d{2}$", "", Some(js::Matcher::new(matches_1, 1, &
-                        [])), & text.text(& crate ::TAGS).known_string(), false
-                    )?,
-                );
-                if base.is_nullish() {
-                    break 'chain1 js::Value::Undefined;
-                }
-                base.known()
-            })
-                .at(1.0)
-                .value()
-        })?,
-    );
+    return Ok('chain1: {
+        ({
+            let base = js::Instance::<
+                List,
+            >::found(
+                js::regexp_exec!(
+                    "^(\\d{4})-\\d{2}$", "", Some(js::Matcher::new(matches_1, 1, & [])),
+                    & text.text(& crate ::TAGS).known_string(), false
+                )?,
+            );
+            if base.is_nullish() {
+                break 'chain1 js::OptionalString::UNDEFINED;
+            }
+            base.known()
+        })
+            .at(1.0)
+    });
 }
 #[doc = "/^[a-z][\\w-]*$/i"]
 fn matches_2(

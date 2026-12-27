@@ -132,6 +132,21 @@ pub fn map_with(map: &Value, key: Value, value: Value) -> Option<Object> {
     Some(Object::with_slots(Some(prototype), Slots::Map(table)))
 }
 
+/// What a `Map` has for a key. `None` for another value.
+pub fn map_get(map: &Value, key: &Value) -> Option<Value> {
+    match map.as_object()?.slots() {
+        Slots::Map(table) => table.get(key),
+        _ => None,
+    }
+}
+
+/// Deletes the entry of a `Map` for a key, if it is one that has it.
+pub fn map_delete(map: &Value, key: &Value) {
+    if let Some(Slots::Map(table)) = map.as_object().map(Object::slots) {
+        table.delete(key);
+    }
+}
+
 #[cold]
 fn wrong_receiver(class: &str, method: &str, this: &Value) -> Throw {
     let kind = if method == "size" { "get " } else { "" };

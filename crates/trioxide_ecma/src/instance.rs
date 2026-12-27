@@ -319,6 +319,13 @@ fn copy_of<T: Clone>(cell: &Cell<T>) -> T {
 #[derive(Default)]
 pub struct Field<T: Default>(Cell<T>);
 
+impl<T: Default + Clone> Clone for Field<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self::new(self.get())
+    }
+}
+
 impl<T: Default + Clone> Field<T> {
     /// A field with a value.
     #[inline]

@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The name of a host as in a URL, or empty.
-pub(super) fn domain_to_ascii(domain: &JsString) -> JsString {
+pub(crate) fn domain_to_ascii(domain: &JsString) -> JsString {
     match Url::parse(&format!("ws://{domain}")) {
         Ok(url) => quirks::hostname(&url).into(),
         Err(_) => JsString::empty(),

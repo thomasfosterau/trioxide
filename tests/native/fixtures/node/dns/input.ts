@@ -118,6 +118,7 @@ export async function main() {
   await call('A', (done) => resolver.resolve4('a.test', done));
   await call('A with times', (done) => resolver.resolve4('A.test', { ttl: true }, done));
   await call('AAAA', (done) => resolver.resolve6('a.test', done));
+  await call('MX with times', (done) => (resolver as any).resolveMx('a.test', { ttl: true }, done));
   await call('by default', (done) => resolver.resolve('a.test', done));
   for (const type of ['MX', 'TXT', 'NS', 'SOA', 'CAA', 'ANY']) {
     await call(type, (done) => resolver.resolve('a.test', type, done));
@@ -150,7 +151,49 @@ export async function main() {
   console.log(await promises.resolve4('a.test'), await promisify(dns.resolve6)('a.test'));
   await call('shared', (done) => dns.resolveNs('a.test', done));
 
+  // Classes that extend them, and what the functions look like.
+  class Own extends Resolver {
+    constructor() {
+      super({ tries: 1, timeout: 50 });
+    }
+  }
+  const extended = new Own();
+  extended.setServers([`127.0.0.1:${port}`]);
+  console.log(extended instanceof Resolver, Object.getPrototypeOf(Resolver).name, Resolver.length, promises.Resolver.name);
+  await call('extended', (done) => extended.resolve4('a.test', done));
+  await call('by name', (done) => dns.resolve('a.test', 'MX', done));
+  console.log(Object.keys(Resolver.prototype).join(' '), Object.keys(promises.Resolver.prototype).join(' '));
+  for (const own of [dns, promises] as any[]) {
+    const functions = Object.keys(own).filter((name) => typeof own[name] === 'function' && name !== 'Resolver');
+    console.log(functions.map((name) => `${name}: ${own[name].name} ${own[name].length}`).join('\n'));
+  }
+  console.log(await promisify(dns.lookupService)('127.0.0.1', 80).then((found: any) => Object.keys(found)));
+  let isLater = false;
+  const stopped = call('cancelled later', (done) =>
+    extended.resolve4('silent.test', (error) => done(error, isLater)),
+  );
+  extended.cancel();
+  isLater = true;
+  await stopped;
+  await promises.reverse('a.test').catch((error) => console.log(describe(error)));
+
   // Servers and other options.
+  resolver.setServers(['127.0.0.1:53', '2001:DB8::A']);
+  console.log(resolver.getServers());
+  attempt('no such servers', () => resolver.setServers(['1.1.1.1:x']));
+  attempt('no such servers', () => resolver.setServers([5 as any]));
+  attempt('local address', () => resolver.setLocalAddress('127.0.0.1', '::1'));
+  attempt('local address', () => resolver.setLocalAddress('a'));
+  attempt('local address', () => resolver.setLocalAddress('127.0.0.1', '127.0.0.2'));
+  attempt('largest timeout', () => new Resolver({ maxTimeout: -1 } as any));
+  attempt('without new', () => (Resolver as any)());
+  attempt('lookup options', () => dns.lookup('a', 'b' as any, () => {}));
+  attempt('lookup family', () => dns.lookup('a', 5, () => {}));
+  attempt('lookup order', () => dns.lookup('a', { order: 'other' as any }, () => {}));
+  attempt('lookup all', () => dns.lookup('a', { all: 1 } as any, () => {}));
+  attempt('lookup with promises', () => promises.lookup('a', { family: 'IPv4' } as any));
+  attempt('missing', () => (promises as any).lookupService('127.0.0.1'));
+  attempt('null byte', () => dns.lookup('a\0b', () => {}));
   resolver.setServers(['1.1.1.1', '[2001:db8::1]:53', '2001:db8::2', '[2001:db8::3]:5353', '8.8.8.8:5353']);
   console.log(resolver.getServers());
   attempt('servers', () => resolver.setServers(['a.test']));
