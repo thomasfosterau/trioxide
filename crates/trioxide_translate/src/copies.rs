@@ -242,7 +242,10 @@ impl Copies {
             let body = &module.program.body;
             for (statement, it) in body.iter().enumerate() {
                 let Some(id) = declared(it) else { continue };
-                let is_generic = generics.contains(function_name(&id.name));
+                let name = function_name(&id.name);
+                // `name$key_…` is a copy of it that `named_keys.rs` in `trioxide` makes.
+                let name = name.split_once("$key_").map_or(name, |(name, _)| name);
+                let is_generic = generics.contains(name);
                 let Some(symbol) = id.symbol_id.get().filter(|_| is_generic) else {
                     continue;
                 };

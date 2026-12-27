@@ -32,6 +32,7 @@ mod generics;
 mod islands;
 mod json_types;
 mod mixins;
+mod named_keys;
 mod one_or_many;
 mod options;
 mod originals;

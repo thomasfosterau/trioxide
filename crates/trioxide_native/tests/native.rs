@@ -347,6 +347,17 @@ fn bundled_code() {
     }
 }
 
+/// Functions that get the name of a property read it like any other, which no output shows.
+#[test]
+fn names_of_properties() {
+    let dir = repo().join("tests/native/fixtures/structs-named-keys");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    let (_, code) = text.split_once("fn group_by_key").unwrap();
+    let code = code.split("\n}\n").next().unwrap();
+    assert!(code.contains(".city"), "{code}");
+    assert!(!code.contains("js::get_element("), "{code}");
+}
+
 /// Classes that extend `Map` and `Set` are structs, and those that extend `Array` leave others alone,
 /// which no output shows.
 #[test]

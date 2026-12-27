@@ -21,7 +21,7 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    declared_names, function_texts, generics, islands, json_types, mixins, one_or_many,
+    declared_names, function_texts, generics, islands, json_types, mixins, named_keys, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -543,7 +543,7 @@ impl Project {
         let classes = mixins::declare(project.graph.modules());
         project.replace_sources(classes);
         project.analyse();
-        if project.describe_types() {
+        if project.describe_types() | project.name_keys() {
             project.analyse();
         }
         for round in 0..NATIVE_ROUNDS {
@@ -592,6 +592,11 @@ impl Project {
             self.graph.set_source(&path, Some(source));
         }
         has_any
+    }
+
+    /// Copies functions for the names of properties that they get. Returns whether there are any.
+    fn name_keys(&mut self) -> bool {
+        named_keys::split(&mut self.graph)
     }
 
     /// Writes the types of variables, and those that calls of `JSON.parse` are declared to return,

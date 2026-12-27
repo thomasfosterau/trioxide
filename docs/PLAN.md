@@ -1150,6 +1150,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   doesn't know use the original. Methods are only copied if no other object can stand in for one of
   their class, functions only at the top of a module, and nothing of a module whose exports the
   program can list is copied for other modules.
+- `groupBy(rows, "city")`, where `groupBy` reads `row[key]`, calls `groupBy$key_1_city` instead, a
+  copy with `row["city"]` (`named_keys.rs` in `trioxide`). A property that is only known when the
+  program runs could be any of an object's, so the rows would have to be objects. This needs no
+  types: it is for parameters that nothing assigns, used as the name of a property or passed on to
+  such a one, and calls that pass a literal. It goes on for a few rounds, because what a copy
+  passes on is a literal as well. A function that gets more than 8 names has no copies, as it
+  probably looks something up in a dictionary. Functions that use `arguments` have none either.
 - `class Player extends Named(Entity)`, where all that `Named` does is return a class that extends
   its parameter, extends a class that is declared right before it instead, `Named$mixin_0`
   (`mixins.rs` in `trioxide`). Each call makes a class of its own in JavaScript too, so only its
