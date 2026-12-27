@@ -40,12 +40,17 @@ pub(crate) struct Event {
     target: RefCell<Option<Object>>,
     /// Of a `CustomEvent`.
     detail: Option<Value>,
+    /// Of an event of a library's class: the class, and what the event has besides.
+    more: Option<(&'static str, Vec<Value>)>,
 }
 
 impl Trace for Event {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         tracer.cell(&self.target);
         self.detail.trace(tracer);
+        if let Some((_, members)) = &self.more {
+            members.trace(tracer);
+        }
     }
 }
 
@@ -65,6 +70,7 @@ impl Event {
             is_passive: Cell::new(false),
             target: RefCell::new(None),
             detail: None,
+            more: None,
         }
     }
 
@@ -532,12 +538,6 @@ fn target_in(value: &Value) -> Completion<(&Object, &EventTarget)> {
         .ok_or_else(|| invalid_this("EventTarget"))
 }
 
-/// `observe_listeners(target, observer)`: [`observe`] for the modules in JavaScript.
-pub fn observe_listeners(call: &Call<'_>) -> Completion {
-    observe(call.borrowed(0), call.argument(1))?;
-    Ok(Value::Undefined)
-}
-
 /// Calls `observer` with the type of a listener of `target` that comes or goes, how many there are
 /// now and whether one came.
 pub fn observe(target: &Value, observer: Value) -> Completion<()> {
@@ -675,6 +675,41 @@ pub fn dispatch_value(
         .and_then(|object| Some((object, event_of(object)?)));
     run_listeners(target, own, kind, value, known);
     Ok(())
+}
+
+/// What `new Event(type, options)` reads of its options.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EventFlags {
+    /// `bubbles`.
+    pub bubbles: bool,
+    /// `cancelable`.
+    pub is_cancelable: bool,
+    /// `composed`.
+    pub is_composed: bool,
+}
+
+/// An event of a library's class that extends `Event`, with what it has besides.
+#[must_use]
+pub fn create_event(
+    prototype: Object,
+    kind: JsString,
+    flags: EventFlags,
+    class: &'static str,
+    members: Vec<Value>,
+) -> Value {
+    let mut event = Event::new(kind, false);
+    event.bubbles.set(flags.bubbles);
+    event.is_cancelable.set(flags.is_cancelable);
+    event.is_composed = flags.is_composed;
+    event.more = Some((class, members));
+    Object::with_slots(Some(prototype), Slots::Event(Box::new(event))).into()
+}
+
+/// What an event that [`create_event`] made has at this place, unless it's of another class.
+#[must_use]
+pub fn event_member(event: &Value, class: &str, index: usize) -> Option<Value> {
+    let (own, members) = event_of(event.as_object()?)?.more.as_ref()?;
+    members.get(index).filter(|_| *own == class).cloned()
 }
 
 /// The value of an `on…` property.
@@ -900,6 +935,12 @@ pub fn abort_signal(signal: &Value, reason: Value) {
     }
 }
 
+/// Why a signal was aborted, if it was.
+#[must_use]
+pub fn abort_reason(signal: &Value) -> Option<Value> {
+    signal_of(signal.as_object()?)?.reason.borrow().clone()
+}
+
 /// The reason for `abort(reason)`.
 fn reason_or_default(reason: Value) -> Value {
     match reason {
@@ -1008,20 +1049,15 @@ fn any(call: &Call<'_>) -> Completion {
     Ok(result.into())
 }
 
-/// `follow_signal(signal)`: a new signal that is aborted by a listener of `signal`, which isn't
-/// aborted yet, or `undefined` for another object. It lives on by itself only while something listens
-/// to it.
-pub fn follow_signal(call: &Call<'_>) -> Completion {
-    let Some(source) = call.borrowed(0).as_object() else {
-        return Ok(Value::Undefined);
-    };
+/// A new signal that is aborted by a listener of `signal`, which isn't aborted yet, or nothing for
+/// another object. It lives on by itself only while something listens to it.
+#[must_use]
+pub fn follow_signal(signal: &Value) -> Option<Value> {
+    let source = signal.as_object()?;
+    let target = target_of(source)?;
+    target.signal.as_ref()?;
     let result = new_signal();
-    let (Some(target), Some(own)) = (target_of(source), signal_of(&result)) else {
-        return Ok(Value::Undefined);
-    };
-    if target.signal.is_none() {
-        return Ok(Value::Undefined);
-    }
+    let own = signal_of(&result)?;
     own.sources.borrow_mut().push(source.clone());
     own.is_listener.set(true);
     let follower = result.downgrade();
@@ -1045,7 +1081,7 @@ pub fn follow_signal(call: &Call<'_>) -> Completion {
         takes_value: false,
     };
     add_listener(source, target, listener);
-    Ok(result.into())
+    Some(result.into())
 }
 
 /// `AbortSignal.timeout(delay)`. The timer doesn't keep the program running.

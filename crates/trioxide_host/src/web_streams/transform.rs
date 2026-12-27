@@ -272,6 +272,22 @@ pub(crate) fn native(transformer: Rc<dyn Native>) -> Completion<Stream> {
     Ok(stream)
 }
 
+/// `new TransformStream()`, which changes nothing.
+#[cfg(feature = "fetch")]
+pub(crate) fn identity() -> Completion<Stream> {
+    struct Identity;
+    impl Native for Identity {
+        fn transform(&self, stream: &Stream, chunk: Value) -> Completion<()> {
+            enqueue(stream, chunk)
+        }
+
+        fn flush(&self, _: &Stream) -> Completion<()> {
+            Ok(())
+        }
+    }
+    native(Rc::new(Identity))
+}
+
 /// One that only has two streams, which were transferred.
 pub(crate) fn join(readable: &readable::Stream, writable: &writable::Stream) -> Stream {
     let stream = Instance::new(Transform {

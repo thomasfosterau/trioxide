@@ -12,9 +12,8 @@ use crate::{
     error,
     instance::Instance,
     is_array, length_of_array_like,
-    operations::{MAX_LENGTH, check_length},
-    string::{Piece, StringBuilder},
     task::{Task, Tasks},
+    text_writer::{Separated, TextWriter},
 };
 
 impl<T: ListElement> Contents<T> {
@@ -54,66 +53,6 @@ impl<T: ListElement> Contents<T> {
             sparse.add_holes(end..new);
             self.dense.lengthen(new);
         }
-    }
-}
-
-/// The text of a list that is joined while its elements are made.
-#[derive(Debug)]
-pub struct JoinedText<'s> {
-    separator: &'s str,
-    /// How many code units the separator has.
-    separator_length: usize,
-    text: StringBuilder,
-    /// How many separators there are.
-    separators: u32,
-    /// The length, also of what is left out as it is too long.
-    length: usize,
-}
-
-impl<'s> JoinedText<'s> {
-    pub(super) fn new(separator: &'s str, count: usize) -> Self {
-        Self {
-            separator,
-            separator_length: separator.encode_utf16().count(),
-            text: StringBuilder::with_capacity(count * (separator.len() + 4)),
-            separators: 0,
-            length: 0,
-        }
-    }
-
-    /// Adds the separators before an index.
-    pub(super) fn separate(&mut self, index: u32) {
-        while self.separators < index {
-            self.separators += 1;
-            self.length += self.separator_length;
-            if self.length <= MAX_LENGTH {
-                self.text.push_str(self.separator);
-            }
-        }
-    }
-
-    /// Adds an element.
-    #[inline]
-    pub fn add<E: ListElement>(&mut self, element: &E) -> Completion<()> {
-        if !element.is_nullish() {
-            self.push_pieces(&[Piece::Text(&element.text()?)]);
-        }
-        Ok(())
-    }
-
-    #[inline]
-    pub(crate) fn push_pieces<const N: usize>(&mut self, pieces: &[Piece<'_>; N]) {
-        self.length += pieces.iter().map(|piece| piece.len()).sum::<usize>();
-        if self.length <= MAX_LENGTH {
-            self.text.push_pieces(pieces);
-        }
-    }
-
-    /// The text of a list of this length.
-    pub(super) fn finish(mut self, length: u32) -> Completion<JsString> {
-        self.separate(length.saturating_sub(1));
-        check_length(self.length)?;
-        Ok(self.text.finish())
     }
 }
 
@@ -267,16 +206,30 @@ impl<L: List> Instance<L> {
     pub fn map_joined(
         &self,
         separator: &str,
-        mut callback: impl FnMut(L::Element, f64, &mut JoinedText<'_>) -> Completion<()>,
+        callback: impl FnMut(L::Element, f64, &mut TextWriter) -> Completion<()>,
     ) -> Completion<JsString> {
+        let mut text = TextWriter::new();
+        self.write_joined(&mut text, separator, callback)?;
+        text.finish()
+    }
+
+    /// Adds that to a text.
+    #[inline]
+    pub fn write_joined(
+        &self,
+        text: &mut TextWriter,
+        separator: &str,
+        mut callback: impl FnMut(L::Element, f64, &mut TextWriter) -> Completion<()>,
+    ) -> Completion<()> {
         let length = self.length();
-        let mut joined = JoinedText::new(separator, self.elements().count());
+        let mut joined = Separated::new(text, separator);
         self.visit(|element, index| {
             joined.separate(index);
-            callback(element, f64::from(index), &mut joined)?;
+            callback(element, f64::from(index), joined.text)?;
             Ok(ControlFlow::<()>::Continue(()))
         })?;
-        joined.finish(length)
+        joined.separate(length.saturating_sub(1));
+        Ok(())
     }
 
     /// `list.map(callback)`, if that calls async functions whose promises nothing else sees.

@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    Completion, Holder, Throw, Value,
+    Completion, Holder, JsString, Throw, Value,
     environment::{Binding, uninitialized},
     error::type_error,
     heap::{self, Freed, Header},
@@ -452,6 +452,52 @@ impl ValueLink {
     #[inline]
     pub fn peek(&self) -> &Value {
         peek_at(&self.0)
+    }
+}
+
+/// A field that can hold any value.
+pub trait ValuePlace {
+    /// The cell with the value.
+    #[doc(hidden)]
+    fn cell(&self) -> &Cell<Value>;
+
+    /// Its value.
+    #[doc(hidden)]
+    #[inline]
+    fn held(&self) -> Value {
+        copy_of(self.cell())
+    }
+
+    /// Has `change` change the String that this holds, if it holds one. It must not run code of
+    /// the program.
+    #[doc(hidden)]
+    #[inline]
+    fn update_text<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> Option<R> {
+        // SAFETY: nothing else has a reference to what is in the cell while `change` runs.
+        match unsafe { &mut *self.cell().as_ptr() } {
+            Value::String(text) => Some(change(text)),
+            _ => None,
+        }
+    }
+
+    /// Has this hold a String, which is no newer node.
+    #[doc(hidden)]
+    fn set_text(&self, text: JsString) {
+        let _old = self.cell().replace(Value::String(text));
+    }
+}
+
+impl ValuePlace for ValueLink {
+    #[inline]
+    fn cell(&self) -> &Cell<Value> {
+        &self.0
+    }
+}
+
+impl ValuePlace for Field<Value> {
+    #[inline]
+    fn cell(&self) -> &Cell<Value> {
+        &self.0
     }
 }
 

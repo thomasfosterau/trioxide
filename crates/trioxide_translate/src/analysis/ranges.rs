@@ -325,6 +325,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     structs::Assigned::Result(function) => {
                         How::Copy(Place::Result(module, function))
                     }
+                    structs::Assigned::Field(of, index) => How::Copy(Place::Field(of.0, index)),
                     structs::Assigned::Undefined => How::Undefined,
                     structs::Assigned::Known(_) => How::Unknown,
                 };

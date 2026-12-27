@@ -528,13 +528,19 @@ impl Properties {
     /// No properties. The objects of the realm are one of a kind, so they don't share keys.
     #[inline]
     pub(crate) fn new() -> Self {
+        #[cold]
+        #[inline(never)]
+        fn of_realm() -> Properties {
+            Properties {
+                keys: Keys::own(Box::new(OwnKeys::new(Vec::new(), MAX_SHARES)), false),
+                slots: ThinVec::new(),
+            }
+        }
+
         if heap::is_started() {
             return Self::default();
         }
-        Self {
-            keys: Keys::own(Box::new(OwnKeys::new(Vec::new(), MAX_SHARES)), false),
-            slots: ThinVec::new(),
-        }
+        of_realm()
     }
 
     /// The properties of `shape` with these values, as many as it has keys. More are likely.

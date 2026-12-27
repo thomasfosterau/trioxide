@@ -159,11 +159,8 @@ pub fn given_specifiers<'a>(
     it: &ImportExpression<'a>,
 ) -> Option<Vec<&'a str>> {
     // Code in texts could call it too.
-    if scoping
-        .root_unresolved_references()
-        .keys()
-        .any(|name| matches!(name.as_str(), "eval" | "arguments"))
-    {
+    let unresolved = scoping.root_unresolved_references();
+    if unresolved.keys().any(|name| name == "eval") {
         return None;
     }
     let Expression::Identifier(id) = it.source.without_parentheses() else {
@@ -186,6 +183,17 @@ pub fn given_specifiers<'a>(
     };
     let index = params.items.iter().position(|it| it.span == own.span)?;
     let function = nodes.parent_id(list);
+    // `arguments[0] = name` can assign to the parameter.
+    let mut arguments = unresolved
+        .iter()
+        .filter(|(name, _)| *name == "arguments")
+        .flat_map(|(_, references)| references);
+    if arguments.any(|it| {
+        let node = scoping.get_reference(*it).node_id();
+        nodes.ancestor_ids(node).any(|it| it == function)
+    }) {
+        return None;
+    }
     let symbol = match (nodes.kind(function), nodes.parent_kind(function)) {
         (AstKind::ArrowFunctionExpression(_), AstKind::VariableDeclarator(it)) => {
             it.id.get_binding_identifier()?.symbol_id.get()?

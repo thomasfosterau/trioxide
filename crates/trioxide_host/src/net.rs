@@ -14,8 +14,10 @@ pub(crate) use self::servers::start as start_server;
 pub(crate) use self::servers::{At, accept_by, bind, hold_descriptor, pass_on};
 #[cfg(any(feature = "http1_client", feature = "http2"))]
 pub(crate) use self::socket::can_consume;
+#[cfg(any(feature = "http1_client", feature = "websocket"))]
+pub(crate) use self::socket::connect_by;
 #[cfg(feature = "http1_client")]
-pub(crate) use self::socket::{connect_by, has_pending};
+pub(crate) use self::socket::has_pending;
 #[cfg(feature = "http1")]
 pub(crate) use self::{
     servers::close as close_server,

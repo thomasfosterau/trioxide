@@ -276,9 +276,15 @@ impl<S: 'static, O> SharedOrOwn<S, O> {
 impl<S: 'static, O> Drop for SharedOrOwn<S, O> {
     #[inline]
     fn drop(&mut self) {
+        /// Apart, so that what is mostly shared takes one check where it is dropped.
+        #[inline(never)]
+        fn free<O>(own: *mut u8) {
+            // SAFETY: only `drop` calls this, with its box, and nothing uses that after this.
+            drop(unsafe { Box::from_raw(own.cast::<O>()) });
+        }
+
         if self.tags() & Self::OWN != 0 {
-            // SAFETY: the tag says that it is the box, and nothing uses it after this.
-            drop(unsafe { Box::from_raw(self.untagged().cast::<O>()) });
+            free::<O>(self.untagged());
         }
     }
 }

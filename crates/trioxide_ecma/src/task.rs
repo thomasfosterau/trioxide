@@ -23,8 +23,9 @@ use crate::{
     function::closure,
     function_result, get_v_at,
     heap::{self, Header},
-    instance::{Counted, Cyclic, Instance, Links},
+    instance::{Counted, Cyclic, Instance, Links, Nullable},
     keeping::{Report, Variable},
+    list::List,
     promise::{self, Follow, Handler, Reaction, Reactions},
     realm::intrinsics,
     site,
@@ -211,9 +212,10 @@ impl Counted for Rc<dyn Settles> {
 }
 
 /// The promise of a call of an async function that returns a `T`.
-pub struct Task<T: 'static>(Instance<Fields<T>>);
+pub struct Task<T: 'static>(Instance<Promised<T>>);
 
-struct Fields<T> {
+/// The same promise as a value that programs keep in variables and fields, and compare.
+pub struct Promised<T> {
     settlement: Settlement,
     /// What the function returned, unless that could be a promise.
     result: Cell<Option<T>>,
@@ -225,7 +227,7 @@ struct Fields<T> {
 /// one.
 pub type Reports<T> = fn(&T, &mut Links<'_, '_>);
 
-impl<T: 'static> Cyclic for Fields<T> {
+impl<T: 'static> Cyclic for Promised<T> {
     fn header(&self) -> &Header {
         &self.settlement.header
     }
@@ -233,8 +235,8 @@ impl<T: 'static> Cyclic for Fields<T> {
     fn trace(&self, links: &mut Links<'_, '_>) {
         links.tracer().cell(&self.settlement.state);
         if let Some(reports) = self.reports.get()
-            && links.is_visiting()
             && let Some(result) = self.result.take()
+            && links.is_visiting()
         {
             reports(&result, links);
             self.result.set(Some(result));
@@ -242,9 +244,67 @@ impl<T: 'static> Cyclic for Fields<T> {
     }
 }
 
-impl<T: 'static> Settles for Fields<T> {
+impl<T: 'static> Settles for Promised<T> {
     fn settlement(&self) -> &Settlement {
         &self.settlement
+    }
+}
+
+impl<T: 'static> Promised<T> {
+    /// `new Promise(executor)`. `executor` gets the promise, and makes the functions that settle
+    /// it. If the collector has to see what it is for, `reports` lets it.
+    pub fn executed(
+        reports: Option<Reports<T>>,
+        executor: impl FnOnce(&Instance<Self>) -> Completion,
+    ) -> Instance<Self> {
+        let task = Task::of(State::default(), None);
+        task.0.reports.set(reports);
+        if let Err(throw) = executor(&task.0) {
+            task.0.reject(throw.into_value());
+        }
+        task.promise()
+    }
+
+    /// What `resolve` does with a value that has no method `then`.
+    pub fn resolve(&self, value: T) {
+        if self.settlement.is_pending() {
+            self.result.set(Some(value));
+            self.settlement.settle(Ok(Value::Undefined));
+        }
+    }
+
+    /// What `reject` does.
+    pub fn reject(&self, reason: Value) {
+        if self.settlement.is_pending() {
+            self.settlement.settle(Err(Throw::new(reason)));
+        }
+    }
+}
+
+impl Promised<Value> {
+    /// What `resolve` does with any value.
+    pub fn resolve_any(&self, value: Value) {
+        if !self.settlement.is_pending() {
+            return;
+        }
+        if !matches!(value, Value::Object(_)) {
+            return self.settlement.settle(Ok(value));
+        }
+        // Looking for its method `then` can run code that calls this again.
+        let promise = promise::new_promise();
+        let state = State::Promise(promise.clone());
+        if let State::Pending(reactions) = self.settlement.state.replace(state) {
+            for reaction in reactions {
+                promise::perform_then(&promise, *reaction);
+            }
+        }
+        promise::resolve_promise(&promise, value);
+    }
+}
+
+impl<T> std::fmt::Debug for Promised<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Promised").finish_non_exhaustive()
     }
 }
 
@@ -268,11 +328,29 @@ impl<T: 'static> Task<T> {
     }
 
     fn of(state: State, result: Option<T>) -> Self {
-        Self(Instance::new(Fields {
+        Self(Instance::new(Promised {
             settlement: Settlement::of(state),
             result: Cell::new(result),
             reports: Cell::new(None),
         }))
+    }
+
+    /// This as a value.
+    #[must_use]
+    pub fn promise(self) -> Instance<Promised<T>> {
+        if self.0.strong_count() == 1 {
+            self.0.header().renew();
+        } else {
+            // What it will be for is newer than it, and can refer to it.
+            heap::add_candidate(Reference::instance(&self.0));
+        }
+        self.0
+    }
+
+    /// The task that such a value is.
+    #[must_use]
+    pub fn of_promise(promise: Instance<Promised<T>>) -> Self {
+        Self(promise)
     }
 
     /// Lets the collector see what the result refers to.
@@ -453,7 +531,24 @@ impl<T: 'static> Task<T> {
         turn: fn(T) -> Completion<U>,
         leave: fn(&Cell<Option<U>>, U) -> Value,
     ) -> Task<U> {
+        let rejected = match &*self.0.settlement.state.borrow() {
+            State::Promise(promise) if promise::is_rejected(promise) => Some(promise.clone()),
+            _ => None,
+        };
+        if let Some(promise) = rejected {
+            return Task::of(State::Promise(promise), None);
+        }
         let to = Task::of(State::default(), None);
+        if matches!(&*self.0.settlement.state.borrow(), State::Fulfilled(_)) {
+            match turn(self.result()) {
+                Ok(value) => {
+                    let value = leave(&to.0.result, value);
+                    to.0.settlement.fulfill(value);
+                }
+                Err(throw) => to.0.settlement.settle(Err(throw)),
+            }
+            return to;
+        }
         let task = Self(self.0.clone());
         self.follow(Turned {
             task,
@@ -563,6 +658,16 @@ impl<T: 'static> Tasks<T> {
         })
     }
 
+    /// The promises in a list.
+    pub fn listed<L: List<Element = Nullable<Promised<T>>>>(list: Instance<L>) -> Self {
+        let promises = list.iterate();
+        Self(
+            promises
+                .map(|it| it.into_object().map(Task::of_promise))
+                .collect(),
+        )
+    }
+
     /// What the functions returned, each turned into another type. For holes, that is `undefined`.
     pub fn results<E: Default>(
         self,
@@ -571,6 +676,19 @@ impl<T: 'static> Tasks<T> {
         let tasks = self.0.into_iter();
         tasks
             .map(|task| task.map_or_else(|| Ok(E::default()), |task| turn(task.result())))
+            .collect()
+    }
+}
+
+impl<T: Clone + 'static> Tasks<T> {
+    /// [`results`](Self::results) of promises that others can await too.
+    pub fn shared_results<E: Default>(
+        self,
+        mut turn: impl FnMut(T) -> Completion<E>,
+    ) -> Completion<Vec<E>> {
+        let tasks = self.0.into_iter();
+        tasks
+            .map(|task| task.map_or_else(|| Ok(E::default()), |task| turn(task.shared_result())))
             .collect()
     }
 }
@@ -613,6 +731,12 @@ impl Task<Value> {
     /// [`all`](Self::all) for a value that can be anything.
     pub fn all_any<G: Group>(group: G, make: fn(G, &Results) -> Completion) -> Self {
         Self::all_with(group, make, |_, value| value)
+    }
+
+    /// [`settled`](Self::settled) for any value.
+    #[must_use]
+    pub fn settled_any(value: Value) -> Self {
+        Self::of(State::Fulfilled(value), None)
     }
 
     /// Any value that `Promise.all` is given.
@@ -694,6 +818,29 @@ impl<T: 'static, G: Group> Group for (Task<T>, G) {
 
     fn report(&self, links: &mut Links<'_, '_>) {
         links.instance(self.0.0.as_nullable());
+        self.1.report(links);
+    }
+}
+
+impl<T: 'static> Nullable<Promised<T>> {
+    /// The promise, or one for the `null` or `undefined` that this is, for [`Coroutine::all`].
+    #[must_use]
+    pub fn element(&self) -> Element {
+        match self.object() {
+            Some(promise) => Element(promise.clone().into_rc()),
+            None => Task::settled_any(self.nullish()).element(),
+        }
+    }
+}
+
+impl<T: 'static, G: Group> Group for (Nullable<Promised<T>>, G) {
+    fn elements(&self, elements: &mut Vec<Element>) {
+        elements.push(self.0.element());
+        self.1.elements(elements);
+    }
+
+    fn report(&self, links: &mut Links<'_, '_>) {
+        links.instance(&self.0);
         self.1.report(links);
     }
 }

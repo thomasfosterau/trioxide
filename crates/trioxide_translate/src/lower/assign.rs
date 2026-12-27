@@ -24,6 +24,7 @@ use super::{
     array_views::Items,
     quote,
     structs::{self, Accessor, ElementAccess, FieldAccess},
+    writers::{codes, is_written, written},
 };
 use crate::{
     analysis::{Capture, Elements, Storage, Type, Variable},
@@ -116,7 +117,14 @@ impl<'a> Lowerer<'_, 'a> {
                 if matches!(variable.ty, Type::String | Type::OptionalString)
                     && let Some(added) = value.added_to_variable(&name) =>
             {
-                format!("js::append(&mut {name}, &[{added}])?;")
+                let code = written(added);
+                // A closure can't wait.
+                if is_written(added) && !code.contains(".await") {
+                    return format!(
+                        "js::append_written(&mut {name}, |joined_text| {{ {code} Ok(()) }})?;"
+                    );
+                }
+                format!("js::append(&mut {name}, &[{}])?;", codes(added))
             }
             Storage::Local
                 if matches!(variable.ty, Type::String | Type::OptionalString)

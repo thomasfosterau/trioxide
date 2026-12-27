@@ -210,6 +210,119 @@ fn outcome_direct(text: js::Tag) -> js::Completion<js::OptionalString> {
         },
     );
 }
+fn outcome_direct_into(
+    text: js::Tag,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let it = {
+        struct Read;
+        impl js::JsonRead for Read {
+            type Output = js::Instance<Object>;
+            fn read(
+                json: &mut impl js::JsonSource,
+            ) -> js::Completion<js::Instance<Object>> {
+                Ok({
+                    let mut value_0_0 = None;
+                    let mut value_0_1 = None;
+                    json.object(|json, key| {
+                        match key {
+                            b"value" => {
+                                value_0_0 = Some({
+                                    const EXPECTED: &str = "a string or an object";
+                                    match json.kind() {
+                                        js::JsonKind::Text => js::Mixed::Text(json.string()?),
+                                        js::JsonKind::Object => js::Mixed::Object(part_1(json)?),
+                                        _ => json.expected(EXPECTED)?,
+                                    }
+                                });
+                            }
+                            b"error" => {
+                                value_0_1 = Some(js::OptionalString::from(json.string()?));
+                            }
+                            _ => json.skip()?,
+                        }
+                        Ok(())
+                    })?;
+                    self::object_new(
+                        value_0_0.unwrap_or_default(),
+                        value_0_1.unwrap_or_default(),
+                    )
+                })
+            }
+        }
+        fn part_1(
+            json: &mut impl js::JsonSource,
+        ) -> js::Completion<js::Instance<Object_2>> {
+            Ok({
+                let mut value_1_0 = None;
+                let mut value_1_1 = None;
+                let mut value_1_2 = None;
+                json.object(|json, key| {
+                    match key {
+                        b"tag" => value_1_0 = Some(json.string()?),
+                        b"children" => {
+                            value_1_1 = Some(
+                                js::json_list::<
+                                    List,
+                                >(
+                                    json
+                                        .array(|json| Ok({
+                                            const EXPECTED: &str = "a string or an object";
+                                            match json.kind() {
+                                                js::JsonKind::Text => js::Mixed::Text(json.string()?),
+                                                js::JsonKind::Object => js::Mixed::Object(part_1(json)?),
+                                                _ => json.expected(EXPECTED)?,
+                                            }
+                                        }))?,
+                                ),
+                            );
+                        }
+                        b"hidden" => {
+                            value_1_2 = Some({
+                                const EXPECTED: &str = "false or an object";
+                                match json.kind() {
+                                    js::JsonKind::Boolean => {
+                                        js::Mixed::from(json.only(false, EXPECTED)?)
+                                    }
+                                    js::JsonKind::Object => {
+                                        js::Mixed::Object({
+                                            let mut value_3_0 = None;
+                                            json.object(|json, key| {
+                                                match key {
+                                                    b"since" => value_3_0 = Some(json.number()?),
+                                                    _ => json.skip()?,
+                                                }
+                                                Ok(())
+                                            })?;
+                                            self::object_new_3(json.required(value_3_0, "since")?)
+                                        })
+                                    }
+                                    _ => json.expected(EXPECTED)?,
+                                }
+                            });
+                        }
+                        _ => json.skip()?,
+                    }
+                    Ok(())
+                })?;
+                self::object_new_2(
+                    json.required(value_1_0, "tag")?,
+                    json.required(value_1_1, "children")?,
+                    value_1_2.unwrap_or_default(),
+                )
+            })
+        }
+        js::json_parse::<Read>(&text.text(&crate::TAGS).known_string())?
+    };
+    return Ok({
+        if !(&it.error).is_undefined() {
+            joined_text.concat(&[js::Part::optional((&it.error))]);
+        } else {
+            joined_text.concat(&[js::Part::number(self::count_direct((&it.value))?)]);
+        }
+    });
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.

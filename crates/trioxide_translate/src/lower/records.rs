@@ -129,6 +129,26 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
+    /// The property of a dictionary that a pattern names.
+    pub(super) fn entry_named(&self, record: &Ex, name: &str) -> Ex {
+        let Type::Instance(list) = record.ty else {
+            unreachable!("it is a dictionary");
+        };
+        let value = self
+            .structure(list.of)
+            .0
+            .entry()
+            .and_then(|(_, value)| value);
+        let access = ElementAccess {
+            list,
+            element: value.unwrap_or(Type::Any),
+            index: self.plain_key(list, name),
+            is_record: true,
+            view: None,
+        };
+        access.read_from(record)
+    }
+
     /// `name in record`.
     pub(super) fn record_has(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
         if it.operator != BinaryOperator::In {
