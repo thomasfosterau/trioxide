@@ -1581,6 +1581,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   Boolean or instance as declared, and other values throw when they are assigned. This doesn't apply
   to names of properties that some code of the program compares with `null`, tests for a falsy
   value, takes the `typeof` of or gives a value with `as` (`trioxide/src/declared_properties.rs`).
+- An assignment `errors[field] = message`, or `delete errors[field]`, could be about any property of any
+  object that the translation doesn't know, which would keep the types of all classes and
+  literals away whose objects go to such code. The types of the object and the key say more: the
+  names that the key can have, or the sorts of values that a dictionary holds. No object goes to a
+  `Record<string, string>` that has a Number. `trioxide` writes that into the key
+  (`errors[trioxide$writes("2", field)]`, `calculated_names.rs`), and `trioxide_translate` takes it out again
+  (`structs/dictionary_writes.rs`). An `as` right before the brackets isn't trusted.
 - Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
   (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
   variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or

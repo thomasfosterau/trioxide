@@ -562,7 +562,7 @@ impl Object {
     }
 
     /// Defines `[Symbol.toStringTag]`.
-    pub(crate) fn to_string_tag(&self, tag: &str) {
+    pub fn to_string_tag(&self, tag: &str) {
         self.define(
             Symbol::to_string_tag(),
             tag.into(),

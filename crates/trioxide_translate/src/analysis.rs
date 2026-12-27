@@ -3542,6 +3542,7 @@ fn find_structs<'a>(
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
             program: module.program,
+            written: &module.written,
             is_library: module.is_library,
             vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,

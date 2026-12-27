@@ -289,7 +289,10 @@ const MODULES: &[Source] = sources![
     "tls",
     "trace_events",
     "tty",
-    "url",
+    "url" = url::exports [
+        URL URLSearchParams Url domainToASCII domainToUnicode fileURLToPath fileURLToPathBuffer
+        format parse pathToFileURL resolve resolveObject urlToHttpOptions
+    ],
     "util" = util::exports [
         MIMEParams MIMEType TextDecoder TextEncoder _extend aborted callbackify debug debuglog
         deprecate diff format formatWithOptions getSystemErrorMap getSystemErrorMessage
