@@ -1014,6 +1014,7 @@ fn passed_as(argument: &Ex, ty: Type) -> String {
         (ty, _) if ty.is_copied() => argument.represented_as(ty),
         (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
         (Type::Mixed(to), Type::Mixed(from)) if to == from => argument.by_ref(),
+        (Type::BuiltIn(to), Type::BuiltIn(from)) if to == from => argument.own_ref(),
         (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
             argument.string_ref()
         }

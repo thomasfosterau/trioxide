@@ -15,7 +15,11 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         }
         let source = quote(&self.describe(&it.callee));
-        let date = self.expression(call.date).by_ref();
+        let date = self.expression(call.date);
+        let date = match date.ty {
+            Type::BuiltIn(_) => date.own_ref(),
+            _ => date.by_ref(),
+        };
         let code = format!("js::Date::of({date}).{}({source})?", call.method);
         Some(match call.returns {
             Type::String => Ex::string(code),
@@ -38,8 +42,9 @@ impl<'a> Lowerer<'_, 'a> {
         self.keep(&mut constructor, &[time]);
         let constructor = constructor.by_ref();
         let time = self.expression(time).to_number();
-        Some(Ex::value(format!(
-            "js::Date::create({constructor}, {time})?"
-        )))
+        Some(Ex::of(
+            Type::BuiltIn(BuiltInClass::Date),
+            format!("js::OwnDate::create({constructor}, {time})?"),
+        ))
     }
 }

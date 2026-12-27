@@ -44,6 +44,7 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
+use trioxide_types::BuiltInClass;
 
 use array_views::Items;
 
@@ -577,8 +578,17 @@ impl Ex {
             }
             (Type::String, _) => format!("js::Value::String({})", self.string_owned()),
             (Type::OptionalString, _) => format!("{}.value()", self.string_owned()),
+            (Type::BuiltIn(_), _) => format!("js::JsValue::to_value({})", self.own_ref()),
             (_, Kind::Owned) => self.code.clone(),
             (_, Kind::Variable(_) | Kind::Reference) => format!("{}.clone()", self.code),
+        }
+    }
+
+    /// As a reference to what is in the type of its own that a class has.
+    fn own_ref(&self) -> String {
+        match self.kind {
+            Kind::Reference => self.code.clone(),
+            _ => format!("&{}", self.operand()),
         }
     }
 
@@ -636,6 +646,7 @@ impl Ex {
                 Kind::Reference => self.code.clone(),
                 _ => format!("&{}", self.operand()),
             },
+            Type::BuiltIn(_) => self.own_ref(),
             _ => self.passing(),
         }
     }
@@ -741,6 +752,13 @@ impl Ex {
             },
             (Type::Instance(ty), _) => self.as_instance(ty),
             (Type::Mixed(_), _) => self.as_mixed(),
+            (Type::BuiltIn(from), Type::BuiltIn(to)) if from == to => match self.kind {
+                Kind::Owned => self.code.clone(),
+                _ => format!("{}.clone()", self.operand()),
+            },
+            (Type::BuiltIn(BuiltInClass::Date), _) => {
+                format!("js::OwnDate::from({})", self.owned())
+            }
             (Type::OptionalNumber, Type::OptionalNumber)
             | (Type::OptionalBoolean, Type::OptionalBoolean) => self.code.clone(),
             (ty, _) if ty.is_optional() && self.code == "js::Value::Undefined" => {
@@ -802,6 +820,7 @@ fn blank(ty: Type) -> &'static str {
 /// `undefined` in the representation of an optional type.
 fn undefined(ty: Type) -> &'static str {
     match ty {
+        Type::BuiltIn(BuiltInClass::Date) => "js::OwnDate::UNDEFINED",
         Type::OptionalNumber => "js::OptionalNumber::UNDEFINED",
         Type::OptionalInteger => "js::OptionalInteger::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
@@ -1754,16 +1773,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .filter(|capture| self.captured_instance(**capture).is_none())
             .map(|capture| {
                 let name = self.captured_name(*capture);
-                if let Capture::Symbol(symbol) = capture
-                    && let Some(variable) = self.variable(*symbol)
-                    && variable.ty != Type::Any
-                {
-                    let value = Ex {
-                        ty: variable.ty,
-                        ..Ex::reference(name)
-                    };
-                    return format!("&{}", value.owned());
-                }
                 let is_reference = match capture {
                     Capture::Symbol(symbol) => {
                         self.module.analysis.by_reference.contains(symbol)
@@ -1774,6 +1783,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     }
                     _ => true,
                 };
+                if let Capture::Symbol(symbol) = capture
+                    && let Some(variable) = self.variable(*symbol)
+                    && variable.ty != Type::Any
+                {
+                    let value = Ex {
+                        ty: variable.ty,
+                        kind: match variable.ty {
+                            Type::BuiltIn(_) if !is_reference => Kind::Variable(Some(*symbol)),
+                            _ => Kind::Reference,
+                        },
+                        ..Ex::reference(name)
+                    };
+                    return format!("&{}", value.owned());
+                }
                 if is_reference {
                     name
                 } else {

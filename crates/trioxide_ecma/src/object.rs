@@ -926,6 +926,16 @@ impl Object {
         }
     }
 
+    /// How many names [`plain_names`](Self::plain_names) gives.
+    pub(crate) fn count_plain_names(&self) -> Option<u32> {
+        let properties = self.0.properties.borrow();
+        match self.slots() {
+            Slots::Ordinary => properties.count_enumerable_names(),
+            Slots::Array(array) if properties.is_empty() => Some(array.count_indices()),
+            _ => None,
+        }
+    }
+
     /// Whether it is an ordinary object or an array, and none of its keys is a Symbol. Only looks
     /// at objects with few properties.
     pub(crate) fn is_without_symbols(&self) -> bool {

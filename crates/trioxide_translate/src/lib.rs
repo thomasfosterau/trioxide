@@ -91,7 +91,7 @@ use crate::{
 pub use crate::{
     declared::{
         OBJECTS, any_receiver, instance_name, instance_result, letter_of, letter_of_class,
-        primitive_result, typed_fields, typed_name, typed_property,
+        primitive_result, typed_fields, typed_name, typed_property, written_key,
     },
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     target::Target,
@@ -307,6 +307,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             exports: parsed.exports,
             stars: parsed.stars,
             has_export_assignment: parsed.has_export_assignment,
+            written: parsed.written,
         });
     }
     if !diagnostics.is_empty() {

@@ -14,8 +14,8 @@ use oxc_ast_visit::{Visit as _, walk};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use super::{
-    Form, Given, Items, Key, Literals, Part, Primitive, Property, Slot, Ty, Walker, is_inherited,
-    parts,
+    Form, Given, Items, Key, Literals, Part, Primitive, Property, Slot, Ty, Walker,
+    dictionary_writes::Dictionaries, is_inherited, parts,
 };
 use crate::globals::Pattern;
 
@@ -297,17 +297,32 @@ impl Literals<'_> {
         }
         self.turned.len() < count
     }
+
+    /// The literals that are dictionaries by the program's types, but that can't be translated as
+    /// ones. They would be of one kind with other objects again, and those would be lost with them.
+    pub(super) fn no_dictionaries(&self) -> impl Iterator<Item = usize> {
+        let apart = self.apart.iter().copied();
+        apart.filter(|literal| self.forms[*literal] != Form::Record)
+    }
 }
 
 impl<'a> Walker<'_, '_, 'a> {
     /// Has the literals of a kind be of the other one that they can be, and returns whether they
     /// can.
     pub(super) fn turn(&mut self, kind: usize) -> bool {
+        self.turn_literals(self.literals_of(kind))
+    }
+
+    /// The literals of a kind.
+    pub(super) fn literals_of(&self, kind: usize) -> Vec<usize> {
         let first = self.context.candidates.len();
-        let own: Vec<usize> = (first..self.dropped.len())
+        (first..self.dropped.len())
             .filter(|literal| !self.dropped[*literal] && self.kind(*literal) == kind)
             .map(|literal| literal - first)
-            .collect();
+            .collect()
+    }
+
+    fn turn_literals(&mut self, own: Vec<usize>) -> bool {
         let mut turns = own.iter().map(|literal| self.literals.turns[*literal]);
         if own.is_empty() || !turns.all(|turn| turn.is_some()) {
             return false;
@@ -367,14 +382,47 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
-    /// Something names a property of an object that isn't a dictionary yet.
-    pub(super) fn note_name(&mut self, object: &Expression<'a>, name: &Expression<'a>) {
+    /// Something names a property of an object that isn't a dictionary yet. `written` is what an
+    /// assignment can reach by the program's types.
+    pub(super) fn note_name(
+        &mut self,
+        object: &Expression<'a>,
+        name: &Expression<'a>,
+        written: Option<Dictionaries>,
+    ) {
         if self.is_checking
             && let Some(kind) = self.ty(object).only()
             && self.form(kind) == Form::Object
             && self.is_name(name)
         {
-            self.turn(kind);
+            self.by_calculated_name
+                .entry(kind)
+                .or_default()
+                .add(written.unwrap_or_default());
+        }
+    }
+
+    /// Has the objects be dictionaries of which something calculates the names of properties. If the
+    /// program's types say what some of those dictionaries hold, then literals that have something
+    /// else stay as they are.
+    pub(super) fn turn_named(&mut self) {
+        for (kind, dictionaries) in std::mem::take(&mut self.by_calculated_name) {
+            let own = self.literals_of(kind);
+            let named: Vec<usize> = own
+                .iter()
+                .copied()
+                .filter(|literal| {
+                    self.held
+                        .get(literal)
+                        .is_none_or(|it| dictionaries.may_hold(it))
+                })
+                .collect();
+            let is_known = dictionaries.has_any() && !named.is_empty();
+            if !is_known || named.len() == own.len() {
+                self.turn_literals(own);
+            } else if self.turn_literals(named.clone()) {
+                self.apart.extend(named);
+            }
         }
     }
 

@@ -30,6 +30,7 @@ mod called_fields;
 mod claims;
 mod class_values;
 mod dictionaries;
+mod dictionary_writes;
 mod emitters;
 mod errors;
 mod families;
@@ -47,7 +48,7 @@ mod units;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
@@ -68,6 +69,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping};
+use oxc_span::Span;
 use oxc_syntax::{
     node::NodeId,
     operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
@@ -75,6 +77,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_types::Written;
 
 pub use self::{
     awaiting::{Maker, MappedAll, awaited_all, held},
@@ -96,6 +99,7 @@ pub use self::{
 use self::{
     boxing::Boxes,
     dictionaries::Turn,
+    dictionary_writes::Dictionaries,
     errors::can_give_error,
     families::{Target, super_call},
     narrowing::Allowed,
@@ -1150,6 +1154,8 @@ pub struct Context<'c, 'a> {
 /// What is known of the rest of a module.
 pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
+    /// See [`crate::module::Parsed::written`].
+    pub written: &'c FxHashMap<Span, Written>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
     /// Whether it is one of those that declares variables to be of a class. Then code that assigns
@@ -2471,11 +2477,15 @@ fn find_in<'a>(
             walker.finish(all, found);
             return;
         }
+        let apart = walker.apart;
         let (turned, met, grown) = (walker.turned, walker.met.into_inner(), walker.grown);
         if turned.is_empty() && met.is_empty() && grown.is_empty() {
             if literals.turn_back(&dropped[context.candidates.len()..]) {
                 // What they hold may only have been dropped because of that, in any round since.
                 (dropped, doubted, opened) = unturned.clone().unwrap_or(before);
+                for literal in literals.no_dictionaries() {
+                    dropped[context.candidates.len() + literal] = true;
+                }
             }
             continue;
         }
@@ -2501,6 +2511,7 @@ fn find_in<'a>(
                 }
             }
         }
+        literals.apart.extend(apart);
         for literal in turned {
             literals.turn(literal);
         }
@@ -2562,6 +2573,8 @@ struct Literals<'a> {
     turns: Vec<Option<Turn>>,
     /// The literals that are taken for something else, with the form and names that each had.
     turned: Vec<(usize, Form, Option<Vec<usize>>)>,
+    /// Those that were of one kind with others that are no dictionaries by the program's types.
+    apart: BTreeSet<usize>,
     /// The literals that stand for the arrays with a key and a value in those that hold them.
     entries: FxHashMap<usize, usize>,
     /// What each call of `JSON.parse` is declared to return, and the number of the first literal
@@ -3059,8 +3072,8 @@ struct Walker<'w, 'c, 'a> {
     replacing_names: FxHashSet<&'a str>,
     /// The names that Node's modules assign, which may be of a program's objects.
     library_names: FxHashSet<&'a str>,
-    /// Whether such code may assign any property.
-    writes_any: bool,
+    /// The objects of which such code may assign any property.
+    writes_any: Dictionaries,
     /// Whether it assigns one that no candidate and no literal has, or one named by a number.
     writes_others: bool,
     /// The kinds of objects and instances whose properties code copies by their known names.
@@ -3071,8 +3084,11 @@ struct Walker<'w, 'c, 'a> {
     frozen: BTreeSet<usize>,
     /// The names of properties that such code deletes.
     deleted: FxHashSet<String>,
-    /// Whether it deletes some whose names it calculates.
-    deletes_any: bool,
+    /// Those of which it deletes some whose names it calculates.
+    deletes_any: Dictionaries,
+    /// The callee of the call that this is in, if that is a function of `Object` or `Reflect` whose
+    /// call has the names of all properties that it assigns.
+    named_function: Option<NodeId>,
     /// Which properties of kinds of objects something assigns, and the literal that makes the
     /// object, if that is known.
     assigned: BTreeSet<(usize, usize, Option<LiteralPlace>)>,
@@ -3086,6 +3102,8 @@ struct Walker<'w, 'c, 'a> {
     given_target: Option<Ty>,
     /// The literals that are to be taken for something else, by their number among these.
     turned: Vec<usize>,
+    /// See [`Literals::apart`].
+    apart: Vec<usize>,
     /// Pairs of candidates that can be in one place, but extend nothing in common.
     met: RefCell<Vec<(usize, usize)>>,
     /// What decides which properties of objects have several fields.
@@ -3203,6 +3221,11 @@ struct Walker<'w, 'c, 'a> {
     settled: FxHashSet<(usize, NodeId)>,
     /// Those for the property of a literal's object: the module, the `in`, the kind and the name.
     searched: Vec<(usize, NodeId, usize, &'a str)>,
+    /// The kinds of objects of which something calculates the name of a property, with what the
+    /// program's types say of that.
+    by_calculated_name: BTreeMap<usize, Dictionaries>,
+    /// What the properties of the objects that literals make start with.
+    held: FxHashMap<usize, Vec<Ty>>,
     /// The calls of `JSON.parse` in each module.
     parses: Vec<(usize, NodeId)>,
     /// What this finds out about instances that are used as values.
@@ -3268,11 +3291,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             written_names: FxHashMap::default(),
             replacing_names: FxHashSet::default(),
             library_names: FxHashSet::default(),
-            writes_any: false,
+            writes_any: Dictionaries::default(),
             writes_others: false,
             copied: BTreeSet::new(),
             deleted: FxHashSet::default(),
-            deletes_any: false,
+            deletes_any: Dictionaries::default(),
+            named_function: None,
             assigned: BTreeSet::new(),
             literal_in: FxHashMap::default(),
             known_uses: FxHashMap::default(),
@@ -3281,6 +3305,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             frozen: BTreeSet::new(),
             given_target: None,
             turned: Vec::new(),
+            apart: Vec::new(),
             met: RefCell::default(),
             noted: RefCell::default(),
             grown: Vec::new(),
@@ -3340,6 +3365,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             valueless: FxHashSet::default(),
             settled: FxHashSet::default(),
             searched: Vec::new(),
+            by_calculated_name: BTreeMap::new(),
+            held: FxHashMap::default(),
             parses: Vec::new(),
             boxes: Boxes::default(),
             boxable: FxHashSet::default(),
@@ -3381,6 +3408,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
+        self.turn_named();
         self.check_kept();
         if !self.has_dropped {
             for class in std::mem::take(&mut self.lacking) {
@@ -6617,8 +6645,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.hand_out(result);
                 }
                 self.note_frozen(it);
-                self.note_given(it);
+                let outer = self.note_given(it);
                 self.walk_call(it);
+                self.named_function = outer;
             }
             Expression::AwaitExpression(it) if let Some((call, result)) = self.awaited(it) => {
                 self.walk_awaited(call, result);
@@ -6648,7 +6677,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if let Expression::StringLiteral(name) = &it.left {
                     self.boxes.read.extend(name.value.as_str());
                 }
-                self.note_name(&it.right, &it.left);
+                self.note_name(&it.right, &it.left, None);
                 walk::walk_expression(self, expression);
             }
             _ => walk::walk_expression(self, expression),
@@ -6791,7 +6820,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.boxes.assigned.insert(member.property.name.as_str());
                 }
                 if let Expression::ComputedMemberExpression(member) = &it.argument {
-                    self.note_name(&member.object, &member.expression);
+                    self.note_name(&member.object, &member.expression, self.dictionary(member));
                 }
                 self.note_deleted(&it.argument);
                 self.uses_receiver(&it.argument);
@@ -7001,7 +7030,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         if self.element(it).is_none() {
-            self.note_name(&it.object, &it.expression);
+            self.note_name(&it.object, &it.expression, self.dictionary(it));
             walk::walk_computed_member_expression(self, it);
             return;
         }
@@ -7277,6 +7306,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut given: Vec<(usize, bool)> = Vec::new();
         let mut order = Vec::new();
         let mut texts: Vec<(usize, String)> = Vec::new();
+        let mut held = Vec::new();
         // Whether something is spread whose type isn't known yet.
         let mut is_early = false;
         for part in parts {
@@ -7288,6 +7318,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     if let Expression::StringLiteral(it) = value.get_inner_expression() {
                         texts.extend(it.value.as_str().map(|text| (name, text.to_owned())));
                     }
+                    held.push(self.ty(value));
                     // What a value contains can make kinds the same.
                     self.flow(value, Slot::Field(self.kind(kind), name));
                     if given.contains(&(name, false)) {
@@ -7325,6 +7356,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             self.evaluated.push(kind);
+            if let Some(literal) = self.literals.by_node.get(&(self.module, it.node_id.get())) {
+                self.held.insert(*literal, held);
+            }
             self.orders.push((kind, order.clone()));
             self.objects.push(Made {
                 order,
@@ -7754,7 +7788,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Those go through their arguments.
         } else {
             if let Some((object, name)) = self.own_test(it) {
-                self.note_name(object, name);
+                self.note_name(object, name, None);
             }
             self.uses_receiver(&it.callee);
             if self.is_fresh_assign(it) {
@@ -8891,7 +8925,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
-        self.note_name(&it.object, &it.expression);
+        self.note_name(&it.object, &it.expression, self.dictionary(it));
         walk::walk_computed_member_expression(self, it);
     }
 
@@ -9362,10 +9396,9 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let target = |field: &Field| match field.ty {
         _ if field.place == Place::Called => None,
         Type::Instance(InstanceType { of, .. }) | Type::Mixed(of) => Some(of.0),
-        Type::Any | Type::Numbers(_) | Type::BuiltIn(_) | Type::Unknown | Type::Undefined => {
-            Some(values)
-        }
+        Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => Some(values),
         Type::Number
+        | Type::BuiltIn(_)
         | Type::OptionalNumber
         | Type::Boolean
         | Type::OptionalBoolean

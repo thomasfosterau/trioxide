@@ -780,3 +780,12 @@ fn incompatible(value: &Value) -> Throw {
 pub(crate) fn species_key() -> crate::PropertyKey {
     Symbol::species().into()
 }
+
+/// Stops a rejection of the promise that an async function returned from being reported.
+pub fn set_handled(promise: &Value) {
+    if let Value::Object(object) = promise
+        && is_promise(promise)
+    {
+        mark_handled(object);
+    }
+}

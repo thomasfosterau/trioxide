@@ -39,7 +39,6 @@ httparse = { version = "=1.10.1", optional = true }
 jiff = { version = "=1.1.1", default-features = false, features = ["std"], optional = true }
 k256 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdh", "ecdsa", "std"] }
 md-5 = { version = "=0.11.0", optional = true }
-nix = { version = "=0.31.4", default-features = false, features = ["feature", "net", "user"], optional = true }
 p256 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
 p384 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
 p521 = { version = "=0.14.1", optional = true, default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
@@ -49,7 +48,6 @@ pkcs8 = { version = "=0.11.0", optional = true, default-features = false, featur
 poly1305 = { version = "=0.9.1", optional = true }
 ripemd = { version = "=0.2.0", optional = true }
 rsa = { version = "=0.10.0", optional = true, default-features = false, features = ["encoding", "getrandom", "hazmat", "pkcs1v15", "std"] }
-rustix = { version = "=1.1.5", default-features = false, features = ["fs", "std"], optional = true }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 scrypt = { version = "=0.12.0", default-features = false, optional = true }
 sec1 = { version = "=0.8.1", optional = true, default-features = false, features = ["alloc", "der", "zeroize"] }
@@ -74,7 +72,8 @@ x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, 
 zlib-rs = { version = "=0.6.10", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["async_context", "asymmetric", "brotli", "buffer", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "events", "fs", "global", "held", "histogram", "http", "http2", "mailbox", "messaging", "os", "performance", "primes", "process", "roots", "sqlite", "streams", "tcp", "threads", "tls", "tty", "udp", "url", "usage", "util", "watch", "websocket", "workers", "x509", "zlib", "zstd"]
+default = ["assert", "asymmetric", "async_context", "brotli", "buffer", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "errors", "events", "file_url", "fs", "glob", "global", "held", "histogram", "http", "http2", "mailbox", "messaging", "optional", "os", "path", "performance", "primes", "process", "punycode", "querystring", "roots", "sqlite", "streams", "string_decoder", "tcp", "threads", "timers", "tls", "tty", "udp", "url", "usage", "util", "warning", "watch", "websocket", "workers", "x509", "zlib", "zstd"]
+assert = ["errors", "util", "warning"]
 async_context = []
 asymmetric = [
     "crypto", "dep:dsa", "dep:ed25519-dalek", "dep:ed448-goldilocks", "dep:k256", "dep:p256",
@@ -98,8 +97,11 @@ decode = ["dep:brotli-decompressor", "zlib"]
 deflate = ["codec", "dep:zlib-rs"]
 digest = ["dep:sha2"]
 dns = ["dep:dns-lookup", "dep:getrandom", "reactor", "tokio/io-util", "tokio/net"]
+errors = []
 events = []
+file_url = []
 fs = ["dep:rustix", "reactor"]
+glob = []
 global = []
 held = ["dep:rustix"]
 histogram = []
@@ -107,22 +109,29 @@ http = ["dep:httparse", "dep:jiff"]
 http2 = ["tcp"]
 mailbox = []
 messaging = []
-os = ["dep:nix", "dep:rustix", "rustix/process"]
+optional = []
+os = ["buffer", "dep:nix", "dep:rustix", "errors", "rustix/process"]
+path = ["glob"]
 performance = []
 primes = ["crypto", "dep:crypto-bigint", "dep:crypto-primes"]
 process = ["dep:rustix", "reactor", "rustix/process", "tokio/signal"]
 reactor = ["dep:tokio"]
+punycode = []
+querystring = []
 roots = ["dep:webpki-root-certs", "tls"]
 sqlite = ["dep:turso_core", "dep:turso_ext", "dep:turso_parser"]
 streams = []
+string_decoder = []
 tcp = ["dep:rustix", "dep:socket2", "held", "reactor", "rustix/event", "rustix/mm", "rustix/net", "tokio/net", "tokio/sync"]
 threads = ["mailbox"]
 tls = ["dep:getrandom", "dep:rustls", "dep:webpki-roots"]
 tty = ["dep:rustix", "rustix/termios"]
 udp = ["dep:rustix", "dep:socket2", "held", "reactor", "rustix/net", "socket2/all", "tokio/net"]
-url = ["dep:url"]
+url = ["dep:url", "buffer", "errors", "file_url", "optional", "punycode", "querystring", "warning"]
 usage = ["dep:nix", "dep:rustix", "nix/resource", "rustix/param"]
-util = []
+timers = ["errors"]
+util = ["errors", "optional", "os", "timers", "warning"]
+warning = []
 watch = ["fs", "tokio/net"]
 websocket = ["dep:getrandom", "dep:sha1", "zlib"]
 workers = ["dep:worker"]
@@ -133,3 +142,8 @@ zstd = ["codec", "dep:structured-zstd"]
 # Where only the JavaScript engine around the module has something random.
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
 getrandom = { version = "=0.4.4", features = ["wasm_js"], optional = true }
+
+# A Worker has no operating system to ask.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nix = { version = "=0.31.4", default-features = false, features = ["feature", "net", "user"], optional = true }
+rustix = { version = "=1.1.5", default-features = false, features = ["fs", "std"], optional = true }

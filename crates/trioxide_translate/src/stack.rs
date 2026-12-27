@@ -81,15 +81,17 @@ pub(crate) fn code_of(nodes: &AstNodes<'_>, node: NodeId) -> Option<NodeId> {
 }
 
 /// What generated code can use without running any other function of the program.
-const QUIET: [&str; 20] = [
+const QUIET: [&str; 22] = [
     "Completion",
     "Instance",
     "Nullable",
+    "NullableSmall",
     "OptionalBigInt",
     "OptionalBoolean",
     "OptionalInteger",
     "OptionalNumber",
     "OptionalString",
+    "Small",
     "Value",
     "JsString",
     "is_at_least",

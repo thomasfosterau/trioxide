@@ -1235,6 +1235,19 @@ impl<'a> Lowerer<'_, 'a> {
                     ));
                 }
             }
+            if let [name] = it.arguments.as_slice()
+                && let Some(name) = name.as_expression()
+                && let Expression::StaticMemberExpression(callee) = &it.callee
+                && callee.property.name == "hasOwnProperty"
+                && self.is_out_of_reach(name)
+                && let Some(member) = method.strip_prefix("js::Method::member(")
+                && let Some(member) = member.strip_suffix(")?")
+            {
+                let name = self.expression(name).as_operand();
+                return Ex::value(format!(
+                    "js::call_has_own_property({member}, {name}, &{source})?"
+                ));
+            }
             let arguments = self.arguments(&it.arguments);
             let is_call = matches!(&it.callee, Expression::StaticMemberExpression(member)
                 if member.property.name == "call");

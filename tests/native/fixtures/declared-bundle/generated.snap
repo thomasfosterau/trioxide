@@ -27,17 +27,17 @@ impl js::ToJsonStruct for Object {
     }
 }
 pub fn format_direct(
-    parameter0: &js::Instance<crate::input::Object>,
+    parameter0: &js::Small<crate::input::Object>,
     default1: js::OptionalNumber,
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let source = parameter0.clone();
     let mut amount = source.amount;
-    let currency = source.read_currency();
+    let currency = source.currency;
     let note = js::Tag::of_string(
         &crate::TAGS,
         &js::OptionalString::declared({
-            let value = source.read_note().text(&crate::TAGS).value();
+            let value = source.note.text(&crate::TAGS).value();
             if value.is_undefined() { js::string!("none") } else { value }
         })?,
     );
@@ -290,7 +290,7 @@ pub fn n05_plus_direct(default0: &js::Value, default1: bool) -> js::Completion {
     return Ok(js::add(&sum, &sum)?);
 }
 pub fn welcome_direct(
-    user: &js::Instance<crate::input::Object_3>,
+    user: &js::Small<crate::input::Object_3>,
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     return Ok(

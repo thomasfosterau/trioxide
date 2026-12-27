@@ -1,0 +1,284 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    PUT, NAMESPACE
+}
+pub struct Object {
+    pub header: js::Header,
+    pub face: js::Face,
+    pub count: i64,
+    pub open: bool,
+}
+impl js::Cyclic for Object {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.face(&self.face);
+    }
+}
+pub fn object_new(argument_0: i64, argument_1: bool) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        header: js::Header::new(),
+        face: ::std::default::Default::default(),
+        count: argument_0,
+        open: argument_1,
+    })
+}
+impl js::Standing for Object {
+    fn object(this: &js::Instance<Self>) -> js::Object {
+        js::face(this)
+    }
+    fn behind(value: &js::Value) -> ::std::option::Option<js::Instance<Self>> {
+        js::instance_behind(value)
+    }
+}
+impl js::Faced for Object {
+    fn face(&self) -> &js::Face {
+        &self.face
+    }
+    fn class(&self) -> &'static ::std::thread::LocalKey<js::FacedClass> {
+        match () {
+            _ => &self::OBJECT_OBJECTS,
+        }
+    }
+    fn read(this: &js::Instance<Self>, field: usize) -> js::Value {
+        match ((), field) {
+            (_, 0) => js::Value::number((this.count as f64)),
+            (_, 1) => js::Value::boolean(this.open),
+            _ => js::Value::Undefined,
+        }
+    }
+    fn position(&self, name: &[u8]) -> ::std::option::Option<usize> {
+        Some(
+            match ((), name) {
+                (_, b"count") => 0,
+                (_, b"open") => 1,
+                _ => return None,
+            },
+        )
+    }
+    fn write(
+        this: &js::Instance<Self>,
+        field: usize,
+        value: js::Value,
+    ) -> js::Completion<()> {
+        match ((), field) {
+            (_, 0) => return Err(js::unwritable("count")),
+            (_, 1) => return Err(js::unwritable("open")),
+            _ => {}
+        }
+        Ok(())
+    }
+    fn is_assigned(&self, field: usize) -> bool {
+        match ((), field) {
+            _ => false,
+        }
+    }
+}
+::std::thread_local! {
+    pub static OBJECT_OBJECTS : js::FacedClass =
+    js::FacedClass::of_literal(::std::vec![js::key!("count"), js::key!("open"),]);
+}
+pub struct Record {
+    table: js::Table<js::Tag, js::OptionalNumber>,
+}
+impl js::Collection for Record {
+    type Key = js::Tag;
+    type Value = js::OptionalNumber;
+    fn holding(table: js::Table<js::Tag, js::OptionalNumber>) -> Self {
+        Record { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, js::OptionalNumber> {
+        &self.table
+    }
+}
+impl js::ToJsonStruct for Record {
+    fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {
+        self.table.write_to(out)
+    }
+}
+pub struct List {
+    pub elements: js::Elements<js::Nullable<crate::input::Function>>,
+}
+impl js::List for List {
+    type Element = js::Nullable<crate::input::Function>;
+    fn holding(elements: js::Elements<js::Nullable<crate::input::Function>>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<crate::input::Function>> {
+        &self.elements
+    }
+}
+pub fn list_new<const N: usize>(
+    elements: [js::Nullable<crate::input::Function>; N],
+) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+pub fn put_direct(
+    texts: &js::Value,
+    key: &js::OptionalString,
+    text: &js::OptionalString,
+) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    {
+        let property = js::Value::String(
+            js::StackText::new()
+                .concat(&[js::Part::optional(key), js::Part::number(1.0)])?
+                .trim(),
+        );
+        js::put_element(texts, &property, text.clone().value())?;
+    }
+    return Ok(
+        js::OptionalString::declared(
+            js::call_method(PUT.lasting(), js::site!("toString"), &[], &"put.toString")?,
+        )?,
+    );
+}
+pub struct Form {
+    pub metas: js::Field<js::Value>,
+    pub timers: js::Field<js::Nullable<Record>>,
+    pub listeners: js::Field<js::Nullable<List>>,
+    pub state: js::Field<js::Nullable<Object>>,
+}
+pub fn form_constructor_direct(
+    this: &js::Instance<Form>,
+    saved: &js::Value,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    (this).metas.set(js::get_v_at(saved, js::site!("metas"))?);
+    Ok(js::Value::Undefined)
+}
+pub fn form_set_direct(
+    this: &js::Instance<Form>,
+    field: js::Tag,
+    touched: bool,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    {
+        let object = this.metas.get();
+        let property = js::Value::String(field.text(&crate::TAGS).known_string());
+        js::put_element(
+            &object,
+            &property,
+            js::Value::Object(
+                js::object_literal(
+                    js::literal![js::key!("touched"),],
+                    [js::Value::boolean(touched)],
+                ),
+            ),
+        )?;
+    }
+    (this)
+        .state
+        .set(
+            js::Nullable::of(
+                self::object_new(
+                    js::rounded_integer(
+                        this.state.look(|it| Ok(it.known_ref().count))? + 1_i64,
+                    ),
+                    touched,
+                ),
+            ),
+        );
+    {
+        let listeners = this.listeners.peek().known_ref();
+        let mut i = 0_i64;
+        while i < i64::from(listeners.length()) {
+            {
+                let listener = listeners.peek(i);
+                let _ = {
+                    match (&this.state.get().known(),) {
+                        (passed_0,) => {
+                            let function = listener.callable("listener")?;
+                            (function.code)(&function.captures, passed_0)?
+                        }
+                    }
+                };
+            }
+            i += 1;
+        }
+    }
+    Ok(js::Value::Undefined)
+}
+pub fn form_clear_direct(this: &js::Instance<Form>, field: js::Tag) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::delete_property(
+        &this.metas.get(),
+        &js::to_property_key(&field.text(&crate::TAGS).known_string())?,
+    )?;
+    Ok(js::Value::Undefined)
+}
+pub fn form_time_direct(
+    this: &js::Instance<Form>,
+    cause: js::Tag,
+    at: i64,
+) -> js::Completion {
+    {
+        let object = this.timers.get().known();
+        let key = cause;
+        (&object).set_property(&key, js::OptionalNumber::from((at as f64)))?;
+    }
+    Ok(js::Value::Undefined)
+}
+pub fn form_new_2(argument_0: &js::Value) -> js::Completion<js::Instance<Form>> {
+    let this = js::Instance::new(Form {
+        metas: ::std::default::Default::default(),
+        timers: ::std::default::Default::default(),
+        listeners: ::std::default::Default::default(),
+        state: ::std::default::Default::default(),
+    });
+    let _depth = js::Depth::enter()?;
+    this.timers
+        .set(
+            js::Nullable::of({
+                let record = js::Instance::<Record>::with_properties([])?;
+                record
+                    .set_property(
+                        &const { js::Tag::of(&crate::TAGS, "blur") },
+                        js::OptionalNumber::from(0.0),
+                    )?;
+                record
+                    .set_property(
+                        &const { js::Tag::of(&crate::TAGS, "change") },
+                        js::OptionalNumber::from(0.0),
+                    )?;
+                record
+            }),
+        );
+    this.listeners.set(js::Nullable::of(self::list_new([])));
+    this.state.set(js::Nullable::of(self::object_new(0_i64, false)));
+    self::form_constructor_direct(&this, argument_0)?;
+    Ok(this)
+}
+/// Creates the module's functions.
+pub fn instantiate() {
+    PUT.initialize(
+        js::with_source(
+                js::function_create(
+                    js::FunctionKind::Normal,
+                    &js::key!("put"),
+                    3,
+                    [],
+                    |call| Ok(
+                        self::put_direct(
+                                call.borrowed(0),
+                                &js::OptionalString::declared(call.borrowed(1).clone())?,
+                                &js::OptionalString::declared(call.borrowed(2).clone())?,
+                            )?
+                            .value(),
+                    ),
+                ),
+                "function put(texts, key, text) {\n\ttexts[(key + 1).trim()] = text;\n\treturn put.toString();\n}",
+            )
+            .into(),
+    );
+}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

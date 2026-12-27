@@ -1379,6 +1379,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   through `js::Date`, a type for a value that should be a `Date`, as `wasm_bindgen` has them for
   JavaScript's classes. While nothing changed the object or `Date.prototype`, they call no function.
   Anything else, such as an instance of a class that extends `Date`, has its methods called as usual.
+  Variables, parameters, results and fields hold such a value as a `js::OwnDate`. One that typed code
+  made is only a time until something needs an object, and is that object from then on.
 - Rust types for values, whether written by hand for a built-in class or generated for a
   program's own, implement `js::JsValue`, and `js::JsObject` if all their values are objects
   (`js_value.rs` in `trioxide_ecma`). They only become a JavaScript object once something needs one.
@@ -1579,6 +1581,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   Boolean or instance as declared, and other values throw when they are assigned. This doesn't apply
   to names of properties that some code of the program compares with `null`, tests for a falsy
   value, takes the `typeof` of or gives a value with `as` (`trioxide/src/declared_properties.rs`).
+- An assignment `errors[field] = message`, or `delete errors[field]`, could be about any property of any
+  object that the translation doesn't know, which would keep the types of all classes and
+  literals away whose objects go to such code. The types of the object and the key say more: the
+  names that the key can have, or the sorts of values that a dictionary holds. No object goes to a
+  `Record<string, string>` that has a Number. `trioxide` writes that into the key
+  (`errors[trioxide$writes("2", field)]`, `calculated_names.rs`), and `trioxide_translate` takes it out again
+  (`structs/dictionary_writes.rs`). An `as` right before the brackets isn't trusted.
 - Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
   (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
   variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or

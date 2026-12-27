@@ -130,7 +130,18 @@ fn untyped_servers() {
     assert_eq!(
         program.host,
         [
-            "buffer", "events", "global", "held", "http", "streams", "tcp", "url", "util"
+            "buffer",
+            "errors",
+            "events",
+            "held",
+            "http",
+            "optional",
+            "streams",
+            "string_decoder",
+            "tcp",
+            "timers",
+            "url",
+            "util"
         ]
     );
     diagnostics(&dir, program.untyped_because);
@@ -222,8 +233,9 @@ fn methods_of_dates() {
     let text = program_text(&compile(&dir.join("input.ts")).unwrap());
     for expected in [
         "(js::Date::of(missing).get_full_year(\"missing.getFullYear\")?) * 2.0",
-        "js::Date::of(d).to_iso_string(\"d.toISOString\")?",
-        "js::Date::create(",
+        "js::Date::of(&d).to_iso_string(\"d.toISOString\")?",
+        "js::OwnDate::create(",
+        "missing: &js::OwnDate",
     ] {
         assert!(text.contains(expected), "{expected}");
     }
@@ -237,7 +249,7 @@ fn exports_read_from_namespaces() {
     let text = program_text(&compile(&dir.join("input.ts")).unwrap());
     for expected in [
         "fn half_direct(side: i64)",
-        "fn size_direct(it: &js::Instance<",
+        "fn size_direct(it: &js::Small<",
     ] {
         assert!(text.contains(expected), "{expected}");
     }
@@ -540,11 +552,13 @@ fn objects_that_do_not_escape() {
 /// The types of a bundle's variables come from the files that its source map leads to.
 #[test]
 fn bundles_with_source_maps() {
-    let dir = repo().join("tests/native/fixtures/declared-bundle");
-    let program = compile(&dir.join("input.ts")).unwrap();
-    let modules = &program.modules;
-    let (_, source) = modules.iter().find(|it| it.0.contains("bundle")).unwrap();
-    snapshot(&dir, "generated", source);
+    for name in ["declared-bundle", "declared-bundle-dictionaries"] {
+        let dir = repo().join("tests/native/fixtures").join(name);
+        let program = compile(&dir.join("input.ts")).unwrap();
+        let mut modules = program.modules.iter();
+        let (_, source) = modules.find(|it| it.0.contains("bundle")).unwrap();
+        snapshot(&dir, "generated", source);
+    }
 }
 
 #[test]

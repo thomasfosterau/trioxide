@@ -2,7 +2,10 @@ use std::path::Path;
 
 use trioxide_common::{Diagnostic, ModuleId, NodeId, Span};
 
-use crate::ty::{Declaration, Signature, Type};
+use crate::{
+    ty::{Declaration, Signature, Type},
+    written::Written,
+};
 
 /// One module's source as the oracle should see it.
 #[derive(Debug, Clone, Copy)]
@@ -119,6 +122,13 @@ pub trait TypeOracle: Send {
     /// Facts about TypeScript's type at `span` that the [`Type`] lattice does not keep, such as
     /// whether it is `any`.
     fn type_flags_at(&mut self, module: ModuleId, span: Span) -> Option<TsTypeFlags> {
+        let _ = (module, span);
+        None
+    }
+
+    /// What an assignment to the `object[key]` at `span`, or deleting it, can reach. `None` if that
+    /// can be any property of anything.
+    fn written_at(&mut self, module: ModuleId, span: Span) -> Option<Written> {
         let _ = (module, span);
         None
     }
