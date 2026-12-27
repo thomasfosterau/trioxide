@@ -398,7 +398,7 @@ fn create(
 }
 
 /// A request that something else has checked, whose headers can't be changed.
-pub(super) fn create_checked(
+pub(crate) fn create_checked(
     method: JsString,
     url: Address,
     headers: HeaderList,

@@ -2,16 +2,12 @@
 //! `Headers`, `Request` and `Response`.
 
 pub(crate) mod body;
-#[cfg(feature = "workers")]
-mod bridge;
-mod form_data;
+pub(crate) mod form_data;
 pub(crate) mod headers;
 pub(crate) mod mime;
 pub(crate) mod request;
 pub(crate) mod response;
 
-#[cfg(feature = "workers")]
-pub use bridge::exports as bridge_exports;
 use trioxide_ecma::{self as js, Attributes, Call, Completion, JsString, Object};
 
 /// "UTF-8 decode".
