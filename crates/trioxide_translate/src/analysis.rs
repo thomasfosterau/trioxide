@@ -54,7 +54,9 @@ use crate::reads::Reads;
 use crate::{
     bigints::Width,
     bounds,
-    declared::{declared_class, declared_elements, declared_primitive, declared_result},
+    declared::{
+        DeclaredResult, declared_class, declared_elements, declared_primitive, declared_result,
+    },
     direct_evals,
     facts::Known,
     globals::{self, Pattern},
@@ -537,8 +539,8 @@ pub struct Direct {
     pub needs_object: bool,
     /// The type of what it returns.
     pub returns: Type,
-    /// The name of the class whose instances it is declared to return, `null` or `undefined`.
-    pub declared: Option<String>,
+    /// What it is declared to return.
+    pub declared: Option<DeclaredResult>,
     /// What it can return if that is an `i64`.
     pub range: Option<Range>,
     /// Whether it only ever returns texts that are literals in the program, or `undefined`.
@@ -757,6 +759,8 @@ pub(crate) struct Collector<'s, 'a> {
     awaited: FxHashMap<NodeId, FrameId>,
     /// See [`Analysis::together`].
     together: FxHashSet<NodeId>,
+    /// Each `await Promise.all(list.map((it) => f(it)))` there, with its two inner calls.
+    mapped: Vec<[NodeId; 3]>,
     generating: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
     hoisted_in_same_frame: Vec<SymbolId>,
@@ -1895,6 +1899,17 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 });
             self.together.extend(calls);
         }
+        if let Some(all) = structs::MappedAll::of(it)
+            && self.symbol(all.promise).is_none()
+        {
+            let nodes = [
+                it.node_id.get(),
+                all.map.node_id.get(),
+                all.call.node_id.get(),
+            ];
+            self.together.extend(nodes);
+            self.mapped.push(nodes);
+        }
         walk::walk_await_expression(self, it);
     }
 
@@ -2053,8 +2068,8 @@ impl<'a> Collector<'_, 'a> {
         }
     }
 
-    /// The class whose instances a function is declared to return.
-    fn declared_result(&self, function: NodeId) -> Option<String> {
+    /// What a function is declared to return.
+    fn declared_result(&self, function: NodeId) -> Option<DeclaredResult> {
         let body = match self.nodes.kind(function) {
             AstKind::Function(it) => it.body.as_ref()?,
             AstKind::ArrowFunctionExpression(it) => match &it.body {
@@ -2175,6 +2190,20 @@ impl<'a> Collector<'_, 'a> {
             };
             self.locals.insert(function, (frame, direct));
         }
+    }
+
+    /// Has the calls in those that aren't in `known` make promises. Returns whether there were any.
+    fn drop_mapped(&mut self, known: &FxHashSet<NodeId>) -> bool {
+        let count = self.mapped.len();
+        let together = &mut self.together;
+        self.mapped.retain(|nodes| {
+            let is_kept = known.contains(&nodes[0]);
+            if !is_kept {
+                together.retain(|it| !nodes.contains(it));
+            }
+            is_kept
+        });
+        self.mapped.len() != count
     }
 
     /// Notes a function that could be a closure, if it is passed to a method of a list.
@@ -2321,6 +2350,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         suspending: FxHashSet::default(),
         awaited: FxHashMap::default(),
         together: FxHashSet::default(),
+        mapped: Vec::new(),
         generating: FxHashMap::default(),
         nodes_open: Vec::new(),
         hoisted_in_same_frame: Vec::new(),
@@ -2371,6 +2401,7 @@ pub fn analyse(
             let mut collector = collect(module, slices);
             if changes.promises {
                 collector.together.clear();
+                collector.mapped.clear();
             }
             Draft::new(collector, links, known)
         })
@@ -2405,6 +2436,7 @@ pub fn analyse(
         let mut is_done = true;
         for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
             is_done &= !draft.drop_callbacks(&structs.callbacks);
+            is_done &= !draft.collector.drop_mapped(&structs.mapped);
         }
         if is_done {
             break (structs, found);
@@ -3431,7 +3463,7 @@ fn find_structs<'a>(
     let mut candidates = Vec::new();
     let mut modules = Vec::new();
     let mut private_names = 0;
-    let mut only_called = only_called::find(drafts);
+    let mut only_called = only_called::find(drafts, graph);
     for (place, (draft, module)) in drafts.iter().zip(&graph.0).enumerate() {
         let Draft {
             collector,
@@ -3519,6 +3551,7 @@ fn find_structs<'a>(
                     scoping: collector.scoping,
                     can_read_members: true,
                     can_read_name: true,
+                    can_be_key: false,
                 };
                 reads.only_reads(node)
             }),
@@ -4611,7 +4644,14 @@ impl Analysis {
                     };
                     let returns = function.return_statements.iter().map(ty);
                     let first = self.type_of_first(scoping, nodes, function);
-                    (*id, returns.fold(function.returns.join(first), Type::join))
+                    let ty = returns.fold(function.returns.join(first), Type::join);
+                    let ty = match function.declared {
+                        Some(DeclaredResult::Primitive(declared)) if ty == Type::Any => {
+                            optional(declared)
+                        }
+                        _ => ty,
+                    };
+                    (*id, ty)
                 })
                 .collect();
             for (id, ty) in results {
@@ -4911,6 +4951,23 @@ impl Analysis {
         let is_known = self.together.contains(&it.node_id.get());
         let all = structs::awaited_all(it).filter(|_| is_known)?;
         Some(all.1)
+    }
+
+    /// The call of `map` in an `await Promise.all(list.map((it) => f(it)))`, which stands for what
+    /// that gives.
+    pub fn mapped_all<'e, 'a>(
+        &self,
+        it: &'e AwaitExpression<'a>,
+    ) -> Option<&'e CallExpression<'a>> {
+        let is_known = self.together.contains(&it.node_id.get());
+        structs::MappedAll::of(it)
+            .filter(|_| is_known)
+            .map(|it| it.map)
+    }
+
+    /// Whether this is the function given to `map` in such an `await`.
+    pub fn gives_tasks(&self, function: &Expression<'_>) -> bool {
+        structs::mapped_call(function).is_some_and(|it| self.is_joined(it.node_id.get()))
     }
 
     /// Whether this is a call of an async function whose promise only such an `await` sees.

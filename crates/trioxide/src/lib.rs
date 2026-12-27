@@ -31,6 +31,7 @@ mod function_texts;
 mod generics;
 mod islands;
 mod json_types;
+mod mixins;
 mod one_or_many;
 mod options;
 mod originals;
@@ -38,6 +39,7 @@ mod output;
 mod pipeline;
 mod project;
 mod report;
+mod text_edits;
 
 pub use analysis::{FactRefresher, analysis_inputs, jsx_factories};
 pub use error::{Error, Result};

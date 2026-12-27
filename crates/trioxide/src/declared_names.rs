@@ -1,8 +1,8 @@
-//! Types for variables that are declared to be Numbers, Strings or Booleans.
+//! Types for variables and results that are declared to be Numbers, Strings or Booleans.
 //!
 //! The JS passes print plain JavaScript, so what a program declares is written into the names of
 //! its variables before them, which the passes keep: `amount: number` becomes `amount$trioxide_n`.
-//! `trioxide_translate::declared` reads these names.
+//! `trioxide_translate::declared` reads these names. For results, there are directives.
 
 use std::borrow::Cow;
 
@@ -29,8 +29,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
 use trioxide_translate::{
-    OBJECTS, any_receiver, instance_name, instance_result, letter_of, typed_fields, typed_name,
-    typed_property,
+    OBJECTS, any_receiver, instance_name, instance_result, letter_of, primitive_result,
+    typed_fields, typed_name, typed_property,
 };
 use trioxide_types::{ClassId, Type, TypeOracle, is_primitive_property};
 
@@ -321,7 +321,7 @@ fn describe(
             places.push((*start, String::new(), typed_property(&typed)));
         }
     }
-    for (start, symbol) in finder.places {
+    for &(start, symbol) in &finder.places {
         if let Some(typed) = names.get(&symbol) {
             places.push((start, scoping.symbol_name(symbol).to_owned(), typed.clone()));
         }
@@ -350,6 +350,24 @@ fn describe(
             }
         }
     }
+    for result in &finder.results {
+        let ty = match type_at(At::Name(result.name)) {
+            Some(Type::Function(signature, _)) => signature.ret.clone(),
+            Some(ty) if result.is_getter => ty,
+            _ => continue,
+        };
+        let directive = if let Some(classes) = classes
+            && let Some(class) = classes.only(&ty)
+        {
+            let is_known = result.guesses.are_only(class, classes, type_at);
+            is_known.then(|| instance_result(class))
+        } else {
+            let is_known = finder.is_known(result);
+            let letter = letter(&ty).filter(|it| is_known && matches!(it, 'n' | 's' | 'b'));
+            letter.map(primitive_result)
+        };
+        places.extend(directive.map(|it| (result.start, String::new(), it)));
+    }
     if let Some(classes) = classes {
         for (start, class, fields) in &finder.public_fields {
             if made_by_language(class) {
@@ -368,18 +386,6 @@ fn describe(
             let typed: Vec<String> = typed.collect();
             if !typed.is_empty() {
                 places.push((*start, String::new(), typed_fields(&typed)));
-            }
-        }
-        for result in &finder.results {
-            let ty = match type_at(At::Name(result.name)) {
-                Some(Type::Function(signature, _)) => signature.ret.clone(),
-                Some(ty) if result.is_getter => ty,
-                _ => continue,
-            };
-            if let Some(class) = classes.only(&ty)
-                && result.guesses.are_only(class, classes, type_at)
-            {
-                places.push((result.start, String::new(), instance_result(class)));
             }
         }
     }
@@ -404,12 +410,14 @@ fn describe(
     (done > 0).then(|| out + &source[done..])
 }
 
-/// Where the variables of a program are named first, of those whose declared types can be trusted.
-pub(crate) fn trusted_variables(program: &Program<'_>) -> Vec<Span> {
+/// Where the variables and functions of a program are named first, of those whose declared types
+/// can be trusted. Of functions, that is what they return.
+pub(crate) fn trusted_names(program: &Program<'_>) -> Vec<Span> {
     let semantic = SemanticBuilder::new().build(program).semantic;
     let scoping = semantic.scoping();
     let finder = Finder::of(program, scoping);
-    scoping
+    let results = finder.results.iter().filter(|it| finder.is_known(it));
+    let variables = scoping
         .symbol_ids()
         .filter(|&it| {
             let flags = scoping.symbol_flags(it);
@@ -419,8 +427,8 @@ pub(crate) fn trusted_variables(program: &Program<'_>) -> Vec<Span> {
                 && !finder.compared.contains(&it)
                 && !finder.guesses.contains_key(&it)
         })
-        .map(|it| scoping.symbol_span(it))
-        .collect()
+        .map(|it| scoping.symbol_span(it));
+    variables.chain(results.map(|it| it.name)).collect()
 }
 
 /// Whether only objects, `null` and `undefined` are of a type.
@@ -500,6 +508,10 @@ impl Guesses {
         }
     }
 
+    fn are_none(&self) -> bool {
+        self.casts.is_empty() && !self.has_others
+    }
+
     /// Whether all are instances of a class, `null` or `undefined` anyway.
     fn are_only(
         &self,
@@ -554,6 +566,8 @@ struct Finder<'s> {
     around: Vec<FxHashMap<String, usize>>,
     /// Those of functions with statements and a name.
     results: Vec<ResultOf>,
+    /// The names of functions whose results the program checks the type of itself.
+    doubted_results: FxHashSet<Span>,
     /// Where the statements start of methods that are declared to be called on other things too.
     any_receivers: Vec<u32>,
     /// Where the statements of the last constructor start.
@@ -601,6 +615,7 @@ impl<'s> Finder<'s> {
             public_fields: Vec::new(),
             around: Vec::new(),
             results: Vec::new(),
+            doubted_results: FxHashSet::default(),
             any_receivers: Vec::new(),
             constructor: None,
             constructors: Vec::new(),
@@ -638,15 +653,31 @@ fn is_own_receiver(this: &TSThisParameter<'_>, class: &Class<'_>) -> bool {
 }
 
 impl Finder<'_> {
+    /// Whether a function returns primitive values of the type that it is declared to return.
+    fn is_known(&self, result: &ResultOf) -> bool {
+        result.guesses.are_none() && !self.doubted_results.contains(&result.name)
+    }
+
     fn doubt(&mut self, it: &Expression<'_>) {
         if let Expression::Identifier(id) = it.get_inner_expression() {
             self.doubted.extend(self.symbol(id));
         }
+        self.doubt_result(it);
     }
 
     fn compare(&mut self, it: &Expression<'_>) {
         if let Expression::Identifier(id) = it.get_inner_expression() {
             self.compared.extend(self.symbol(id));
+        }
+        self.doubt_result(it);
+    }
+
+    fn doubt_result(&mut self, it: &Expression<'_>) {
+        if let Expression::CallExpression(call) = it.get_inner_expression()
+            && let Expression::Identifier(id) = call.callee.get_inner_expression()
+        {
+            let function = self.symbol(id).map(|it| self.scoping.symbol_span(it));
+            self.doubted_results.extend(function);
         }
     }
 
@@ -840,6 +871,7 @@ impl<'a> Visit<'a> for Finder<'_> {
         {
             let mut guesses = std::mem::take(&mut self.results[*result].guesses);
             guesses.note(self, value);
+            guesses.has_others |= self.is_timer(value);
             self.results[*result].guesses = guesses;
         }
         walk::walk_return_statement(self, it);

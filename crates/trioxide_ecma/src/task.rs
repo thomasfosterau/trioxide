@@ -307,6 +307,55 @@ impl<T: 'static> Task<T> {
     }
 }
 
+/// The promises that `list.map(f)` gives for an async `f`, without any for holes.
+pub struct Tasks<T: 'static>(Vec<Option<Task<T>>>);
+
+impl<T> std::fmt::Debug for Tasks<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tasks").finish_non_exhaustive()
+    }
+}
+
+impl<T: 'static> Report for Variable<'_, Tasks<T>> {
+    fn report(&self, links: &mut Links<'_, '_>) {
+        for task in self.0.0.iter().flatten() {
+            links.instance(task.0.as_nullable());
+        }
+    }
+}
+
+impl<T: 'static> Tasks<T> {
+    pub(crate) fn new(tasks: Vec<Option<Task<T>>>) -> Self {
+        Self(tasks)
+    }
+
+    /// These, for [`Coroutine::all`].
+    pub fn elements(&self) -> impl ExactSizeIterator<Item = Element> {
+        self.0.iter().map(|task| match task {
+            Some(task) => task.element(),
+            None => Task::settled(()).element(),
+        })
+    }
+
+    /// What the functions returned, each turned into another type. For holes, that is `undefined`.
+    pub fn results<E: Default>(self, mut turn: impl FnMut(T) -> E) -> Vec<E> {
+        let tasks = self.0.into_iter();
+        tasks
+            .map(|task| task.map_or_else(E::default, |task| turn(task.result())))
+            .collect()
+    }
+}
+
+impl Tasks<Value> {
+    /// The same for functions that can return anything.
+    #[must_use]
+    pub fn values<E>(self, results: &Results, mut turn: impl FnMut(Value) -> E) -> Vec<E> {
+        (0..self.0.len())
+            .map(|index| turn(results.value(index)))
+            .collect()
+    }
+}
+
 impl Task<Value> {
     /// [`start`](Self::start) for a function that can return anything.
     pub fn start_any<F>(body: impl FnOnce(Coroutine) -> F) -> Self
@@ -462,27 +511,27 @@ impl Results {
 
 impl Coroutine {
     /// `await Promise.all([…])`.
-    pub fn all<const N: usize>(
+    pub fn all<E: ExactSizeIterator<Item = Element> + Unpin>(
         &self,
-        elements: [Element; N],
+        elements: impl IntoIterator<IntoIter = E>,
     ) -> impl Future<Output = Completion<Results>> {
         Together {
             coroutine: self,
-            elements: Some(elements),
+            elements: Some(elements.into_iter()),
             all: None,
         }
     }
 }
 
 /// [`Coroutine::all`].
-struct Together<'c, const N: usize> {
+struct Together<'c, E> {
     coroutine: &'c Coroutine,
     /// Until it waits for them.
-    elements: Option<[Element; N]>,
+    elements: Option<E>,
     all: Option<Instance<All>>,
 }
 
-impl<const N: usize> Future for Together<'_, N> {
+impl<E: ExactSizeIterator<Item = Element> + Unpin> Future for Together<'_, E> {
     type Output = Completion<Results>;
 
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
@@ -502,10 +551,13 @@ impl<const N: usize> Future for Together<'_, N> {
             return Poll::Ready(ended.map(|_| Results(all)));
         };
         let all = Instance::new(All {
-            remaining: Cell::new(N),
+            remaining: Cell::new(elements.len()),
             ..All::default()
         });
-        for (index, element) in elements.into_iter().enumerate() {
+        if elements.len() == 0 {
+            all.fulfill();
+        }
+        for (index, element) in elements.enumerate() {
             element.0.settlement().react(Reaction::new(
                 Handler::Element(all.clone(), index),
                 async_context(),

@@ -1,0 +1,11 @@
+{
+  // Gives these fixtures a program of their own: in a larger one, some code can assign or delete
+  // any property, and then most of what they test stays an object.
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true
+  }
+}

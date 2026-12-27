@@ -46,6 +46,7 @@ impl StringMethod {
             "endsWith" => method("ends_with", STRING, NUMBER, Type::Boolean),
             "includes" => method("includes", STRING, NUMBER, Type::Boolean),
             "indexOf" => method("first_index", STRING, NUMBER, Type::Number),
+            "isWellFormed" => method("is_well_formed", &[], &[], Type::Boolean),
             "lastIndexOf" => method("last_index", STRING, NUMBER, Type::Number),
             "localeCompare" => Self {
                 throws: true,

@@ -119,9 +119,44 @@ function maybe(items: number[], wanted: number): unknown[] {
   return [at, size];
 }
 
+/** Loops whose `var`s are given what is in lists and collections, which other `var`s hold. */
+function merged(classes: any[]): string {
+  var parts: string[] = [];
+  var places: Map<string, number[]> = new Map();
+  function append(part: string): void {
+    var index = parts.length;
+    parts.push(part);
+    var others = places.get(part);
+    if (others) others.push(index);
+    else places.set(part, [index]);
+  }
+  for (var item of classes) {
+    if (typeof item === "string") {
+      for (var part of ("" + item).match(/[^ ]+| /g) || []) append(part);
+      continue;
+    }
+    for (var key in item) {
+      for (var name of key.split(/ +/)) {
+        var found = places.get(name);
+        if (!found) continue;
+        places.delete(name);
+        for (var index of found) {
+          if (index < parts.length - 1) parts[index] = parts[index + 1] = item[key];
+          else parts.pop();
+        }
+      }
+    }
+  }
+  var counts = "";
+  for (var [text, all] of places) counts += text + all.length;
+  for (var [at, value] of parts.entries()) if (value === "") counts += at;
+  return parts.join("") + "|" + counts;
+}
+
 export function main(): void {
   console.log(counters([1, 2, 3]), counters([]));
   console.log(maybe([1, 2, 3], 2), maybe([1, 2, 3], 4), maybe([1], 1), maybe([], 1));
+  console.log(merged(["a b c a", { "a  c": "" }, "d a", { d: "x", no: "y" }, "b"]), merged([]));
   console.log(inLoops(["x", "y", "z"]));
   console.log(keepsValues(), sharedByIterations(), captured());
   console.log(["a", "b", "c", "dd"].map(switches), caught());

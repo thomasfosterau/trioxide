@@ -318,6 +318,9 @@ pub fn appended<const N: usize>(mut text: JsString, parts: &[Part<'_>; N]) -> Co
         append(&mut text, parts)?;
         return Ok(text);
     }
+    if text.is_empty() {
+        return concat(parts);
+    }
     let mut all: SmallVec<[Piece<'_>; 8]> = SmallVec::new();
     all.push(Piece::Text(&text));
     all.extend(pieces(parts));

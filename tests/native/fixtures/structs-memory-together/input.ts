@@ -38,6 +38,26 @@ async function one(held: object) {
   return [first, held];
 }
 
+class Held {
+  constructor(readonly held: object) {}
+}
+
+/** Nothing but the function refers to what it waits for. */
+async function waits(held: object): Promise<Held> {
+  await new Promise(() => {});
+  return new Held(held);
+}
+
+async function typed(held: object) {
+  const [first] = await Promise.all([waits(held)]);
+  return [first.held, held];
+}
+
+async function typedList(held: object) {
+  const all = await Promise.all([1, 2].map(() => waits(held)));
+  return [all[0].held, held];
+}
+
 /** What goes on later must still have all of its variables. */
 async function goesOn(index: number) {
   let go = (_: unknown) => {};
@@ -64,6 +84,8 @@ export async function main() {
     ['list', list],
     ['mapped', mapped],
     ['one', one],
+    ['typed', typed],
+    ['typed list', typedList],
   ];
   for (const [name, start] of starts) {
     const refs: WeakRef<object>[] = [];

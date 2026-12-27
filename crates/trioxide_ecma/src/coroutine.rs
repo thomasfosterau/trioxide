@@ -20,7 +20,7 @@ use crate::{
     builtins::Slots,
     context, create_iter_result_object, error,
     function::too_deep,
-    function_result, get_v_at, hooks,
+    function_result, get_v_at, heap, hooks,
     instance::Links,
     promise::{self, Capability, Handler, Reaction},
     realm::{Entered, Intrinsics, intrinsics},
@@ -28,7 +28,7 @@ use crate::{
     site::symbol_site,
     task::Settles,
     to_boolean,
-    trace::{Trace, Tracer},
+    trace::{Reference, Trace, Tracer},
 };
 
 /// The body's side of a suspended function.
@@ -1359,6 +1359,9 @@ impl Waiting {
             Step::Suspended(Suspension::Task(task)) => {
                 let reaction = Reaction::new(Handler::Await(self), context::async_context());
                 task.settlement().react(reaction);
+                // Those that it waits for refer to it, and the body to them, so all of them can be
+                // garbage that only this leads to.
+                heap::add_candidate(Reference::instance(&task));
             }
             Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
                 when_settled(&suspension.awaited(), Handler::Await(self));

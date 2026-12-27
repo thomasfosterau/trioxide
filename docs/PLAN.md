@@ -933,7 +933,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   only where it can fail. 32-bit integers stay integers from one bitwise operation to the next.
 - What compilers for older engines and bundlers make of functions gets three things more. A `var`
   that is only used after its declaration in the block of that is a `let`
-  (`trioxide_translate/src/block_variables.rs`). Eight or more captured variables of a function share
+  (`block_variables.rs` in `trioxide_translate` and in `trioxide_analysis`, whose facts
+  then don't include the `undefined` that nothing sees), also if it is declared again in other blocks, like the
+  `i` of one loop after another. Eight or more captured variables of a function share
   one `Binding` (`Binding::scope`), so that a function captures one thing instead of dozens. And
   `arguments[i]` and `f.apply(x, arguments)` read what was passed, so the object for `arguments`
   is only made if something else uses it, or sloppy code assigns a parameter.
@@ -1148,6 +1150,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   doesn't know use the original. Methods are only copied if no other object can stand in for one of
   their class, functions only at the top of a module, and nothing of a module whose exports the
   program can list is copied for other modules.
+- `class Player extends Named(Entity)`, where all that `Named` does is return a class that extends
+  its parameter, extends a class that is declared right before it instead, `Named$mixin_0`
+  (`mixins.rs` in `trioxide`). Each call makes a class of its own in JavaScript too, so only its
+  name differs. Programs that could see that, because they ask for prototypes or use `Player` as
+  a value, stay as they are. The function can be in another module if the class uses none of that
+  module's variables.
+- The constructor of an object can be the key of a `Map` or `Set`, as in
+  `parts.set(part.constructor, part)`. It may come out again somewhere else, so built-in classes
+  only count as unchanged if nothing in the program does more with a `prototype` than to read it,
+  or assigns a property called like one of their functions, such as `from` (`intrinsics.rs`).
+  Doing that to a class or an object that the program names is fine.
 - `new this.constructor(…)` makes structs. The classes that the object can be of are then
   constructed with any arguments, which are checked (`structs/class_values.rs`).
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
@@ -1316,7 +1329,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `Object.keys`, `values`, `entries`, `getPrototypeOf`, `getOwnPropertyNames`, `getOwnPropertySymbols` and
   `hasOwn`, `Array.isArray`, `Object.prototype.toString.call` and `Object.prototype.hasOwnProperty.call` are
   direct calls for values of any type (`trioxide_ecma::builtins::direct`), unless the program can
-  replace them. What `Object.keys` returns is a list of Strings, like that of `split`.
+  replace them. What `Object.keys` returns is a list of Strings, like that of `split`. Calls through
+  variables that only ever hold such a function, as after `var isArray = Array.isArray` or
+  `const { hasOwnProperty } = Object.prototype`, are the same calls (`natives.rs`).
 - `view.getInt32(…)` and the like give a Rust integer where `view` only ever holds a new `DataView`.
 - The element type of a typed array is known where the program creates it, or where TypeScript
   declares a variable, parameter or field to hold one. The array stays a JavaScript object, but
@@ -1405,7 +1420,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   function that only returns such a call, as `() => next()` does, passes the body on.
   A parameter that a function only calls, or passes on to one that does, can also get functions
   that the program knows nothing of: those become such a struct, whose code calls the value
-  (`structs/foreign.rs`).
+  (`structs/foreign.rs`). That follows a function through calls of methods by their names, and a
+  function expression that goes to any value doesn't untype others of its kind. A call on what has
+  no value yet says nothing about its arguments until all that is opened is known (`Idle`): untyped
+  code may call the method that it is in.
 - `await f(…)` of an async function that can be called directly runs its body as part of the
   caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
   that the promise would take. So there is no promise and no second coroutine, and other code runs
@@ -1421,8 +1439,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   element can be any other value, too. If nothing handles a rejection, or a function returns
   something that can have a method `then`, the task gets a real promise, which it follows. Programs
   that use `Promise` as a value or change `Promise.prototype` get promises as before
-  (`Changes::promises`). Other calls of `Promise.all` make one promise and a record of what is
-  missing, which the collector can see through.
+  (`Changes::promises`). `await Promise.all(list.map((it) => f(it)))` is the same for a typed list:
+  the closure returns tasks (`js::Tasks`), and what they are for goes into a list of its own type.
+  Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
+  can see through.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
   a job of the microtask queue runs it, with only other async functions in between, and no other
   job waits (`would_go_on` in `trioxide_ecma/src/coroutine.rs`). Once a program calls
@@ -1494,6 +1514,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
   A function that is declared to return such instances says so in a directive
   (`"trioxide:returns Cache"`), which the JS passes keep and otherwise ignore.
+  So does one that is declared to return a Number, String or Boolean
+  (`"trioxide:returns *s"`), and what it returns is checked where nothing proves the type. The
+  program doubts a result that it compares with `null` or takes the `typeof` of.
   The declared type of a constructor parameter that is a field too (`private size: number`) is in a
   directive as well (`"trioxide:property …"`), since renaming the parameter would rename the field.
   `trioxide_translate` renames it once the field has its own declaration.
@@ -1516,7 +1539,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   a request that follows no other are only made once a program asks for them.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
-  that the map's place for its name has in the original file, if a trusted variable is declared
+  that the map's place for its name has in the original file, if a trusted variable or function is declared
   there and has the same name, or one like `name$1`. JavaScript files need types in comments
   (`@param {string}`); those in which TypeScript finds a value of another type than declared, or a
   `null`, aren't trusted, as nothing says that their authors use strict types. Files that a
