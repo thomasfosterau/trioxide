@@ -6,6 +6,7 @@ use crate::{
     Completion, JsString, Object, PropertyKey, Value,
     builtins::Slots,
     error,
+    list::ListBehind,
     operations::number_to_string,
     realm::intrinsics,
     trace::{Trace, Tracer},
@@ -28,6 +29,9 @@ pub(crate) enum Elements {
     Frozen(Box<[Option<Value>]>),
     /// Among the object's properties. The length.
     Sparse(u32),
+    /// In a list that code knows the type of. The array isn't frozen, and all elements have the
+    /// attributes assignment gives.
+    Faced(ListBehind),
 }
 
 impl Elements {
@@ -37,7 +41,7 @@ impl Elements {
         match self {
             Self::Dense(elements) => Some(elements),
             Self::Frozen(elements) => Some(elements),
-            Self::Sparse(_) => None,
+            Self::Sparse(_) | Self::Faced(_) => None,
         }
     }
 }
@@ -56,6 +60,9 @@ impl Default for Elements {
 
 impl Trace for Elements {
     fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let Self::Faced(list) = self {
+            list.trace(tracer);
+        }
         for value in self.here().into_iter().flatten().flatten() {
             value.trace(tracer);
         }
@@ -74,6 +81,7 @@ impl Array {
             Ok(Elements::Dense(elements)) => u32::try_from(elements.len()).unwrap_or(u32::MAX),
             Ok(Elements::Frozen(elements)) => u32::try_from(elements.len()).unwrap_or(u32::MAX),
             Ok(Elements::Sparse(length)) => *length,
+            Ok(Elements::Faced(list)) => list.length(),
             Err(_) => unreachable!("nothing reads an array while it changes"),
         }
     }
@@ -81,7 +89,23 @@ impl Array {
     /// The element at `index`, if it is here.
     #[inline]
     pub(crate) fn get(&self, index: u32) -> Option<Value> {
-        self.elements.borrow().here()?.get(index as usize)?.clone()
+        let elements = self.elements.borrow();
+        match elements.here() {
+            Some(elements) => elements.get(index as usize)?.clone(),
+            None => match &*elements {
+                Elements::Faced(list) => list.get(index),
+                _ => None,
+            },
+        }
+    }
+
+    /// The list that it stands for, if it does.
+    pub(crate) fn list(&self) -> Option<&ListBehind> {
+        // SAFETY: an array stands for the same list as long as it lives.
+        match unsafe { self.elements.try_borrow_unguarded() } {
+            Ok(Elements::Faced(list)) => Some(list),
+            _ => None,
+        }
     }
 
     /// Whether it has no such element, and its elements are here if it has any.
@@ -167,6 +191,10 @@ impl Array {
                 }
                 true
             }
+            Elements::Faced(list) => {
+                list.remove(index);
+                true
+            }
             Elements::Frozen(_) | Elements::Sparse(_) => false,
         }
     }
@@ -194,6 +222,10 @@ impl Array {
 
     /// Sets the length, if the elements stay here.
     pub(crate) fn set_dense_length(&self, length: u32) -> bool {
+        if let Some(list) = self.list() {
+            list.set_length(length);
+            return true;
+        }
         let Elements::Dense(elements) = &mut *self.elements.borrow_mut() else {
             return false;
         };
@@ -209,7 +241,10 @@ impl Array {
     pub(crate) fn index_names<T>(&self, of: impl Fn(JsString) -> T) -> Vec<T> {
         let elements = self.elements.borrow();
         let Some(elements) = elements.here() else {
-            return Vec::new();
+            let indexes = self
+                .listed()
+                .map(|index| of(number_to_string(index.into())));
+            return indexes.collect();
         };
         let mut names = Vec::with_capacity(elements.len());
         for (index, element) in (0_u32..).zip(elements) {
@@ -222,6 +257,9 @@ impl Array {
 
     /// How many elements are here.
     pub(crate) fn count_indices(&self) -> u32 {
+        if self.list().is_some() {
+            return u32::try_from(self.listed().count()).unwrap_or(u32::MAX);
+        }
         let elements = self.elements.borrow();
         let elements = elements.here().into_iter().flatten();
         u32::try_from(elements.filter(|it| it.is_some()).count()).unwrap_or(u32::MAX)
@@ -234,7 +272,14 @@ impl Array {
             .zip(elements.here().unwrap_or_default())
             .filter(|(_, element)| element.is_some())
             .map(|(index, _)| PropertyKey::Index(index))
+            .chain(self.listed().map(PropertyKey::Index))
             .collect()
+    }
+
+    /// The indexes of the elements of the list that it stands for.
+    fn listed(&self) -> impl Iterator<Item = u32> {
+        let list = self.list().into_iter();
+        list.flat_map(|list| (0..list.length()).filter(|index| list.has(*index)))
     }
 }
 
@@ -243,6 +288,17 @@ fn with_elements(elements: Vec<Option<Value>>, prototype: Object) -> Object {
         Some(prototype),
         Slots::Array(Array {
             elements: RefCell::new(Elements::Dense(elements)),
+            length_writable: Cell::new(true),
+        }),
+    )
+}
+
+/// An array that stands for a list.
+pub(crate) fn array_before(list: ListBehind) -> Object {
+    Object::with_slots(
+        Some(intrinsics().array_prototype.clone()),
+        Slots::Array(Array {
+            elements: RefCell::new(Elements::Faced(list)),
             length_writable: Cell::new(true),
         }),
     )

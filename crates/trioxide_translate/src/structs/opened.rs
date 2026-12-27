@@ -15,7 +15,7 @@
 //!   with a field of that name. Should one go to such an instance after all, assigning it throws.
 //!
 //! The same goes for objects that literals make, as long as each literal says for good which
-//! properties its objects have. Their prototype is `Object.prototype`. As they cost more than
+//! properties its objects have, and for lists: see `structs/lists.rs`. As they cost more than
 //! ordinary objects where only unknown code uses them, those that go there right from their literal
 //! stay ordinary ones.
 
@@ -38,7 +38,7 @@ use trioxide_types::Written;
 
 use super::{
     Assigned, Context, Direct, Form, Key, Kinds, Property, Shown, Slot, Ty, Walker,
-    dictionary_writes::Dictionaries,
+    dictionary_writes::Dictionaries, lists::UnknownLists,
 };
 use crate::analysis::Type;
 
@@ -94,7 +94,8 @@ impl<'a> Walker<'_, '_, 'a> {
         let it = expression.get_inner_expression();
         let is_new = matches!(
             it,
-            Expression::ArrowFunctionExpression(_)
+            Expression::ArrayExpression(_)
+                | Expression::ArrowFunctionExpression(_)
                 | Expression::FunctionExpression(_)
                 | Expression::ObjectExpression(_)
         );
@@ -145,7 +146,11 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     pub(super) fn can_open_literal(&self, literal: usize) -> bool {
-        matches!(self.form(literal), Form::Object | Form::Function)
+        match self.form(literal) {
+            Form::Object | Form::Function => true,
+            Form::List => self.can_open_list(literal),
+            _ => false,
+        }
     }
 
     /// The kinds of object literals and functions whose objects can be in any value.
@@ -310,10 +315,10 @@ impl<'a> Walker<'_, '_, 'a> {
             }
         }
         for kind in self.opened_literals() {
-            if self.form(kind) == Form::Function {
-                self.expose_function(kind);
-            } else {
-                self.expose_literal(kind);
+            match self.form(kind) {
+                Form::Function => self.expose_function(kind),
+                Form::List => self.expose_list(kind),
+                _ => self.expose_literal(kind),
             }
         }
     }
@@ -538,6 +543,7 @@ impl<'a> Walker<'_, '_, 'a> {
         let literals = self.opened_literals().into_iter();
         let can_stay = |kind: usize| match self.form(kind) {
             Form::Function => self.has_known_receiver(kind),
+            Form::List => self.can_list_stay(kind),
             _ => self.has_fixed_properties(kind),
         };
         let literals = literals.filter(|it| is_given_up(it) || !can_stay(*it));
@@ -624,6 +630,7 @@ impl<'a> Walker<'_, '_, 'a> {
                 "freeze" | "defineProperty" | "defineProperties" | "seal" | "preventExtensions"
             )
             && let Some(object) = it.arguments.first().and_then(|it| it.as_expression())
+            && self.note_restricted(&member.property.name, object)
             && let Some(class) = self.ty(object).class
         {
             let root = self.kind(self.context.families.root(class));
@@ -742,7 +749,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// What `object[key]` can stand for by the program's types, if they say it.
-    fn reached(&self, it: &ComputedMemberExpression<'a>) -> Option<&Written> {
+    pub(super) fn reached(&self, it: &ComputedMemberExpression<'a>) -> Option<&Written> {
         self.here().written.get(&it.span)
     }
 
@@ -765,6 +772,7 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Something of type `given` is assigned to `it`.
     pub(super) fn note_target(&mut self, it: &SimpleAssignmentTarget<'a>, given: Ty) {
+        self.note_element_target(it, given);
         match it {
             SimpleAssignmentTarget::StaticMemberExpression(it)
                 if self.is_unknown_object(&it.object) =>
@@ -817,6 +825,7 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// `delete` removes a property. One that isn't named throws when it is a field.
     pub(super) fn note_deleted(&mut self, it: &Expression<'a>) {
+        self.note_element_deleted(it);
         if let Expression::StaticMemberExpression(it) = it {
             let name = it.property.name.as_str();
             if self.is_unknown_object(&it.object) && !self.deleted.contains(name) {
@@ -885,6 +894,7 @@ impl<'a> Walker<'_, '_, 'a> {
         self.writes_any.add(writes.any);
         self.writes_others |= writes.numbers;
         self.deletes_any.add(writes.deletes_any);
+        self.unknown_lists.add_all(&writes.lists);
         self.library_names.clone_from(&writes.by_library);
     }
 
@@ -933,7 +943,7 @@ impl<'a> Walker<'_, '_, 'a> {
 }
 
 /// The type of what a field of type `ty` holds when any code can have assigned it.
-fn any_of(ty: Ty) -> Type {
+pub(super) fn any_of(ty: Ty) -> Type {
     // Which of those it is isn't known.
     if ty.is_nullish() || ty == Ty::default() {
         Type::Any
@@ -1064,6 +1074,8 @@ pub(super) struct Writes<'c, 'a> {
     deletes_any: Dictionaries,
     /// What Node's modules assign that may be properties of a program's objects.
     by_library: FxHashSet<&'a str>,
+    /// What it does with arrays.
+    lists: UnknownLists,
 }
 
 impl<'c, 'a> Writes<'c, 'a> {
@@ -1150,6 +1162,7 @@ impl Writes<'_, '_> {
 
 impl<'a> Visit<'a> for Writes<'_, 'a> {
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        self.lists.note_target(it);
         match it {
             SimpleAssignmentTarget::StaticMemberExpression(it) => {
                 let is_object = self.objects.contains(&it.node_id.get());
@@ -1195,6 +1208,7 @@ impl<'a> Visit<'a> for Writes<'_, 'a> {
         if is_deleter(it) {
             self.deletes_any.add(Dictionaries::any());
         }
+        self.lists.note_member(it.property.name.as_str());
         walk::walk_static_member_expression(self, it);
     }
 

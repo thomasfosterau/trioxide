@@ -683,15 +683,24 @@ impl<'a> Lowerer<'_, 'a> {
                 Type::Mixed(_) => ("is_newer_mixed", "mixed_elements"),
                 _ => ("is_newer_value", "values"),
             };
+            if list.is_opened {
+                out.push_str(&self.faced_list(list.id(index)));
+            }
+            // Numbers and texts lead to nothing.
+            let is_instance = matches!(element, Type::Instance(_) | Type::Mixed(_));
             let element = self.representation(stored_element(element));
+            let has_links = is_instance || element == "js::Value";
             let is_cyclic = list.is_cyclic;
-            let (header, header_value) = if is_cyclic {
-                ("header: js::Header,", "header: js::Header::new(),")
-            } else {
-                ("", "")
+            let (header, header_value) = match (is_cyclic, list.is_opened) {
+                (_, true) => (
+                    "header: js::Header, face: js::Face,",
+                    "header: js::Header::new(), face: ::std::default::Default::default(),",
+                ),
+                (true, _) => ("header: js::Header,", "header: js::Header::new(),"),
+                _ => ("", ""),
             };
             // The collector follows the elements only if they can lead back to the list.
-            let notes = if is_cyclic {
+            let notes = if is_cyclic && has_links {
                 format!(
                     "fn is_newer(&self, value: &{element}) -> bool {{ js::{is_newer}(self, value) }}
                     fn added(list: &js::Instance<Self>, is_newer: bool) {{ js::added(list, is_newer); }}"
@@ -742,8 +751,21 @@ impl<'a> Lowerer<'_, 'a> {
                     out,
                     "\nimpl js::Cyclic for {name} {{
                         fn header(&self) -> &js::Header {{ &self.header }}
-                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ links.{trace}(&self.{elements}); }}
-                    }}\n"
+                        fn trace(&self, links: &mut js::Links<'_, '_>) {{
+                            {trace}
+                            {face}
+                        }}
+                    }}\n",
+                    trace = if has_links {
+                        format!("links.{trace}(&self.{elements});")
+                    } else {
+                        String::new()
+                    },
+                    face = if list.is_opened {
+                        "links.face(&self.face);"
+                    } else {
+                        ""
+                    },
                 );
             }
         }

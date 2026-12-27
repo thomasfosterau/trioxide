@@ -404,7 +404,7 @@ enum Known {
 }
 
 impl Face {
-    fn get(&self) -> Option<Object> {
+    pub(crate) fn get(&self) -> Option<Object> {
         match &*self.0.borrow() {
             Known::None => None,
             Known::Weak(face) => face.upgrade(),
@@ -412,8 +412,13 @@ impl Face {
         }
     }
 
+    /// Notes what stands for the instance now.
+    pub(crate) fn show(&self, face: &Object) {
+        let _old = self.0.replace(Known::Weak(face.downgrade()));
+    }
+
     /// Has the instance hold its face, and returns whether it didn't yet.
-    fn keep(&self, face: &Object) -> bool {
+    pub(crate) fn keep(&self, face: &Object) -> bool {
         if matches!(*self.0.borrow(), Known::Held(_)) {
             return false;
         }
@@ -422,7 +427,7 @@ impl Face {
     }
 
     /// Frees the memory of a face that is gone, which a weak reference keeps.
-    fn forget(&self) {
+    pub(crate) fn forget(&self) {
         let is_gone = matches!(&*self.0.borrow(), Known::Weak(face) if face.upgrade().is_none());
         if is_gone {
             let _face = self.0.take();

@@ -8,7 +8,12 @@ use oxc_ast::ast::{
 
 use oxc_syntax::node::NodeId;
 
-use super::{Ex, Lowerer, expression::accessor_name, quote, structs::VARIANT};
+use super::{
+    Ex, Lowerer,
+    expression::accessor_name,
+    quote,
+    structs::{VARIANT, stored_element},
+};
 use crate::{
     analysis::Type,
     structs::{Form, StructId, symbol_function, symbol_key},
@@ -181,6 +186,39 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 ""
             }
+        )
+    }
+
+    /// Says how the arrays that stand for a kind of list use its elements.
+    pub(super) fn faced_list(&self, id: StructId) -> String {
+        let (structure, _) = self.structure(id);
+        let field = &structure.fields[0];
+        let (name, stored) = (self.type_name(id), stored_element(field.ty));
+        let shown = super::expression::returned(stored, "element.clone()".to_owned());
+        let fit = if field.is_fixed {
+            // The analysis found no code that could.
+            "Err(js::unwritable(\"element\"))".to_owned()
+        } else {
+            let fitting = format!(
+                "js::fitting::<{}>(value, \"element\")?",
+                self.representation(field.ty)
+            );
+            let value = super::expression::returned(field.ty, fitting);
+            format!("Ok({})", value.represented_as(stored))
+        };
+        format!(
+            "\nimpl js::Standing for {name} {{
+                fn object(this: &js::Instance<Self>) -> js::Object {{ js::list_face(this) }}
+                fn behind(value: &js::Value) -> ::std::option::Option<js::Instance<Self>> {{
+                    js::list_behind(value)
+                }}
+            }}
+            impl js::FacedList for {name} {{
+                fn face(&self) -> &js::Face {{ &self.face }}
+                fn shown(element: &Self::Element) -> js::Value {{ {shown} }}
+                fn fit(value: &js::Value) -> js::Completion<Self::Element> {{ {fit} }}
+            }}\n",
+            shown = shown.handed().owned(),
         )
     }
 

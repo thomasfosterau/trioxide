@@ -39,6 +39,7 @@ mod functions;
 mod generators;
 mod iterables;
 mod kept;
+mod lists;
 mod named_writes;
 mod narrowing;
 mod opened;
@@ -801,6 +802,20 @@ impl ListMethod {
     /// Whether its arguments are indexes.
     pub fn takes_indexes(self) -> bool {
         matches!(self, Self::At | Self::Slice)
+    }
+
+    /// Whether it makes a list with some of the same elements.
+    fn copies_elements(self) -> bool {
+        matches!(
+            self,
+            Self::Concat
+                | Self::Filter
+                | Self::Slice
+                | Self::ToReversed
+                | Self::ToSorted
+                | Self::ToSpliced
+                | Self::With
+        )
     }
 
     /// Whether its arguments are elements.
@@ -3410,6 +3425,8 @@ struct Walker<'w, 'c, 'a> {
     /// The properties that something assigns after a literal made the object, by the kind and the
     /// number of the name, and the lists that something adds to, with [`ELEMENTS`].
     changed: FxHashSet<(usize, usize)>,
+    /// The lists of which something assigns an element, or copies the elements to another.
+    moved: FxHashSet<usize>,
     /// The kinds whose instances something compares with another.
     compared: FxHashSet<usize>,
     /// The lists of which something reads an element at a constant index, and those that are used
@@ -3452,6 +3469,8 @@ struct Walker<'w, 'c, 'a> {
     writes_any: Dictionaries,
     /// Whether it assigns one that no candidate and no literal has, or one named by a number.
     writes_others: bool,
+    /// What it does with arrays.
+    unknown_lists: lists::UnknownLists,
     /// The kinds of objects and instances whose properties code copies by their known names.
     copied: BTreeSet<usize>,
     /// The fields of candidates that something else than a constructor assigns.
@@ -3673,6 +3692,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             unordered: Vec::new(),
             added: FxHashSet::default(),
             changed: FxHashSet::default(),
+            moved: FxHashSet::default(),
             compared: FxHashSet::default(),
             indexed: FxHashSet::default(),
             listed: FxHashSet::default(),
@@ -3694,6 +3714,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             library_names: FxHashSet::default(),
             writes_any: Dictionaries::default(),
             writes_others: false,
+            unknown_lists: lists::UnknownLists::default(),
             copied: BTreeSet::new(),
             deleted: FxHashSet::default(),
             deletes_any: Dictionaries::default(),
@@ -7218,6 +7239,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 } else if !self.walk_read(it.node_id.get(), Self::public(it)) {
                     self.note_read(it);
                     self.note_function(it);
+                    self.note_list_member(it);
                     walk::walk_static_member_expression(self, it);
                 }
             }
@@ -7247,6 +7269,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.note_frozen(it);
                 self.note_mocked(it);
                 let outer = self.note_given(it);
+                self.note_list_call(it);
                 self.walk_call(it);
                 self.named_function = outer;
             }
@@ -7274,6 +7297,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ChainElement::StaticMemberExpression(it) => {
                     if !self.walk_read(it.node_id.get(), Self::public(it)) {
                         self.note_read(it);
+                        self.note_list_member(it);
                         walk::walk_static_member_expression(self, it);
                     }
                 }
@@ -7281,6 +7305,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ChainElement::ComputedMemberExpression(it) => self.walk_element(it),
                 ChainElement::CallExpression(it) => {
                     self.make_promise(it);
+                    self.note_list_call(it);
                     self.walk_call(it);
                 }
                 ChainElement::TSNonNullExpression(_) => walk::walk_expression(self, expression),
@@ -7868,6 +7893,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         };
+        self.moved.insert(list);
         self.walk_keeper(from);
         self.either(Ty::instance(list), Ty::instance(to));
     }
@@ -8294,6 +8320,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             self.note_species(it, method);
+            if method.copies_elements() {
+                self.moved.insert(list);
+            }
             if let Some(callback) = self.callback(it) {
                 self.walk_callback(it.node_id.get(), list, callback);
                 return;
@@ -8391,8 +8420,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     // The value has everything that is printed.
                     Some((kind, _)) if self.is_boxable(kind) => self.visit_expression(value),
                     Some((kind, form))
-                        if matches!(form, Form::List | Form::Record)
-                            || form == Form::Object && !self.is_opened(kind)
+                        if form == Form::Record
+                            || matches!(form, Form::List | Form::Object)
+                                && !self.is_opened(kind)
                             || form == Form::Class
                                 && !self.is_opened(kind)
                                 && !(is_format && self.has_text_method(kind)) =>
@@ -9186,6 +9216,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn assign_element(&mut self, it: &AssignmentExpression<'a>, list: usize, is_plain: bool) {
         let slot = Slot::Element(list);
         self.changed.insert((list, ELEMENTS));
+        self.moved.insert(list);
         self.may_leave_holes(list);
         if is_plain {
             self.flow(&it.right, slot);

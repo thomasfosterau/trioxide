@@ -5,8 +5,15 @@ use std::{any::Any, mem::ManuallyDrop, ops::Deref};
 use super::{Operand, assign_script_variable, read_script_variable};
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
-    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at,
-    key::array_index, name, object_for, put_value_at, realm::intrinsics, site, site::symbol_site,
+    PropertyValue, Site, Value,
+    array::{Array, Elements},
+    builtins::Slots,
+    error, get_v_at,
+    key::array_index,
+    name, object_for, put_value_at,
+    realm::intrinsics,
+    site,
+    site::symbol_site,
     to_length, to_property_key,
 };
 
@@ -73,6 +80,13 @@ fn get_other_element(value: &Value, property: impl Operand) -> Completion {
         && object.inherits_no_elements()
     {
         return Ok(Value::Undefined);
+    }
+    if let Value::Object(object) = value
+        && let Some(list) = object.as_array().and_then(Array::list)
+        && let Some(index) = property.number().and_then(exact_index)
+        && let Some(element) = list.get(index)
+    {
+        return Ok(element);
     }
     if let Value::String(text) = value
         && let Some(index) = property.number().and_then(exact_index)

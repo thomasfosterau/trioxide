@@ -307,6 +307,9 @@ impl<'a> Walker<'_, '_, 'a> {
         if self.is_checking
             && let Some(class) = class
         {
+            if self.form(class) == Form::List {
+                self.note_known_kind(class);
+            }
             if self.kept_kind(class).is_some() {
                 self.kept.push((node.0, node.1, name.to_owned()));
             } else if INDEXES.contains(&name) {

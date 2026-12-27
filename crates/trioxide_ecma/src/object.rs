@@ -23,6 +23,7 @@ use crate::{
     face::FacedInstance,
     heap::{self, Header},
     key,
+    list::ListBehind,
     operations::exact_index,
     properties::{Extended, Layout, Properties, Shape, Slot},
     proxy,
@@ -59,6 +60,8 @@ impl Special {
     fn of(slots: &Slots) -> Self {
         match slots {
             // Only their indices and `length` are special, and a site's key is no index.
+            // Those that stand for a list have to note when they get properties.
+            Slots::Array(array) if array.list().is_some() => Self(Self::LENGTH.0 | Self::ANY.0),
             Slots::Array(_) | Slots::String(_) => Self::LENGTH,
             Slots::TypedArray(_) => Self::NUMERIC,
             // Functions get their first properties when they are needed.
@@ -734,6 +737,11 @@ impl Object {
     pub(crate) fn will_matter(&self) {
         match self.slots() {
             Slots::Instance(instance) => instance.hold(self),
+            Slots::Array(array) => {
+                if let Some(list) = array.list() {
+                    list.hold(self);
+                }
+            }
             Slots::Function(function) => {
                 if let Some(behind) = function.behind() {
                     behind.hold(self);
@@ -1747,6 +1755,9 @@ impl Object {
             return Ok(false);
         }
         self.materialize();
+        if self.as_array().is_some_and(|it| it.list().is_some()) {
+            return Err(fixed_list());
+        }
         if let Slots::Instance(instance) = self.slots() {
             let late = instance.late_keys().into_iter();
             let properties = self.0.properties.borrow();
@@ -1771,7 +1782,7 @@ impl Object {
     pub(crate) fn restrict(&self, frozen: bool) -> bool {
         match self.slots() {
             Slots::Ordinary => {}
-            Slots::Array(array) if frozen => array.freeze(),
+            Slots::Array(array) if frozen && array.list().is_none() => array.freeze(),
             _ => return false,
         }
         self.changed();
@@ -1909,6 +1920,9 @@ impl Object {
                 if let PropertyKey::Index(index) = key {
                     if *index >= array.length() && !array.length_writable.get() {
                         return Ok(false);
+                    }
+                    if let Some(list) = array.list() {
+                        return define_element(list, *index, &descriptor);
                     }
                 } else if key.is_length() {
                     return self.array_set_length(array, descriptor);
@@ -3522,6 +3536,38 @@ fn string_own_property(text: &JsString, key: &PropertyKey) -> Option<Property> {
         )),
         _ => None,
     }
+}
+
+/// Defines an element of an array that stands for a list.
+fn define_element(
+    list: &ListBehind,
+    index: u32,
+    descriptor: &PropertyDescriptor,
+) -> Completion<bool> {
+    // An attribute that isn't said is `false` for a new element, and stays for others.
+    let is_new = !list.has(index);
+    let is_usual = |attribute: Option<bool>| attribute.unwrap_or(!is_new);
+    if descriptor.is_accessor()
+        || !is_usual(descriptor.writable)
+        || !is_usual(descriptor.enumerable)
+        || !is_usual(descriptor.configurable)
+    {
+        return Err(fixed_list());
+    }
+    match &descriptor.value {
+        Some(value) => list.set(index, value)?,
+        None if is_new => list.set(index, &Value::Undefined)?,
+        None => {}
+    }
+    Ok(true)
+}
+
+/// The error for a change to an array that a list can't have.
+#[cold]
+fn fixed_list() -> Throw {
+    error::type_error(
+        "Elements cannot be frozen or get other attributes, as the array is compiled to a list",
+    )
 }
 
 /// The error for a change to the face of an instance that its struct can't have.

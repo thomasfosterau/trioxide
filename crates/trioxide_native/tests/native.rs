@@ -180,6 +180,17 @@ fn exports_read_from_namespaces() {
     }
 }
 
+/// Objects with a text are copied for each place that has them, unless a list moves them about. No
+/// output shows which are.
+#[test]
+fn objects_moved_in_lists() {
+    let dir = repo().join("tests/native/fixtures/structs-moved-in-lists");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    let has = |kind: &str| text.contains(&format!("js::Elements<js::Nullable{kind}<"));
+    assert!(has(""), "tasks are counted: {text}");
+    assert!(has("Small"), "tokens are copied: {text}");
+}
+
 /// A list keeps its type if the classes of what it holds are no structs in the end, which no output
 /// shows.
 #[test]
@@ -501,6 +512,26 @@ fn bundles_with_source_maps() {
         let (_, source) = modules.find(|it| it.0.contains("bundle")).unwrap();
         snapshot(&dir, "generated", source);
     }
+}
+
+/// Lists that functions get from others have as many fields as they have elements.
+#[test]
+fn lists_from_getters() {
+    let dir = repo().join("tests/native/fixtures/lists-from-getters");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let mut modules = program.modules.iter();
+    let (_, source) = modules.find(|it| it.0.contains("memo")).unwrap();
+    snapshot(&dir, "generated", source);
+}
+
+/// Comparisons and loops that go through the names of an object's properties read its fields.
+#[test]
+fn objects_compared_by_key() {
+    let dir = repo().join("tests/native/fixtures/objects-compared-by-key");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let mut modules = program.modules.iter();
+    let (_, source) = modules.find(|it| it.0.contains("state")).unwrap();
+    snapshot(&dir, "generated", source);
 }
 
 #[test]

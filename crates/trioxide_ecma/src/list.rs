@@ -9,6 +9,7 @@ mod callbacks;
 mod changes;
 mod copies;
 mod dense;
+mod faced;
 mod held;
 mod integer;
 mod lent;
@@ -20,9 +21,11 @@ use std::{any::Any, mem, ops::Range, rc::Rc};
 use rustc_hash::FxHashMap;
 
 use self::dense::Dense;
+pub(crate) use self::faced::ListBehind;
 pub use self::{
     bigint::OptionalBigInt,
     changes::ListPart,
+    faced::{FacedList, list_behind, list_face},
     held::{ListView, Viewed, limit_below, limit_up_to},
     integer::{OptionalInteger, is_at_least, is_at_most, is_greater, is_less},
     local::Local,
@@ -980,6 +983,19 @@ impl<T: ListElement> Contents<T> {
             sparse.length = sparse.length.max(index + 1);
         }
         let old = sparse.others.insert(key.bits(), value);
+        old.unwrap_or_default()
+    }
+
+    /// Makes an element a hole, and returns it.
+    fn remove(&mut self, index: u32) -> T {
+        let place = index as usize;
+        if let Some(element) = self.dense.at_mut(index) {
+            let old = mem::take(element);
+            self.sparse_part().add_holes(place..place + 1);
+            return old;
+        }
+        let others = self.sparse.as_mut().map(|it| &mut it.others);
+        let old = others.and_then(|it| it.remove(&index_key(index)));
         old.unwrap_or_default()
     }
 

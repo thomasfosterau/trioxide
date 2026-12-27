@@ -85,17 +85,32 @@ impl<'a> Walker<'_, '_, 'a> {
         let others = self.told_apart();
         left.retain(|(kind, _)| !others.contains(kind));
         let mut sizes: FxHashMap<usize, Size> = FxHashMap::default();
+        let moved = self.moved_in_lists();
         // Those in others come first.
         loop {
             let count = left.len();
             left.retain(|(kind, slots)| {
                 let size = self.size_of(slots, &sizes);
+                let size = size.filter(|it| it.counts == 0 || !moved.contains(kind));
                 size.is_none_or(|size| sizes.insert(*kind, size).is_some())
             });
             if left.len() == count {
                 return sizes.into_keys().collect();
             }
         }
+    }
+
+    /// The families and kinds of what the program moves about in lists, as a heap does, or from
+    /// one list to another. Each move copies an element and its text then, which costs more than
+    /// counting one.
+    fn moved_in_lists(&self) -> FxHashSet<usize> {
+        let families = &self.context.families;
+        let elements = self
+            .moved
+            .iter()
+            .map(|list| Slot::Element(self.kind(*list)));
+        let held = elements.filter_map(|it| self.slot(it).class);
+        held.map(|it| families.root(self.kind(it))).collect()
     }
 
     /// How large a struct with these fields is, if that is small.
