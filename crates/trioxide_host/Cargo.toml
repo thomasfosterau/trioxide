@@ -72,7 +72,7 @@ x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, 
 zlib-rs = { version = "=0.6.10", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["assert", "asymmetric", "async_context", "brotli", "buffer", "certificate", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "errors", "events", "exchange", "file_url", "fs", "glob", "global", "handles", "held", "histogram", "http", "http1", "http1_client", "http2", "https", "mailbox", "messaging", "net", "optional", "os", "path", "performance", "primes", "process", "punycode", "querystring", "roots", "sqlite", "streams", "string_decoder", "tcp", "threads", "timers", "tls", "tty", "udp", "url", "usage", "util", "warning", "watch", "web_crypto", "web_keys", "websocket", "workers", "x509", "zlib", "zstd"]
+default = ["assert", "asymmetric", "async_context", "brotli", "buffer", "certificate", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "errors", "events", "exchange", "file_url", "fs", "glob", "global", "handles", "held", "histogram", "http", "http1", "http1_client", "http2", "http2_client", "http2_files", "http2_secure", "https", "mailbox", "messaging", "net", "optional", "os", "path", "performance", "primes", "process", "punycode", "querystring", "roots", "sqlite", "streams", "string_decoder", "tcp", "threads", "timers", "tls", "tty", "udp", "url", "usage", "util", "warning", "watch", "web_crypto", "web_keys", "websocket", "workers", "x509", "zlib", "zstd"]
 assert = ["errors", "util", "warning"]
 async_context = []
 asymmetric = [
@@ -111,7 +111,10 @@ histogram = []
 http = ["dep:httparse", "dep:jiff"]
 http1 = ["http", "net"]
 http1_client = ["http1", "url"]
-http2 = ["tcp"]
+http2 = ["http1", "optional", "url", "util"]
+http2_client = ["http1_client", "http2", "tls"]
+http2_files = ["fs", "http2"]
+http2_secure = ["http2", "tls"]
 https = ["http1_client", "tls"]
 mailbox = []
 messaging = []

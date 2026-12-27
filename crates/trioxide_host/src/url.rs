@@ -46,6 +46,14 @@ fn missing(names: &[&str]) -> Throw {
     js::coded_error(ErrorKind::Type, "ERR_MISSING_ARGS", &message)
 }
 
+/// The origin of a URL, which throws as `new URL` if it isn't one.
+#[cfg(feature = "http2")]
+pub(crate) fn origin_of(input: &JsString) -> Completion<JsString> {
+    let address = Address::parse(input, None);
+    let address = address.ok_or_else(|| site::invalid(Some(input), None))?;
+    Ok(address.part(1))
+}
+
 /// Whether what a class shows of itself is left out, as the object is too deep in another.
 fn is_too_deep(call: &Call<'_>) -> bool {
     matches!(call.borrowed(0), Value::Number(depth) if depth.get() < 0.0)

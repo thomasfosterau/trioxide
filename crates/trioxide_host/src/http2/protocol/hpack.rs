@@ -9,7 +9,7 @@ use super::huffman;
 
 /// A name or a value. Those of the tables are shared.
 #[derive(Clone, Debug)]
-pub(super) enum Text {
+pub(crate) enum Text {
     Static(&'static [u8]),
     Shared(Rc<[u8]>),
 }
@@ -32,7 +32,7 @@ impl From<&[u8]> for Text {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Header {
+pub(crate) struct Header {
     pub name: Text,
     pub value: Text,
     /// Whether it says that it must never be in a table.
@@ -111,7 +111,7 @@ const STATIC: [(&str, &str); 61] = [
 ];
 
 /// The size that a table may have before anyone says otherwise.
-pub(super) const DEFAULT_SIZE: usize = 4096;
+pub(crate) const DEFAULT_SIZE: usize = 4096;
 
 /// The headers that were sent before, the newest first.
 struct Table {
@@ -232,7 +232,7 @@ enum Indexing {
     Never,
 }
 
-pub(super) struct Encoder {
+pub(crate) struct Encoder {
     table: Table,
     /// The smallest size since the last block, when the size changed.
     smallest: Option<usize>,
@@ -315,12 +315,12 @@ impl Encoder {
 
 /// A block of headers that isn't valid. The state of the table is lost with it.
 #[derive(Debug, PartialEq)]
-pub(super) struct Invalid;
+pub(crate) struct Invalid;
 
 /// No name or value may be longer.
 const LONGEST: usize = 65536;
 
-pub(super) struct Decoder {
+pub(crate) struct Decoder {
     table: Table,
     /// The most that the other side may choose.
     limit: usize,
