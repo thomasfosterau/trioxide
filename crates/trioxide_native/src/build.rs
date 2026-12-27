@@ -650,6 +650,18 @@ const ECMA_DATA: &[(&str, &str, &[u8])] = &[
 /// `trioxide_host`'s sources. A test checks the list matches `crates/trioxide_host/src`.
 const HOST_SOURCES: &[(&str, &str)] = &[
     (
+        "assert.rs",
+        include_str!("../../trioxide_host/src/assert.rs"),
+    ),
+    (
+        "assert/calls.rs",
+        include_str!("../../trioxide_host/src/assert/calls.rs"),
+    ),
+    (
+        "assert/error.rs",
+        include_str!("../../trioxide_host/src/assert/error.rs"),
+    ),
+    (
         "async_context.rs",
         include_str!("../../trioxide_host/src/async_context.rs"),
     ),
@@ -709,6 +721,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ("child.rs", include_str!("../../trioxide_host/src/child.rs")),
     ("codec.rs", include_str!("../../trioxide_host/src/codec.rs")),
     (
+        "common.rs",
+        include_str!("../../trioxide_host/src/common.rs"),
+    ),
+    (
         "credentials.rs",
         include_str!("../../trioxide_host/src/credentials.rs"),
     ),
@@ -763,12 +779,64 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/string_decoder.rs"),
     ),
     (
+        "timers.rs",
+        include_str!("../../trioxide_host/src/timers.rs"),
+    ),
+    (
         "url/functions.rs",
         include_str!("../../trioxide_host/src/url/functions.rs"),
     ),
     (
         "url/legacy.rs",
         include_str!("../../trioxide_host/src/url/legacy.rs"),
+    ),
+    (
+        "util/colors.rs",
+        include_str!("../../trioxide_host/src/util/colors.rs"),
+    ),
+    (
+        "util/comparisons.rs",
+        include_str!("../../trioxide_host/src/util/comparisons.rs"),
+    ),
+    (
+        "util/debuglog.rs",
+        include_str!("../../trioxide_host/src/util/debuglog.rs"),
+    ),
+    (
+        "util/deprecate.rs",
+        include_str!("../../trioxide_host/src/util/deprecate.rs"),
+    ),
+    (
+        "util/diff.rs",
+        include_str!("../../trioxide_host/src/util/diff.rs"),
+    ),
+    (
+        "util/mime.rs",
+        include_str!("../../trioxide_host/src/util/mime.rs"),
+    ),
+    (
+        "util/parse_args.rs",
+        include_str!("../../trioxide_host/src/util/parse_args.rs"),
+    ),
+    (
+        "util/parse_env.rs",
+        include_str!("../../trioxide_host/src/util/parse_env.rs"),
+    ),
+    (
+        "util/promises.rs",
+        include_str!("../../trioxide_host/src/util/promises.rs"),
+    ),
+    (
+        "util/style.rs",
+        include_str!("../../trioxide_host/src/util/style.rs"),
+    ),
+    (
+        "util/system_errors.rs",
+        include_str!("../../trioxide_host/src/util/system_errors.rs"),
+    ),
+    (
+        "util/types.rs",
+        include_str!("../../trioxide_host/src/util/types.rs"),
     ),
     (
         "warning.rs",
@@ -983,6 +1051,14 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "url/ordinary.rs",
         include_str!("../../trioxide_host/src/url/ordinary.rs"),
+    ),
+    (
+        "url/params.rs",
+        include_str!("../../trioxide_host/src/url/params.rs"),
+    ),
+    (
+        "url/site.rs",
+        include_str!("../../trioxide_host/src/url/site.rs"),
     ),
     ("tty.rs", include_str!("../../trioxide_host/src/tty.rs")),
     ("udp.rs", include_str!("../../trioxide_host/src/udp.rs")),

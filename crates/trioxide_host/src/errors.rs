@@ -1,7 +1,7 @@
 //! `native:errors`: the errors of Node's modules, which are built-in ones with a `code`, and the
 //! checks of arguments that throw them.
 
-use trioxide_ecma::{self as js, Call, Completion, ErrorKind, Throw, Value};
+use trioxide_ecma::{self as js, Call, Completion, ErrorKind, Object, Throw, Value};
 
 /// How a value is shown in an error, cut off if it is long.
 fn shown(value: &Value, most: usize, kept: usize) -> String {
@@ -31,7 +31,7 @@ pub(crate) fn describe_received(value: &Value) -> Completion<String> {
                 return Ok(format!(" Received an instance of {name}"));
             }
         }
-        let options = js::Object::new();
+        let options = Object::new();
         options.literal_property(js::key!("depth"), (-1).into());
         let text = js::inspect_with_options(value, &options.into())?;
         return Ok(format!(" Received {text}"));
@@ -174,6 +174,31 @@ pub(crate) fn check_number(value: &Value, name: &str, least: f64, most: f64) -> 
     Err(out_of_range(name, &range, value))
 }
 
+/// An argument that has to be a function.
+#[inline]
+pub(crate) fn check_function(value: &Value, name: &str) -> Completion<()> {
+    if value.as_callable().is_some() {
+        return Ok(());
+    }
+    Err(invalid_type(name, "of type function", value))
+}
+
+/// An argument that has to be a Boolean.
+pub(crate) fn check_boolean(value: &Value, name: &str) -> Completion<bool> {
+    match value {
+        Value::Boolean(value) => Ok(value.get()),
+        _ => Err(invalid_type(name, "of type boolean", value)),
+    }
+}
+
+/// An argument that has to be an array.
+pub(crate) fn check_array(value: &Value, name: &str) -> Completion<()> {
+    if js::is_array(value)? {
+        return Ok(());
+    }
+    Err(invalid_type(name, "an instance of Array", value))
+}
+
 /// The integers that Numbers hold exactly go up to this.
 pub(crate) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -181,9 +206,49 @@ fn argument_text(call: &Call<'_>, index: usize) -> Completion<String> {
     Ok(js::to_string(call.borrowed(index))?.to_string())
 }
 
-/// `coded(Base, code, message)`: a new error of the class with a code, which its stack shows after
-/// its name.
-pub fn coded(call: &Call<'_>) -> Completion {
+/// A class that extends `Error` and has nothing of its own but a name.
+fn error_class(name: &str, code: js::Code) -> Completion<(Object, Object)> {
+    let parent = js::host_global_at(js::site!("Error"))?;
+    js::native_class(name, 0, parent.as_object(), code)
+}
+
+/// `new Error(message, options)`, for a class that extends it.
+pub(crate) fn construct_error(call: &Call<'_>, arguments: &[Value]) -> Completion<Object> {
+    let Some(new_target) = call.new_target else {
+        return Err(js::type_error(
+            "Class constructor cannot be invoked without 'new'",
+        ));
+    };
+    let parent = js::host_global_at(js::site!("Error"))?;
+    match parent.as_constructor() {
+        Some(parent) => parent.construct(arguments, new_target),
+        None => Err(js::type_error("Super constructor is not a constructor")),
+    }
+}
+
+/// `AbortError(message, options)`: the error of an operation that was aborted.
+fn construct_abort_error(call: &Call<'_>) -> Completion {
+    let message = match call.borrowed(0) {
+        Value::Undefined => "The operation was aborted".into(),
+        message => message.clone(),
+    };
+    let error = construct_error(call, &[message, call.argument(1)])?;
+    error.define_value("code", "ABORT_ERR", js::Attributes::ALL);
+    error.define_value("name", "AbortError", js::Attributes::ALL);
+    Ok(error.into())
+}
+
+/// A new `AbortError` with this cause.
+pub(crate) fn abort_error(cause: Value) -> Completion {
+    let options = Object::new();
+    options.define_value("cause", cause, js::Attributes::ALL);
+    let class = js::get_v_at(&exports_object()?.into(), js::site!("AbortError"))?;
+    js::evaluate_new(&class, &[Value::Undefined, options.into()], "AbortError")
+}
+
+/// `codedError(Base, code, message)`: a new error of the class with a code, which its stack shows
+/// after its name.
+fn coded(call: &Call<'_>) -> Completion {
     let error = js::evaluate_new(call.borrowed(0), &[call.argument(2)], "Base")?;
     if let Value::Object(object) = &error {
         js::set_error_code(object, &argument_text(call, 1)?)?;
@@ -191,19 +256,14 @@ pub fn coded(call: &Call<'_>) -> Completion {
     Ok(error)
 }
 
-/// `received(value)`.
-pub fn received(call: &Call<'_>) -> Completion {
-    Ok(describe_received(call.borrowed(0))?.into())
-}
-
-/// `invalid_argument_type(name, expected, value)`.
-pub fn invalid_argument_type(call: &Call<'_>) -> Completion {
+/// `invalidArgumentType(name, expected, value)`.
+fn invalid_argument_type(call: &Call<'_>) -> Completion {
     let (name, expected) = (argument_text(call, 0)?, argument_text(call, 1)?);
     Ok(invalid_type(&name, &expected, call.borrowed(2)).into_value())
 }
 
-/// `invalid_argument_value(name, value, reason)`.
-pub fn invalid_argument_value(call: &Call<'_>) -> Completion {
+/// `invalidArgumentValue(name, value, reason)`.
+fn invalid_argument_value(call: &Call<'_>) -> Completion {
     let name = argument_text(call, 0)?;
     let reason = match call.borrowed(2) {
         Value::Undefined => "is invalid".to_owned(),
@@ -212,14 +272,129 @@ pub fn invalid_argument_value(call: &Call<'_>) -> Completion {
     Ok(invalid_value(&name, call.borrowed(1), &reason).into_value())
 }
 
-/// `not_in_range(name, range, value)`.
-pub fn not_in_range(call: &Call<'_>) -> Completion {
+/// `outOfRange(name, range, value)`.
+fn not_in_range(call: &Call<'_>) -> Completion {
     let (name, range) = (argument_text(call, 0)?, argument_text(call, 1)?);
     Ok(out_of_range(&name, &range, call.borrowed(2)).into_value())
 }
 
+/// `checkInteger(value, name, least, most)`.
+fn check_integer_in(call: &Call<'_>) -> Completion {
+    let bound = |index, default| match call.borrowed(index) {
+        Value::Undefined => Ok(default),
+        bound => js::to_number(bound),
+    };
+    let (least, most) = (bound(2, -MAX_SAFE_INTEGER)?, bound(3, MAX_SAFE_INTEGER)?);
+    check_integer(call.borrowed(0), &argument_text(call, 1)?, least, most)?;
+    Ok(Value::Undefined)
+}
+
+/// An error that Node itself finds, described as if a system call had: `info` has its `syscall`,
+/// `code`, `message` and `errno`.
+pub(crate) fn described(code: &str, prefix: &str, info: &Value) -> Completion {
+    let get = |name: &str| js::get_v(info, &name.into());
+    let mut text = format!(
+        "{}: {} returned {} ({})",
+        prefix,
+        js::to_string(&get("syscall")?)?,
+        js::to_string(&get("code")?)?,
+        js::to_string(&get("message")?)?
+    );
+    let (path, dest) = (get("path")?, get("dest")?);
+    if !path.is_undefined() {
+        text = format!("{text} {}", js::to_string(&path)?);
+    }
+    if !dest.is_undefined() {
+        text = format!("{text} => {}", js::to_string(&dest)?);
+    }
+    let class = js::get_v_at(&exports_object()?.into(), js::site!("SystemError"))?;
+    let error = js::evaluate_new(&class, &[text.into()], "SystemError")?;
+    let Value::Object(object) = &error else {
+        return Ok(error);
+    };
+    js::set_error_code(object, code)?;
+    let (errno, syscall) = (get("errno")?, get("syscall")?);
+    for (name, value) in [
+        ("info", info.clone()),
+        ("errno", errno),
+        ("syscall", syscall),
+    ] {
+        object.define_value(name, value, js::Attributes::ALL);
+    }
+    for (name, value) in [("path", path), ("dest", dest)] {
+        if !value.is_undefined() {
+            object.define_value(name, value, js::Attributes::ALL);
+        }
+    }
+    Ok(error)
+}
+
+/// `describedError(code, prefix, info)`.
+fn described_error(call: &Call<'_>) -> Completion {
+    let (code, prefix) = (argument_text(call, 0)?, argument_text(call, 1)?);
+    described(&code, &prefix, call.borrowed(2))
+}
+
+fn exports_object() -> Completion<Object> {
+    Ok(crate::exports!(make_exports()?))
+}
+
+fn make_exports() -> Completion<Object> {
+    /// Runs one of the checks above on the arguments.
+    fn checked<T>(
+        call: &Call<'_>,
+        check: impl FnOnce(&Value, &str) -> Completion<T>,
+    ) -> Completion {
+        check(call.borrowed(0), &argument_text(call, 1)?)?;
+        Ok(Value::Undefined)
+    }
+    let own = Object::new();
+    let (class, _) = error_class("AbortError", construct_abort_error)?;
+    own.define_value("AbortError", class, js::Attributes::ALL);
+    let (class, prototype) = error_class("SystemError", |call| {
+        Ok(construct_error(call, call.arguments)?.into())
+    })?;
+    prototype.define_value("name", "SystemError", js::Attributes::ALL);
+    own.define_value("SystemError", class, js::Attributes::ALL);
+    own.define_functions(&[
+        ("codedError", 3, coded),
+        ("received", 1, |call| {
+            Ok(describe_received(call.borrowed(0))?.into())
+        }),
+        ("invalidArgumentType", 3, invalid_argument_type),
+        ("invalidArgumentValue", 3, invalid_argument_value),
+        ("outOfRange", 3, not_in_range),
+        ("checkFunction", 2, |call| checked(call, check_function)),
+        ("checkString", 2, |call| {
+            checked(call, |value, name| check_string(value, name).map(|_| ()))
+        }),
+        ("checkObject", 2, |call| checked(call, check_object)),
+        ("checkArray", 2, |call| checked(call, check_array)),
+        ("checkBoolean", 2, |call| checked(call, check_boolean)),
+        ("checkNumber", 2, |call| {
+            checked(call, |value, name| match value {
+                Value::Number(_) => Ok(()),
+                _ => Err(invalid_type(name, "of type number", value)),
+            })
+        }),
+        ("checkInteger", 4, check_integer_in),
+        ("describeSystemError", 1, |call| {
+            Ok(describe(&argument_text(call, 0)?).into())
+        }),
+        ("describedError", 3, described_error),
+        ("systemError", 4, system_error),
+        ("fileError", 3, file_error),
+    ]);
+    Ok(own)
+}
+
+/// `internal/errors`.
+pub fn exports(_: &Call<'_>) -> Completion {
+    Ok(exports_object()?.into())
+}
+
 /// What each of the system's errors is, in libuv's words.
-const DESCRIPTIONS: &[(&str, &str)] = &[
+pub(crate) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("E2BIG", "argument list too long"),
     ("EACCES", "permission denied"),
     ("EADDRINUSE", "address already in use"),
@@ -307,23 +482,9 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
     ("UNKNOWN", "unknown error"),
 ];
 
-/// `descriptions()`: an object with what each of the system's errors is.
-pub fn descriptions(_: &Call<'_>) -> Completion {
-    let object = js::Object::create(None);
-    for (code, description) in DESCRIPTIONS {
-        object.literal_property((*code).into(), (*description).into());
-    }
-    Ok(object.into())
-}
-
-fn describe(code: &str) -> &'static str {
+pub(crate) fn describe(code: &str) -> &'static str {
     let found = DESCRIPTIONS.iter().find(|(own, _)| *own == code);
     found.map_or("unknown error", |(_, description)| description)
-}
-
-/// `describe_system_error(code)`.
-pub fn describe_system_error(call: &Call<'_>) -> Completion {
-    Ok(describe(&argument_text(call, 0)?).into())
 }
 
 /// An error with these properties after its message, where `undefined` is none.
@@ -337,8 +498,8 @@ fn system<const N: usize>(message: &str, properties: [(&str, Value); N]) -> Valu
     error.into()
 }
 
-/// `system_error([code, errno], syscall, address, port)`: the error of a system call.
-pub fn system_error(call: &Call<'_>) -> Completion {
+/// `systemError([code, errno], syscall, address, port)`: the error of a system call.
+fn system_error(call: &Call<'_>) -> Completion {
     let code = js::get_element_at(call.borrowed(0), 0)?;
     let errno = js::get_element_at(call.borrowed(0), 1)?;
     let name = js::to_string(&code)?.to_string();
@@ -370,9 +531,9 @@ pub fn system_error(call: &Call<'_>) -> Completion {
     Ok(system(&message, properties))
 }
 
-/// `file_error([code, errno, syscall], path, dest)`: the error of an operation on a file, given
+/// `fileError([code, errno, syscall], path, dest)`: the error of an operation on a file, given
 /// what `native:fs` says went wrong.
-pub fn file_error(call: &Call<'_>) -> Completion {
+fn file_error(call: &Call<'_>) -> Completion {
     let part = |index| js::get_element_at(call.borrowed(0), index);
     let (code, errno, syscall) = (part(0)?, part(1)?, part(2)?);
     let (path, dest) = (call.argument(1), call.argument(2));

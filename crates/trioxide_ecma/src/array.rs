@@ -220,6 +220,13 @@ impl Array {
         names
     }
 
+    /// How many elements are here.
+    pub(crate) fn count_indices(&self) -> u32 {
+        let elements = self.elements.borrow();
+        let elements = elements.here().into_iter().flatten();
+        u32::try_from(elements.filter(|it| it.is_some()).count()).unwrap_or(u32::MAX)
+    }
+
     /// The keys of the elements that are here.
     pub(crate) fn indices(&self) -> Vec<PropertyKey> {
         let elements = self.elements.borrow();

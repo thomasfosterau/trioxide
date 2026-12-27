@@ -605,6 +605,13 @@ impl Properties {
         Some(names)
     }
 
+    /// How many enumerable keys are Strings or array indices.
+    pub(crate) fn count_enumerable_names(&self) -> Option<u32> {
+        let entries = self.entries().iter();
+        let names = entries.filter(|(key, attributes)| attributes.enumerable && !key.is_symbol());
+        u32::try_from(names.count()).ok()
+    }
+
     /// Whether there are few properties and no key is a Symbol.
     pub(crate) fn has_no_symbols(&self) -> bool {
         let entries = self.entries();

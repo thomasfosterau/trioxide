@@ -27,9 +27,9 @@ use crate::{
     older_fields::function_name,
     patterns,
     structs::{
-        ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place,
-        Struct, StructClass, StructId, Taken, element_name, implied_call_at, object_assign, parts,
-        property_name, taken_apart,
+        ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, Items, ListMethod, Others, Part,
+        Place, Struct, StructClass, StructId, Taken, element_name, implied_call_at, object_assign,
+        object_items, parts, property_name, taken_apart,
     },
 };
 use trioxide_types::BuiltInClass;
@@ -234,6 +234,8 @@ pub(super) struct FieldAccess {
     pub place: Place,
     /// Its number, if the object that stands for an instance only has it once it is assigned.
     pub late: Option<usize>,
+    /// Whether it is one of the instance whose constructor runs, which nothing may refer to yet.
+    pub is_starting: bool,
 }
 
 /// The getter and setter of a property of an instance.
@@ -397,9 +399,10 @@ impl FieldAccess {
             Type::Mixed(_) => "link_mixed",
             _ => "link_value",
         };
+        let start = if self.is_starting { "start_" } else { "" };
         let assign = |receiver: &str, value: &str| {
             let mut code = if self.is_link {
-                format!("{receiver}.{link}(|it| &it.{}, {value});", self.name)
+                format!("{receiver}.{start}{link}(|it| &it.{}, {value});", self.name)
             } else {
                 format!("{receiver}.{}.set({value});", self.name)
             };
@@ -1139,6 +1142,9 @@ impl<'a> Lowerer<'_, 'a> {
             let length = format!("{}.length()?", element.code);
             return Some(Ex::integer(Integer::Unsigned(length)));
         }
+        if let Some(count) = self.names_count(it) {
+            return Some(count);
+        }
         self.module.analysis.list(&it.object)?;
         let object = self.object_of(&it.object, it.optional);
         let around = object.place();
@@ -1149,6 +1155,27 @@ impl<'a> Lowerer<'_, 'a> {
         let list = method_receiver(&list, &it.property.name);
         let length = around.wrap(&format!("{list}.length()"));
         Some(Ex::integer(Integer::Unsigned(length)))
+    }
+
+    /// `Object.keys(object).length`, which needs no list of the names.
+    fn names_count(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        let Expression::CallExpression(call) = it.object.without_parentheses() else {
+            return None;
+        };
+        let (object, Items::Keys) = object_items(call)? else {
+            return None;
+        };
+        let analysis = &self.module.analysis;
+        let is_known = analysis.list(&it.object).is_some()
+            || (analysis.built_in(&self.module.scoping, call))
+                .is_some_and(|it| it.rust == "object_keys");
+        if it.property.name != "length" || !is_known || analysis.record(object).is_some() {
+            return None;
+        }
+        let object = self.expression(object).by_ref();
+        Some(Ex::integer(Integer::Unsigned(format!(
+            "js::count_object_names({object})?"
+        ))))
     }
 
     /// A call of a list's method.
@@ -1662,7 +1689,7 @@ impl<'a> Lowerer<'_, 'a> {
             .position(|other| std::ptr::eq(other, field))?;
         Some(FieldAccess {
             name: names.fields[index].clone(),
-            key: quote(property_name(&field.name)),
+            key: quote(untyped_name(property_name(&field.name))),
             object,
             ty: field.ty,
             is_link: field.is_link,
@@ -1673,6 +1700,7 @@ impl<'a> Lowerer<'_, 'a> {
             range: field.range,
             place: field.place,
             late: structure.is_late(index).then_some(index),
+            is_starting: false,
         })
     }
 
@@ -1979,7 +2007,7 @@ impl<'a> Lowerer<'_, 'a> {
         let field = &structure.fields[index];
         FieldAccess {
             name: names.fields[index].clone(),
-            key: quote(property_name(&field.name)),
+            key: quote(untyped_name(property_name(&field.name))),
             object: InstanceType {
                 of,
                 is_nullable: false,
@@ -1993,7 +2021,38 @@ impl<'a> Lowerer<'_, 'a> {
             range: field.range,
             place: field.place,
             late: structure.is_late(index).then_some(index),
+            is_starting: false,
         }
+    }
+
+    /// The same for an instance whose constructor runs.
+    fn starting_field(&self, of: StructId, index: usize) -> FieldAccess {
+        FieldAccess {
+            is_starting: true,
+            ..self.field_access(of, index)
+        }
+    }
+
+    /// Whether `object` is the instance whose constructor this code is directly in.
+    pub(super) fn is_starting(&self, object: &Expression<'a>) -> bool {
+        matches!(object.without_parentheses(), Expression::ThisExpression(_))
+            && self
+                .receiver_of(self.frame)
+                .is_some_and(|this| self.is_constructor_of(this.of, |_| true))
+    }
+
+    /// Whether this code is directly in the constructor of one of a struct's classes for which `test`
+    /// holds.
+    fn is_constructor_of(&self, of: StructId, test: impl Fn(usize) -> bool) -> bool {
+        let analysis = &self.module.analysis;
+        let mut classes = self.structure(of).0.classes.iter().enumerate();
+        classes.any(|(index, class)| {
+            class.module == self.place
+                && test(index)
+                && class
+                    .constructor
+                    .is_some_and(|it| analysis.frame_of[&it] == self.frame)
+        })
     }
 
     /// Declares the variables that a pattern gives fields of an instance, if `object` is one.
@@ -2617,14 +2676,9 @@ impl<'a> Lowerer<'_, 'a> {
         let Some(this) = self.receiver_of(self.frame) else {
             return false;
         };
-        let (structure, analysis) = (self.structure(this.of).0, &self.module.analysis);
-        let is_constructor = structure.classes.iter().enumerate().any(|(index, class)| {
-            class.module == self.place
-                && structure.is_error_class(index)
-                && class
-                    .constructor
-                    .is_some_and(|it| analysis.frame_of[&it] == self.frame)
-        });
+        let structure = self.structure(this.of).0;
+        let is_constructor =
+            self.is_constructor_of(this.of, |index| structure.is_error_class(index));
         if !is_constructor {
             return false;
         }
@@ -2697,12 +2751,12 @@ impl<'a> Lowerer<'_, 'a> {
                 let Some(initializer) = &property.value else {
                     // A method that `super(…)` called could have assigned it.
                     if class.resets.contains(&index) {
-                        let code = self.field_access(id, index).set("this", &Ex::undefined());
+                        let code = self.starting_field(id, index).set("this", &Ex::undefined());
                         let _ = writeln!(out, "{code}");
                     }
                     continue;
                 };
-                let access = self.field_access(id, index);
+                let access = self.starting_field(id, index);
                 let frame = analysis.frame_of[&property.node_id.get()];
                 let body = Body {
                     receiver: Some(Type::Instance(this)),

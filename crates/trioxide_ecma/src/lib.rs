@@ -107,9 +107,10 @@ pub use self::{
         collections::map_with,
         common::CommonMethod,
         direct::{
-            has_own_property, object_create, object_entries, object_has_own, object_keys,
-            object_names, object_own_names, object_own_symbols, object_prototype,
-            object_prototype_of, object_tag, object_to_string, object_values,
+            call_has_own_property, count_object_names, has_own_property, is_object_of,
+            object_create, object_entries, object_has_own, object_keys, object_names,
+            object_own_names, object_own_symbols, object_prototype, object_prototype_of,
+            object_tag, object_to_string, object_values,
         },
         events,
         global::{decode_uri_component, encode_uri_component, parse_float, parse_int},
@@ -198,8 +199,8 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        ErrorKind, coded_error, error_object, native_class, native_method, prototype_for,
-        set_error_code, shared_symbol,
+        Deferred, ErrorKind, coded_error, error_object, iterator_prototype, native_class,
+        native_method, prototype_for, set_error_code, shared_symbol,
     },
     list::{
         Elements, JoinedText, List, ListIteration, ListKey, ListPart, OptionalBigInt,
@@ -222,7 +223,7 @@ pub use self::{
     parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     passed::{Callable, Passed, PassedCall, passed},
     path::Path,
-    promise::{Deferred, set_handled},
+    promise::set_handled,
     realm::{Realm, define_library_global, hide_globals, host_global},
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,

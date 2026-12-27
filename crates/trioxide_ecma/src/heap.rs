@@ -12,7 +12,8 @@
 //! reference after its creation becomes a *candidate*, and a collection looks at the candidates
 //! and what they lead to. An object that only holds what existed before it costs nothing. Nor does
 //! one that gets a new object which itself only refers to what is older than both, as most do in
-//! `this.items = []`: the new one is numbered as if it had been there first.
+//! `this.items = []`: the new one is numbered as if it had been there first. An instance of a class
+//! that is a Rust struct is numbered anew instead, as long as only its constructor refers to it.
 //!
 //! Collections are generational: what survived one is left out of the next ones, until there are
 //! twice as many candidates as the last full collection left, and enough for what that found in

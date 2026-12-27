@@ -282,7 +282,7 @@ impl<'a> Walker<'_, '_, 'a> {
         let named = named.chain(opened).chain(searched);
         lost.extend(named.filter(|it| self.is_split(*it)));
         for kind in lost {
-            let literals = self.literals_of(kind);
+            let literals = self.all_of(kind);
             let literals: Vec<usize> = literals
                 .filter(|it| !self.literals.unsplit.contains(it))
                 .collect();
@@ -293,7 +293,8 @@ impl<'a> Walker<'_, '_, 'a> {
         changes
     }
 
-    fn literals_of(&self, kind: usize) -> impl Iterator<Item = usize> {
+    /// The literals of a kind, also those that are dropped.
+    fn all_of(&self, kind: usize) -> impl Iterator<Item = usize> {
         let count = self.context.candidates.len();
         let all = 0..self.literals.forms.len();
         all.filter(move |literal| self.kind(count + literal) == kind)
@@ -308,7 +309,7 @@ impl<'a> Walker<'_, '_, 'a> {
         {
             return None;
         }
-        let literals: Vec<usize> = self.literals_of(kind).collect();
+        let literals: Vec<usize> = self.all_of(kind).collect();
         let all = &self.literals;
         let is_plain = |it: &usize| {
             all.records[*it].is_some() && !all.spreads.contains(it) && !all.unsplit.contains(it)

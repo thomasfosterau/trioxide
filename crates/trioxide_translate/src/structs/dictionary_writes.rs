@@ -37,6 +37,16 @@ impl Dictionaries {
         *self != before
     }
 
+    /// Whether one of these can have properties with values of all these types.
+    pub fn may_hold(self, held: &[Ty]) -> bool {
+        self.sorts().any(|sorts| {
+            held.iter().all(|ty| {
+                let is_nullish = *ty != Ty::default() && sorts_of(*ty) == Sorts::NONE;
+                is_nullish || !sorts_of(*ty).is_disjoint(sorts)
+            })
+        })
+    }
+
     fn sorts(self) -> impl Iterator<Item = Sorts> {
         let all = (0..32).filter(move |it| self.0 >> it & 1 == 1);
         all.filter_map(Sorts::of_number)
@@ -76,29 +86,15 @@ impl Walker<'_, '_, '_> {
             let slots = fields
                 .filter(|(_, (key, _))| matches!(key, Key::Public(_)))
                 .map(|(field, _)| Slot::Field(kind, field));
-            return self.may_hold(slots.collect(), dictionaries);
+            let held: Vec<Ty> = slots.map(|it| self.slot(it)).collect();
+            return dictionaries.may_hold(&held);
         }
         // Each literal counts by itself: `{}` may be a dictionary that has become of one kind with
         // objects that can't be, because a variable holds either.
-        let records = self.literals.records.iter().enumerate();
-        records
-            .filter(|(it, _)| !self.dropped[first + it] && self.kind(first + it) == kind)
-            .any(|(_, names)| {
-                let Some(names) = names else {
-                    return true;
-                };
-                let slots = names.iter().map(|it| Slot::Field(kind, *it));
-                self.may_hold(slots.collect(), dictionaries)
-            })
-    }
-
-    /// Whether one of these dictionaries can have what all these properties hold.
-    fn may_hold(&self, slots: Vec<Slot>, dictionaries: Dictionaries) -> bool {
-        let held: Vec<Ty> = slots.into_iter().map(|it| self.slot(it)).collect();
-        dictionaries.sorts().any(|sorts| {
-            held.iter().all(|ty| {
-                let is_nullish = *ty != Ty::default() && sorts_of(*ty) == Sorts::NONE;
-                is_nullish || !sorts_of(*ty).is_disjoint(sorts)
+        self.literals_of(kind).into_iter().any(|literal| {
+            self.literals.records[literal].as_ref().is_none_or(|names| {
+                let slots = names.iter().map(|it| self.slot(Slot::Field(kind, *it)));
+                dictionaries.may_hold(&slots.collect::<Vec<_>>())
             })
         })
     }

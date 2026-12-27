@@ -133,13 +133,13 @@ fn untyped_servers() {
             "buffer",
             "errors",
             "events",
-            "global",
             "held",
             "http",
             "optional",
             "streams",
             "string_decoder",
             "tcp",
+            "timers",
             "url",
             "util"
         ]

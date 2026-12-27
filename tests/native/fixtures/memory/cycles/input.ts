@@ -8,6 +8,46 @@ class Tree {
   }
 }
 
+class Group {
+  members: Member[] = [];
+  first?: Member;
+}
+
+/** Its constructor gives it new instances before and after others refer to it. */
+class Member {
+  notes: Note[] = [];
+  own: Note;
+  last?: Note;
+  constructor(readonly group: Group, isKnown: boolean) {
+    const own = new Note();
+    // It refers to an older instance, which then gets it.
+    if (isKnown) own.about = this;
+    this.own = own;
+    if (isKnown) group.members.push(this);
+    this.last = new Note();
+    this.notes = [this.last];
+  }
+}
+
+class Note {
+  about?: Member;
+}
+
+class Link {
+  next: Link | null = null;
+}
+
+/** Links added at the end, from the first to the last. */
+function chain(): [Link, Link] {
+  const first = new Link();
+  let last = first;
+  for (let i = 0; i < 5; i++) {
+    last.next = new Link();
+    last = last.next;
+  }
+  return [first, last];
+}
+
 const cycles: Record<string, () => object> = {
   objects() {
     const first: { next?: object } = {};
@@ -18,6 +58,48 @@ const cycles: Record<string, () => object> = {
     const root = new Tree();
     new Tree(new Tree(root));
     return root;
+  },
+  member() {
+    const member = new Member(new Group(), true);
+    return member.group;
+  },
+  'member of its own note'() {
+    const member = new Member(new Group(), false);
+    member.own.about = member;
+    return member;
+  },
+  'member of its last note'() {
+    const member = new Member(new Group(), true);
+    member.group.members.length = 0;
+    member.notes[0].about = member;
+    return member;
+  },
+  'member that its note knew first'() {
+    const member = new Member(new Group(), true);
+    member.group.members = [];
+    return member;
+  },
+  'first of a group'() {
+    const group = new Group();
+    group.first = new Member(group, false);
+    return group;
+  },
+  ring() {
+    const [first, last] = chain();
+    last.next = first;
+    return first;
+  },
+  'ring from the middle'() {
+    const [first, last] = chain();
+    last.next = first.next;
+    return last;
+  },
+  'ring closed by a new link'() {
+    const [first, last] = chain();
+    const link = new Link();
+    link.next = first;
+    last.next = link;
+    return first;
   },
   closure() {
     const self = { me: () => self };
