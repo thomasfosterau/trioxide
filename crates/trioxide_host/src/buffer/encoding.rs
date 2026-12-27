@@ -202,7 +202,7 @@ pub(crate) fn append(out: &mut Vec<u8>, data: &Value, encoding: &Value) {
 }
 
 /// How many bytes a string has, for `Buffer.byteLength`.
-pub(super) fn byte_length(text: &JsString, encoding: Encoding) -> usize {
+pub(crate) fn byte_length(text: &JsString, encoding: Encoding) -> usize {
     match encoding {
         Encoding::Latin1 | Encoding::Ascii => text.len(),
         Encoding::Utf16 => text.len() * 2,

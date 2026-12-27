@@ -49,7 +49,11 @@ pub fn release(call: &Call<'_>) -> Completion {
 /// `hold_descriptor(descriptor)`: a descriptor of the program's, which gives it away, or
 /// `undefined`.
 pub fn hold_descriptor(call: &Call<'_>) -> Completion {
-    let descriptor = js::to_int32(&call.argument(0))?;
+    Ok(hold_given(js::to_int32(call.borrowed(0))?))
+}
+
+/// The same for the code of a module.
+pub(crate) fn hold_given(descriptor: i32) -> Value {
     #[cfg(unix)]
     {
         use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};
@@ -58,9 +62,9 @@ pub fn hold_descriptor(call: &Call<'_>) -> Completion {
         let borrowed = unsafe { BorrowedFd::borrow_raw(descriptor) };
         if descriptor > 2 && rustix::io::fcntl_getfd(borrowed).is_ok() {
             // SAFETY: it's open, and the program gave it away.
-            return Ok(hold(unsafe { OwnedFd::from_raw_fd(descriptor) }));
+            return hold(unsafe { OwnedFd::from_raw_fd(descriptor) });
         }
     }
     let _ = descriptor;
-    Ok(Value::Undefined)
+    Value::Undefined
 }

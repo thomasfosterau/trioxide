@@ -3,26 +3,21 @@
 use trioxide_ecma::{self as js, Call, Completion, FunctionKind, StringBuilder, Value};
 
 use super::{
-    Readable, emit, fail, failure, has_listeners, is_nullish, length_of, not_a_stream, readable_of,
+    Readable, emit, fail, failures, has_listeners, is_nullish, length_of, not_a_stream,
+    readable_of,
     state::{Flow, ReadableState},
     to_buffer, writable_of,
 };
-use crate::buffer;
-
-/// `readable_state(options, isDuplex)`: a new `_readableState`.
-pub fn readable_state(call: &Call<'_>) -> Completion {
-    let state = ReadableState::create(call.borrowed(0), js::to_boolean(call.borrowed(1)))?;
-    Ok(js::face(&state).into())
-}
+use crate::{buffer, events, string_decoder};
 
 /// `push(chunk, encoding)`.
-pub fn push(call: &Call<'_>) -> Completion {
+pub(super) fn push(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
     Ok(add(call.this, &state, call.argument(0), call.borrowed(1), false)?.into())
 }
 
 /// `unshift(chunk, encoding)`.
-pub fn unshift(call: &Call<'_>) -> Completion {
+pub(super) fn unshift(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
     Ok(add(call.this, &state, call.argument(0), call.borrowed(1), true)?.into())
 }
@@ -59,7 +54,7 @@ fn add(
             chunk = encoded(state, chunk, encoding, is_first)?;
         } else if !is_nullish(&chunk) {
             let Some(buffer) = to_buffer(&chunk)? else {
-                fail(stream, failure!("wrongChunk", chunk)?.into_value(), false)?;
+                fail(stream, failures::wrong_chunk(&chunk).into_value(), false)?;
                 return Ok(false);
             };
             chunk = buffer;
@@ -79,14 +74,14 @@ fn add(
         }
     } else if is_first {
         if state.end_emitted.get() {
-            fail(stream, failure!("unshiftAfterEnd")?.into_value(), false)?;
+            fail(stream, failures::unshift_after_end().into_value(), false)?;
         } else if is_over() {
             return Ok(false);
         } else {
             add_chunk(stream, state, chunk, true)?;
         }
     } else if state.ended.get() {
-        fail(stream, failure!("pushAfterEnd")?.into_value(), false)?;
+        fail(stream, failures::push_after_end().into_value(), false)?;
     } else if is_over() {
         return Ok(false);
     } else {
@@ -231,15 +226,14 @@ fn read_more_now(stream: &Value, state: &Readable) -> Completion<()> {
     Ok(())
 }
 
-/// `read_more(stream)`: once a stream is constructed, does what waited for that.
-pub fn read_more(call: &Call<'_>) -> Completion {
-    let stream = call.borrowed(0);
+/// Once a stream is constructed, does what waited for that.
+pub(super) fn continue_reading(stream: &Value) -> Completion<()> {
     if let Some(state) = readable_of!(stream)
         && state.need_readable.get()
     {
         read_more_now(stream, &state)?;
     }
-    Ok(Value::Undefined)
+    Ok(())
 }
 
 /// How much `read(n)` returns. NaN stands for everything.
@@ -324,7 +318,7 @@ fn take(n: f64, state: &Readable) -> Completion {
 }
 
 /// `read(size)`.
-pub fn read(call: &Call<'_>) -> Completion {
+pub(super) fn read(call: &Call<'_>) -> Completion {
     let stream = call.this;
     let state = &readable_of!(stream).ok_or_else(not_a_stream)?;
     let mark = &state.high_water_mark;
@@ -469,9 +463,9 @@ fn flow(stream: &Value, state: &Readable) -> Completion<()> {
     Ok(())
 }
 
-/// `update_listening(stream)`: after a listener for `readable` is gone.
-pub fn update_listening(call: &Call<'_>) -> Completion {
-    let stream = call.argument(0);
+/// Goes on once a listener for `readable` is gone.
+pub(super) fn update_later(stream: &Value) {
+    let stream = stream.clone();
     js::next_tick(move || {
         let state = readable_of!(&stream).ok_or_else(not_a_stream)?;
         state
@@ -486,11 +480,10 @@ pub fn update_listening(call: &Call<'_>) -> Completion {
         }
         Ok(Value::Undefined)
     });
-    Ok(Value::Undefined)
 }
 
 /// `resume()`.
-pub fn resume(call: &Call<'_>) -> Completion {
+pub(crate) fn resume(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
     if state.flowing.get() != Flow::Flowing {
         state.flowing.set(if state.readable_listening.get() {
@@ -519,7 +512,7 @@ pub fn resume(call: &Call<'_>) -> Completion {
 }
 
 /// `pause()`.
-pub fn pause(call: &Call<'_>) -> Completion {
+pub(crate) fn pause(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
     if state.flowing.get() != Flow::Paused {
         state.flowing.set(Flow::Paused);
@@ -530,15 +523,16 @@ pub fn pause(call: &Call<'_>) -> Completion {
 }
 
 /// `isPaused()`.
-pub fn is_paused(call: &Call<'_>) -> Completion {
+pub(super) fn is_paused(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
     Ok((state.is_paused.get() || state.flowing.get() == Flow::Paused).into())
 }
 
 /// `on(event, listener)`.
-pub fn on(call: &Call<'_>) -> Completion {
+pub(super) fn on(call: &Call<'_>) -> Completion {
     let stream = call.this;
-    let add = js::get_v_at(&super::shared().parent, js::site!("on"))?;
+    let add = js::get_v_at(&events::class()?.into(), js::site!("prototype"))?;
+    let add = js::get_v_at(&add, js::site!("on"))?;
     js::call(&add, stream, call.arguments)?;
     let event = call.borrowed(0);
     if js::is_text(event, "data") {
@@ -568,9 +562,9 @@ pub fn on(call: &Call<'_>) -> Completion {
 }
 
 /// `setEncoding(encoding)`.
-pub fn set_encoding(call: &Call<'_>) -> Completion {
+pub(super) fn set_encoding(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
-    let decoder = super::decoder(call.borrowed(0))?;
+    let decoder = string_decoder::decoder(call.borrowed(0))?;
     let encoding = js::get_v_at(&decoder, js::site!("encoding"))?;
     state.link_value(|it| &it.decoder, decoder);
     state.link_value(|it| &it.encoding, encoding);
@@ -589,7 +583,7 @@ pub fn set_encoding(call: &Call<'_>) -> Completion {
 }
 
 /// The getter `readable`.
-pub fn get_readable(call: &Call<'_>) -> Completion {
+pub(super) fn get_readable(call: &Call<'_>) -> Completion {
     let is_readable = readable_of!(call.this).is_some_and(|it| {
         it.readable.get() && !it.destroyed.get() && !it.error_emitted.get() && !it.end_emitted.get()
     });
@@ -597,21 +591,21 @@ pub fn get_readable(call: &Call<'_>) -> Completion {
 }
 
 /// The getter `readableAborted`.
-pub fn get_readable_aborted(call: &Call<'_>) -> Completion {
+pub(super) fn get_readable_aborted(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
     let is_over = state.destroyed.get() || js::to_boolean(state.errored.peek());
     Ok((state.readable.get() && is_over && !state.end_emitted.get()).into())
 }
 
 /// The getter `readableEnded`.
-pub fn emitted_end(call: &Call<'_>) -> Completion {
+pub(super) fn emitted_end(call: &Call<'_>) -> Completion {
     Ok(readable_of!(call.this)
         .is_some_and(|it| it.end_emitted.get())
         .into())
 }
 
 /// `_write(chunk, encoding, callback)` of a transform.
-pub fn transform_write(call: &Call<'_>) -> Completion {
+pub(super) fn transform_write(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
     let length = Value::from(state.length.get());
     let on_transformed = js::function_create(
@@ -648,7 +642,7 @@ pub fn transform_write(call: &Call<'_>) -> Completion {
 }
 
 /// `_read()` of a transform.
-pub fn transform_read(call: &Call<'_>) -> Completion {
+pub(super) fn transform_read(call: &Call<'_>) -> Completion {
     let state = readable_of!(call.this).ok_or_else(not_a_stream)?;
     let callback = state.transform_callback.get();
     if !callback.is_undefined() {

@@ -276,6 +276,14 @@ fn last_char(call: &Call<'_>) -> Completion {
     js::Method::member(&state, js::site!("subarray"))?.call(&[0.into(), 4.into()], "subarray")
 }
 
+/// `new StringDecoder(encoding)`.
+#[cfg(feature = "streams")]
+pub(crate) fn decoder(encoding: &Value) -> Completion {
+    let exports = crate::exports!(make_exports()?);
+    let class = js::get_v_at(&exports.into(), js::site!("StringDecoder"))?;
+    js::evaluate_new(&class, std::slice::from_ref(encoding), "StringDecoder")
+}
+
 /// The exports of `node:string_decoder`.
 pub fn exports(_: &Call<'_>) -> Completion {
     let exports = crate::exports!(make_exports()?);

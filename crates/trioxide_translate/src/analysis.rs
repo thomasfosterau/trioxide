@@ -562,6 +562,9 @@ pub struct Direct {
     /// Whether it is such a value that uses the `this` it is called with.
     pub uses_this: bool,
     is_async: bool,
+    /// The call whose promise it returns, if it isn't async and all that call it await that promise.
+    /// It then returns a `js::Task`.
+    passes: Option<NodeId>,
     /// What it returns is always the generator, whose code comes later.
     is_generator: bool,
     /// What it yields, if that is an instance.
@@ -603,6 +606,9 @@ pub struct Analysis {
     pub awaited: FxHashMap<NodeId, FrameId>,
     /// Each `await Promise.all([…])`, and the calls in the literals of those.
     pub together: FxHashSet<NodeId>,
+    /// The calls whose promise an async function returns, where it runs nothing else after that.
+    /// Those of async functions are in `together`, too.
+    pub late: FxHashSet<NodeId>,
     /// The constants that hold the promise of a call which only `await`s use, with the calls. Those
     /// are in `together`, too.
     pub held: FxHashMap<SymbolId, NodeId>,
@@ -765,6 +771,10 @@ pub(crate) struct Collector<'s, 'a> {
     awaited: FxHashMap<NodeId, FrameId>,
     /// See [`Analysis::together`].
     together: FxHashSet<NodeId>,
+    /// See [`Analysis::late`].
+    late: FxHashSet<NodeId>,
+    /// The functions that could return a promise as a `js::Task`.
+    passing: Vec<Passing>,
     /// See [`Analysis::held`].
     held: FxHashMap<SymbolId, NodeId>,
     /// Each `await Promise.all(list.map((it) => f(it)))` there, with `list.map(…)` and what makes
@@ -791,6 +801,37 @@ pub(crate) struct Collector<'s, 'a> {
     only_for_structs: Vec<NodeId>,
     /// The ordinals before and after each top-level statement that calls nothing.
     quiet: Vec<(u32, u32)>,
+}
+
+/// A function that isn't async and returns the value of a call.
+struct Passing {
+    function: NodeId,
+    call: NodeId,
+    /// The nodes in the call that are in [`Collector::together`], if it is a `Promise.all(…)`.
+    parts: Option<Vec<NodeId>>,
+}
+
+impl Passing {
+    /// Has the call make a promise with an object.
+    fn forget(&self, draft: &mut Draft<'_, '_>) {
+        let (collector, direct) = (&mut draft.collector, &mut draft.direct);
+        if let Some(function) = direct.get_mut(&self.function) {
+            function.passes = None;
+        }
+        if collector.late.remove(&self.call) {
+            collector.together.remove(&self.call);
+        }
+        for part in self.parts.iter().flatten() {
+            collector.together.remove(part);
+        }
+        collector.mapped.retain(|nodes| {
+            let is_kept = nodes[0] != self.call;
+            if !is_kept {
+                direct.remove(&nodes[2]);
+            }
+            is_kept
+        });
+    }
 }
 
 /// `IsSimpleParameterList`.
@@ -1247,6 +1288,100 @@ impl<'a> Collector<'_, 'a> {
             .insert(structs::implied_call(it), self.current);
     }
 
+    /// Notes what is in a `Promise.all(…)` whose promise only an expression sees, whose node is `id`.
+    /// Returns the nodes that are in `together` because of that, if this is one.
+    fn note_all(&mut self, id: NodeId, call: &CallExpression<'a>) -> Option<Vec<NodeId>> {
+        if let Some((promise, all)) = structs::all_of(call)
+            && self.symbol(promise).is_none()
+        {
+            let elements = all.elements.iter().filter_map(|it| it.as_expression());
+            let calls = elements.filter_map(|it| match it {
+                Expression::CallExpression(call) => Some(call.node_id.get()),
+                _ => None,
+            });
+            let calls: Vec<_> = calls.collect();
+            self.together.extend(&calls);
+            return Some(calls);
+        }
+        if let Some(all) = structs::MappedAll::of(call)
+            && self.symbol(all.promise).is_none()
+        {
+            let nodes = [id, all.map.node_id.get(), all.maker.node_id()];
+            self.together.extend(&nodes[1..]);
+            self.mapped.push(nodes);
+            return Some(nodes[1..].to_vec());
+        }
+        None
+    }
+
+    /// Notes the calls whose promises an async function returns with `value`.
+    fn note_late(&mut self, value: &Expression<'a>) {
+        match value.get_inner_expression() {
+            Expression::CallExpression(call) => {
+                let id = call.node_id.get();
+                if self.note_all(id, call).is_none() {
+                    self.together.insert(id);
+                }
+                self.late.insert(id);
+            }
+            Expression::ConditionalExpression(it) => {
+                self.note_late(&it.consequent);
+                self.note_late(&it.alternate);
+            }
+            Expression::LogicalExpression(it) => self.note_late(&it.right),
+            Expression::SequenceExpression(it) => {
+                if let Some(last) = it.expressions.last() {
+                    self.note_late(last);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Notes the call that a function returns the value of, which isn't async.
+    fn note_passing(&mut self, function: NodeId, value: &Expression<'a>) {
+        if let Expression::CallExpression(call) = value.get_inner_expression() {
+            let call_id = call.node_id.get();
+            let parts = self.note_all(call_id, call);
+            self.passing.push(Passing {
+                function,
+                call: call_id,
+                parts,
+            });
+        }
+    }
+
+    /// The function that ends with this `return` without running anything else after it, and whether
+    /// it is async.
+    fn ended_by(&self, node: NodeId) -> Option<(NodeId, bool)> {
+        let has_using = |statements: &[Statement<'_>]| {
+            let mut declared = statements.iter().filter_map(|it| match it {
+                Statement::VariableDeclaration(it) => Some(it.kind),
+                _ => None,
+            });
+            declared.any(VariableDeclarationKind::is_using)
+        };
+        for around in self.nodes.ancestor_kinds(node) {
+            match around {
+                AstKind::Function(it) => {
+                    return (!it.generator).then_some((it.node_id.get(), it.r#async));
+                }
+                AstKind::ArrowFunctionExpression(it) => {
+                    return Some((it.node_id.get(), it.r#async));
+                }
+                AstKind::FunctionBody(it) if !has_using(&it.statements) => {}
+                AstKind::BlockStatement(it) if !has_using(&it.body) => {}
+                AstKind::IfStatement(_)
+                | AstKind::WhileStatement(_)
+                | AstKind::DoWhileStatement(_)
+                | AstKind::LabeledStatement(_) => {}
+                // It could close an iterator, for example.
+                _ => return None,
+            }
+        }
+        None
+    }
+
     fn suspend(&mut self) {
         for (node, frame) in self.nodes_open.iter().rev() {
             if *frame != self.current {
@@ -1653,12 +1788,24 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
         self.frames[self.current.0].returns.push(it.node_id.get());
+        if let Some(value) = &it.argument {
+            match self.ended_by(it.node_id.get()) {
+                Some((_, true)) => self.note_late(value),
+                Some((function, false)) => self.note_passing(function, value),
+                None => {}
+            }
+        }
         walk::walk_return_statement(self, it);
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         self.in_frame(it.node_id.get(), FrameKind::Arrow, None, |this| {
             this.note_strictness(it.scope_id.get());
+            match it.body.as_expression() {
+                Some(value) if it.r#async => this.note_late(value),
+                Some(value) => this.note_passing(it.node_id.get(), value),
+                None => {}
+            }
             walk::walk_arrow_function_expression(this, it);
         });
     }
@@ -1898,25 +2045,11 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         if let Expression::CallExpression(call) = it.argument.get_inner_expression() {
             self.awaited.insert(call.node_id.get(), self.current);
         }
-        if let Some((promise, all)) = structs::awaited_all(it)
-            && self.symbol(promise).is_none()
-        {
-            self.together.insert(it.node_id.get());
-            let calls = all
-                .elements
-                .iter()
-                .filter_map(|it| match it.as_expression() {
-                    Some(Expression::CallExpression(call)) => Some(call.node_id.get()),
-                    _ => None,
-                });
-            self.together.extend(calls);
-        }
-        if let Some(all) = structs::MappedAll::of(it)
-            && self.symbol(all.promise).is_none()
-        {
-            let nodes = [it.node_id.get(), all.map.node_id.get(), all.maker.node_id()];
-            self.together.extend(nodes);
-            self.mapped.push(nodes);
+        if let Some(call) = structs::awaited_call(it) {
+            let id = it.node_id.get();
+            if self.note_all(id, call).is_some() {
+                self.together.insert(id);
+            }
         }
         walk::walk_await_expression(self, it);
     }
@@ -2033,6 +2166,7 @@ impl<'a> Collector<'_, 'a> {
             is_value: false,
             uses_this: false,
             is_async: it.r#async,
+            passes: None,
             is_generator: it.generator,
             yields: None,
             is_constant: false,
@@ -2126,6 +2260,7 @@ impl<'a> Collector<'_, 'a> {
             is_value: false,
             uses_this: false,
             is_async: false,
+            passes: None,
             is_generator: false,
             yields: None,
             is_constant: false,
@@ -2352,6 +2487,8 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         suspending: FxHashSet::default(),
         awaited: FxHashMap::default(),
         together: FxHashSet::default(),
+        late: FxHashSet::default(),
+        passing: Vec::new(),
         held: FxHashMap::default(),
         mapped: Vec::new(),
         generating: FxHashMap::default(),
@@ -2369,7 +2506,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         quiet: Vec::new(),
     };
     collector.visit_program(module.program);
-    collector.held = structs::held(scoping, nodes, &mut collector.together);
+    collector.held = structs::held(scoping, nodes, &mut collector.together, &collector.late);
     if module.tracks_calls {
         // The runtime only sees the calls of functions that are objects.
         collector.direct.clear();
@@ -2405,6 +2542,8 @@ pub fn analyse(
             let mut collector = collect(module, slices);
             if changes.promises {
                 collector.together.clear();
+                collector.late.clear();
+                collector.passing.clear();
                 collector.held.clear();
                 collector.mapped.clear();
                 collector
@@ -2425,6 +2564,7 @@ pub fn analyse(
         forget_calls(&mut drafts, place, &dropped);
         drafts[place].inline_callbacks();
     }
+    let mut before = None;
     let (structs, found) = loop {
         for place in 0..drafts.len() {
             drafts[place].find_variables();
@@ -2438,16 +2578,15 @@ pub fn analyse(
                 drafts[place].find_variables();
             }
         }
+        find_passing(&mut drafts);
         drafts.iter_mut().for_each(Draft::add_values);
-        let (structs, found) = find_structs(graph, &drafts, changes);
-        // Those that something else than a list's method calls need objects after all.
-        let mut is_done = true;
-        for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
-            is_done &= !draft.drop_callbacks(&structs.callbacks);
-            is_done &= !draft.drop_mapped(&structs.mapped);
-        }
-        if is_done {
-            break (structs, found);
+        match find_structs(graph, &drafts, changes, &mut before) {
+            Ok(found) => break found,
+            Err(inlined) => {
+                for (place, node) in inlined {
+                    drafts[place].drop_inlined(node);
+                }
+            }
         }
     };
     for (place, draft) in drafts.iter_mut().enumerate() {
@@ -2709,38 +2848,34 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
     }
 
-    /// Has those functions that aren't in `callbacks` be no closures. Returns whether there were
-    /// any.
-    fn drop_callbacks(&mut self, callbacks: &FxHashSet<NodeId>) -> bool {
-        let count = self.direct.len();
-        let collector = &mut self.collector;
-        self.direct.retain(|function, direct| {
-            let is_kept = direct.callback.is_none() || callbacks.contains(function);
-            if !is_kept {
-                collector.frames[collector.frame_of[function].0].is_inlined = false;
-            }
-            is_kept
-        });
-        self.direct.len() != count
-    }
-
-    /// Has the calls and functions in those that aren't in `known` make promises. Returns whether
-    /// there were any.
-    fn drop_mapped(&mut self, known: &FxHashSet<NodeId>) -> bool {
+    /// Has what the method of a list doesn't get be a function of its own, or a call with the
+    /// functions in it make promises.
+    fn drop_inlined(&mut self, node: NodeId) {
         let Collector {
-            mapped, together, ..
+            mapped,
+            together,
+            late,
+            passing,
+            frame_of,
+            frames,
+            ..
         } = &mut self.collector;
         let direct = &mut self.direct;
-        let count = mapped.len();
-        mapped.retain(|nodes| {
-            let is_kept = known.contains(&nodes[0]);
-            if !is_kept {
-                together.retain(|it| !nodes.contains(it));
-                direct.retain(|it, _| *it != nodes[2]);
-            }
-            is_kept
-        });
-        mapped.len() != count
+        if let Some(index) = mapped.iter().position(|nodes| nodes[0] == node) {
+            let nodes = mapped.swap_remove(index);
+            together.retain(|it| !nodes.contains(it));
+            late.remove(&node);
+            passing.retain(|it| {
+                let is_kept = it.call != node;
+                if !is_kept && let Some(function) = direct.get_mut(&it.function) {
+                    function.passes = None;
+                }
+                is_kept
+            });
+            direct.remove(&nodes[2]);
+        } else if direct.remove(&node).is_some() {
+            frames[frame_of[&node].0].is_inlined = false;
+        }
     }
 
     /// Finds where each variable lives, and which need checks that they are initialised.
@@ -3227,6 +3362,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
             together: std::mem::take(&mut collector.together),
+            late: std::mem::take(&mut collector.late),
             held: std::mem::take(&mut collector.held),
             generating: std::mem::take(&mut collector.generating),
             inside: bounds::find(
@@ -3489,7 +3625,8 @@ fn find_structs<'a>(
     graph: &Graph<'a>,
     drafts: &[Draft<'_, 'a>],
     changes: Changes,
-) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
+    before: &mut Option<structs::Earlier<'a>>,
+) -> Result<structs::Found<'a>, Vec<FunctionPlace>> {
     let mut candidates = Vec::new();
     let mut modules = Vec::new();
     let mut private_names = 0;
@@ -3568,8 +3705,10 @@ fn find_structs<'a>(
             }),
             direct: &draft.direct,
             direct_calls: &draft.direct_calls,
+            mapped: &collector.mapped,
             imported_calls: &draft.imported_calls,
             together: &collector.together,
+            late: &collector.late,
             nodes: collector.nodes,
             held: &collector.held,
             is_shared: Box::new(|symbol| {
@@ -3627,7 +3766,7 @@ fn find_structs<'a>(
             first_private: first,
         });
     }
-    structs::find(structs::Context {
+    let context = structs::Context {
         modules,
         candidates,
         families: structs::Families::default(),
@@ -3636,7 +3775,8 @@ fn find_structs<'a>(
         has_plain_classes: false,
         named_writes: NamedWrites::default(),
         claims: structs::Uses::default(),
-    })
+    };
+    structs::find(context, before)
 }
 
 /// Whether variables of a module are declared to be of a class.
@@ -3831,6 +3971,157 @@ fn direct_functions(
         })
         .collect();
     (uses, direct)
+}
+
+/// Decides which functions return a promise as a `js::Task`. Of those that a former call chose, some
+/// can be none any more.
+fn find_passing(drafts: &mut [Draft<'_, '_>]) {
+    let mut awaited = Awaited::of(drafts);
+    let mut candidates: FxHashMap<FunctionPlace, Passing> = FxHashMap::default();
+    for (place, draft) in drafts.iter_mut().enumerate() {
+        for it in std::mem::take(&mut draft.collector.passing) {
+            if awaited.contains(draft, place, it.function) {
+                candidates.insert((place, it.function), it);
+            } else {
+                it.forget(draft);
+            }
+        }
+    }
+    let called = |drafts: &[Draft<'_, '_>], place: usize, call: NodeId| {
+        let draft = &drafts[place];
+        let own = draft.direct_calls.get(&call).map(|it| (place, *it));
+        own.or_else(|| draft.imported_calls.get(&call).copied())
+    };
+    // What each returns depends on the others.
+    let mut found: FxHashSet<FunctionPlace> = FxHashSet::default();
+    loop {
+        let gives_promise = |(place, _): &FunctionPlace, it: &Passing| {
+            it.parts.is_some()
+                || called(drafts, *place, it.call).is_some_and(|of| {
+                    let direct = drafts[of.0].direct.get(&of.1);
+                    found.contains(&of) || direct.is_some_and(|it| it.is_async() && !it.is_value)
+                })
+        };
+        let all = candidates.iter();
+        let all = all.filter(|(place, it)| !found.contains(place) && gives_promise(place, it));
+        let next: Vec<_> = all.map(|(place, _)| *place).collect();
+        if !next.is_empty() {
+            found.extend(next);
+            continue;
+        }
+        let names = candidates.keys().filter(|it| !found.contains(it));
+        let names = names.filter_map(|it| method_name(drafts[it.0].collector.nodes, it.1));
+        let known = awaited.others.len();
+        awaited.others.extend(names);
+        if awaited.others.len() == known {
+            break;
+        }
+        // Methods with those names can't be any either.
+        let dropped = candidates.extract_if(|(place, function), _| {
+            !awaited.contains(&drafts[*place], *place, *function)
+        });
+        let dropped: Vec<_> = dropped.collect();
+        for ((place, _), it) in dropped {
+            it.forget(&mut drafts[place]);
+        }
+        found.clear();
+    }
+    for (place, it) in candidates {
+        let draft = &mut drafts[place.0];
+        if !found.contains(&place) {
+            it.forget(draft);
+            continue;
+        }
+        draft.collector.late.insert(it.call);
+        if it.parts.is_none() {
+            draft.collector.together.insert(it.call);
+        }
+        if let Some(direct) = draft.direct.get_mut(&place.1) {
+            direct.passes = Some(it.call);
+        }
+        draft.collector.passing.push(it);
+    }
+}
+
+/// The functions whose promise some code only awaits, so that it needs no object there.
+struct Awaited {
+    functions: FxHashSet<FunctionPlace>,
+    /// The names of such methods.
+    methods: FxHashSet<String>,
+    /// The names of methods that never return a promise as a `js::Task`. All that a call can run have
+    /// to be alike.
+    others: FxHashSet<String>,
+}
+
+impl Awaited {
+    fn of(drafts: &[Draft<'_, '_>]) -> Self {
+        let mut found = Self {
+            functions: FxHashSet::default(),
+            methods: FxHashSet::default(),
+            others: FxHashSet::default(),
+        };
+        for (place, draft) in drafts.iter().enumerate() {
+            let collector = &draft.collector;
+            let returned: FxHashSet<NodeId> = collector.passing.iter().map(|it| it.call).collect();
+            let is_awaited = |call: &NodeId| {
+                collector.awaited.contains_key(call)
+                    || collector.together.contains(call)
+                    || returned.contains(call)
+            };
+            let own = draft.direct_calls.iter();
+            let own = own.map(|(call, function)| (call, (place, *function)));
+            let imported = draft.imported_calls.iter().map(|(call, it)| (call, *it));
+            let calls = own.chain(imported).filter(|(call, _)| is_awaited(call));
+            found.functions.extend(calls.map(|(_, it)| it));
+            for call in collector.calls.iter().filter(|it| is_awaited(&it.node)) {
+                if let Callee::Member(member) = call.callee
+                    && let AstKind::StaticMemberExpression(it) = collector.nodes.kind(member)
+                {
+                    found.methods.insert(it.property.name.to_string());
+                }
+            }
+            let could_pass: FxHashSet<NodeId> =
+                collector.passing.iter().map(|it| it.function).collect();
+            for (function, direct) in &draft.direct {
+                if !direct.is_async
+                    && !could_pass.contains(function)
+                    && let Some(name) = method_name(collector.nodes, *function)
+                {
+                    found.others.insert(name);
+                }
+            }
+        }
+        found
+    }
+
+    fn contains(&self, draft: &Draft<'_, '_>, place: usize, function: NodeId) -> bool {
+        let Some(direct) = draft.direct.get(&function) else {
+            return false;
+        };
+        let is_plain = !direct.is_async && !direct.is_callback() && !direct.is_value;
+        if !is_plain || direct.can_complete || direct.return_statements.len() != 1 {
+            return false;
+        }
+        if direct.symbol.is_some() {
+            return self.functions.contains(&(place, function));
+        }
+        method_name(draft.collector.nodes, function)
+            .is_some_and(|it| self.methods.contains(&it) && !self.others.contains(&it))
+    }
+}
+
+/// The name of a method that isn't private and is no getter, setter or constructor.
+fn method_name(nodes: &AstNodes<'_>, function: NodeId) -> Option<String> {
+    let (key, is_method) = match nodes.parent_kind(function) {
+        AstKind::MethodDefinition(it) => (&it.key, it.kind.is_method() && !it.r#static),
+        AstKind::ObjectMethodProperty(it) => {
+            (&it.key, it.kind == oxc_ast::ast::ObjectMethodKind::Method)
+        }
+        AstKind::ObjectProperty(it) => (&it.key, true),
+        _ => return None,
+    };
+    let name = key.static_name().filter(|_| is_method)?;
+    name.as_str().map(str::to_owned)
 }
 
 /// Finds the calls that call functions directly. Notes what those pass.
@@ -4135,6 +4426,16 @@ impl Direct {
         self.is_async && !self.is_generator
     }
 
+    /// The call whose promise it returns as a `js::Task`, without being async.
+    pub fn passes(&self) -> Option<NodeId> {
+        self.passes
+    }
+
+    /// Whether what a call gives is a promise for what it returns.
+    pub fn gives_promise(&self) -> bool {
+        self.is_async() || self.passes.is_some()
+    }
+
     pub fn is_generator(&self) -> bool {
         self.is_generator
     }
@@ -4318,7 +4619,7 @@ fn update_results(analyses: &mut [Analysis], place: usize) -> bool {
     for it in calls.values_mut().chain(targets) {
         let function = &analyses[it.module].direct[&it.function];
         let returns = function.returns;
-        it.is_async = function.is_async();
+        it.is_async = function.gives_promise();
         has_changed |= it.returns != returns;
         it.returns = returns;
     }
@@ -5025,9 +5326,25 @@ impl Analysis {
         it: &'e AwaitExpression<'a>,
     ) -> Option<&'e CallExpression<'a>> {
         let is_known = self.together.contains(&it.node_id.get());
-        structs::MappedAll::of(it)
-            .filter(|_| is_known)
-            .map(|it| it.map)
+        let all = structs::awaited_call(it).and_then(structs::MappedAll::of);
+        all.filter(|_| is_known).map(|it| it.map)
+    }
+
+    /// The literal of a `Promise.all([…])` that an async function returns, which stands for what that
+    /// gives.
+    pub fn late_all<'e, 'a>(&self, it: &'e CallExpression<'a>) -> Option<&'e ArrayExpression<'a>> {
+        let is_known = self.late.contains(&it.node_id.get());
+        Some(structs::all_of(it).filter(|_| is_known)?.1)
+    }
+
+    /// The same for the call of `map` in a `Promise.all(list.map((it) => f(it)))`.
+    pub fn late_mapped_all<'e, 'a>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<&'e CallExpression<'a>> {
+        let is_known = self.late.contains(&it.node_id.get());
+        let all = structs::MappedAll::of(it).filter(|_| is_known)?;
+        Some(all.map)
     }
 
     /// Whether this is the function given to `map` in such an `await`.
@@ -5064,7 +5381,7 @@ impl Analysis {
             return Some((function.returns, function.is_async));
         }
         let function = self.direct.get(self.direct_calls.get(&call)?)?;
-        Some((function.returns, function.is_async()))
+        Some((function.returns, function.gives_promise()))
     }
 
     fn type_of_syntax(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
@@ -5122,7 +5439,13 @@ impl Analysis {
                     Type::Number
                 }
                 SimpleAssignmentTarget::StaticMemberExpression(it)
-                    if self.type_of_named(it) == Some(Type::OptionalNumber) =>
+                    if self.type_of_named(it) == Some(Type::OptionalNumber)
+                        || self.is_number_field(&it.object, &it.property.name) =>
+                {
+                    Type::Number
+                }
+                SimpleAssignmentTarget::PrivateFieldExpression(it)
+                    if self.is_number_field(&it.object, &self.private_field(&it.field)) =>
                 {
                     Type::Number
                 }
@@ -5440,6 +5763,7 @@ impl Analysis {
         match types {
             [Type::Unknown, _] | [Type::String | Type::Numbers(_), Type::Unknown] => Type::Unknown,
             [Type::String, Type::Number] => Type::OptionalString,
+            [Type::OptionalString, Type::Number] if !it.optional => Type::OptionalString,
             [Type::Numbers(elements), Type::Number] if elements.are_bigints() => {
                 Type::OptionalBigInt(Width::Unknown)
             }
@@ -5554,7 +5878,8 @@ impl Analysis {
         Some((list, element, object, variables))
     }
 
-    /// Whether a loop goes through the characters of a String, each for a variable of its own.
+    /// Whether a loop goes through the characters of a String, or perhaps `undefined`, each for a
+    /// variable of its own.
     pub fn iterates_text(&self, scoping: &Scoping, it: &ForOfStatement<'_>) -> bool {
         let ForStatementLeft::VariableDeclaration(left) = &it.left else {
             return false;
@@ -5567,7 +5892,10 @@ impl Analysis {
             && !it.r#await
             && !left.kind.is_using()
             && !self.changes.strings
-            && self.type_of(scoping, &it.right) == Type::String
+            && matches!(
+                self.type_of(scoping, &it.right),
+                Type::String | Type::OptionalString
+            )
     }
 
     /// The type of the items that an expression gives, unless they are arrays with a key and a
@@ -5632,18 +5960,35 @@ impl Analysis {
         object: &Expression<'_>,
         name: &str,
     ) -> Option<(InstanceType, &structs::Field)> {
+        let name = self.field_name(object.node_id(), name);
         let object = *self.structs.types.get(&object.node_id())?;
         let fields = &self.structs.all[object.of.0].fields;
         let field = fields.iter().find(|field| field.name == name)?;
         Some((object, field))
     }
 
+    /// Whether that is a field that only holds Numbers, or `undefined`.
+    fn is_number_field(&self, object: &Expression<'_>, name: &str) -> bool {
+        self.struct_field(object, name)
+            .is_some_and(|(_, field)| field.known().defined() == Type::Number)
+    }
+
     /// The struct and the number of that field.
     pub fn field_place(&self, object: &Expression<'_>, name: &str) -> Option<(StructId, usize)> {
         let of = self.structs.types.get(&object.node_id())?.of;
         let fields = &self.structs.all[of.0].fields;
+        let name = self.field_name(object.node_id(), name);
         let index = fields.iter().position(|field| field.name == name)?;
         Some((of, index))
+    }
+
+    /// The name of the field that holds the property `name` of what `object`, an expression or a
+    /// literal, evaluates to.
+    pub fn field_name<'n>(&'n self, object: NodeId, name: &'n str) -> &'n str {
+        let mut splits = self.structs.splits.get(&object).into_iter().flatten();
+        splits
+            .find(|(property, _)| property == name)
+            .map_or(name, |(_, field)| field)
     }
 
     /// Whether a call or getter calls one function or several directly.

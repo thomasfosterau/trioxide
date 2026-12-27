@@ -7,23 +7,17 @@ use trioxide_ecma::{
 };
 
 use super::{
-    Writable, emit, fail, failure, is_function, is_nullish, length_of, not_a_stream, note_error,
+    Writable, emit, fail, failures, is_function, is_nullish, length_of, not_a_stream, note_error,
     readable_of,
-    state::{AfterWrite, Outstanding, Pending, WritableState},
+    state::{AfterWrite, Outstanding, Pending},
     to_buffer, writable_of,
 };
 use crate::buffer::{self, Encoding};
 
-/// `writable_state(options, isDuplex)`: a new `_writableState`.
-pub fn writable_state(call: &Call<'_>) -> Completion {
-    let state = WritableState::create(call.borrowed(0), js::to_boolean(call.borrowed(1)))?;
-    Ok(js::face(&state).into())
-}
-
 /// Text in an encoding, as a `Buffer`.
 pub(super) fn bytes_of(text: &Value, encoding: &Value) -> Completion {
     let (Value::String(text), Some(known)) = (text, Encoding::of_name(encoding)) else {
-        return Err(failure!("unknownEncoding", encoding.clone())?);
+        return Err(failures::unknown_encoding(encoding));
     };
     Ok(buffer::create(buffer::encode(text, known)))
 }
@@ -36,7 +30,7 @@ enum Written {
 }
 
 /// `write(chunk, encoding, callback)`.
-pub fn write(call: &Call<'_>) -> Completion {
+pub(super) fn write(call: &Call<'_>) -> Completion {
     let state = writable_of!(call.this).ok_or_else(not_a_stream)?;
     let [chunk, encoding, callback] = [0, 1, 2].map(|index| call.borrowed(index));
     let written = write_chunk(call.this, &state, chunk, encoding, callback)?;
@@ -58,7 +52,7 @@ fn write_chunk(
     let mut encoding = if !js::to_boolean(encoding) {
         state.default_encoding.get()
     } else if !js::is_text(encoding, "buffer") && Encoding::of_name(encoding).is_none() {
-        return Err(failure!("unknownEncoding", encoding.clone())?);
+        return Err(failures::unknown_encoding(encoding));
     } else {
         encoding.clone()
     };
@@ -68,7 +62,7 @@ fn write_chunk(
         Value::Undefined
     };
     if matches!(chunk, Value::Null) {
-        return Err(failure!("nullChunk")?);
+        return Err(failures::null_chunk());
     }
     let object_mode = state.object_mode.get();
     let mut chunk = chunk.clone();
@@ -81,15 +75,15 @@ fn write_chunk(
         } else {
             match to_buffer(&chunk)? {
                 Some(buffer) => chunk = buffer,
-                None => return Err(failure!("wrongChunk", chunk)?),
+                None => return Err(failures::wrong_chunk(&chunk)),
             }
             encoding = js::string!("buffer");
         }
     }
     let error = if state.ending.get() {
-        Some(failure!("writeAfterEnd")?)
+        Some(failures::write_after_end())
     } else if state.destroyed.get() {
-        Some(failure!("destroyed", js::string!("write"))?)
+        Some(failures::destroyed("write"))
     } else {
         None
     };
@@ -182,7 +176,7 @@ fn start(
 fn on_write(stream: &Value, state: &Writable, error: &Value) -> Completion<()> {
     let callbacks = state.outstanding.take();
     if matches!(callbacks, Outstanding::None) {
-        return fail(stream, failure!("calledTwice")?.into_value(), false);
+        return fail(stream, failures::called_twice().into_value(), false);
     }
     let is_sync = state.sync.get();
     state.writing.set(false);
@@ -264,23 +258,23 @@ pub(super) fn fail_buffered(state: &Writable) -> Completion<()> {
     if state.writing.get() {
         return Ok(());
     }
-    let reason = |method: Value| {
+    let reason = |method: &str| {
         let error = state.errored.get();
         if is_nullish(&error) {
-            failure!("destroyed", method).map(Throw::into_value)
+            failures::destroyed(method).into_value()
         } else {
-            Ok(error)
+            error
         }
     };
     for pending in state.buffered.0.take() {
         let length = length_of(&pending.chunk, state.object_mode.get())?;
         state.length.update(|own| own - length);
-        call_if_any(&pending.callback, &[reason(js::string!("write"))?])?;
+        call_if_any(&pending.callback, &[reason("write")])?;
     }
     if state.waiting.0.borrow().is_empty() {
         return Ok(());
     }
-    call_finished(state, &reason(js::string!("end"))?)
+    call_finished(state, &reason("end"))
 }
 
 /// Tells what waits for the end of the stream.
@@ -397,7 +391,7 @@ fn on_final(
 ) -> Completion<()> {
     if js::to_boolean(&is_called.value()) {
         let error = if is_nullish(error) {
-            failure!("calledTwice")?.into_value()
+            failures::called_twice().into_value()
         } else {
             error.clone()
         };
@@ -473,7 +467,7 @@ fn finish(stream: &Value, state: &Writable) -> Completion<()> {
 }
 
 /// `end(chunk, encoding, callback)`.
-pub fn end(call: &Call<'_>) -> Completion {
+pub(super) fn end(call: &Call<'_>) -> Completion {
     let stream = call.this;
     let state = &writable_of!(stream).ok_or_else(not_a_stream)?;
     let undefined = &Value::Undefined;
@@ -498,9 +492,9 @@ pub fn end(call: &Call<'_>) -> Completion {
         maybe_finish(stream, state, true)?;
         state.ended.set(true);
     } else if state.finished.get() {
-        error = Some(failure!("alreadyFinished")?.into_value());
+        error = Some(failures::already_finished().into_value());
     } else if state.destroyed.get() {
-        error = Some(failure!("destroyed", js::string!("end"))?.into_value());
+        error = Some(failures::destroyed("end").into_value());
     }
     if is_function(callback) {
         if error.is_some() || state.finished.get() {
@@ -515,14 +509,14 @@ pub fn end(call: &Call<'_>) -> Completion {
 }
 
 /// `cork()`.
-pub fn cork(call: &Call<'_>) -> Completion {
+pub(super) fn cork(call: &Call<'_>) -> Completion {
     let state = writable_of!(call.this).ok_or_else(not_a_stream)?;
     state.corked.update(|count| count + 1);
     Ok(Value::Undefined)
 }
 
 /// `uncork()`.
-pub fn uncork(call: &Call<'_>) -> Completion {
+pub(super) fn uncork(call: &Call<'_>) -> Completion {
     let state = writable_of!(call.this).ok_or_else(not_a_stream)?;
     if state.corked.get() != 0 {
         state.corked.update(|count| count - 1);
@@ -533,19 +527,18 @@ pub fn uncork(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
-/// `continue_writing(stream)`: once a stream is constructed, does what waited for that.
-pub fn continue_writing(call: &Call<'_>) -> Completion {
-    let stream = call.borrowed(0);
+/// Once a stream is constructed, does what waited for that.
+pub(super) fn keep_writing(stream: &Value) -> Completion<()> {
     let state = writable_of!(stream).ok_or_else(not_a_stream)?;
     if !state.writing.get() {
         flush(stream, &state)?;
     }
     maybe_finish(stream, &state, false)?;
-    Ok(Value::Undefined)
+    Ok(())
 }
 
 /// The getter `writable`.
-pub fn get_writable(call: &Call<'_>) -> Completion {
+pub(super) fn get_writable(call: &Call<'_>) -> Completion {
     let is_writable = writable_of!(call.this).is_some_and(|it| {
         it.writable.get()
             && !it.destroyed.get()
@@ -557,14 +550,14 @@ pub fn get_writable(call: &Call<'_>) -> Completion {
 }
 
 /// The getter `writableNeedDrain`.
-pub fn get_need_drain(call: &Call<'_>) -> Completion {
+pub(super) fn get_need_drain(call: &Call<'_>) -> Completion {
     let needs_drain = writable_of!(call.this)
         .is_some_and(|it| !it.destroyed.get() && !it.ending.get() && it.need_drain.get());
     Ok(needs_drain.into())
 }
 
 /// The getter `writableAborted`.
-pub fn get_writable_aborted(call: &Call<'_>) -> Completion {
+pub(super) fn get_writable_aborted(call: &Call<'_>) -> Completion {
     let state = writable_of!(call.this).ok_or_else(not_a_stream)?;
     let is_over = state.destroyed.get() || js::to_boolean(state.errored.peek());
     Ok((state.writable.get() && is_over && !state.finished.get()).into())

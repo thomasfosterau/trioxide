@@ -6,7 +6,7 @@ use trioxide_ecma::{
     self as js, Call, Completion, Cyclic, Header, Instance, Links, Throw, Value, ValueLink,
 };
 
-use super::{failure, function_of, is_function, is_nullish, listen, shared, unlisten};
+use super::{failures, function_of, is_function, is_nullish, listen, unlisten, web};
 
 /// What one call of `finished` knows.
 struct Watch {
@@ -130,7 +130,7 @@ impl Watch {
             || flag(of_state!(&r, "ended"))?
                 && js::is_strictly_equal(&of_state!(&r, "length")?, 0.0);
         if this.is_readable && !is_ended {
-            return Self::call(this, failure!("prematureClose")?.value());
+            return Self::call(this, failures::premature_close().value());
         }
         let is_finished = this.is_finished.get()
             || if js::to_boolean(&w) {
@@ -141,7 +141,7 @@ impl Watch {
                 flag(js::get_v_at(&stream, js::site!("writableFinished")))?
             };
         if this.is_writable && !is_finished {
-            return Self::call(this, failure!("prematureClose")?.value());
+            return Self::call(this, failures::premature_close().value());
         }
         Self::call(this, &Value::Undefined)
     }
@@ -285,7 +285,7 @@ pub(super) fn finished(stream: &Value, wanted: &Wanted<'_>, callback: Value) -> 
 fn abort_with(watch: &Watching, signal: &Value) -> Completion<()> {
     if flag(js::get_v_at(signal, js::site!("aborted")))? {
         let (watch, signal) = (watch.clone(), signal.clone());
-        js::next_tick(move || Watch::call(&watch, failure!("aborted", signal)?.value()));
+        js::next_tick(move || Watch::call(&watch, failures::aborted(&signal).value()));
         return Ok(());
     }
     let on_abort = js::function_create(
@@ -300,17 +300,14 @@ fn abort_with(watch: &Watching, signal: &Value) -> Completion<()> {
         |call| {
             let [signal] = call.values();
             let [watch] = call.instances();
-            Watch::call(
-                watch.instance(),
-                failure!("aborted", signal.clone())?.value(),
-            )
+            Watch::call(watch.instance(), failures::aborted(signal).value())
         },
     );
     on_abort_of(signal, &on_abort.into())
 }
 
 /// `signal.addEventListener('abort', listener, { once: true })`.
-pub(super) fn on_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
+pub(crate) fn on_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
     let once = js::object_literal(js::literal![js::key!("once")], [true.into()]);
     js::Method::member(signal, js::site!("addEventListener"))?.call(
         &[js::string!("abort"), listener.clone(), once.into()],
@@ -320,7 +317,7 @@ pub(super) fn on_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
 }
 
 /// `signal.removeEventListener('abort', listener)`.
-pub(super) fn off_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
+pub(crate) fn off_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
     js::Method::member(signal, js::site!("removeEventListener"))?.call(
         &[js::string!("abort"), listener.clone()],
         "signal.removeEventListener",
@@ -329,7 +326,7 @@ pub(super) fn off_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
 }
 
 /// `finished(stream, options, callback)`.
-pub fn when_finished(call: &Call<'_>) -> Completion {
+pub(super) fn when_finished(call: &Call<'_>) -> Completion {
     let (stream, options) = (call.borrowed(0), call.borrowed(1));
     if is_function(options) || call.arguments.len() == 2 {
         finished_any(stream, &Value::Undefined, options)
@@ -338,16 +335,23 @@ pub fn when_finished(call: &Call<'_>) -> Completion {
     }
 }
 
+/// Calls `callback` once a stream has ended, failed or closed.
+#[cfg(feature = "http1")]
+pub(crate) fn finished_once(stream: &Value, callback: &Value) -> Completion<()> {
+    finished_any(stream, &Value::Undefined, callback)?;
+    Ok(())
+}
+
 /// [`finished`] for any value, which may be a web stream or no stream at all.
 pub(super) fn finished_any(stream: &Value, options: &Value, callback: &Value) -> Completion {
     if !is_function(callback) {
-        return Err(failure!(
-            "wrongFunction",
-            js::string!("callback"),
-            callback.clone()
-        )?);
+        return Err(crate::errors::invalid_type(
+            "callback",
+            "of type function",
+            callback,
+        ));
     }
-    let web = js::call(&shared().web, &Value::Undefined, &[])?;
+    let web = web();
     if !web.is_undefined() {
         let is_web = |method: Completion<js::Method<'_>>| {
             flag(method?.call(std::slice::from_ref(stream), "isReadableStream"))
@@ -365,7 +369,7 @@ pub(super) fn finished_any(stream: &Value, options: &Value, callback: &Value) ->
         }
     }
     if !is_stream(stream)? {
-        return Err(failure!("notAStream", stream.clone())?);
+        return Err(failures::not_a_stream(stream));
     }
     if is_nullish(options) {
         return finished(stream, &Wanted::default(), callback.clone());

@@ -3,11 +3,12 @@
 //! Streams are ordinary objects, as programs extend, patch and inspect them. Their states are
 //! structs, which `_readableState` and `_writableState` show. As in Node, streams call their
 //! own methods (`_read`, `emit`, `destroy`) by name, so that a program can replace any.
-//!
-//! The constructors are in `stream.ts`.
 
+mod classes;
+mod failures;
 mod finished;
 mod iterate;
+mod legacy;
 mod operators;
 mod pipe;
 mod pipeline;
@@ -16,112 +17,23 @@ mod state;
 mod writable;
 
 use trioxide_ecma::{
-    self as js, Binding, Call, Completion, Cyclic, FunctionKind, Instance, Kept, Nullable,
-    PropertyKey, Value,
+    self as js, Binding, Call, Completion, FunctionKind, Instance, PropertyKey, Value,
 };
 
-use self::state::{READABLE_STATES, ReadableState, WRITABLE_STATES, WritableState};
-pub use self::{
-    finished::when_finished,
-    iterate::{async_iterator, iterator, readable_from},
-    operators::{
-        drop_chunks, every, filter, find, flat_map, for_each, map, reduce, some, take, to_array,
-    },
-    pipe::{pipe, unpipe},
-    pipeline::{
-        add_abort_signal, destroy_any, finished_promise, is_destroyed, is_writable, pipeline,
-        pipeline_promise,
-    },
-    readable::{
-        emitted_end, get_readable, get_readable_aborted, is_paused, on, pause, push, read,
-        read_more, readable_state, resume, set_encoding, transform_read, transform_write, unshift,
-        update_listening,
-    },
-    writable::{
-        continue_writing, cork, end, get_need_drain, get_writable, get_writable_aborted, uncork,
-        writable_state, write,
-    },
+pub use self::classes::exports;
+#[cfg(not(feature = "http1"))]
+use self::state::ReadableState;
+use self::state::WritableState;
+#[cfg(feature = "net")]
+pub(crate) use self::{
+    classes::{Class, constructed_by, duplex, start_duplex},
+    readable::{pause, resume},
 };
-
-/// What this needs of the modules around it.
-struct Shared {
-    /// Functions that make errors, by name.
-    failures: Value,
-    /// `EventEmitter.prototype.listenerCount`
-    listener_count: Value,
-    /// `Stream.prototype`
-    parent: Value,
-    /// `StringDecoder`
-    decoder: Value,
-    /// Makes a `Buffer` of what is one of another kind, or returns `undefined`.
-    to_buffer: Value,
-    /// `fail(stream, error, isSync)` for streams of other libraries.
-    fail: Value,
-    /// Returns `streams/web`, if the program has web streams.
-    web: Value,
-    /// `new AbortController()`, or `undefined` in programs without such controllers.
-    controller: Value,
-    /// Whether a stream is one of the process's own, which others don't end.
-    is_standard: Value,
-    set: Value,
-    buffer: Value,
-    readable: Value,
-    pass_through: Value,
-}
-
-thread_local! {
-    static SHARED: std::cell::RefCell<Option<std::rc::Rc<Shared>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-fn shared() -> std::rc::Rc<Shared> {
-    let shared = SHARED.with_borrow(Clone::clone);
-    shared.expect("`stream.ts` calls `set_up` first")
-}
-
-/// `set_up({ … })`, with what [`Shared`] has.
-pub fn set_up(call: &Call<'_>) -> Completion {
-    let given = call.borrowed(0);
-    let shared = Shared {
-        failures: js::get_v_at(given, js::site!("failures"))?,
-        listener_count: js::get_v_at(given, js::site!("listenerCount"))?,
-        parent: js::get_v_at(given, js::site!("parent"))?,
-        decoder: js::get_v_at(given, js::site!("StringDecoder"))?,
-        to_buffer: js::get_v_at(given, js::site!("toBuffer"))?,
-        fail: js::get_v_at(given, js::site!("fail"))?,
-        web: js::get_v_at(given, js::site!("web"))?,
-        is_standard: js::get_v_at(given, js::site!("isStandard"))?,
-        controller: js::get_v_at(given, js::site!("controller"))?,
-        set: js::get_v_at(given, js::site!("Set"))?,
-        buffer: js::get_v_at(given, js::site!("Buffer"))?,
-        readable: js::get_v_at(given, js::site!("Readable"))?,
-        pass_through: js::get_v_at(given, js::site!("PassThrough"))?,
-    };
-    SHARED.set(Some(std::rc::Rc::new(shared)));
-    Ok(Value::Undefined)
-}
-
-/// The class `ReadableState`.
-pub fn readable_class(_: &Call<'_>) -> Completion {
-    Ok(READABLE_STATES.with(js::FacedClass::class))
-}
-
-/// The class `WritableState`.
-pub fn writable_class(_: &Call<'_>) -> Completion {
-    Ok(WRITABLE_STATES.with(js::FacedClass::class))
-}
-
-/// `default_high_water_mark(objectMode)`.
-pub fn default_high_water_mark(call: &Call<'_>) -> Completion {
-    Ok(state::default_mark(js::to_boolean(call.borrowed(0))).into())
-}
-
-/// `set_default_high_water_mark(objectMode, value)`.
-pub fn set_default_high_water_mark(call: &Call<'_>) -> Completion {
-    let mark = js::to_number(call.borrowed(1))?;
-    state::set_default_mark(js::to_boolean(call.borrowed(0)), mark);
-    Ok(Value::Undefined)
-}
+use crate::{
+    buffer,
+    functions::{function_of, is_function},
+    optional,
+};
 
 type Readable = Instance<ReadableState>;
 type Writable = Instance<WritableState>;
@@ -129,7 +41,7 @@ type Writable = Instance<WritableState>;
 /// The state of the readable side of a stream, if it has one of ours.
 macro_rules! readable_of {
     ($stream:expr) => {
-        js::instance_behind::<$crate::streams::state::ReadableState>(&js::get_v_at(
+        js::instance_behind::<$crate::streams::ReadableState>(&js::get_v_at(
             $stream,
             js::site!("_readableState"),
         )?)
@@ -158,7 +70,7 @@ macro_rules! emit {
 macro_rules! has_listeners {
     ($stream:expr, $name:literal) => {{
         let count = js::get_v_at($stream, js::site!("listenerCount"))?;
-        if js::is_strictly_equal(&count, &$crate::streams::shared().listener_count) {
+        if js::is_strictly_equal(&count, &$crate::streams::classes::classes()?.listener_count) {
             let events = js::get_v_at($stream, js::site!("_events"))?;
             // An emitter has no empty lists.
             !events.is_undefined() && !js::get_v_at(&events, js::site!($name))?.is_undefined()
@@ -166,17 +78,6 @@ macro_rules! has_listeners {
             let count = js::call(&count, $stream, &[js::string!($name)])?;
             js::is_greater_than(&count, 0.0)?
         }
-    }};
-}
-
-/// The error that `failures` in `stream.ts` makes, as a [`Throw`](js::Throw) in a completion.
-macro_rules! failure {
-    ($name:literal $(, $argument:expr)*) => {{
-        let shared = $crate::streams::shared();
-        let arguments = [$($argument),*];
-        js::Method::member(&shared.failures, js::site!($name))
-            .and_then(|it| it.call(&arguments, "failures"))
-            .map(js::Throw::new)
     }};
 }
 
@@ -195,22 +96,28 @@ macro_rules! unlisten {
     };
 }
 
-use {emit, failure, has_listeners, listen, readable_of, unlisten, writable_of};
+#[cfg(feature = "http1_client")]
+pub(crate) use self::finished::{off_abort_of, on_abort_of};
+#[cfg(feature = "http1")]
+pub(crate) use self::{
+    classes::{readable_class, start_readable, stream_class},
+    finished::finished_once,
+    state::{Flow, ReadableState},
+};
+pub(crate) use emit;
+pub(crate) use readable_of;
+use {has_listeners, listen, unlisten, writable_of};
 
-/// A function that keeps `instance` and runs `code`.
-fn function_of<T: Cyclic>(
-    name: &PropertyKey,
-    length: u32,
-    instance: &Instance<T>,
-    code: fn(&Call<'_>) -> Completion,
-) -> Value {
-    let kept = Kept::of_cyclic(&Nullable::of(instance.clone()));
-    let captured = js::captured([], [], [kept]);
-    js::function_create(FunctionKind::Method, name, length, captured, code).into()
-}
-
-fn is_function(value: &Value) -> bool {
-    value.as_object().is_some_and(js::Object::is_callable)
+/// What still waits to be written to a stream, as chunks and their encodings.
+#[cfg(feature = "net")]
+pub(crate) fn waiting_chunks(stream: &Value) -> Completion<Vec<(Value, Value)>> {
+    let state = writable_of!(stream);
+    Ok(state.map_or_else(Vec::new, |state| {
+        let waiting = state.buffered.0.borrow();
+        let own = waiting.iter();
+        own.map(|it| (it.chunk.clone(), it.encoding.clone()))
+            .collect()
+    }))
 }
 
 /// The error for a method of a stream that is called on something else.
@@ -219,13 +126,9 @@ fn not_a_stream() -> js::Throw {
     js::type_error("The value is not a stream")
 }
 
-/// `new StringDecoder(encoding)`.
-fn decoder(encoding: &Value) -> Completion {
-    js::evaluate_new(
-        &shared().decoder,
-        std::slice::from_ref(encoding),
-        "StringDecoder",
-    )
+/// `streams/web`, or `undefined` if the program has no web streams.
+fn web() -> Value {
+    optional::part(&js::text!("streams/web"))
 }
 
 /// How much of a buffer a chunk takes.
@@ -249,15 +152,16 @@ fn to_buffer(chunk: &Value) -> Completion<Option<Value>> {
     if chunk.as_object().is_none() {
         return Ok(None);
     }
-    if crate::buffer::is_plain(chunk)? {
+    if buffer::is_plain(chunk)? || buffer::is_buffer(chunk)? {
         return Ok(Some(chunk.clone()));
     }
-    let buffer = js::call(
-        &shared().to_buffer,
-        &Value::Undefined,
-        std::slice::from_ref(chunk),
-    )?;
-    Ok((!buffer.is_undefined()).then_some(buffer))
+    if !js::is_uint8_array(chunk) {
+        return Ok(None);
+    }
+    let from = js::get_v_at(&buffer::constructor().into(), js::site!("from"))?;
+    let part = |name| js::get_v(chunk, &PropertyKey::from(name));
+    let view = [part("buffer")?, part("byteOffset")?, part("byteLength")?];
+    js::call(&from, &buffer::constructor().into(), &view).map(Some)
 }
 
 /// Notes what went wrong first.
@@ -278,8 +182,7 @@ fn note_error(readable: Option<&Readable>, writable: Option<&Writable>, error: &
 fn fail(stream: &Value, error: Value, is_sync: bool) -> Completion<()> {
     let (readable, writable) = (readable_of!(stream), writable_of!(stream));
     if readable.is_none() && writable.is_none() {
-        let arguments = [stream.clone(), error, is_sync.into()];
-        return js::call(&shared().fail, &Value::Undefined, &arguments).map(drop);
+        return legacy::fail_other(stream, error, is_sync);
     }
     let (r, w) = (readable.as_ref(), writable.as_ref());
     if r.is_some_and(|it| it.destroyed.get()) || w.is_some_and(|it| it.destroyed.get()) {
@@ -299,13 +202,6 @@ fn fail(stream: &Value, error: Value, is_sync: bool) -> Completion<()> {
         return Ok(());
     }
     emit_error(stream, r, w, error)
-}
-
-/// `fail(stream, error, isSync)`.
-pub fn fail_stream(call: &Call<'_>) -> Completion {
-    let is_sync = js::to_boolean(call.borrowed(2));
-    fail(call.borrowed(0), call.argument(1), is_sync)?;
-    Ok(Value::Undefined)
 }
 
 fn emit_error(

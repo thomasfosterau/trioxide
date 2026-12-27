@@ -18,6 +18,8 @@
     )
 )]
 
+#[cfg(any(feature = "http1", feature = "tls"))]
+mod access;
 #[cfg(feature = "assert")]
 pub mod assert;
 #[cfg(feature = "asymmetric")]
@@ -58,22 +60,36 @@ mod failure;
 pub mod file_url;
 #[cfg(feature = "fs")]
 pub mod fs;
+#[cfg(any(feature = "events", feature = "streams"))]
+mod functions;
 #[cfg(feature = "glob")]
 pub mod glob;
 #[cfg(feature = "global")]
 pub mod global;
+#[cfg(feature = "handles")]
+pub mod handles;
 #[cfg(feature = "held")]
 pub mod held;
+#[cfg(feature = "net")]
+mod hidden;
 #[cfg(feature = "histogram")]
 pub mod histogram;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "http1")]
+pub mod http1;
+#[cfg(feature = "http1_client")]
+pub mod http1_client;
 #[cfg(feature = "http2")]
 pub mod http2;
+#[cfg(feature = "https")]
+pub mod https;
 #[cfg(feature = "mailbox")]
 pub mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+#[cfg(feature = "net")]
+pub mod net;
 pub mod optional;
 #[cfg(all(feature = "os", not(target_family = "wasm")))]
 pub mod os;

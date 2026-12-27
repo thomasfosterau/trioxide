@@ -13,6 +13,7 @@ pub mod block_variables;
 mod builtins;
 mod callgraph;
 mod constants;
+mod early;
 mod facts;
 mod interp;
 mod link;

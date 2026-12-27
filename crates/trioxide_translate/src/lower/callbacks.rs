@@ -422,6 +422,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Code for what a function returns, in the representation it is returned in.
     pub(super) fn result(&mut self, value: &Expression<'a>, out: &mut String) -> String {
+        if self.body.gives_task {
+            return self.passed_task(value).code;
+        }
         match self.body.results {
             Results::Nothing => {
                 self.discard(value, out);

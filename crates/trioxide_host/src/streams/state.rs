@@ -66,7 +66,7 @@ impl Part for ValueLink {
 
 /// Whether a readable stream gives its data by itself.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Flow {
+pub(crate) enum Flow {
     /// Nothing has said.
     #[default]
     Unknown,
@@ -104,7 +104,7 @@ impl Part for Cell<Flow> {
 
 /// An array that most streams never need, made when JavaScript first asks for it.
 #[derive(Default)]
-pub(super) struct RareList(ValueLink);
+pub(crate) struct RareList(ValueLink);
 
 impl RareList {
     pub(super) fn link(&self) -> &ValueLink {
@@ -136,7 +136,7 @@ impl Part for RareList {
 
 /// What a stream has read. JavaScript gets a copy.
 #[derive(Default)]
-pub(super) struct Chunks(pub(super) RefCell<VecDeque<Value>>);
+pub(crate) struct Chunks(pub(super) RefCell<VecDeque<Value>>);
 
 impl Part for Chunks {
     fn read<S: Cyclic>(state: &Instance<S>, part: impl Fn(&S) -> &Self) -> Value {
@@ -334,11 +334,11 @@ macro_rules! state {
     ) => {
         $(#[$about])*
         #[derive(Default)]
-        pub(super) struct $name {
+        pub(crate) struct $name {
             header: Header,
             face: Face,
-            $($(#[$field_about])* pub(super) $field: $kind,)*
-            $($(#[$hidden_about])* pub(super) $hidden: $hidden_kind,)*
+            $($(#[$field_about])* pub(crate) $field: $kind,)*
+            $($(#[$hidden_about])* pub(crate) $hidden: $hidden_kind,)*
         }
 
         impl Cyclic for $name {
@@ -504,7 +504,7 @@ impl ReadableState {
         let encoding = js::get_v_at(options, js::site!("encoding"))?;
         let own = Instance::new(own);
         if js::to_boolean(&encoding) {
-            let decoder = super::decoder(&encoding)?;
+            let decoder = crate::string_decoder::decoder(&encoding)?;
             own.link_value(|it| &it.decoder, decoder);
             own.link_value(|it| &it.encoding, encoding);
         }
@@ -654,6 +654,6 @@ fn checked_mark(mark: &Value, name: &str, object_mode: bool) -> Completion<f64> 
         Value::Number(number) if js::is_integer(number.get()) && number.get() >= 0.0 => {
             Ok(number.get())
         }
-        mark => Err(super::failure!("wrongMark", name.into(), mark.clone())?),
+        mark => Err(super::failures::wrong_mark(name, mark)),
     }
 }

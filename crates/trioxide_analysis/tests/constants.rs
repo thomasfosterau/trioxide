@@ -85,8 +85,9 @@ fn enum_members() {
              (Written as any).A = 2;\n\
              const keys = Object.keys(AsValue);\n\
              enum Late { A = 1 }\n\
+             function early(): number { return Late.A; }\n\
              export function main(): void {\n\
-               console.log(Sealed.A, Sealed.B, AsValue.A, Written.A, Late.A, keys, Shared.X);\n\
+               console.log(early(), Sealed.A, Sealed.B, AsValue.A, Written.A, Late.A, keys, Shared.X);\n\
              }\n",
         ),
         ("shared.ts", "export enum Shared { X = 3 }\n"),
@@ -110,8 +111,11 @@ fn enum_members() {
     );
     // A member is written, through a cast.
     assert_eq!(member("input.ts", "Written", "A"), (None, Trust::Unknown));
-    // Declared after code that runs: a read could come first.
-    assert_eq!(member("input.ts", "Late", "A"), (None, Trust::Unknown));
+    // Declared after code that runs, but that can't reach a read.
+    assert_eq!(
+        member("input.ts", "Late", "A"),
+        (Some(Constant::Number(1.0)), Trust::Proven)
+    );
     // Through the import binding, and at the enum itself.
     assert_eq!(
         member("input.ts", "Shared", "X"),
@@ -121,6 +125,52 @@ fn enum_members() {
         member("shared.ts", "Shared", "X"),
         (Some(Constant::Number(3.0)), Trust::Proven)
     );
+}
+
+/// What runs before an enum is set up decides whether its members are constants.
+#[test]
+fn enums_after_code_that_runs() {
+    let is_known = |source: &str| {
+        let (dir, loaded) = analyse(&[("input.ts", source)]);
+        let member = symbol(dir.path(), &loaded, "input.ts", "E");
+        loaded
+            .analysis
+            .facts
+            .enum_member(member, "A")
+            .value
+            .is_some()
+    };
+    let read = "function read(): number { return E.A; }\n";
+    let after = "enum E { A = 1 }\nexport function main(): void { console.log(read()); }\n";
+    let known = [
+        "const start = Math.random();\n",
+        "function other(): void {}\nother();\n",
+        // Nothing runs `Reader`'s method.
+        "const start = Date.now();\nclass Reader { read(): number { return E.A; } }\n",
+        "const later = (): number => E.A;\nconst start = Date.now();\n",
+    ];
+    for before in known {
+        assert!(is_known(&format!("{before}{after}{read}")), "{before}");
+    }
+    let unknown = [
+        "read();\n",
+        // Through other functions, and as a value.
+        "outer();\nfunction outer(): void { inner(); }\nfunction inner(): void { read(); }\n",
+        "[1].forEach(read);\n",
+        "class Reader { read(): number { return E.A; } }\nnew Reader().read();\n",
+        "const early = (): number => E.A;\nearly();\n",
+        "const early = (() => E.A)();\n",
+        "class Reader { static first = read(); }\n",
+        "eval(\"read()\");\n",
+    ];
+    for before in unknown {
+        assert!(!is_known(&format!("{before}{after}{read}")), "{before}");
+    }
+    // A member's own value can call code too.
+    assert!(!is_known(
+        "enum E { B = read(), A = 1 }\nfunction read(): number { return E.A; }\n\
+         export function main(): void { console.log(E.A, E.B); }\n"
+    ));
 }
 
 #[test]

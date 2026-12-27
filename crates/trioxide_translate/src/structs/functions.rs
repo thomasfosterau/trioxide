@@ -13,6 +13,7 @@ use oxc_ast::ast::{Argument, CallExpression, Expression};
 
 use oxc_ast_visit::Visit as _;
 use oxc_syntax::node::NodeId;
+use rustc_hash::FxHashMap;
 
 use super::{Assigned, Callback, Form, ListMethod, Literals, Results, Slot, Ty, Walker};
 use crate::analysis::{Direct, Type};
@@ -38,12 +39,13 @@ pub(super) enum Receiver {
 }
 
 impl Literals<'_> {
-    /// Numbers the functions of the module that could be values without objects.
-    pub(super) fn add_functions<'d>(
-        &mut self,
-        functions: impl Iterator<Item = (&'d NodeId, &'d Direct)>,
-    ) {
-        let functions = functions.filter(|(_, it)| it.is_value());
+    /// Numbers the functions of the module that could be values without objects, unless they are.
+    pub(super) fn add_functions(&mut self, direct: &FxHashMap<NodeId, Direct>) {
+        let functions = direct.iter().filter(|(_, it)| it.is_value());
+        let functions = functions.filter(|(id, _)| {
+            let place = (self.module, **id);
+            !self.by_node.contains_key(&place)
+        });
         let functions = functions.map(|(id, it)| (*id, it.count(), it.uses_this));
         let mut functions: Vec<_> = functions.collect();
         functions.sort_unstable();

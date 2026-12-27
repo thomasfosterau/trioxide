@@ -84,14 +84,22 @@ const MODULES: &[Source] = sources![
     "dns",
     "dns/promises",
     "domain",
-    "events",
+    "events" = events::exports [
+        EventEmitter EventEmitterAsyncResource addAbortListener captureRejectionSymbol
+        captureRejections defaultMaxListeners errorMonitor getEventListeners getMaxListeners init
+        listenerCount on once setMaxListeners usingDomains
+    ],
     "fs" = fs::exports [
         Dir Dirent F_OK FileReadStream FileWriteStream R_OK ReadStream Stats W_OK WriteStream X_OK _toUnixTimestamp access accessSync appendFile appendFileSync chmod chmodSync chown chownSync close closeSync constants copyFile copyFileSync cp cpSync createReadStream createWriteStream exists existsSync fchmod fchmodSync fchown fchownSync fdatasync fdatasyncSync fstat fstatSync fsync fsyncSync ftruncate ftruncateSync futimes futimesSync glob globSync lchown lchownSync link linkSync lstat lstatSync lutimes lutimesSync mkdir mkdirSync mkdtemp mkdtempSync open openAsBlob openSync opendir opendirSync promises read readFile readFileSync readSync readdir readdirSync readlink readlinkSync readv readvSync realpath realpathSync rename renameSync rm rmSync rmdir rmdirSync stat statSync statfs statfsSync symlink symlinkSync truncate truncateSync unlink unlinkSync unwatchFile utimes utimesSync watch watchFile write writeFile writeFileSync writeSync writev writevSync
     ],
     "fs/promises",
-    "http" ts,
+    "http" = http1::exports [
+        Agent ClientRequest CloseEvent IncomingMessage METHODS MessageEvent OutgoingMessage
+        STATUS_CODES Server ServerResponse WebSocket _connectionListener createServer get globalAgent maxHeaderSize
+        request setMaxIdleHTTPParsers validateHeaderName validateHeaderValue
+    ],
     "http2",
-    "https",
+    "https" = https::exports [Agent Server createServer get globalAgent request],
     "inspector",
     "inspector/promises",
     "internal/async_hooks",
@@ -152,10 +160,14 @@ const MODULES: &[Source] = sources![
     "internal/fs/stats" = fs::stats [Dirent Stats constants emptyStats],
     "internal/fs/streams",
     "internal/fs/watch",
-    "internal/handles",
-    "internal/http/agent",
-    "internal/http/client" ts,
-    "internal/http/messages" ts,
+    "internal/handles" = handles::exports [NativeHandle],
+    "internal/http/agent" = http1_client::agent_exports [Agent],
+    "internal/http/client" = http1_client::exports [
+        Agent ClientRequest agents get globalAgent request
+    ],
+    "internal/http/messages" = http1::internals [
+        _serve _serverMembers inherit validateHeaderName
+    ],
     "internal/http2/client",
     "internal/http2/compat",
     "internal/http2/constants",
@@ -168,13 +180,14 @@ const MODULES: &[Source] = sources![
     "internal/http2/session",
     "internal/http2/settings",
     "internal/http2/stream",
-    "internal/https/client",
-    "internal/https/server",
     "internal/ipc",
     "internal/ipc/handles",
     "internal/messaging",
     "internal/navigator",
-    "internal/net/connect",
+    "internal/net" = net::internals [
+        _acceptWith _bind _consume _descriptorOf _detach _hasPending _hold _holdDescriptor
+        _normalize _passOn _putOnTopOf _refresh _socketOf _startReading _stopReading kConsume
+    ],
     "internal/object_urls",
     "internal/optional" = optional::exports [builtInModules provide provided required],
     "internal/package_json",
@@ -225,13 +238,12 @@ const MODULES: &[Source] = sources![
     "internal/test/test",
     "internal/test/timers",
     "internal/tls/certificates",
-    "internal/tls/client",
-    "internal/tls/options",
+    "internal/tls/client" = tls::client_exports [connect],
+    "internal/tls/options" = tls::option_exports [held],
     "internal/tls/passphrase",
     "internal/tls/pfx",
     "internal/tls/roots",
-    "internal/tls/server",
-    "internal/tls/socket",
+    "internal/tls/server" = tls::server_exports [Server initialize],
     "internal/util/color_depth" = util::color_depths [getColorDepth hasColors],
     "internal/util/colors" = util::colors [hasColors palette],
     "internal/util/comparisons" = util::comparisons [
@@ -260,7 +272,11 @@ const MODULES: &[Source] = sources![
     "internal/zlib/deflate",
     "internal/zlib/zstd",
     "module",
-    "net",
+    "net" = net::exports [
+        BlockList Server Socket SocketAddress Stream connect createConnection createServer
+        getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6
+        setDefaultAutoSelectFamily setDefaultAutoSelectFamilyAttemptTimeout
+    ],
     "os" = os::exports [
         EOL arch availableParallelism constants cpus devNull endianness freemem getPriority homedir
         hostname loadavg machine networkInterfaces platform release setPriority tmpdir totalmem
@@ -288,7 +304,12 @@ const MODULES: &[Source] = sources![
     "readline/promises",
     "sea",
     "sqlite",
-    "stream" ts,
+    "stream" = streams::exports [
+        Duplex PassThrough Readable Stream Transform Writable _isArrayBufferView _isUint8Array
+        _uint8ArrayToBuffer addAbortSignal compose destroy duplexPair finished
+        getDefaultHighWaterMark isDestroyed isDisturbed isErrored isReadable isWritable pipeline
+        promises setDefaultHighWaterMark
+    ],
     "stream/consumers",
     "stream/promises",
     "stream/web",
@@ -300,7 +321,12 @@ const MODULES: &[Source] = sources![
         clearImmediate clearInterval clearTimeout promises setImmediate setInterval setTimeout
     ],
     "timers/promises" = timers::promises [scheduler setImmediate setInterval setTimeout],
-    "tls",
+    "tls" = tls::exports [
+        CLIENT_RENEG_LIMIT CLIENT_RENEG_WINDOW DEFAULT_CIPHERS DEFAULT_ECDH_CURVE
+        DEFAULT_MAX_VERSION DEFAULT_MIN_VERSION SecureContext Server TLSSocket checkServerIdentity
+        connect convertALPNProtocols createSecureContext createServer getCACertificates getCiphers
+        rootCertificates setDefaultCACertificates
+    ],
     "trace_events",
     "tty",
     "url" = url::exports [
@@ -410,17 +436,34 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/crypto/x509",
         &["getPeerX509Certificate", "getX509Certificate"],
     ),
+    ("https", "internal/tls/certificates", CERTIFICATES),
+    ("https", "internal/tls/passphrase", &["passphrase"]),
+    ("https", "internal/tls/pfx", &["pfx"]),
     (
-        "internal/tls/options",
-        "internal/tls/passphrase",
-        &["passphrase"],
-    ),
-    ("internal/tls/options", "internal/tls/pfx", &["pfx"]),
-    (
-        "internal/tls/socket",
+        "internal/tls/client",
         "internal/tls/certificates",
         CERTIFICATES,
     ),
+    (
+        "internal/tls/client",
+        "internal/tls/passphrase",
+        &["passphrase"],
+    ),
+    ("internal/tls/client", "internal/tls/pfx", &["pfx"]),
+    (
+        "internal/tls/server",
+        "internal/tls/certificates",
+        CERTIFICATES,
+    ),
+    (
+        "internal/tls/server",
+        "internal/tls/passphrase",
+        &["passphrase"],
+    ),
+    ("internal/tls/server", "internal/tls/pfx", &["pfx"]),
+    ("tls", "internal/tls/certificates", CERTIFICATES),
+    ("tls", "internal/tls/passphrase", &["passphrase"]),
+    ("tls", "internal/tls/pfx", &["pfx"]),
     (
         "internal/http2/server",
         "internal/http2/files",
@@ -540,21 +583,6 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
     ("http2", "internal/http2/client", &["connect"]),
     ("http2", "internal/http2/secure", &["createSecureServer"]),
     (
-        "https",
-        "internal/https/client",
-        &["Agent", "get", "globalAgent", "request"],
-    ),
-    (
-        "https",
-        "internal/https/server",
-        &["Server", "createServer"],
-    ),
-    (
-        "tls",
-        "internal/tls/server",
-        &["Server", "TLSSocket", "createServer"],
-    ),
-    (
         "zlib",
         "internal/zlib/brotli",
         &[
@@ -584,6 +612,19 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
+/// What the modules in Rust assign that may be properties of a program's objects: the states of
+/// streams of other libraries, errors and sockets.
+pub(crate) const ASSIGNED: &[&str] = &[
+    "_httpMessage",
+    "code",
+    "errorEmitted",
+    "errored",
+    "host",
+    "hostname",
+    "message",
+    "port",
+    "server",
+];
 /// What tells more of the certificates of a TLS connection.
 const CERTIFICATES: &[&str] = &[
     "checkServerIdentity",

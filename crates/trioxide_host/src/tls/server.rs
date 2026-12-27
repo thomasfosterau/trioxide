@@ -13,12 +13,10 @@ use rustls::{
     },
     sign::CertifiedKey,
 };
-use trioxide_ecma::{self as js, Call, Completion, Value};
 
 use super::{
-    Session, certificates, certified, check_scheme, complete, functions, is_authority, limit,
-    mismatched, no_pem, numbers, pem, private_key, protocols, provider, provider_with, revoked,
-    versions,
+    Failure, Session, certified, check_scheme, complete, is_authority, limit, mismatched, no_pem,
+    options::Context, provider, provider_with,
 };
 
 /// The certificates of a host, of different algorithms.
@@ -83,18 +81,18 @@ fn matches(pattern: &[u8], name: &[u8]) -> bool {
 
 /// Asks clients for a certificate, but leaves it to [`Clients::judge`] what to think of it.
 #[derive(Debug)]
-struct Clients {
+pub(super) struct Clients {
     webpki: Arc<dyn ClientCertVerifier>,
     trusted: Vec<CertificateDer<'static>>,
     /// The only algorithms for the signatures of a handshake.
     schemes: Option<Vec<SignatureScheme>>,
     has_revoked: bool,
     /// Whether a client without a certificate is refused.
-    is_mandatory: bool,
+    pub(super) is_mandatory: bool,
 }
 
 impl Clients {
-    fn judge(&self, connection: &Connection) -> Option<Error> {
+    pub(super) fn judge(&self, connection: &Connection) -> Option<Error> {
         let Some([certificate, intermediates @ ..]) = connection.peer_certificates() else {
             return Some(Error::NoCertificatesPresented);
         };
@@ -155,190 +153,159 @@ impl ClientCertVerifier for Clients {
     }
 }
 
-/// `server_context(identities, authorities, asksForCertificate, refuses, protocols, hasTls12,
-/// hasTls13, suites, prefersOwn, revoked, schemes, groups, more)`: two functions. The first, `accept(identities, protocol,
-/// authorities, more)`, takes a connection and returns its functions, as [`super::client_socket`] does.
-/// Certificates, with the authorities that complete them, and a protocol can be given for this
-/// connection alone. The second, `add(host, identities, authorities, more)`, sets the certificates of a
-/// host, whose name can have `*`. `prefersOwn` is whether the order of the cipher suites counts rather
-/// than the client's. Identities are certificates and keys in turn, as PEM, like the authorities that
-/// a client's certificate can be of, or `undefined`. `refuses` is whether a client without a good one is
-/// turned away. The lists of revoked certificates, the numbers of signature algorithms and of groups,
-/// and the authorities besides the others are as in [`super::client_socket`]. A problem with the arguments is returned as its code and message.
-pub fn server_context(call: &Call<'_>) -> Completion {
-    let schemes = numbers::<SignatureScheme>(&call.argument(10))?;
-    let extras = Extras::new(call, 1, 12, schemes.clone())?;
-    let default = match identities(&call.argument(0), &extras)? {
-        Ok(identities) => identities,
-        Err(failure) => return Ok(failure),
-    };
-    let refuses = js::to_boolean(&call.argument(3));
-    let clients = if js::to_boolean(&call.argument(2)) {
-        let mut roots = RootCertStore::empty();
-        let mut trusted = extras.authorities.unwrap_or_else(|| {
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            Vec::new()
-        });
-        trusted.extend(extras.more);
-        roots.add_parsable_certificates(trusted.iter().cloned());
-        let revoked = revoked(&pem(call, 9)?.unwrap_or_default());
-        let has_revoked = !revoked.is_empty();
-        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider())
-            .with_crls(revoked)
-            .enforce_revocation_expiration();
-        match verifier.build() {
-            Ok(webpki) => Some(Arc::new(Clients {
-                webpki,
-                trusted,
-                schemes: schemes.clone(),
-                has_revoked,
-                is_mandatory: refuses,
-            })),
-            Err(_) => return Ok(no_pem()),
-        }
-    } else {
-        None
-    };
-    let builder =
-        ServerConfig::builder_with_provider(provider_with(&call.argument(7), &call.argument(11))?)
-            .with_protocol_versions(&versions(&call.argument(5), &call.argument(6)));
-    let builder = match builder {
-        Ok(builder) => builder,
-        Err(error) => return Ok(mismatched(&error)),
-    };
-    let builder = match &clients {
-        Some(clients) => builder.with_client_cert_verifier(clients.clone()),
-        None => builder.with_no_client_auth(),
-    };
-    let mut hosts = Hosts {
-        others: Vec::new(),
-        default,
-    };
-    let mut config = builder.with_cert_resolver(Arc::new(hosts.clone()));
-    config.alpn_protocols = protocols(&call.argument(4))?;
-    config.ignore_client_order = js::to_boolean(&call.argument(8));
-    let config = Rc::new(RefCell::new(Arc::new(config)));
-    let own = config.clone();
-    let own_schemes = schemes.clone();
-    let accept = js::native_closure("accept", move |call| {
-        let mut config = own.borrow().clone();
-        if !call.argument(0).is_undefined() {
-            let extras = Extras::new(call, 2, 3, own_schemes.clone())?;
-            let default = match identities(&call.argument(0), &extras)? {
-                Ok(identities) => identities,
-                Err(failure) => return Ok(failure),
-            };
+/// What a server accepts its connections with.
+pub(super) struct Acceptance {
+    config: RefCell<Arc<ServerConfig>>,
+    clients: Option<Arc<Clients>>,
+    /// The only algorithms that the keys sign with.
+    schemes: Option<Vec<SignatureScheme>>,
+    hosts: RefCell<Hosts>,
+}
+
+impl Acceptance {
+    /// `asks` is whether clients should have a certificate, and `is_mandatory` whether one without
+    /// a good one is turned away.
+    pub(super) fn new(
+        context: &Context,
+        asks: bool,
+        is_mandatory: bool,
+        protocols: Vec<Vec<u8>>,
+    ) -> Result<Rc<Self>, Failure> {
+        let schemes = context.schemes.clone();
+        let default = identities(context, schemes.as_deref())?;
+        let clients = asks.then(|| Clients::new(context, is_mandatory));
+        let clients = clients.transpose()?.map(Arc::new);
+        let builder = ServerConfig::builder_with_provider(provider_with(context))
+            .with_protocol_versions(&context.versions)
+            .map_err(|error| mismatched(&error))?;
+        let builder = match &clients {
+            Some(clients) => builder.with_client_cert_verifier(clients.clone()),
+            None => builder.with_no_client_auth(),
+        };
+        let hosts = Hosts {
+            others: Vec::new(),
+            default,
+        };
+        let mut config = builder.with_cert_resolver(Arc::new(hosts.clone()));
+        config.alpn_protocols = protocols;
+        config.ignore_client_order = context.prefers_own;
+        Ok(Rc::new(Self {
+            config: RefCell::new(Arc::new(config)),
+            clients,
+            schemes,
+            hosts: RefCell::new(hosts),
+        }))
+    }
+
+    /// Takes a connection. The certificates of a context and a protocol can be for it alone.
+    pub(super) fn accept(
+        &self,
+        context: Option<&Context>,
+        protocol: Option<String>,
+    ) -> Result<Rc<Session>, Failure> {
+        let mut config = self.config.borrow().clone();
+        if let Some(context) = context {
             let hosts = Hosts {
                 others: Vec::new(),
-                default,
+                default: identities(context, self.schemes.as_deref())?,
             };
             Arc::make_mut(&mut config).cert_resolver = Arc::new(hosts);
         }
-        if !call.argument(1).is_undefined() {
-            let protocol = crate::text(call, 1)?.to_string().into_bytes();
-            Arc::make_mut(&mut config).alpn_protocols = vec![protocol];
+        if let Some(protocol) = protocol {
+            Arc::make_mut(&mut config).alpn_protocols = vec![protocol.into_bytes()];
         }
         let connection = ServerConnection::new(config).map(Connection::from);
-        let session = Session::new(String::new(), connection);
-        let clients = clients.clone();
-        let refuses = refuses && clients.is_some();
-        Ok(functions(&session, refuses, move |it| {
-            clients.as_ref()?.judge(it)
+        Ok(Rc::new(Session {
+            clients: self.clients.clone(),
+            ..Session::of(String::new(), connection)
         }))
-    });
-    let hosts = RefCell::new(std::mem::take(&mut hosts));
-    let add = js::native_closure("add", move |call| {
-        let host = crate::text(call, 0)?.to_string();
-        let extras = Extras::new(call, 2, 3, schemes.clone())?;
-        let identities = match identities(&call.argument(1), &extras)? {
-            Ok(identities) => identities,
-            Err(failure) => return Ok(failure),
-        };
-        let mut hosts = hosts.borrow_mut();
+    }
+
+    /// Sets the certificates of a host, whose name can have `*`.
+    pub(super) fn add(&self, host: String, context: &Context) -> Result<(), Failure> {
+        let identities = identities(context, self.schemes.as_deref())?;
+        let mut hosts = self.hosts.borrow_mut();
         hosts.others.push((host, identities));
-        let mut changed = ServerConfig::clone(&config.borrow());
+        let mut changed = ServerConfig::clone(&self.config.borrow());
         changed.cert_resolver = Arc::new(hosts.clone());
-        config.replace(Arc::new(changed));
-        Ok(Value::Undefined)
-    });
-    Ok(js::create_array_from_list([accept, add]).into())
+        self.config.replace(Arc::new(changed));
+        Ok(())
+    }
 }
 
-/// What else matters for certificates and keys.
-#[derive(Default)]
-pub(super) struct Extras {
-    /// The authorities that can complete a chain, if they aren't the usual ones.
-    authorities: Option<Vec<CertificateDer<'static>>>,
-    /// Those that can as well.
-    more: Vec<CertificateDer<'static>>,
-    /// The only algorithms that the keys sign with.
-    schemes: Option<Vec<SignatureScheme>>,
-}
-
-impl Extras {
-    /// Reads the authorities in two arguments.
-    fn new(
-        call: &Call<'_>,
-        authorities: usize,
-        more: usize,
-        schemes: Option<Vec<SignatureScheme>>,
-    ) -> Completion<Self> {
+impl Clients {
+    fn new(context: &Context, is_mandatory: bool) -> Result<Self, Failure> {
+        let mut roots = RootCertStore::empty();
+        let mut trusted = context.authorities.clone().unwrap_or_else(|| {
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            Vec::new()
+        });
+        trusted.extend(context.more.iter().cloned());
+        roots.add_parsable_certificates(trusted.iter().cloned());
+        let webpki = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider())
+            .with_crls(context.revoked.iter().cloned())
+            .enforce_revocation_expiration()
+            .build()
+            .map_err(|_| no_pem())?;
         Ok(Self {
-            authorities: pem(call, authorities)?.map(|pem| certificates(&pem)),
-            more: certificates(&pem(call, more)?.unwrap_or_default()),
-            schemes,
+            webpki,
+            trusted,
+            schemes: context.schemes.clone(),
+            has_revoked: !context.revoked.is_empty(),
+            is_mandatory,
         })
     }
 }
 
-/// `client_hello()`: a function that takes what arrived until it has seen what a client asks for. It
-/// returns the name of the host and the list of protocols, each maybe `undefined`, and `undefined`
-/// until it knows. A connection gets the same data afterwards, which also finds out what is wrong
-/// with it.
-pub fn client_hello(_call: &Call<'_>) -> Completion {
-    let acceptor = RefCell::new(Acceptor::default());
-    Ok(js::native_closure("read", move |call| {
-        let mut acceptor = acceptor.borrow_mut();
-        let read = js::with_bytes(&call.argument(0), |mut bytes| {
-            while !bytes.is_empty() {
-                if !matches!(acceptor.read_tls(&mut bytes), Ok(1..)) {
-                    break;
-                }
+/// What a client asks for: the name of a host and its protocols.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Wish {
+    pub(super) name: Option<String>,
+    pub(super) protocols: Option<Vec<String>>,
+}
+
+/// Reads what a client sends until it has seen what it asks for. The connection gets the same data
+/// afterwards, which also finds out what is wrong with it.
+#[derive(Default)]
+pub(super) struct Greeting(Acceptor);
+
+impl Greeting {
+    /// `None` until it knows.
+    pub(super) fn read(&mut self, mut bytes: &[u8]) -> Option<Wish> {
+        while !bytes.is_empty() {
+            if !matches!(self.0.read_tls(&mut bytes), Ok(1..)) {
+                break;
             }
-        });
-        let accepted = match (read, acceptor.accept()) {
-            (Some(()), Ok(None)) => return Ok(Value::Undefined),
-            (_, accepted) => accepted.ok().flatten(),
+        }
+        let accepted = match self.0.accept() {
+            Ok(None) => return None,
+            accepted => accepted.ok().flatten(),
         };
         let hello = accepted.as_ref().map(Accepted::client_hello);
         let name = hello.as_ref().and_then(ClientHello::server_name);
-        let protocols = hello.as_ref().and_then(ClientHello::alpn).map(|list| {
-            let names = list.map(|name| Value::from(&*String::from_utf8_lossy(name)));
-            js::create_array_from_list(names).into()
-        });
-        Ok(js::create_array_from_list([
-            name.map_or(Value::Undefined, Value::from),
-            protocols.unwrap_or(Value::Undefined),
-        ])
-        .into())
-    }))
+        let protocols = hello.as_ref().and_then(ClientHello::alpn);
+        Some(Wish {
+            name: name.map(str::to_owned),
+            protocols: protocols.map(|list| {
+                list.map(|name| String::from_utf8_lossy(name).into_owned())
+                    .collect()
+            }),
+        })
+    }
 }
 
-/// Reads certificates and keys, or returns what is wrong with them.
-pub(super) fn identities(list: &Value, extras: &Extras) -> Completion<Result<Identities, Value>> {
+/// The certificates of a context, completed with its authorities. Their keys sign only with these
+/// algorithms if there are any.
+pub(super) fn identities(
+    context: &Context,
+    schemes: Option<&[SignatureScheme]>,
+) -> Result<Identities, Failure> {
     let mut identities = Vec::new();
-    for pair in js::create_list_from_array_like(list)?.chunks(2) {
-        let [chain, key] = pair else { continue };
-        let mut chain = certificates(&js::to_string(chain)?.to_string());
-        complete(&mut chain, extras.authorities.as_deref(), &extras.more);
-        let key = private_key(&js::to_string(key)?.to_string());
-        let (false, Some(key)) = (chain.is_empty(), key) else {
-            return Ok(Err(no_pem()));
-        };
-        match certified(chain, key, extras.schemes.as_deref()) {
-            Ok(identity) => identities.push(Arc::new(identity)),
-            Err(error) => return Ok(Err(mismatched(&error))),
-        }
+    for (chain, key) in &context.identities {
+        let mut chain = chain.clone();
+        complete(&mut chain, context.authorities.as_deref(), &context.more);
+        let identity = certified(chain, key.clone_key(), schemes);
+        identities.push(Arc::new(identity.map_err(|error| mismatched(&error))?));
     }
-    Ok(Ok(identities))
+    Ok(identities)
 }

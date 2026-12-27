@@ -1,223 +1,369 @@
-//! `native:events`: what an `EventEmitter` does most, for the common cases.
+//! `node:events`: `EventEmitter`, and what else waits for events.
 //!
-//! A server adds, calls and removes several listeners for each request. Each of these functions does
-//! what the one in `events.js` with its name does, and leaves what is rare to that one: errors,
-//! rejections, listeners for listeners, and warnings.
+//! Its state is where Node has it, in `_events` and other properties, as programs look there and
+//! many make emitters of objects of their own.
 
-pub use js::events::{follow_signal, observe_listeners, target_listeners};
-use trioxide_ecma::{self as js, Binding, Call, Completion, FunctionKind, Object, Value};
+pub(crate) mod waiting;
 
-/// `methods(slow, captures, most, caught)`: `emit`, `addListener`, `prependListener`,
-/// `removeListener`, `once` and `prependOnceListener`.
-/// `slow` has them in JavaScript, `captures` is the key of whether an emitter captures rejections,
-/// `most()` is how many listeners an emitter that doesn't say can have without a warning, and
-/// `caught(emitter, promise, type, args)` handles the rejection of what a listener returned.
-pub fn methods(call: &Call<'_>) -> Completion {
-    let slow = call.argument(0);
-    let emit_slowly = js::get_v_at(&slow, js::site!("emit"))?;
-    let on_slowly = js::get_v_at(&slow, js::site!("addListener"))?;
-    let prepend_slowly = js::get_v_at(&slow, js::site!("prependListener"))?;
-    let remove_slowly = js::get_v_at(&slow, js::site!("removeListener"))?;
-    let once_slowly = js::get_v_at(&slow, js::site!("once"))?;
-    let prepend_once_slowly = js::get_v_at(&slow, js::site!("prependOnceListener"))?;
-    let captures = call.argument(1);
-    let most = call.argument(2);
-    let most_first = most.clone();
-    let caught = call.argument(3);
-    let again = |slow: &Value, call: &Call<'_>| js::call(slow, call.this, call.arguments);
+use std::cell::Cell;
 
-    let emit = js::native_closure("emit", move |call| {
-        emit(call, &captures, &caught)?
-            .map_or_else(|| again(&emit_slowly, call), |any| Ok(any.into()))
-    });
-    let on = js::native_closure("addListener", move |call| {
-        if add(call, &most, false)? {
-            return Ok(call.this.clone());
-        }
-        again(&on_slowly, call)
-    });
-    let prepend = js::native_closure("prependListener", move |call| {
-        if add(call, &most_first, true)? {
-            return Ok(call.this.clone());
-        }
-        again(&prepend_slowly, call)
-    });
-    let remove = js::native_closure("removeListener", move |call| {
-        if remove(call)? {
-            return Ok(call.this.clone());
-        }
-        again(&remove_slowly, call)
-    });
-    let once = js::native_closure("once", move |call| {
-        if !is_function(call.borrowed(1)) {
-            return again(&once_slowly, call);
-        }
-        let given = once_given(call)?;
-        js::Method::member(call.this, js::site!("on"))?.call(&given, "this.on")
-    });
-    let prepend_once = js::native_closure("prependOnceListener", move |call| {
-        if !is_function(call.borrowed(1)) {
-            return again(&prepend_once_slowly, call);
-        }
-        let given = once_given(call)?;
-        let method = js::Method::member(call.this, js::site!("prependListener"))?;
-        method.call(&given, "this.prependListener")
-    });
-    let all = [emit, on, prepend, remove, once, prepend_once];
-    Ok(js::create_array_from_list(all).into())
+pub use js::events::{follow_signal, observe_listeners};
+use trioxide_ecma::{
+    self as js, Attributes, Binding, Call, Completion, ErrorKind, FunctionKind, Object,
+    PropertyKey, Symbol, Throw, Value,
+};
+
+use crate::{
+    errors::{check_boolean, check_function, invalid_type, out_of_range},
+    functions::is_function,
+    optional,
+};
+
+thread_local! {
+    /// Whether an emitter captures rejections.
+    static CAPTURES: Value = Symbol::new(Some("kCapture".into())).into();
+    static SHAPE_MODE: Value = Symbol::new(Some("shapeMode".into())).into();
+    static ERROR_MONITOR: Value = Symbol::new(Some("events.errorMonitor".into())).into();
+    static REJECTION: Value = js::shared_symbol("nodejs.rejection").into();
+    /// How many listeners emitters can have that don't say, without a warning.
+    static MOST: Cell<f64> = const { Cell::new(10.0) };
+    static ALL_CAPTURE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Calls the listeners of an event. Returns whether there are any, or nothing if this isn't for it.
-fn emit(call: &Call<'_>, captures: &Value, caught: &Value) -> Completion<Option<bool>> {
-    let kind = call.borrowed(0);
-    if matches!(kind, Value::Object(_)) || js::is_strictly_equal(kind, &js::string!("error")) {
-        return Ok(None);
+fn captures() -> Value {
+    CAPTURES.with(Clone::clone)
+}
+
+/// `emitter._events`.
+macro_rules! events_of {
+    ($emitter:expr) => {
+        js::get_v_at($emitter, js::site!("_events"))?
+    };
+}
+
+fn no_events() -> Value {
+    Object::create(None).into()
+}
+
+/// The function that `once` made a listener from, if it did, or the listener itself.
+fn original(listener: &Value) -> Completion {
+    let own = js::get_v_at(listener, js::site!("listener"))?;
+    Ok(if own.is_nullish() {
+        listener.clone()
+    } else {
+        own
+    })
+}
+
+fn is_listener(own: &Value, listener: &Value) -> Completion<bool> {
+    Ok(js::is_strictly_equal(own, listener)
+        || js::is_strictly_equal(&js::get_v_at(own, js::site!("listener"))?, listener))
+}
+
+fn check_count(value: &Value, name: &str) -> Completion<f64> {
+    let Value::Number(number) = value else {
+        return Err(invalid_type(name, "of type number", value));
+    };
+    let number = number.get();
+    if number >= 0.0 {
+        Ok(number)
+    } else {
+        Err(out_of_range(name, ">= 0", value))
     }
-    let events = js::get_v_at(call.this, js::site!("_events"))?;
+}
+
+/// `EventEmitter(options)`: a function and not a class, since older code calls it on objects of its
+/// own.
+fn construct(call: &Call<'_>) -> Completion {
+    let function = call.function.into();
+    let made: Value = if call.new_target.is_some() {
+        let prototype = js::get_v_at(&function, js::site!("prototype"))?;
+        let default = prototype.as_object().cloned().unwrap_or_default();
+        Object::create(Some(js::prototype_for(call, &default)?)).into()
+    } else {
+        call.this.clone()
+    };
+    start(&made, call.borrowed(0))?;
+    Ok(if call.new_target.is_some() {
+        made
+    } else {
+        Value::Undefined
+    })
+}
+
+/// Does what the constructor does for a new emitter.
+pub(crate) fn start(emitter: &Value, options: &Value) -> Completion<()> {
+    // `node:domain` replaces it, as in Node.
+    let init = js::get_v_at(&class()?.into(), js::site!("init"))?;
+    js::call(&init, emitter, std::slice::from_ref(options))?;
+    Ok(())
+}
+
+/// `EventEmitter.init`, which makes `this` an emitter.
+fn init(call: &Call<'_>) -> Completion {
+    let (emitter, options) = (call.this, call.borrowed(0));
+    let events = events_of!(emitter);
+    let is_inherited = || -> Completion<bool> {
+        let prototype = emitter.as_object().map(Object::get_prototype_of);
+        let Some(prototype) = prototype.transpose()?.flatten() else {
+            return Ok(false);
+        };
+        Ok(js::is_strictly_equal(
+            &events,
+            &events_of!(&prototype.into()),
+        ))
+    };
+    if events.is_undefined() || is_inherited()? {
+        js::put_value_at(emitter, js::site!("_events"), no_events())?;
+        js::put_value_at(emitter, js::site!("_eventsCount"), 0.into())?;
+    }
+    let mut most = js::get_v_at(emitter, js::site!("_maxListeners"))?;
+    if !js::to_boolean(&most) {
+        most = Value::Undefined;
+    }
+    js::put_value_at(emitter, js::site!("_maxListeners"), most)?;
+    js::put_element(emitter, &SHAPE_MODE.with(Clone::clone), false.into())?;
+    let mut is_capturing = ALL_CAPTURE.get();
+    if !options.is_nullish() {
+        let own = js::get_v_at(options, js::site!("captureRejections"))?;
+        if js::to_boolean(&own) {
+            check_boolean(&own, "options.captureRejections")?;
+            is_capturing = true;
+        }
+    }
+    js::put_element(emitter, &captures(), is_capturing.into())?;
+    Ok(Value::Undefined)
+}
+
+fn most_listeners(emitter: &Value) -> Completion {
+    let own = js::get_v_at(emitter, js::site!("_maxListeners"))?;
+    Ok(if own.is_undefined() {
+        MOST.get().into()
+    } else {
+        own
+    })
+}
+
+fn set_max_listeners(call: &Call<'_>) -> Completion {
+    check_count(call.borrowed(0), "setMaxListeners")?;
+    js::put_value_at(call.this, js::site!("_maxListeners"), call.argument(0))?;
+    Ok(call.this.clone())
+}
+
+/// What an `error` that nothing listens for throws.
+#[cold]
+fn unhandled(error: &Value) -> Throw {
+    let thrown = || {
+        let class = js::host_global_at(js::site!("Error"))?;
+        if js::instanceof_operator(error, &class)? {
+            return Ok(Throw::new(error.clone()));
+        }
+        let message = format!("Unhandled error. ({})", js::inspect(error));
+        let wrapped = js::error_object(ErrorKind::Error, &message);
+        js::set_error_code(&wrapped, "ERR_UNHANDLED_ERROR")?;
+        wrapped.define_value("context", error.clone(), Attributes::ALL);
+        Ok(Throw::new(wrapped.into()))
+    };
+    thrown().unwrap_or_else(|error| error)
+}
+
+/// `emit(type, ...args)`.
+fn emit(call: &Call<'_>) -> Completion {
+    let kind = call.borrowed(0);
+    let events = events_of!(call.this);
+    let arguments = call.arguments.get(1..).unwrap_or_default();
+    if js::is_strictly_equal(kind, &js::string!("error")) {
+        let monitor = ERROR_MONITOR.with(Clone::clone);
+        if !events.is_undefined() && !js::get_element(&events, &monitor)?.is_undefined() {
+            let given: Vec<Value> = std::iter::once(monitor)
+                .chain(arguments.iter().cloned())
+                .collect();
+            js::Method::member(call.this, js::site!("emit"))?.call(&given, "this.emit")?;
+        }
+        if events.is_undefined() || js::get_v_at(&events, js::site!("error"))?.is_undefined() {
+            return Err(unhandled(call.borrowed(1)));
+        }
+    }
     if events.is_undefined() {
-        return Ok(Some(false));
+        return Ok(false.into());
     }
     let list = js::get_element(&events, kind)?;
-    let arguments = call.arguments.get(1..).unwrap_or_default();
     if list.is_undefined() {
-        return Ok(Some(false));
+        return Ok(false.into());
     }
     let run = |listener: &Value| {
         let result = js::call(listener, call.this, arguments)?;
         // Only an object can be a promise.
-        if result.as_object().is_some() && js::to_boolean(&js::get_element(call.this, captures)?) {
-            let arguments = js::create_array_from_list(arguments.iter().cloned());
-            let given = [
-                call.this.clone(),
-                result,
-                call.argument(0),
-                arguments.into(),
-            ];
-            js::call(caught, &Value::Undefined, &given)?;
+        if result.as_object().is_some() && js::to_boolean(&js::get_element(call.this, &captures())?)
+        {
+            capture(call.this, &result, kind, arguments)?;
         }
         Ok(())
     };
     if is_function(&list) {
         run(&list)?;
-        return Ok(Some(true));
+        return Ok(true.into());
     }
     // They can change it while they run.
     for listener in js::create_list_from_array_like(&list)? {
         run(&listener)?;
     }
-    Ok(Some(true))
+    Ok(true.into())
 }
 
-/// Adds a listener. Returns whether it did, which leaves the emitter as it was if not.
-fn add(call: &Call<'_>, most: &Value, is_first: bool) -> Completion<bool> {
-    let [emitter, listener] = [call.this, call.borrowed(1)];
-    let kind = call.borrowed(0);
-    if !is_function(listener) || matches!(kind, Value::Object(_)) {
-        return Ok(false);
+/// Has an emitter hear of the rejection of what a listener returned.
+fn capture(emitter: &Value, result: &Value, kind: &Value, arguments: &[Value]) -> Completion<()> {
+    let attached = js::get_v_at(result, js::site!("then")).and_then(|then| {
+        if !is_function(&then) {
+            return Ok(Value::Undefined);
+        }
+        let arguments = js::create_array_from_list(arguments.iter().cloned()).into();
+        let rejected = js::function_create(
+            FunctionKind::Method,
+            &js::key!(""),
+            1,
+            js::captured([], [emitter, kind, &arguments], []),
+            |call| {
+                let [emitter, kind, arguments] = call.values();
+                let given = [emitter, kind, arguments].map(Value::clone);
+                let error = call.argument(0);
+                js::next_tick(move || rejected(&given, error));
+                Ok(Value::Undefined)
+            },
+        );
+        js::call(&then, result, &[Value::Undefined, rejected.into()])
+    });
+    if let Err(error) = attached {
+        js::Method::member(emitter, js::site!("emit"))?
+            .call(&[js::string!("error"), error.into_value()], "that.emit")?;
     }
-    let events = js::get_v_at(emitter, js::site!("_events"))?;
-    if events.is_undefined() || !js::get_v_at(&events, js::site!("newListener"))?.is_undefined() {
-        return Ok(false);
+    Ok(())
+}
+
+fn rejected([emitter, kind, arguments]: &[Value; 3], error: Value) -> Completion {
+    let own = js::get_element(emitter, &REJECTION.with(Clone::clone))?;
+    if is_function(&own) {
+        let mut given = vec![error, kind.clone()];
+        given.extend(js::create_list_from_array_like(arguments)?);
+        return js::call(&own, emitter, &given);
+    }
+    let captures = captures();
+    let was = js::get_element(emitter, &captures)?;
+    // An error in a listener for errors isn't one for them again.
+    js::put_element(emitter, &captures, false.into())?;
+    let emitted = js::Method::member(emitter, js::site!("emit"))
+        .and_then(|it| it.call(&[js::string!("error"), error], "ee.emit"));
+    js::put_element(emitter, &captures, was)?;
+    emitted?;
+    Ok(Value::Undefined)
+}
+
+/// Adds a listener before or after the others.
+fn add(emitter: &Value, kind: &Value, listener: &Value, is_first: bool) -> Completion {
+    check_function(listener, "listener")?;
+    let mut events = events_of!(emitter);
+    if events.is_undefined() {
+        events = no_events();
+        js::put_value_at(emitter, js::site!("_events"), events.clone())?;
+        js::put_value_at(emitter, js::site!("_eventsCount"), 0.into())?;
+    } else if !js::get_v_at(&events, js::site!("newListener"))?.is_undefined() {
+        let given = [
+            js::string!("newListener"),
+            kind.clone(),
+            original(listener)?,
+        ];
+        js::Method::member(emitter, js::site!("emit"))?.call(&given, "target.emit")?;
+        // A listener may have replaced them.
+        events = events_of!(emitter);
     }
     let existing = js::get_element(&events, kind)?;
     if existing.is_undefined() {
         js::put_element(&events, kind, listener.clone())?;
         let count = js::get_v_at(emitter, js::site!("_eventsCount"))?;
         js::put_value_at(emitter, js::site!("_eventsCount"), js::increment(&count)?)?;
-        return Ok(true);
+        return Ok(emitter.clone());
     }
-    if !is_function(&existing) {
-        return Ok(false);
-    }
-    let mut limit = js::get_v_at(emitter, js::site!("_maxListeners"))?;
-    if limit.is_undefined() {
-        limit = js::call(most, &Value::Undefined, &[])?;
-    }
-    if js::to_number(&limit)? < 2.0 {
-        return Ok(false);
-    }
-    let both = if is_first {
-        [listener.clone(), existing]
-    } else {
-        [existing, listener.clone()]
-    };
-    js::put_element(&events, kind, js::create_array_from_list(both).into())?;
-    Ok(true)
-}
-
-/// Removes a listener that is one of at most two of its event. Returns whether it did, or there is
-/// nothing to do.
-fn remove(call: &Call<'_>) -> Completion<bool> {
-    let [emitter, listener] = [call.this, call.borrowed(1)];
-    let kind = call.borrowed(0);
-    if !is_function(listener) || matches!(kind, Value::Object(_)) {
-        return Ok(false);
-    }
-    let events = js::get_v_at(emitter, js::site!("_events"))?;
-    if events.is_undefined() {
-        return Ok(true);
-    }
-    let list = js::get_element(&events, kind)?;
-    if list.is_undefined() {
-        return Ok(true);
-    }
-    if !js::get_v_at(&events, js::site!("removeListener"))?.is_undefined() {
-        return Ok(false);
-    }
-    let is_it = |own: &Value| -> Completion<bool> {
-        Ok(js::is_strictly_equal(own, listener)
-            || js::is_strictly_equal(&js::get_v_at(own, js::site!("listener"))?, listener))
-    };
-    if !is_function(&list) {
-        let own = js::create_list_from_array_like(&list)?;
-        let [first, last] = &own[..] else {
-            return Ok(false);
-        };
-        let left = if is_it(last)? {
-            first
-        } else if is_it(first)? {
-            last
+    let (list, length) = if is_function(&existing) {
+        let both = if is_first {
+            [listener.clone(), existing]
         } else {
-            return Ok(true);
+            [existing, listener.clone()]
         };
-        js::put_element(&events, kind, left.clone())?;
-        return Ok(true);
-    }
-    if !is_it(&list)? {
-        return Ok(true);
-    }
-    let count = js::decrement(&js::get_v_at(emitter, js::site!("_eventsCount"))?)?;
-    let is_last = js::is_strictly_equal(&count, 0.0);
-    js::put_value_at(emitter, js::site!("_eventsCount"), count)?;
-    if is_last {
-        let empty = Object::new();
-        js::set_literal_prototype(&empty, &Value::Null)?;
-        js::put_value_at(emitter, js::site!("_events"), empty.into())?;
+        let list: Value = js::create_array_from_list(both).into();
+        js::put_element(&events, kind, list.clone())?;
+        (list, 2.0)
     } else {
-        js::delete_property(&events, &js::to_property_key(kind)?)?;
+        let given = std::slice::from_ref(listener);
+        let length = if is_first {
+            js::Method::member(&existing, js::site!("unshift"))?.call(given, "existing.unshift")?
+        } else {
+            js::Method::member(&existing, js::site!("push"))?.call(given, "existing.push")?
+        };
+        (existing, js::to_number(&length)?)
+    };
+    let most = js::to_number(&most_listeners(emitter)?)?;
+    if most > 0.0 && length > most && !js::to_boolean(&js::get_v_at(&list, js::site!("warned"))?) {
+        js::put_value_at(&list, js::site!("warned"), true.into())?;
+        warn_of_leak(emitter, kind, length, most)?;
     }
-    Ok(true)
+    Ok(emitter.clone())
 }
 
-/// What `once(type, listener)` gives `on`.
+#[cold]
+fn warn_of_leak(emitter: &Value, kind: &Value, count: f64, most: f64) -> Completion<()> {
+    let class = js::get_v_at(emitter, js::site!("constructor"))?;
+    let class = if class.is_nullish() {
+        class
+    } else {
+        js::get_v_at(&class, js::site!("name"))?
+    };
+    let shown = |value: &Value| match value {
+        Value::Symbol(_) => js::inspect(value),
+        value => js::to_string(value).map_or_else(|_| js::inspect(value), |it| it.to_string()),
+    };
+    let message = format!(
+        "(node:{}) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. {} {} \
+         listeners added to [{}]. MaxListeners is {}. Use emitter.setMaxListeners() to increase \
+         limit\n",
+        std::process::id(),
+        js::number_to_string(count),
+        shown(kind),
+        shown(&class),
+        js::number_to_string(most),
+    );
+    js::write_standard(true, message.as_bytes());
+    Ok(())
+}
+
+fn add_listener(call: &Call<'_>) -> Completion {
+    add(call.this, call.borrowed(0), call.borrowed(1), false)
+}
+
+fn prepend_listener(call: &Call<'_>) -> Completion {
+    add(call.this, call.borrowed(0), call.borrowed(1), true)
+}
+
+fn once(call: &Call<'_>) -> Completion {
+    let given = once_given(call)?;
+    js::Method::member(call.this, js::site!("on"))?.call(&given, "this.on")
+}
+
+fn prepend_once_listener(call: &Call<'_>) -> Completion {
+    let given = once_given(call)?;
+    js::Method::member(call.this, js::site!("prependListener"))?
+        .call(&given, "this.prependListener")
+}
+
+/// What `once(type, listener)` gives `on`: a listener that removes itself and then calls the other.
 fn once_given(call: &Call<'_>) -> Completion<[Value; 2]> {
-    let kind = call.argument(0);
-    let wrapped = wrapper(call.this, &kind, call.borrowed(1))?;
-    Ok([kind, wrapped])
-}
-
-/// `once_wrapper(emitter, type, listener)`: a listener that removes itself and then calls the other.
-pub fn once_wrapper(call: &Call<'_>) -> Completion {
-    wrapper(call.borrowed(0), call.borrowed(1), call.borrowed(2))
-}
-
-fn wrapper(emitter: &Value, kind: &Value, listener: &Value) -> Completion {
+    let (kind, listener) = (call.borrowed(0), call.borrowed(1));
+    check_function(listener, "listener")?;
     let is_fired = Binding::new(false.into());
     let wrapped = js::function_create(
         FunctionKind::Method,
-        &js::key!("wrapped"),
+        &js::key!("bound onceWrapper"),
         0,
-        js::captured([&is_fired], [emitter, kind, listener], []),
+        js::captured([&is_fired], [call.this, kind, listener], []),
         |call| {
             let [is_fired] = call.captures();
             let [emitter, kind, listener] = call.values();
@@ -226,7 +372,7 @@ fn wrapper(emitter: &Value, kind: &Value, listener: &Value) -> Completion {
             }
             js::Method::member(emitter, js::site!("removeListener"))?.call(
                 &[kind.clone(), call.function.into()],
-                "emitter.removeListener",
+                "this.target.removeListener",
             )?;
             is_fired.initialize(true.into());
             js::call(listener, emitter, call.arguments)
@@ -234,9 +380,364 @@ fn wrapper(emitter: &Value, kind: &Value, listener: &Value) -> Completion {
     )
     .into();
     js::put_value_at(&wrapped, js::site!("listener"), listener.clone())?;
-    Ok(wrapped)
+    Ok([kind.clone(), wrapped])
 }
 
-fn is_function(value: &Value) -> bool {
-    value.as_object().is_some_and(Object::is_callable)
+fn remove_listener(call: &Call<'_>) -> Completion {
+    remove(call.this, call.borrowed(0), call.borrowed(1))?;
+    Ok(call.this.clone())
+}
+
+fn remove(emitter: &Value, kind: &Value, listener: &Value) -> Completion<()> {
+    check_function(listener, "listener")?;
+    let events = events_of!(emitter);
+    if events.is_undefined() {
+        return Ok(());
+    }
+    let list = js::get_element(&events, kind)?;
+    if list.is_undefined() {
+        return Ok(());
+    }
+    let tell = |removed: Value| -> Completion<()> {
+        if !js::get_v_at(&events, js::site!("removeListener"))?.is_undefined() {
+            let given = [js::string!("removeListener"), kind.clone(), removed];
+            js::Method::member(emitter, js::site!("emit"))?.call(&given, "this.emit")?;
+        }
+        Ok(())
+    };
+    if is_function(&list) {
+        if !is_listener(&list, listener)? {
+            return Ok(());
+        }
+        let count = js::decrement(&js::get_v_at(emitter, js::site!("_eventsCount"))?)?;
+        let is_last = js::is_strictly_equal(&count, 0.0);
+        js::put_value_at(emitter, js::site!("_eventsCount"), count)?;
+        if is_last {
+            js::put_value_at(emitter, js::site!("_events"), no_events())?;
+            return Ok(());
+        }
+        js::delete_property(&events, &js::to_property_key(kind)?)?;
+        return tell(original(&list)?);
+    }
+    let own = js::create_list_from_array_like(&list)?;
+    let mut index = own.len();
+    loop {
+        if index == 0 {
+            return Ok(());
+        }
+        index -= 1;
+        if is_listener(&own[index], listener)? {
+            break;
+        }
+    }
+    if let [first, last] = &own[..] {
+        let left = if index == 0 { last } else { first };
+        js::put_element(&events, kind, left.clone())?;
+    } else if index == 0 {
+        js::Method::member(&list, js::site!("shift"))?.call(&[], "list.shift")?;
+    } else {
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        js::Method::member(&list, js::site!("splice"))?
+            .call(&[index.into(), 1.into()], "list.splice")?;
+    }
+    tell(listener.clone())
+}
+
+fn remove_all_listeners(call: &Call<'_>) -> Completion {
+    let emitter = call.this;
+    let events = events_of!(emitter);
+    if events.is_undefined() {
+        return Ok(emitter.clone());
+    }
+    let forget_all = || -> Completion<()> {
+        js::put_value_at(emitter, js::site!("_events"), no_events())?;
+        js::put_value_at(emitter, js::site!("_eventsCount"), 0.into())
+    };
+    let kind = call.borrowed(0);
+    if js::get_v_at(&events, js::site!("removeListener"))?.is_undefined() {
+        // Nothing has to hear of it.
+        if call.arguments.is_empty() {
+            forget_all()?;
+        } else if !js::get_element(&events, kind)?.is_undefined() {
+            let count = js::decrement(&js::get_v_at(emitter, js::site!("_eventsCount"))?)?;
+            if js::is_strictly_equal(&count, 0.0) {
+                js::put_value_at(emitter, js::site!("_events"), no_events())?;
+            } else {
+                js::delete_property(&events, &js::to_property_key(kind)?)?;
+            }
+            js::put_value_at(emitter, js::site!("_eventsCount"), count)?;
+        }
+        return Ok(emitter.clone());
+    }
+    if call.arguments.is_empty() {
+        let keys = events.as_object().map(Object::own_property_keys);
+        for key in keys.transpose()?.unwrap_or_default() {
+            let key = key.to_value();
+            if !js::is_strictly_equal(&key, &js::string!("removeListener")) {
+                js::Method::member(emitter, js::site!("removeAllListeners"))?
+                    .call(&[key], "this.removeAllListeners")?;
+            }
+        }
+        js::Method::member(emitter, js::site!("removeAllListeners"))?
+            .call(&[js::string!("removeListener")], "this.removeAllListeners")?;
+        forget_all()?;
+        return Ok(emitter.clone());
+    }
+    for listener in listeners_of(emitter, kind)?.into_iter().rev() {
+        js::Method::member(emitter, js::site!("removeListener"))?
+            .call(&[kind.clone(), listener], "this.removeListener")?;
+    }
+    Ok(emitter.clone())
+}
+
+/// The listeners of an event, as they were added.
+fn listeners_of(emitter: &Value, kind: &Value) -> Completion<Vec<Value>> {
+    let events = events_of!(emitter);
+    if events.is_undefined() {
+        return Ok(Vec::new());
+    }
+    match js::get_element(&events, kind)? {
+        Value::Undefined => Ok(Vec::new()),
+        list if is_function(&list) => Ok(vec![list]),
+        list => js::create_list_from_array_like(&list),
+    }
+}
+
+fn listeners(call: &Call<'_>) -> Completion {
+    let own = listeners_of(call.this, call.borrowed(0))?;
+    let own = own.iter().map(original).collect::<Completion<Vec<_>>>()?;
+    Ok(js::create_array_from_list(own).into())
+}
+
+fn raw_listeners(call: &Call<'_>) -> Completion {
+    Ok(js::create_array_from_list(listeners_of(call.this, call.borrowed(0))?).into())
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "nothing has that many listeners"
+)]
+fn listener_count(call: &Call<'_>) -> Completion {
+    let events = events_of!(call.this);
+    if events.is_undefined() {
+        return Ok(0.into());
+    }
+    let list = js::get_element(&events, call.borrowed(0))?;
+    let listener = call.borrowed(1);
+    if list.is_undefined() {
+        return Ok(0.into());
+    }
+    if listener.is_nullish() {
+        return if is_function(&list) {
+            Ok(1.into())
+        } else {
+            js::get_v_at(&list, js::site!("length"))
+        };
+    }
+    let mut count = 0_usize;
+    for own in listeners_of(call.this, call.borrowed(0))? {
+        count += usize::from(is_listener(&own, listener)?);
+    }
+    Ok((count as f64).into())
+}
+
+fn event_names(call: &Call<'_>) -> Completion {
+    let count = js::get_v_at(call.this, js::site!("_eventsCount"))?;
+    let events = events_of!(call.this);
+    let keys = match &events {
+        Value::Object(events) if js::is_greater_than(&count, 0.0)? => events.own_property_keys()?,
+        _ => Vec::new(),
+    };
+    Ok(js::create_array_from_list(keys.iter().map(PropertyKey::to_value)).into())
+}
+
+/// `EventEmitter.listenerCount(emitter, type)`.
+fn listener_count_of(call: &Call<'_>) -> Completion {
+    js::Method::member(call.borrowed(0), js::site!("listenerCount"))?
+        .call(&[call.argument(1)], "emitter.listenerCount")
+}
+
+/// `getEventListeners(target, type)`.
+fn get_event_listeners(call: &Call<'_>) -> Completion {
+    let own = js::get_v_at(call.borrowed(0), js::site!("listeners"))?;
+    if is_function(&own) {
+        return js::call(&own, call.borrowed(0), &[call.argument(1)]);
+    }
+    let found = js::events::target_listeners(call)?;
+    if found.is_undefined() {
+        return Err(not_an_emitter(call.borrowed(0)));
+    }
+    Ok(found)
+}
+
+fn not_an_emitter(value: &Value) -> Throw {
+    invalid_type(
+        "emitter",
+        "an instance of EventEmitter or EventTarget",
+        value,
+    )
+}
+
+/// `getMaxListeners(target)`.
+fn get_max_listeners(call: &Call<'_>) -> Completion {
+    let target = call.borrowed(0);
+    if !target.is_nullish() {
+        let own = js::get_v_at(target, js::site!("getMaxListeners"))?;
+        if is_function(&own) {
+            return most_listeners(target);
+        }
+        if !js::events::target_listeners(call)?.is_undefined() {
+            return Ok(MOST.get().into());
+        }
+    }
+    Err(not_an_emitter(target))
+}
+
+/// `setMaxListeners(n, ...targets)`.
+fn set_max_listeners_of(call: &Call<'_>) -> Completion {
+    let count = call.argument(0);
+    let count = if count.is_undefined() {
+        MOST.get().into()
+    } else {
+        count
+    };
+    let most = check_count(&count, "setMaxListeners")?;
+    if call.arguments.len() < 2 {
+        MOST.set(most);
+    }
+    for target in call.arguments.iter().skip(1) {
+        let own = js::get_v_at(target, js::site!("setMaxListeners"))?;
+        if is_function(&own) {
+            js::call(&own, target, std::slice::from_ref(&count))?;
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+/// `EventEmitter.EventEmitterAsyncResource`, which is only there if the program names it.
+fn async_resource(call: &Call<'_>) -> Completion {
+    thread_local!(static CLASS: std::cell::OnceCell<Value> = const { std::cell::OnceCell::new() });
+    if let Some(class) = CLASS.with(|class| class.get().cloned()) {
+        return Ok(class);
+    }
+    let make = optional::part(&"events/asyncResource".into());
+    if make.is_undefined() {
+        return Ok(make);
+    }
+    let class = js::call(&make, &Value::Undefined, std::slice::from_ref(call.this))?;
+    Ok(CLASS.with(|own| own.get_or_init(|| class).clone()))
+}
+
+const METHODS: &[(&str, &str, u32, js::Code)] = &[
+    ("setMaxListeners", "setMaxListeners", 1, set_max_listeners),
+    ("getMaxListeners", "getMaxListeners", 0, |call| {
+        most_listeners(call.this)
+    }),
+    ("emit", "emit", 1, emit),
+    ("addListener", "addListener", 2, add_listener),
+    ("on", "addListener", 2, add_listener),
+    ("prependListener", "prependListener", 2, prepend_listener),
+    ("once", "once", 2, once),
+    (
+        "prependOnceListener",
+        "prependOnceListener",
+        2,
+        prepend_once_listener,
+    ),
+    ("removeListener", "removeListener", 2, remove_listener),
+    ("off", "removeListener", 2, remove_listener),
+    (
+        "removeAllListeners",
+        "removeAllListeners",
+        1,
+        remove_all_listeners,
+    ),
+    ("listeners", "listeners", 1, listeners),
+    ("rawListeners", "rawListeners", 1, raw_listeners),
+    ("listenerCount", "listenerCount", 2, listener_count),
+    ("eventNames", "eventNames", 0, event_names),
+];
+
+/// `EventEmitter`, which is what `node:events` exports.
+pub(crate) fn class() -> Completion<Object> {
+    Ok(crate::exports!(make_class()?))
+}
+
+/// `EventEmitter`.
+pub fn exports(_: &Call<'_>) -> Completion {
+    Ok(class()?.into())
+}
+
+fn make_class() -> Completion<Object> {
+    let (class, prototype) = js::native_class("EventEmitter", 1, None, construct)?;
+    let is_writable = Attributes {
+        writable: true,
+        ..Attributes::NONE
+    };
+    class.define_value("prototype", &prototype, is_writable);
+    prototype.define_value("_events", Value::Undefined, Attributes::ALL);
+    prototype.define_value("_eventsCount", 0, Attributes::ALL);
+    prototype.define_value("_maxListeners", Value::Undefined, Attributes::ALL);
+    let mut last = Value::Undefined;
+    for (name, own_name, length, code) in METHODS {
+        // `on` and `off` are the same functions as what comes before them.
+        if name == own_name {
+            last = js::native_method(*own_name, *length, *code);
+        }
+        prototype.define_value(*name, last.clone(), Attributes::ALL);
+    }
+    class.define_functions(&[
+        ("addAbortListener", 2, waiting::add_abort_listener),
+        ("once", 2, waiting::once),
+        ("on", 2, waiting::on),
+        ("getEventListeners", 2, get_event_listeners),
+        ("getMaxListeners", 1, get_max_listeners),
+    ]);
+    // These have no name of their own in Node.
+    let unnamed: [(&str, u32, js::Code); 3] = [
+        ("listenerCount", 2, listener_count_of),
+        ("init", 1, init),
+        ("setMaxListeners", 0, set_max_listeners_of),
+    ];
+    for (key, length, code) in unnamed {
+        class.define_value(key, js::native_method("", length, code), Attributes::ALL);
+    }
+    class.define_value("EventEmitter", &class, Attributes::ALL);
+    class.define_value("usingDomains", false, Attributes::ALL);
+    class.define_value(
+        "captureRejectionSymbol",
+        REJECTION.with(Clone::clone),
+        Attributes::ALL,
+    );
+    class.define_value(
+        "errorMonitor",
+        ERROR_MONITOR.with(Clone::clone),
+        Attributes::ALL,
+    );
+    let is_shown = Attributes {
+        configurable: false,
+        ..Attributes::ALL
+    };
+    class.define_accessor(
+        "captureRejections",
+        |_| Ok(ALL_CAPTURE.get().into()),
+        Some(|call| {
+            let value = call.borrowed(0);
+            check_boolean(value, "EventEmitter.captureRejections")?;
+            ALL_CAPTURE.set(js::to_boolean(value));
+            Ok(Value::Undefined)
+        }),
+        is_shown,
+    );
+    class.define_accessor(
+        "defaultMaxListeners",
+        |_| Ok(MOST.get().into()),
+        Some(|call| {
+            MOST.set(check_count(call.borrowed(0), "defaultMaxListeners")?);
+            Ok(Value::Undefined)
+        }),
+        is_shown,
+    );
+    class.define_accessor("EventEmitterAsyncResource", async_resource, None, is_shown);
+    Ok(class)
 }

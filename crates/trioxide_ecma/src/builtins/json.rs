@@ -1019,6 +1019,13 @@ fn has_special(units: &[u8]) -> bool {
         let (first, last) = (u32::from_le_bytes(*first), u32::from_le_bytes(*last));
         return special_in((u64::from(first) << 32) | u64::from(last)) != 0;
     }
+    if let (Some(first), Some(last)) = (units.first(), units.last())
+        && units.len() < 4
+    {
+        let all = [*first, units[units.len() / 2], *last, b' '];
+        let all = u64::from(u32::from_le_bytes(all));
+        return special_in((all << 32) | all) != 0;
+    }
     // Without an early end, which the compiler makes faster code of.
     let special = units.iter().fold(0, |special, &unit| {
         let is_special = [unit < 0x20, unit == b'"', unit == b'\\'];
@@ -1042,7 +1049,7 @@ fn unescaped(text: &JsString) -> Option<&[u8]> {
 /// `QuoteJSONString`.
 pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
     if let Some(units) = unescaped(text) {
-        return output.push_bytes(&[b"\"", units, b"\""]);
+        return output.push_quoted(units);
     }
     if let Units::Latin1(units) = text.units() {
         output.push_unit(0x22);

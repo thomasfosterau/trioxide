@@ -7,9 +7,8 @@ use trioxide_ecma::{
 };
 
 use super::{
-    failure, is_function, is_nullish,
+    failures, is_function, is_nullish,
     iterate::{each, from},
-    shared,
 };
 
 /// The options that all of them take.
@@ -28,7 +27,7 @@ fn options_of(options: &Value) -> Completion<Options> {
         });
     }
     if options.as_object().is_none_or(js::Object::is_callable) {
-        return Err(failure!("wrongOptions", options.clone())?);
+        return Err(failures::wrong_options(options));
     }
     let signal = js::get_v_at(options, js::site!("signal"))?;
     let given = js::get_v_at(options, js::site!("concurrency"))?;
@@ -40,7 +39,7 @@ fn options_of(options: &Value) -> Completion<Options> {
     }
     let count = js::to_number(&given)?.floor();
     if count.is_nan() || count < 1.0 {
-        return Err(failure!("wrongConcurrency", given)?);
+        return Err(failures::wrong_concurrency(&given));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -60,7 +59,7 @@ fn count_of(value: &Value) -> Completion<f64> {
         return Ok(0.0);
     }
     if number < 0.0 {
-        return Err(failure!("wrongCount", number.into())?);
+        return Err(failures::wrong_count(&number.into()));
     }
     Ok(number.floor())
 }
@@ -69,11 +68,7 @@ fn check_function(value: &Value, name: &'static str) -> Completion<()> {
     if is_function(value) {
         return Ok(());
     }
-    Err(failure!(
-        "wrongFunction",
-        js::JsString::from(name).into(),
-        value.clone()
-    )?)
+    Err(crate::errors::invalid_type(name, "of type function", value))
 }
 
 /// Throws if `signal` was aborted. As in Node, only what returns a promise says why.
@@ -84,7 +79,7 @@ fn check_signal(signal: &Value, says_why: bool) -> Completion<()> {
         } else {
             Value::Undefined
         };
-        return Err(failure!("aborted", cause)?);
+        return Err(failures::aborted(&cause));
     }
     Ok(())
 }
@@ -133,6 +128,14 @@ impl Running {
     }
 }
 
+/// `new AbortController()`, or `undefined` in programs without such controllers.
+fn abort_controller() -> Completion {
+    match js::host_global_at(js::site!("AbortController")) {
+        Ok(class) if is_function(&class) => js::evaluate_new(&class, &[], "AbortController"),
+        _ => Ok(Value::Undefined),
+    }
+}
+
 /// Gives `body` what `callback` makes of the chunks, in their order.
 async fn each_result(
     coroutine: &Coroutine,
@@ -140,7 +143,7 @@ async fn each_result(
     keep: Keep,
     mut body: impl AsyncFnMut(Value) -> StatementCompletion,
 ) -> StatementCompletion {
-    let controller = js::call(&shared().controller, &Value::Undefined, &[])?;
+    let controller = abort_controller()?;
     let signal = if controller.is_undefined() {
         options.signal.clone()
     } else {
@@ -214,22 +217,22 @@ fn mapped(call: &Call<'_>, keep: Keep) -> Completion {
 }
 
 /// `readable.map(callback, options)`.
-pub fn map(call: &Call<'_>) -> Completion {
+pub(super) fn map(call: &Call<'_>) -> Completion {
     mapped(call, Keep::Result)
 }
 
 /// `readable.filter(callback, options)`.
-pub fn filter(call: &Call<'_>) -> Completion {
+pub(super) fn filter(call: &Call<'_>) -> Completion {
     mapped(call, Keep::ChunkIf(true))
 }
 
 /// `readable.flatMap(callback, options)`.
-pub fn flat_map(call: &Call<'_>) -> Completion {
+pub(super) fn flat_map(call: &Call<'_>) -> Completion {
     mapped(call, Keep::Results)
 }
 
 /// `readable.drop(count, options)`.
-pub fn drop_chunks(call: &Call<'_>) -> Completion {
+pub(super) fn drop_chunks(call: &Call<'_>) -> Completion {
     let Options { signal, .. } = options_of(call.borrowed(1))?;
     let mut left = count_of(call.borrowed(0))?;
     let stream = call.this.clone();
@@ -249,7 +252,7 @@ pub fn drop_chunks(call: &Call<'_>) -> Completion {
 }
 
 /// `readable.take(count, options)`.
-pub fn take(call: &Call<'_>) -> Completion {
+pub(super) fn take(call: &Call<'_>) -> Completion {
     let Options { signal, .. } = options_of(call.borrowed(1))?;
     let mut left = count_of(call.borrowed(0))?;
     let stream = call.this.clone();
@@ -290,33 +293,33 @@ fn consumed(
 }
 
 /// `readable.forEach(callback, options)`.
-pub fn for_each(call: &Call<'_>) -> Completion {
+pub(super) fn for_each(call: &Call<'_>) -> Completion {
     consumed(call, Keep::Result, Value::Undefined, |_| Ok(()))
 }
 
 /// `readable.some(callback, options)`.
-pub fn some(call: &Call<'_>) -> Completion {
+pub(super) fn some(call: &Call<'_>) -> Completion {
     consumed(call, Keep::ChunkIf(true), false.into(), |_| {
         Err(Abrupt::Return(true.into()))
     })
 }
 
 /// `readable.every(callback, options)`.
-pub fn every(call: &Call<'_>) -> Completion {
+pub(super) fn every(call: &Call<'_>) -> Completion {
     consumed(call, Keep::ChunkIf(false), true.into(), |_| {
         Err(Abrupt::Return(false.into()))
     })
 }
 
 /// `readable.find(callback, options)`.
-pub fn find(call: &Call<'_>) -> Completion {
+pub(super) fn find(call: &Call<'_>) -> Completion {
     consumed(call, Keep::ChunkIf(true), Value::Undefined, |chunk| {
         Err(Abrupt::Return(chunk))
     })
 }
 
 /// `readable.toArray(options)`.
-pub fn to_array(call: &Call<'_>) -> Completion {
+pub(super) fn to_array(call: &Call<'_>) -> Completion {
     let (stream, options) = (call.this.clone(), call.argument(0));
     js::async_function_start(move |coroutine| async move {
         let Options { signal, .. } = options_of(&options)?;
@@ -332,7 +335,7 @@ pub fn to_array(call: &Call<'_>) -> Completion {
 }
 
 /// `readable.reduce(callback, initial, options)`.
-pub fn reduce(call: &Call<'_>) -> Completion {
+pub(super) fn reduce(call: &Call<'_>) -> Completion {
     let (stream, callback) = (call.this.clone(), call.argument(0));
     let first = call.arguments.get(1).cloned();
     let options = call.argument(2);
@@ -362,7 +365,7 @@ pub fn reduce(call: &Call<'_>) -> Completion {
         js::keeping(&coroutine, chunks, kept).await?;
         match value.take() {
             Some(value) => Ok(value),
-            None => Err(failure!("nothingToReduce")?.into()),
+            None => Err(failures::nothing_to_reduce().into()),
         }
     })
 }

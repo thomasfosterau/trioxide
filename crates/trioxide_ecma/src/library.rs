@@ -110,6 +110,11 @@ pub fn prototype_for(call: &Call<'_>, default: &Object) -> Completion<Object> {
     get_prototype_from_constructor(call.new_target.unwrap_or(call.function), default)
 }
 
+/// `%AsyncIteratorPrototype%`.
+pub fn async_iterator_prototype() -> Object {
+    intrinsics().async_iterator_prototype.clone()
+}
+
 /// `%IteratorPrototype%`, for the iterators of a library.
 pub fn iterator_prototype() -> Object {
     intrinsics().iterator_prototype.clone()
