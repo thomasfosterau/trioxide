@@ -219,7 +219,7 @@ pub use self::{
         is_newer_value, limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
-    mixed::{Mixed, is_newer_mixed},
+    mixed::{Mixed, Primitives, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,
         has_process_module, import_call, import_deferred_module, import_meta, import_module,

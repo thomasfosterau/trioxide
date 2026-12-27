@@ -210,8 +210,15 @@ impl<'a> Lowerer<'_, 'a> {
                     }
                     _ => None,
                 };
-                let consequent = consequent.represented_as(ty);
+                let mut consequent = consequent.represented_as(ty);
                 let alternate = alternate.represented_as(ty);
+                // Nothing else says of what a union is that has no instances.
+                if let Type::Mixed(id) = ty
+                    && self.structure(id).0.is_primitives()
+                    && let Some(value) = consequent.strip_prefix("js::Mixed::")
+                {
+                    consequent = format!("js::Mixed::<js::Primitives>::{value}");
+                }
                 Ex {
                     ty,
                     parts,

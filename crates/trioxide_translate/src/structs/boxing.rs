@@ -109,6 +109,9 @@ impl<'a> Walker<'_, '_, 'a> {
                 }
                 // It is in an object already otherwise.
             }
+            _ if ty.is_nullable_primitive() => {
+                self.faced.insert((self.module, expression.node_id()));
+            }
             _ => {
                 self.keep_foreign(expression);
                 self.escape(expression, ty);
