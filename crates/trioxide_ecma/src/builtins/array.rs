@@ -389,28 +389,43 @@ pub(super) enum Items {
     Entries,
 }
 
+/// Takes the next index of the items of an array or typed array, if it is that long.
+fn next_index(object: &Object, next: &Cell<usize>) -> Completion<Option<usize>> {
+    // Finding the length can call this again.
+    let index = next.get();
+    let length = match object.slots() {
+        Slots::TypedArray(array) => array.length().ok_or_else(|| {
+            error::type_error(
+                "Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer",
+            )
+        })?,
+        _ => length_of_array_like(object)?,
+    };
+    if index >= length {
+        return Ok(None);
+    }
+    next.set(index + 1);
+    Ok(Some(index))
+}
+
 /// `CreateArrayIterator`.
 pub(super) fn array_iterator(object: Object, items: Items) -> Value {
     let next = Cell::new(0);
+    if let Items::Entries = items {
+        return iterator::create_of_entries(iterator::Brand::Array, move || {
+            let Some(index) = next_index(&object, &next)? else {
+                return Ok(None);
+            };
+            Ok(Some((index.into(), at(&object, index)?)))
+        });
+    }
     iterator::create_shared(iterator::Brand::Array, move || {
-        // Finding the length can call this again.
-        let index = next.get();
-        let length = match object.slots() {
-            Slots::TypedArray(array) => array.length().ok_or_else(|| {
-                error::type_error(
-                    "Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer",
-                )
-            })?,
-            _ => length_of_array_like(&object)?,
-        };
-        if index >= length {
+        let Some(index) = next_index(&object, &next)? else {
             return Ok(None);
-        }
-        next.set(index + 1);
+        };
         Ok(Some(match items {
             Items::Keys => index.into(),
-            Items::Values => at(&object, index)?,
-            Items::Entries => create_array_from_list([index.into(), at(&object, index)?]).into(),
+            Items::Values | Items::Entries => at(&object, index)?,
         }))
     })
 }

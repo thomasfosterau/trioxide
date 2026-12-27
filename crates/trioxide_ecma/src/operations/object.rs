@@ -267,6 +267,20 @@ pub fn put_element(value: &Value, property: impl Operand, new: Value) -> Complet
     }
 }
 
+/// Gives an array an element that it hasn't, if that comes down to storing it, or else gives the
+/// value back.
+#[inline(never)]
+pub(super) fn add_element(value: &Value, property: impl Operand, new: Value) -> Result<(), Value> {
+    if let Value::Object(object) = value
+        && object.as_array().is_some()
+        && let Some(index) = property.number().and_then(exact_index)
+        && object.inherits_no_elements()
+    {
+        return object.store_element(index, new);
+    }
+    Err(new)
+}
+
 /// The same for what isn't an element of an array.
 #[inline(never)]
 pub(super) fn put_other_element(
@@ -274,6 +288,10 @@ pub(super) fn put_other_element(
     property: impl Operand,
     new: Value,
 ) -> Completion<()> {
+    let new = match add_element(value, property, new) {
+        Ok(()) => return Ok(()),
+        Err(new) => new,
+    };
     if let Value::Object(object) = value
         && object.has_shape()
         && let Some(sites) = name::sites_of(property)

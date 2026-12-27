@@ -24,7 +24,7 @@ use crate::{
     heap::{self, Header},
     key,
     operations::exact_index,
-    properties::{Properties, Shape, Slot},
+    properties::{Layout, Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
     site::{Chain, InstanceSite, Known, Place, Run, Site},
@@ -1058,6 +1058,20 @@ impl Object {
             return None;
         }
         self.0.properties.borrow().shape()
+    }
+
+    /// The layout of an ordinary object.
+    pub(crate) fn plain_layout(&self) -> Option<Layout> {
+        matches!(self.slots(), Slots::Ordinary).then(|| self.0.properties.borrow().layout())
+    }
+
+    /// The keys of an ordinary object that `for…in` visits, and its layout.
+    pub(crate) fn plain_enumerable(&self) -> Option<(Vec<PropertyKey>, Layout)> {
+        if !matches!(self.slots(), Slots::Ordinary) {
+            return None;
+        }
+        let properties = self.0.properties.borrow();
+        Some((properties.enumerable_keys(), properties.layout()))
     }
 
     /// What a data property holds, by its position in the object's shape. `None` if that is no
