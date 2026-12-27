@@ -31,7 +31,7 @@ use trioxide_common::{
 use crate::{
     CODE, LINK_CODE, SourceModule,
     analysis::Analysis,
-    annotations, arguments, block_functions, block_variables,
+    arguments, block_functions, block_variables,
     bound_methods::{self, Methods},
     called_values, catch_variables, class_variables, commonjs, comparisons,
     declared::{self, Said},
@@ -345,10 +345,6 @@ pub fn parse<'a>(
     }
     let has_loops = tail_calls::lower(allocator, program, &scoping, replaces_eval);
     if is_changed || has_loops {
-        scoping = trioxide_js::rebuild_scoping(program);
-    }
-    if assigned.is_none() {
-        annotations::note(allocator, program, &scoping);
         scoping = trioxide_js::rebuild_scoping(program);
     }
     let transformed =

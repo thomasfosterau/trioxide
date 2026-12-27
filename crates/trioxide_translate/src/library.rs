@@ -1070,7 +1070,7 @@ pub fn add<'a, 'm>(
             id,
             path: Path::new(specifier),
             source,
-            source_type: SourceType::ts(),
+            source_type: SourceType::mjs(),
             imports: &[],
         };
         if let Some(mut module) = parse(allocator, module, options, false, None, diagnostics) {
