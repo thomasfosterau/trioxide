@@ -1,4 +1,5 @@
-//! `native:tls`: TLS as a filter between a socket and the program.
+//! `node:tls`: TLS as a filter between a socket and the program. This is the filter itself, and
+//! what clients trust. The classes of the module are on top of it.
 //!
 //! A client trusts the certificate authorities that Mozilla does, like Node, and those in the file
 //! that `NODE_EXTRA_CA_CERTS` names.
@@ -12,9 +13,9 @@ use std::{
 
 use rustls::{
     AlertDescription, CertificateError, ClientConfig, ClientConnection, Connection,
-    DigitallySignedStruct, Error, HandshakeKind, NamedGroup, OtherError, PeerIncompatible,
-    PeerMisbehaved, ProtocolVersion, RootCertStore, SignatureAlgorithm, SignatureScheme,
-    SupportedCipherSuite, SupportedProtocolVersion,
+    DigitallySignedStruct, Error, HandshakeKind, OtherError, PeerIncompatible, PeerMisbehaved,
+    ProtocolVersion, RootCertStore, SignatureAlgorithm, SignatureScheme, SupportedCipherSuite,
+    SupportedProtocolVersion,
     client::{
         ResolvesClientCert, Resumption, WebPkiServerVerifier,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -29,14 +30,32 @@ use rustls::{
     sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey},
     version::{TLS12, TLS13},
 };
-use trioxide_ecma::{self as js, Call, Completion, Value};
+use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Throw, Value};
 
+use self::options::Context;
 use crate::buffer;
 
+mod connect;
+mod exports;
+mod listener;
+mod options;
 mod server;
 mod sessions;
+mod socket;
 
-pub use server::{client_hello, server_context};
+/// `tls.Server`, for that of `node:https`.
+#[cfg(feature = "https")]
+pub(crate) fn server() -> Completion<js::Object> {
+    Ok(socket::classes()?.server.constructor.clone())
+}
+
+pub use self::exports::{client_exports, exports, option_exports, server_exports};
+#[cfg(feature = "https")]
+pub(crate) use self::{
+    connect::{connect_with, is_usual_check},
+    listener::start as start_server,
+    options::is_view,
+};
 
 fn provider() -> Arc<CryptoProvider> {
     #[expect(
@@ -46,43 +65,38 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// The numbers in a list, or `None` for `undefined`.
-fn numbers<T: From<u16>>(list: &Value) -> Completion<Option<Vec<T>>> {
-    if list.is_undefined() {
-        return Ok(None);
-    }
-    let mut numbers = Vec::new();
-    for number in js::create_list_from_array_like(list)? {
-        numbers.push(T::from(
-            u16::try_from(js::to_uint32(&number)?).unwrap_or_default(),
-        ));
-    }
-    Ok(Some(numbers))
+/// What is wrong with certificates or settings: the code and the message of the error.
+type Failure = (&'static str, String);
+
+/// An error with a `code` that its text doesn't show, as those of OpenSSL.
+fn plain_error((code, message): &Failure) -> js::Object {
+    let error = js::error_object(ErrorKind::Error, message);
+    error.define_value("code", *code, Attributes::ALL);
+    error
 }
 
-/// The provider with only these cipher suites, by name, and these groups for exchanging keys, by
-/// number, the preferred ones first.
-fn provider_with(suites: &Value, groups: &Value) -> Completion<Arc<CryptoProvider>> {
+fn thrown(failure: &Failure) -> Throw {
+    Throw::new(plain_error(failure).into())
+}
+
+/// The provider with only the cipher suites and the groups for exchanging keys of a context, the
+/// preferred ones first.
+fn provider_with(context: &Context) -> Arc<CryptoProvider> {
     let mut own = provider();
-    if let Some(groups) = numbers::<NamedGroup>(groups)? {
-        let own = Arc::make_mut(&mut own);
-        let all = std::mem::take(&mut own.kx_groups);
+    let changed = Arc::make_mut(&mut own);
+    if let Some(groups) = &context.groups {
+        let all = std::mem::take(&mut changed.kx_groups);
         for group in groups {
-            own.kx_groups
-                .extend(all.iter().find(|it| it.name() == group));
+            let found = all.iter().find(|it| it.name() == *group);
+            changed.kx_groups.extend(found);
         }
     }
-    if suites.is_undefined() {
-        return Ok(own);
+    let all = std::mem::take(&mut changed.cipher_suites);
+    for name in &context.suites {
+        let found = all.iter().find(|suite| suite_name(**suite) == *name);
+        changed.cipher_suites.extend(found);
     }
-    let mut chosen = Vec::new();
-    for name in js::create_list_from_array_like(suites)? {
-        let name = js::to_string(&name)?.to_string();
-        let mut all = own.cipher_suites.iter();
-        chosen.extend(all.find(|suite| suite_name(**suite) == name));
-    }
-    Arc::make_mut(&mut own).cipher_suites = chosen;
-    Ok(own)
+    own
 }
 
 /// The standard name of a cipher suite.
@@ -123,8 +137,23 @@ struct Verifier {
     is_lenient: bool,
 }
 
+thread_local! {
+    /// The verifier that was made last. Most connections of a program trust the same.
+    static LAST_VERIFIER: RefCell<Option<Arc<Verifier>>> = const { RefCell::new(None) };
+}
+
 impl Verifier {
     fn new(trust: Trust, is_lenient: bool) -> Result<Arc<Self>, Error> {
+        let last = LAST_VERIFIER.with_borrow(Clone::clone);
+        if let Some(last) = last.filter(|it| it.is_lenient == is_lenient && it.trust == trust) {
+            return Ok(last);
+        }
+        let made = Self::make(trust, is_lenient)?;
+        LAST_VERIFIER.set(Some(made.clone()));
+        Ok(made)
+    }
+
+    fn make(trust: Trust, is_lenient: bool) -> Result<Arc<Self>, Error> {
         let mut roots = RootCertStore::empty();
         let mut trusted = trust.authorities.clone().unwrap_or_else(|| {
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -408,22 +437,49 @@ fn default_config() -> Result<Arc<ClientConfig>, Error> {
     })
 }
 
-/// `client(host)`: a function for one connection to a host. It takes what arrived from the
-/// socket and what the program sends, data and encodings in turn, each of them or `undefined`,
+/// `client(host)`: a function for one connection to a host, for `fetch`. It takes what arrived from
+/// the socket and what the program sends, data and encodings in turn, each of them or `undefined`,
 /// and returns what to send to the socket, what the program gets, whether the connection is
 /// secure by now, the code and the message of a problem, and whether the other side sends nothing
-/// more. The name of the session follows if it became possible to resume it, or `undefined`. When the
-/// connection becomes secure, the version of TLS, the chosen protocol, the code of
-/// what is wrong with the other side's certificate if that didn't end the handshake, the name that a
-/// client asked for, and the message of that code follow. The third argument is whether the program sends nothing more.
+/// more. The third argument is whether the program sends nothing more.
 pub fn client(call: &Call<'_>) -> Completion {
     let host = crate::text(call, 0)?.to_string();
-    let connection = connect(&host, default_config());
+    let connection = open_connection(&host, default_config());
     let session = Session::new(host, connection);
-    Ok(exchange(session, false, |_| None))
+    Ok(js::native_closure("exchange", move |call| {
+        let mut sent = Vec::new();
+        if !call.borrowed(1).is_undefined() {
+            for pair in js::create_list_from_array_like(call.borrowed(1))?.chunks(2) {
+                if let [data, encoding] = pair {
+                    buffer::append(&mut sent, data, encoding);
+                }
+            }
+        }
+        let is_last = js::to_boolean(call.borrowed(2));
+        let done = session.exchange(call.borrowed(0), &sent, is_last);
+        let (code, message) = done.failure.unzip();
+        Ok(js::create_array_from_list([
+            bytes(done.output),
+            bytes(done.plain),
+            done.is_secure.into(),
+            code.map_or(Value::Undefined, Value::from),
+            message.map_or(Value::Undefined, |message| message.as_str().into()),
+            done.has_ended.into(),
+        ])
+        .into())
+    }))
 }
 
-/// A connection and what its functions need to know of it.
+/// Bytes, or `undefined` if there are none.
+fn bytes(bytes: Vec<u8>) -> Value {
+    if bytes.is_empty() {
+        Value::Undefined
+    } else {
+        js::create_uint8_array(bytes).into()
+    }
+}
+
+/// A connection.
 struct Session {
     host: String,
     connection: RefCell<Result<Connection, Error>>,
@@ -433,101 +489,245 @@ struct Session {
     problem: RefCell<Option<Error>>,
     /// Where the sessions go that a client can resume.
     store: Option<Arc<sessions::Store>>,
+    /// What a server thinks of a client's certificate after a handshake that ignored it.
+    clients: Option<Arc<server::Clients>>,
+    /// Whether the program gets nothing of what arrives, as the certificate isn't good.
+    is_refused: Cell<bool>,
+}
+
+/// What came of some data for a connection.
+#[derive(Default)]
+struct Exchanged {
+    /// What to send to the other side.
+    output: Vec<u8>,
+    /// What the program gets.
+    plain: Vec<u8>,
+    is_secure: bool,
+    failure: Option<Failure>,
+    /// Whether the other side sends nothing more.
+    has_ended: bool,
+    /// The name of the session if it became possible to resume it.
+    resumable: Option<sessions::Name>,
+    /// Set when the connection becomes secure.
+    opened: Option<Opened>,
+}
+
+/// What both sides agreed on.
+struct Opened {
+    version: &'static str,
+    protocol: Option<String>,
+    /// What is wrong with the other side's certificate if that didn't end the handshake.
+    problem: Option<Failure>,
+    /// The name that a client asked for.
+    name: Option<String>,
 }
 
 impl Session {
     fn new(host: String, connection: Result<Connection, Error>) -> Rc<Self> {
-        Rc::new(Self {
+        Rc::new(Self::of(host, connection))
+    }
+
+    fn of(host: String, connection: Result<Connection, Error>) -> Self {
+        Self {
             host,
             connection: RefCell::new(connection),
             own: RefCell::default(),
             problem: RefCell::default(),
             store: None,
+            clients: None,
+            is_refused: Cell::new(false),
+        }
+    }
+
+    /// Reads something of the connection, unless there is none.
+    fn read<T>(&self, read: impl FnOnce(&mut Connection) -> Option<T>) -> Option<T> {
+        read(self.connection.borrow_mut().as_mut().ok()?)
+    }
+
+    /// The certificates of the other side, or of this one.
+    fn certificates(&self, is_own: bool) -> Vec<CertificateDer<'static>> {
+        if is_own {
+            return self.own.borrow().clone();
+        }
+        let chain = self.read(|it| Some(it.peer_certificates()?.to_vec()));
+        chain
+            .unwrap_or_default()
+            .into_iter()
+            .map(CertificateDer::into_owned)
+            .collect()
+    }
+
+    fn suite(&self) -> Option<String> {
+        self.read(|it| it.negotiated_cipher_suite()).map(suite_name)
+    }
+
+    fn group(&self) -> Option<&'static str> {
+        let group = self.read(|it| it.negotiated_key_exchange_group())?;
+        group.name().as_str()
+    }
+
+    /// Whether it resumed an earlier one.
+    fn is_resumed(&self) -> bool {
+        self.read(|it| it.handshake_kind()) == Some(HandshakeKind::Resumed)
+    }
+
+    /// Key material of the connection.
+    fn material(&self, length: usize, label: &[u8], context: Option<&[u8]>) -> Option<Vec<u8>> {
+        self.read(|it| {
+            it.export_keying_material(vec![0; length], label, context)
+                .ok()
         })
+    }
+
+    /// Takes what arrived from the other side, if it's bytes, and what the program sends, with
+    /// whether that is all of it.
+    fn exchange(&self, received: &Value, sent: &[u8], is_last: bool) -> Exchanged {
+        let mut connection = self.connection.borrow_mut();
+        let connection = match &mut *connection {
+            Ok(connection) => connection,
+            Err(error) => {
+                return Exchanged {
+                    failure: Some(problem(error, &self.host, &[])),
+                    ..Exchanged::default()
+                };
+            }
+        };
+        let was_secure = !connection.is_handshaking();
+        let mut plain = Vec::new();
+        let received = js::with_bytes(received, |bytes| receive(connection, bytes, &mut plain));
+        if let Some(verdict) = VERDICT.take() {
+            self.problem.replace(verdict.err());
+        }
+        let resumable = self.store.as_ref();
+        let resumable = resumable.and_then(|it| it.take_new(self.problem.borrow().as_ref()));
+        if let Some(shown) = server::take_shown() {
+            self.own.replace(shown);
+        }
+        connection.set_buffer_limit(None);
+        let _ = connection.writer().write_all(sent);
+        if is_last {
+            connection.send_close_notify();
+        }
+        let mut output = Vec::new();
+        while connection.wants_write() && connection.write_tls(&mut output).is_ok() {}
+        let received = received.unwrap_or(Ok(false));
+        let has_ended = received.as_ref().is_ok_and(|&has_ended| has_ended);
+        let is_secure = !connection.is_handshaking();
+        let opened = (is_secure && !was_secure).then(|| self.look_at(connection));
+        if self.is_refused.get() {
+            plain.clear();
+        }
+        Exchanged {
+            output,
+            plain,
+            is_secure,
+            failure: received.err().map(|error| problem(&error, &self.host, &[])),
+            has_ended,
+            resumable,
+            opened,
+        }
+    }
+
+    /// Finds out what a handshake came to.
+    fn look_at(&self, connection: &Connection) -> Opened {
+        let verdict = match &self.clients {
+            Some(clients) => clients.judge(connection),
+            None => self.problem.borrow().clone(),
+        };
+        let is_strict = self.clients.as_ref().is_some_and(|it| it.is_mandatory);
+        self.is_refused.set(is_strict && verdict.is_some());
+        let chain = connection.peer_certificates().unwrap_or_default();
+        Opened {
+            version: match connection.protocol_version() {
+                Some(ProtocolVersion::TLSv1_2) => "TLSv1.2",
+                _ => "TLSv1.3",
+            },
+            protocol: connection
+                .alpn_protocol()
+                .map(|name| String::from_utf8_lossy(name).into_owned()),
+            problem: verdict.map(|error| match error {
+                Error::NoCertificatesPresented => ("UNABLE_TO_GET_ISSUER_CERT", String::new()),
+                error => problem(&error, &self.host, chain),
+            }),
+            name: match connection {
+                Connection::Server(connection) => connection.server_name().map(str::to_owned),
+                Connection::Client(_) => None,
+            },
+        }
     }
 }
 
-fn connect(host: &str, config: Result<Arc<ClientConfig>, Error>) -> Result<Connection, Error> {
+fn open_connection(
+    host: &str,
+    config: Result<Arc<ClientConfig>, Error>,
+) -> Result<Connection, Error> {
     let name = ServerName::try_from(host.to_owned())
         .map_err(|_| Error::General(format!("Invalid server name: {host}")))?;
     Ok(ClientConnection::new(config?, name)?.into())
 }
 
-/// `client_socket(host, authorities, protocols, certificates, key, hasTls12, hasTls13, checksName,
-/// suites, sendsName, revoked, schemes, groups, more, session)`, for `node:tls`: like [`client`], but a
-/// problem with the server's certificate doesn't end the handshake. The authorities to trust, `more`
-/// that are trusted besides those or the usual ones, the lists of revoked certificates, the
-/// certificates and the key are PEM or `undefined`. So can the names of cipher suites be, and the
-/// numbers of signature algorithms and of groups for exchanging keys. Returns that function and the
-/// one of [`about`], or the code and the message of a problem with the arguments. `sendsName` is
-/// whether the server learns which host is meant, and `session` the name of one to resume.
-pub fn client_socket(call: &Call<'_>) -> Completion {
-    let host = crate::text(call, 0)?.to_string();
-    let own = pem(call, 1)?.map(|pem| certificates(&pem));
-    if own.as_ref().is_some_and(Vec::is_empty) {
-        return Ok(no_pem());
-    }
-    let trust = Trust {
-        authorities: own,
-        more: certificates(&pem(call, 13)?.unwrap_or_default()),
-        revoked: revoked(&pem(call, 10)?.unwrap_or_default()),
-        schemes: numbers(&call.argument(11))?,
-        checks_name: js::to_boolean(&call.argument(7)),
-    };
-    let mut shown = Vec::new();
-    let mut identity = None;
-    if let (Some(chain), Some(key)) = (pem(call, 3)?, pem(call, 4)?) {
-        shown = certificates(&chain);
-        complete(&mut shown, trust.authorities.as_deref(), &trust.more);
-        let Some(key) = private_key(&key).filter(|_| !shown.is_empty()) else {
-            return Ok(no_pem());
+/// Whom a client connects to, and how.
+struct Goal {
+    host: String,
+    context: Rc<Context>,
+    protocols: Vec<Vec<u8>>,
+    /// Whether the server learns which host is meant.
+    sends_name: bool,
+    /// Whether the certificate has to be the host's.
+    checks_name: bool,
+}
+
+impl Goal {
+    /// Starts a connection, which can resume the session with a name. A problem with the server's
+    /// certificate doesn't end the handshake.
+    fn open(&self, session: Option<&[u8]>) -> Result<Rc<Session>, Failure> {
+        let context = &self.context;
+        let trust = Trust {
+            authorities: context.authorities.clone(),
+            more: context.more.clone(),
+            revoked: context.revoked.clone(),
+            schemes: context.schemes.clone(),
+            checks_name: self.checks_name,
         };
-        match certified(shown.clone(), key, trust.schemes.as_deref()) {
-            Ok(own) => identity = Some(own),
-            Err(error) => return Ok(mismatched(&error)),
+        let mut shown = Vec::new();
+        let mut identity = None;
+        if let Some((chain, key)) = context.identities.first() {
+            shown.clone_from(chain);
+            complete(&mut shown, trust.authorities.as_deref(), &trust.more);
+            let own = certified(shown.clone(), key.clone_key(), trust.schemes.as_deref());
+            identity = Some(own.map_err(|error| mismatched(&error))?);
         }
-    }
-    let protocols = protocols(&call.argument(2))?;
-    let versions = versions(&call.argument(5), &call.argument(6));
-    let provider = provider_with(&call.argument(8), &call.argument(12))?;
-    let old = js::with_bytes(&call.argument(14), |name| {
-        sessions::find(name, &trust, &shown)
-    });
-    let old = old.flatten();
-    let configured = || {
-        let common = match &old {
-            Some(old) => old.common.clone(),
-            None => sessions::Common {
-                verifier: Verifier::new(trust.clone(), true)?,
-                resolver: match identity {
-                    Some(identity) => Arc::new(SingleCertAndKey::from(identity)),
-                    None => Arc::new(NoIdentity),
+        let old = session.and_then(|name| sessions::find(name, &trust, &shown));
+        let configured = || {
+            let common = match &old {
+                Some(old) => old.common.clone(),
+                None => sessions::Common {
+                    verifier: Verifier::new(trust.clone(), true)?,
+                    resolver: match identity {
+                        Some(identity) => Arc::new(SingleCertAndKey::from(identity)),
+                        None => Arc::new(NoIdentity),
+                    },
+                    trust,
+                    shown: shown.clone(),
                 },
-                trust,
-                shown: shown.clone(),
-            },
+            };
+            let (verifier, resolver) = (common.verifier.clone(), common.resolver.clone());
+            let (provider, protocols) = (provider_with(context), self.protocols.clone());
+            let versions = &context.versions;
+            let mut config = configure(provider, verifier, versions, protocols, Some(resolver))?;
+            let store = sessions::Store::new(common, old.as_deref());
+            config.resumption = Resumption::store(store.clone());
+            config.enable_sni = self.sends_name;
+            Ok((config, store))
         };
-        let (verifier, resolver) = (common.verifier.clone(), common.resolver.clone());
-        let mut config = configure(provider, verifier, &versions, protocols, Some(resolver))?;
-        let store = sessions::Store::new(common, old.as_deref());
-        config.resumption = Resumption::store(store.clone());
-        config.enable_sni = js::to_boolean(&call.argument(9));
-        Ok((config, store))
-    };
-    match configured() {
-        Ok((config, store)) => {
-            let connection = connect(&host, Ok(Arc::new(config)));
-            let problem = old.as_ref().and_then(|old| old.problem.clone());
-            let session = Rc::new(Session {
-                host,
-                connection: RefCell::new(connection),
-                own: RefCell::new(shown),
-                problem: RefCell::new(problem),
-                store: Some(store),
-            });
-            Ok(functions(&session, false, |_| None))
-        }
-        Err(error) => Ok(mismatched(&error)),
+        let (config, store) = configured().map_err(|error| mismatched(&error))?;
+        let connection = open_connection(&self.host, Ok(Arc::new(config)));
+        Ok(Rc::new(Session {
+            own: RefCell::new(shown),
+            problem: RefCell::new(old.as_ref().and_then(|old| old.problem.clone())),
+            store: Some(store),
+            ..Session::of(self.host.clone(), connection)
+        }))
     }
 }
 
@@ -549,14 +749,6 @@ impl ResolvesClientCert for NoIdentity {
     }
 }
 
-/// PEM in an argument, unless it's `undefined`.
-fn pem(call: &Call<'_>, index: usize) -> Completion<Option<String>> {
-    if call.argument(index).is_undefined() {
-        return Ok(None);
-    }
-    Ok(Some(crate::text(call, index)?.to_string()))
-}
-
 fn private_key(pem: &str) -> Option<PrivateKeyDer<'static>> {
     PrivateKeyDer::from_pem_slice(pem.as_bytes()).ok()
 }
@@ -568,30 +760,19 @@ fn revoked(pem: &str) -> Vec<CertificateRevocationListDer<'static>> {
         .collect()
 }
 
-/// `check(identities, authorities, revoked)`: the code and the message of what is wrong with certificates and
-/// keys, as [`server_context`] takes them, or `undefined`.
-pub fn check(call: &Call<'_>) -> Completion {
-    if let Err(failure) = server::identities(&call.argument(0), &server::Extras::default())? {
-        return Ok(failure);
+/// Checks lists of revoked certificates.
+fn check_revoked(lists: &[CertificateRevocationListDer<'static>]) -> Result<(), Failure> {
+    // Building a verifier reads them.
+    let verifier = WebPkiServerVerifier::builder_with_provider(any_root(), provider())
+        .with_crls(lists.iter().cloned())
+        .build();
+    if lists.is_empty() || verifier.is_err() {
+        return Err((
+            "ERR_CRYPTO_OPERATION_FAILED",
+            "Failed to parse CRL".to_owned(),
+        ));
     }
-    let authorities = &call.argument(1);
-    if !authorities.is_undefined() && certificates(&crate::text(call, 1)?.to_string()).is_empty() {
-        return Ok(no_pem());
-    }
-    if let Some(pem) = pem(call, 2)? {
-        let lists = revoked(&pem);
-        // Building a verifier reads them.
-        let verifier = WebPkiServerVerifier::builder_with_provider(any_root(), provider())
-            .with_crls(lists.iter().cloned())
-            .build();
-        if lists.is_empty() || verifier.is_err() {
-            return Ok(failure(
-                "ERR_CRYPTO_OPERATION_FAILED",
-                "Failed to parse CRL",
-            ));
-        }
-    }
-    Ok(Value::Undefined)
+    Ok(())
 }
 
 fn any_root() -> Arc<RootCertStore> {
@@ -606,206 +787,20 @@ fn certificates(pem: &str) -> Vec<CertificateDer<'static>> {
         .collect()
 }
 
-fn failure(code: &str, message: &str) -> Value {
-    js::create_array_from_list([code.into(), message.into()]).into()
-}
-
-fn no_pem() -> Value {
-    failure(
-        "ERR_OSSL_PEM_NO_START_LINE",
-        "error:0480006C:PEM routines::no start line",
-    )
+fn no_pem() -> Failure {
+    let message = "error:0480006C:PEM routines::no start line";
+    ("ERR_OSSL_PEM_NO_START_LINE", message.to_owned())
 }
 
 /// The failure of a key that isn't its certificate's, or that can't be used.
-fn mismatched(error: &Error) -> Value {
+fn mismatched(error: &Error) -> Failure {
     let message = match error {
         Error::InconsistentKeys(_) => {
             "error:05800074:x509 certificate routines::key values mismatch".to_owned()
         }
         error => error.to_string(),
     };
-    failure("ERR_OSSL_X509_KEY_VALUES_MISMATCH", &message)
-}
-
-fn protocols(list: &Value) -> Completion<Vec<Vec<u8>>> {
-    let mut protocols = Vec::new();
-    for protocol in js::create_list_from_array_like(list)? {
-        protocols.push(js::to_string(&protocol)?.to_string().into_bytes());
-    }
-    Ok(protocols)
-}
-
-fn versions(has_tls12: &Value, has_tls13: &Value) -> Vec<&'static SupportedProtocolVersion> {
-    [(has_tls13, &TLS13), (has_tls12, &TLS12)]
-        .into_iter()
-        .filter(|(is_there, _)| js::to_boolean(is_there))
-        .map(|(_, version)| version)
-        .collect()
-}
-
-/// The two functions of a connection, see [`exchange`] and [`about`].
-fn functions(
-    session: &Rc<Session>,
-    refuses: bool,
-    judge: impl Fn(&Connection) -> Option<Error> + 'static,
-) -> Value {
-    let exchange = exchange(session.clone(), refuses, judge);
-    js::create_array_from_list([exchange, about(session.clone())]).into()
-}
-
-/// The function that tells more of a connection: the certificates of the other side and of this
-/// one, the cipher suite, the group of the key exchange, and whether it resumed an earlier one. With
-/// a length, a label and maybe a context, it returns key material of the connection instead, or
-/// `undefined` if there is none.
-fn about(session: Rc<Session>) -> Value {
-    js::native_closure("about", move |call| {
-        let mut connection = session.connection.borrow_mut();
-        let Ok(connection) = &mut *connection else {
-            return Ok(Value::Undefined);
-        };
-        if !call.argument(0).is_undefined() {
-            let length = crate::size(call, 0, 0)?;
-            let label = crate::text(call, 1)?.to_string();
-            let context = js::with_bytes(&call.argument(2), <[u8]>::to_vec);
-            let output = vec![0; length];
-            let material =
-                connection.export_keying_material(output, label.as_bytes(), context.as_deref());
-            return Ok(material.map_or(Value::Undefined, buffer::create));
-        }
-        let list = |chain: &[CertificateDer<'_>]| -> Value {
-            let chain = chain.iter().map(|it| buffer::create(it.to_vec()));
-            js::create_array_from_list(chain).into()
-        };
-        let suite = connection.negotiated_cipher_suite().map(suite_name);
-        let group = connection.negotiated_key_exchange_group();
-        let group = group.and_then(|group| group.name().as_str());
-        Ok(js::create_array_from_list([
-            list(connection.peer_certificates().unwrap_or_default()),
-            list(&session.own.borrow()),
-            suite.map_or(Value::Undefined, |suite| suite.as_str().into()),
-            group.map_or(Value::Undefined, Value::from),
-            (connection.handshake_kind() == Some(HandshakeKind::Resumed)).into(),
-        ])
-        .into())
-    })
-}
-
-/// The function of a connection, see [`client`]. `judge` says what is wrong with the certificate of
-/// the other side after a handshake that ignored it. If that `refuses` the connection, the program
-/// gets nothing of what arrived.
-fn exchange(
-    session: Rc<Session>,
-    refuses: bool,
-    judge: impl Fn(&Connection) -> Option<Error> + 'static,
-) -> Value {
-    let is_refused = Cell::new(false);
-    js::native_closure("exchange", move |call| {
-        let host = &session.host;
-        let mut connection = session.connection.borrow_mut();
-        let connection = match &mut *connection {
-            Ok(connection) => connection,
-            Err(error) => {
-                let (code, message) = problem(error, host, &[]);
-                return Ok(js::create_array_from_list([
-                    Value::Undefined,
-                    Value::Undefined,
-                    false.into(),
-                    code.into(),
-                    message.as_str().into(),
-                ])
-                .into());
-            }
-        };
-        let mut sent = Vec::new();
-        if !call.argument(1).is_undefined() {
-            for pair in js::create_list_from_array_like(&call.argument(1))?.chunks(2) {
-                if let [data, encoding] = pair {
-                    buffer::append(&mut sent, data, encoding);
-                }
-            }
-        }
-        let was_secure = !connection.is_handshaking();
-        let mut plain = Vec::new();
-        let received = js::with_bytes(&call.argument(0), |bytes| {
-            receive(connection, bytes, &mut plain)
-        });
-        if let Some(verdict) = VERDICT.take() {
-            session.problem.replace(verdict.err());
-        }
-        let resumable = session.store.as_ref().and_then(|store| {
-            let name = store.take_new(session.problem.borrow().as_ref())?;
-            Some(buffer::create(name.to_vec()))
-        });
-        if let Some(shown) = server::take_shown() {
-            session.own.replace(shown);
-        }
-        connection.set_buffer_limit(None);
-        let _ = connection.writer().write_all(&sent);
-        if js::to_boolean(&call.argument(2)) {
-            connection.send_close_notify();
-        }
-        let mut output = Vec::new();
-        while connection.wants_write() && connection.write_tls(&mut output).is_ok() {}
-        let received = received.unwrap_or(Ok(false));
-        let has_ended = received.as_ref().is_ok_and(|&has_ended| has_ended);
-        let is_secure = !connection.is_handshaking();
-        let mut details = Vec::new();
-        if is_secure && !was_secure {
-            let version = connection.protocol_version().map(|version| match version {
-                ProtocolVersion::TLSv1_2 => "TLSv1.2",
-                _ => "TLSv1.3",
-            });
-            let protocol = connection.alpn_protocol().map(String::from_utf8_lossy);
-            let verdict = judge(connection).or_else(|| session.problem.borrow().clone());
-            is_refused.set(refuses && verdict.is_some());
-            let name = match &*connection {
-                Connection::Server(connection) => connection.server_name(),
-                Connection::Client(_) => None,
-            };
-            let chain = connection.peer_certificates().unwrap_or_default();
-            let (code, message) = verdict
-                .map(|error| match error {
-                    Error::NoCertificatesPresented => ("UNABLE_TO_GET_ISSUER_CERT", String::new()),
-                    error => problem(&error, host, chain),
-                })
-                .unzip();
-            details.extend([
-                version.map_or(Value::Undefined, Value::from),
-                protocol.map_or(Value::Undefined, |protocol| (&*protocol).into()),
-                code.map_or(Value::Undefined, Value::from),
-                name.map_or(Value::Undefined, Value::from),
-                message.map_or(Value::Undefined, |message| message.as_str().into()),
-            ]);
-        }
-        if is_refused.get() {
-            plain.clear();
-        }
-        let (code, message) = received
-            .err()
-            .map(|error| problem(&error, host, &[]))
-            .unzip();
-        let mut result = vec![
-            bytes(output),
-            bytes(plain),
-            is_secure.into(),
-            code.map_or(Value::Undefined, Value::from),
-            message.map_or(Value::Undefined, |message| message.as_str().into()),
-            has_ended.into(),
-            resumable.unwrap_or(Value::Undefined),
-        ];
-        result.append(&mut details);
-        Ok(js::create_array_from_list(result).into())
-    })
-}
-
-/// Bytes, or `undefined` if there are none.
-fn bytes(bytes: Vec<u8>) -> Value {
-    if bytes.is_empty() {
-        Value::Undefined
-    } else {
-        js::create_uint8_array(bytes).into()
-    }
+    ("ERR_OSSL_X509_KEY_VALUES_MISMATCH", message)
 }
 
 /// Decrypts what arrived. Returns whether the other side has said that it's done.

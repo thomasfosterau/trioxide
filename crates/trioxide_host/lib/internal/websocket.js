@@ -11,7 +11,7 @@ import { provide } from 'internal/optional';
 import { defineGlobals, defineInterface } from 'internal/streams/common';
 import { connect as connectTls } from 'internal/tls/client';
 import { CloseEvent, ErrorEvent, MessageEvent } from 'internal/websocket/events';
-import { client_parser } from 'native:http';
+import { handshake_parser } from 'native:http';
 import { frame, handshake, inflater } from 'native:websocket';
 
 const { clearTimeout, setTimeout } = globalThis;
@@ -115,7 +115,7 @@ class Connection {
     const isSecure = url.protocol === 'wss:';
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const port = Number(url.port || (isSecure ? 443 : 80));
-    this.#parse = client_parser(undefined, 'GET');
+    this.#parse = handshake_parser();
     const socket = isSecure
       ? connectTls({ host, port, servername: /^[\d.]+$|:/.test(host) ? '' : host, ALPNProtocols: ['http/1.1'] })
       : connectTcp({ host, port });
@@ -191,15 +191,8 @@ class Connection {
       this.#read(data);
       return;
     }
-    const events = this.#parse(data);
-    // Other responses may come before the one that counts.
-    for (let at = 0; at < events.length && !this.#isStopped; at += 7) {
-      if (events[at] !== 0) this.#refuse();
-      else if (events[at + 1] === 101 || events[at + 1] >= 200) {
-        this.#onResponse(events[at + 1], events[at + 3], events[at + 8]);
-        return;
-      }
-    }
+    const answer = this.#parse(data);
+    if (answer !== undefined) this.#onResponse(...answer);
   }
 
   #onResponse(status, headers, rest) {

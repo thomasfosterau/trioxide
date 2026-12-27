@@ -141,21 +141,43 @@ fn construct_readable(call: &Call<'_>) -> Completion {
     let classes = classes()?;
     constructed_by(call, &classes.readable, |stream, options| {
         let is_duplex = is_a(stream, &classes.duplex)?;
-        set_readable_state(stream, options, is_duplex)?;
-        if !options.is_nullish() {
-            take_methods!(stream, options, "read" as "_read", "destroy" as "_destroy");
-            take_methods!(stream, options, "construct" as "_construct");
-            if !is_duplex {
-                take_signal(stream, options)?;
-            }
-        }
-        events::start(stream, options)?;
-        construct_later(stream, "", |call| {
-            let [stream] = call.values();
-            readable::continue_reading(stream)?;
-            Ok(Value::Undefined)
-        })
+        start_readable_side(stream, options, is_duplex)
     })
+}
+
+fn start_readable_side(stream: &Value, options: &Value, is_duplex: bool) -> Completion<()> {
+    set_readable_state(stream, options, is_duplex)?;
+    if !options.is_nullish() {
+        take_methods!(stream, options, "read" as "_read", "destroy" as "_destroy");
+        take_methods!(stream, options, "construct" as "_construct");
+        if !is_duplex {
+            take_signal(stream, options)?;
+        }
+    }
+    events::start(stream, options)?;
+    construct_later(stream, "", |call| {
+        let [stream] = call.values();
+        readable::continue_reading(stream)?;
+        Ok(Value::Undefined)
+    })
+}
+
+/// Does what the constructor of `Readable` does for a new stream.
+#[cfg(feature = "http1")]
+pub(crate) fn start_readable(stream: &Value, options: &Value) -> Completion<()> {
+    start_readable_side(stream, options, false)
+}
+
+/// `Stream`.
+#[cfg(feature = "http1")]
+pub(crate) fn stream_class() -> Completion<Object> {
+    Ok(classes()?.stream.constructor.clone())
+}
+
+/// `Readable`.
+#[cfg(feature = "http1")]
+pub(crate) fn readable_class() -> Completion<Object> {
+    Ok(classes()?.readable.constructor.clone())
 }
 
 fn construct_writable(call: &Call<'_>) -> Completion {
