@@ -15,7 +15,7 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use rustc_hash::FxHashMap;
 
-use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, expression::returned, quote};
+use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, Maker, expression::returned, quote};
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
@@ -114,15 +114,25 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let (_, code) = self.function_code(it, false);
             return format!("js::passed(|call| {{ {around} {code} }})");
         }
+        let kind = self.constructor_kind(it, function_kind(it, is_method));
         let (frame, code) = self.function_code(it, false);
         let code = self.compiled_code(&code);
-        let kind = function_kind(it, is_method);
         let is_script = matches!(self.module.nodes.parent_kind(it.node_id.get()),
             AstKind::CallExpression(call) if scripts::script(call).is_some());
         // Nothing is a function whose code is a script's, so nothing's `caller` is.
         let kind = if is_script { "Method" } else { kind };
         let function = self.create(frame, kind, &key, &it.params, &code);
         self.with_source(function, self.function_span(it.node_id.get(), it.span))
+    }
+
+    /// The kind of a function that is lowered next, if it is otherwise of `kind`: whether it
+    /// [makes](Self::makes) the object.
+    fn constructor_kind(&mut self, it: &Function<'a>, kind: &'static str) -> &'static str {
+        if kind != "Normal" || !self.makes(it, None) {
+            return kind;
+        }
+        self.makers.insert(it.node_id.get(), Maker::Function);
+        "Maker"
     }
 
     /// Gives code for a function object that function's source text, if the module keeps those.
@@ -337,6 +347,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             is_generator: it.generator,
             is_derived_constructor,
             is_passed: self.is_on_stack(it.node_id.get()),
+            makes: self.makers.get(&it.node_id.get()).copied(),
             ..Body::PLAIN
         };
         let own_name = it
@@ -471,9 +482,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 let _ = write!(run, "Ok({value})");
             }
             Code::Statements(statements) => {
+                let is_maker = self.body.makes.is_some();
                 self.hoist_block(statements, &mut run, None);
                 self.scoped_statements(statements, &mut run);
-                let is_left = Self::is_left(statements);
+                let is_left = Self::is_left(statements) || is_maker && !self.body.has_made;
                 if let Type::Instance(ty) = self.body.returns
                     && ty.is_nullable
                 {
@@ -494,6 +506,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     if !is_left {
                         run.push_str("unreachable!()");
                     }
+                } else if self.body.has_made {
+                    // Without `new` it returns nothing.
+                    run.push_str(match self.body.receiver {
+                        _ if is_left => "",
+                        Some(_) => "Ok(this.clone())",
+                        None => "Ok(call.made())",
+                    });
                 } else if !is_left {
                     run.push_str(if self.body.is_derived_constructor {
                         "js::derived_constructor_result(js::Value::Undefined, &this)"
@@ -609,7 +628,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     /// The variable for `this`, if functions capture its value.
-    fn own_this(&self) -> String {
+    pub(super) fn own_this(&self) -> String {
         let frame = &self.module.analysis.frames[self.frame.0];
         // It is a parameter of a method that is called directly.
         let is_used = frame.lends_this || frame.shared.contains(&Capture::This);
@@ -1208,6 +1227,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             yields: function.yields(),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
+            makes: self.makers.get(&id).copied(),
             ..Body::PLAIN
         };
         let mut signature = Vec::new();
@@ -1323,13 +1343,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             signature.push(format!("argument_{index}: {representation}"));
             arguments.push(format!("argument_{index}"));
         }
+        let (name, constructor) = (&self.new_names[&id], &self.names.direct[self.place][&id]);
+        let code = if self.makers.contains_key(&id) {
+            "class".clone_into(&mut arguments[0]);
+            format!("self::{constructor}({})", arguments.join(", "))
+        } else {
+            let arguments = arguments.join(", ");
+            format!("js::construct_with(class, |this| self::{constructor}({arguments}))")
+        };
         let _ = write!(
             self.items,
-            "\nfn {}({}) -> js::Completion {{ js::construct_with(class, |this| self::{}({})) }}\n",
-            self.new_names[&id],
-            signature.join(", "),
-            self.names.direct[self.place][&id],
-            arguments.join(", ")
+            "\nfn {name}({}) -> js::Completion {{ {code} }}\n",
+            signature.join(", ")
         );
     }
 
@@ -1406,6 +1431,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             None => ("default", "js::key!(\"default\")".to_owned()),
         };
         let name = self.item_names.variable(js_name);
+        let kind = self.constructor_kind(it, function_kind(it, false));
         let (frame, code) = self.function_code(it, false);
         let _ = write!(
             self.items,
@@ -1418,7 +1444,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         } else {
             name
         };
-        let function = self.create(frame, function_kind(it, false), &key, &it.params, &code);
+        let function = self.create(frame, kind, &key, &it.params, &code);
         Some(self.with_source(function, it.span))
     }
 }

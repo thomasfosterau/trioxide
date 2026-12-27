@@ -547,6 +547,47 @@ impl Object {
         }))
     }
 
+    /// A new object with this prototype once the assignments of `run` gave it its properties.
+    #[inline]
+    pub(crate) fn made<const N: usize>(
+        prototype: Self,
+        run: &'static Run<N>,
+        values: [Value; N],
+    ) -> Completion<Self> {
+        let chain = || Chain {
+            first: Rc::as_ptr(&prototype.0),
+            version: VERSION.get(),
+        };
+        // The object is newer than its values, so it can't be what closes a cycle.
+        if heap::is_started()
+            && let Some(shape) = run.find(Layout::of(Shape::empty()), chain)
+        {
+            return Ok(Self(Rc::new(Data {
+                header: Header::new(),
+                prototype: Prototype::new(Some(prototype)),
+                properties: RefCell::new(Properties::starting(shape, values)),
+                rare: OnceCell::new(),
+                slots: Kept::new(Slots::Ordinary),
+            })));
+        }
+        Self::assigned(prototype, run, values)
+    }
+
+    /// The same with one assignment after the other.
+    #[inline(never)]
+    fn assigned<const N: usize>(
+        prototype: Self,
+        run: &'static Run<N>,
+        values: [Value; N],
+    ) -> Completion<Self> {
+        let object = Value::Object(Self::create(Some(prototype)));
+        crate::put_values_at(&object, run, values)?;
+        let Value::Object(object) = object else {
+            unreachable!("it was just made");
+        };
+        Ok(object)
+    }
+
     /// The same for values whose number isn't known when the program is compiled.
     #[cfg(feature = "interpret")]
     pub(crate) fn with_values(shape: &'static Shape, values: impl Iterator<Item = Value>) -> Self {

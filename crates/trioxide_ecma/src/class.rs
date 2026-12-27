@@ -356,14 +356,29 @@ pub fn class_create(
     if constructor_parent.is_some() {
         constructor.set_prototype_of(constructor_parent)?;
     }
-    make_method(&constructor, &prototype);
-    constructor.define(key!("prototype"), (&prototype).into(), Attributes::NONE);
-    prototype.define(
-        key!("constructor"),
-        (&constructor).into(),
-        Attributes::HIDDEN,
-    );
+    link(&constructor, &prototype);
     Ok((constructor, prototype))
+}
+
+/// [`class_create`] for a class without `extends` and fields whose constructor
+/// [makes](crate::make_instance) the object.
+pub fn maker_class_create(
+    name: &PropertyKey,
+    length: u32,
+    captures: impl Capturing,
+    code: Code,
+) -> (Object, Object) {
+    let prototype = Object::new();
+    let constructor = function_create_here(FunctionKind::MakerClass, name, length, captures, code);
+    link(&constructor, &prototype);
+    (constructor, prototype)
+}
+
+/// Gives a class its prototype.
+fn link(constructor: &Object, prototype: &Object) {
+    make_method(constructor, prototype);
+    constructor.define(key!("prototype"), prototype.into(), Attributes::NONE);
+    prototype.define(key!("constructor"), constructor.into(), Attributes::HIDDEN);
 }
 
 /// Sets the fields and private methods `initialize_instance_elements` adds.

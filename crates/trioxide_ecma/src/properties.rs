@@ -95,7 +95,7 @@ thread_local! {
 impl Shape {
     /// The shape without properties.
     #[inline]
-    fn empty() -> &'static Self {
+    pub(crate) fn empty() -> &'static Self {
         #[cold]
         #[inline(never)]
         fn first() -> &'static Shape {
@@ -483,6 +483,18 @@ impl Properties {
                 .map(Slot::Data)
                 .collect::<Vec<_>>()
                 .into(),
+        }
+    }
+
+    /// The same with room for those that such objects are likely to get.
+    #[inline]
+    pub(crate) fn starting<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
+        debug_assert_eq!(shape.len(), N);
+        let mut slots = ThinVec::from(Vec::with_capacity(N + shape.likely_more()));
+        slots.push_all(values.map(Slot::Data));
+        Self {
+            keys: Keys::shared(shape, false),
+            slots,
         }
     }
 
