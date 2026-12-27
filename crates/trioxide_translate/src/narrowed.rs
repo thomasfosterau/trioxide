@@ -41,7 +41,7 @@ use crate::{
     analysis::{Analysis, Type},
     copies::{Analyse, Changed, Parse, install, structs},
     module::{Graph, Module, Syntaxes},
-    structs::{Form, Shape, Struct, StructId},
+    structs::{Form, Shape, Struct, StructId, property_name},
 };
 
 /// What [`set_apart`] did.
@@ -475,12 +475,12 @@ impl<'a> Finder<'_, 'a> {
         }
         let mut properties = Vec::new();
         for &field in &shape.fields {
-            let name = &structure.fields[field].name;
+            let name = property_name(&structure.fields[field].name);
             let constant = constants.remove(name)?;
             if !is_identifier_name(name) || name == "__proto__" {
                 return None;
             }
-            properties.push((name.clone(), constant));
+            properties.push((name.to_owned(), constant));
         }
         constants.is_empty().then_some(properties)
     }

@@ -5109,7 +5109,13 @@ impl Analysis {
                     Type::Number
                 }
                 SimpleAssignmentTarget::StaticMemberExpression(it)
-                    if self.type_of_named(it) == Some(Type::OptionalNumber) =>
+                    if self.type_of_named(it) == Some(Type::OptionalNumber)
+                        || self.is_number_field(&it.object, &it.property.name) =>
+                {
+                    Type::Number
+                }
+                SimpleAssignmentTarget::PrivateFieldExpression(it)
+                    if self.is_number_field(&it.object, &self.private_field(&it.field)) =>
                 {
                     Type::Number
                 }
@@ -5619,18 +5625,35 @@ impl Analysis {
         object: &Expression<'_>,
         name: &str,
     ) -> Option<(InstanceType, &structs::Field)> {
+        let name = self.field_name(object.node_id(), name);
         let object = *self.structs.types.get(&object.node_id())?;
         let fields = &self.structs.all[object.of.0].fields;
         let field = fields.iter().find(|field| field.name == name)?;
         Some((object, field))
     }
 
+    /// Whether that is a field that only holds Numbers, or `undefined`.
+    fn is_number_field(&self, object: &Expression<'_>, name: &str) -> bool {
+        self.struct_field(object, name)
+            .is_some_and(|(_, field)| field.known().defined() == Type::Number)
+    }
+
     /// The struct and the number of that field.
     pub fn field_place(&self, object: &Expression<'_>, name: &str) -> Option<(StructId, usize)> {
         let of = self.structs.types.get(&object.node_id())?.of;
         let fields = &self.structs.all[of.0].fields;
+        let name = self.field_name(object.node_id(), name);
         let index = fields.iter().position(|field| field.name == name)?;
         Some((of, index))
+    }
+
+    /// The name of the field that holds the property `name` of what `object`, an expression or a
+    /// literal, evaluates to.
+    pub fn field_name<'n>(&'n self, object: NodeId, name: &'n str) -> &'n str {
+        let mut splits = self.structs.splits.get(&object).into_iter().flatten();
+        splits
+            .find(|(property, _)| property == name)
+            .map_or(name, |(_, field)| field)
     }
 
     /// Whether a call or getter calls one function or several directly.

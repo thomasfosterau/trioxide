@@ -606,13 +606,28 @@ impl<'a> Lowerer<'_, 'a> {
         let expressions: Option<Vec<_>> =
             it.arguments.iter().map(|it| it.as_expression()).collect();
         let expressions = expressions?;
-        let types: Vec<Type> = expressions.iter().map(|it| self.type_of(it)).collect();
+        let types = expressions.iter().enumerate().map(|(index, it)| {
+            // `undefined` is a text there.
+            match self.type_of(it) {
+                Type::OptionalString if index < method.required.len() => Type::String,
+                ty => ty,
+            }
+        });
+        let types: Vec<Type> = types.collect();
         if !method.accepts(&types) {
             return None;
         }
         let mut all = vec![object];
         all.extend(&expressions);
         let operands = self.operands(&all);
+        if let ("includes", Type::String, [text, sought]) =
+            (method.rust, self.type_of(object), &operands[..])
+            && let Some(unit) = sought.unit.as_ref().filter(|it| !it.or_empty)
+        {
+            let around = self.text_place(text, &expressions);
+            let code = format!("{}.includes_unit({})", around.place, unit.code);
+            return Some(Ex::boolean(around.wrap(&code)));
+        }
         let count = method.required.len() + method.optional.len();
         let arguments: Vec<String> = (0..count)
             .map(|index| {
@@ -621,6 +636,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let code = match value.ty {
                     Type::String => value.looked_ref(),
+                    Type::OptionalString => format!("&{}.or_undefined()", value.operand()),
                     _ => value.to_number(),
                 };
                 if index < method.required.len() {
