@@ -361,7 +361,6 @@ pub fn renderer_push_direct(
     this: &js::Instance<Renderer>,
     text: &js::OptionalString,
 ) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     this.out.get().known().push(js::Mixed::from(text.clone().value()))?;
     Ok(js::Value::Undefined)
 }
@@ -369,7 +368,6 @@ pub fn renderer_child_direct(
     this: &js::Instance<Renderer>,
     fill: &impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value>,
 ) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     let child = self::renderer_new_2(this.global.peek().known_ref(), this.as_nullable());
     this.out.get().known().push(js::Mixed::Object(child.clone()))?;
     let _ = { fill(&child)? };

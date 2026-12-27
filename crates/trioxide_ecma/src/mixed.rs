@@ -3,11 +3,14 @@
 use crate::{
     Completion, Throw, Value,
     copy::{Copied, Copies, CopyStruct},
-    instance::{Cyclic, Instance, Nests, Nullable},
+    face::Standing,
+    heap::Header,
+    instance::{Cyclic, Instance, Links, Nests, Nullable},
     json::{JsonWriter, ToJson, ToJsonStruct},
     list::{
         ListElement, OptionalBoolean, OptionalNumber, OptionalString, found_instead, wrong_type,
     },
+    object::Object,
     operations::{disproved, is_strictly_equal, to_boolean, to_string},
     string::JsString,
     value::{Boolean, Number},
@@ -89,6 +92,25 @@ impl<T> Mixed<T> {
     #[inline]
     pub fn is_equally_nullish(&self, other: &Self) -> bool {
         self.is_nullish() && other.is_nullish()
+    }
+
+    /// `IsStrictlyEqual` with a Number.
+    #[inline]
+    #[expect(clippy::float_cmp, reason = "the specification compares exactly")]
+    pub fn is_same_number(&self, other: f64) -> bool {
+        matches!(self, Self::Number(number) if number.get() == other)
+    }
+
+    /// The same with a Boolean.
+    #[inline]
+    pub fn is_same_boolean(&self, other: bool) -> bool {
+        matches!(self, Self::Boolean(value) if value.get() == other)
+    }
+
+    /// The same with a String.
+    #[inline]
+    pub fn is_same_text(&self, other: &JsString) -> bool {
+        matches!(self, Self::Text(text) if text == other)
     }
 
     /// `typeof` of it, where instances are objects that nothing can call.
@@ -216,6 +238,20 @@ impl<T> Mixed<T> {
         match self {
             Self::Boolean(value) => value.get(),
             _ => disproved(),
+        }
+    }
+
+    /// The same in a union with other instances, where the compiler proved that it is none.
+    #[inline]
+    #[must_use]
+    pub fn recast<U>(self) -> Mixed<U> {
+        match self {
+            Self::Undefined => Mixed::Undefined,
+            Self::Null => Mixed::Null,
+            Self::Boolean(value) => Mixed::Boolean(value),
+            Self::Number(number) => Mixed::Number(number),
+            Self::Text(text) => Mixed::Text(text),
+            Self::Object(_) => disproved(),
         }
     }
 
@@ -393,6 +429,42 @@ impl<T: ToJsonStruct> ToJson for Mixed<T> {
             Self::Object(instance) => T::write_converted(instance, out),
             _ => self.value().write(key, out),
         }
+    }
+}
+
+/// Stands for the instances in a union that has none, like `number | null`.
+#[derive(Debug, Clone, Copy)]
+pub enum Primitives {}
+
+impl Cyclic for Primitives {
+    fn header(&self) -> &Header {
+        match *self {}
+    }
+
+    fn trace(&self, _links: &mut Links<'_, '_>) {
+        match *self {}
+    }
+}
+
+impl Standing for Primitives {
+    fn object(_this: &Instance<Self>) -> Object {
+        disproved()
+    }
+
+    fn behind(_value: &Value) -> Option<Instance<Self>> {
+        None
+    }
+}
+
+impl CopyStruct for Primitives {
+    fn fill(&self, _object: &Object, _copies: &mut Copies) {
+        match *self {}
+    }
+}
+
+impl ToJsonStruct for Primitives {
+    fn write_instance(&self, _out: &mut JsonWriter) -> Completion<()> {
+        match *self {}
     }
 }
 

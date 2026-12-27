@@ -32,3 +32,17 @@ for (let i = 0; i < 9; i++) {
   direction = turned(direction, i % 4 === 0);
 }
 console.log(direction, steps, direction === 'south');
+
+interface Entry {
+  readonly label: string | null;
+  readonly score: number | null;
+}
+
+function scored(entries: readonly Entry[]): number | null {
+  let best: number | null = null;
+  for (const { label, score } of entries) {
+    if (label !== null && score !== null && (best === null || score > best)) best = score + label.length;
+  }
+  return best;
+}
+console.log(scored([{ label: 'a', score: 2 }, { label: null, score: null }]) ?? -1);
