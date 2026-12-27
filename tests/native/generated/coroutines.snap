@@ -29,12 +29,13 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+#[derive(Clone)]
 struct Tuple {
     n0: f64,
     n1: f64,
 }
-fn tuple_new(argument_0: f64, argument_1: f64) -> js::Instance<Tuple> {
-    js::Instance::new(Tuple {
+fn tuple_new(argument_0: f64, argument_1: f64) -> js::Small<Tuple> {
+    js::Small::new(Tuple {
         n0: argument_0,
         n1: argument_1,
     })
@@ -79,19 +80,19 @@ fn list_new_2<const N: usize>(
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_3 {
-    elements: js::Elements<js::Nullable<ClassBox>>,
+    elements: js::Elements<js::NullableSmall<ClassBox>>,
 }
 impl js::List for List_3 {
-    type Element = js::Nullable<ClassBox>;
-    fn holding(elements: js::Elements<js::Nullable<ClassBox>>) -> Self {
+    type Element = js::NullableSmall<ClassBox>;
+    fn holding(elements: js::Elements<js::NullableSmall<ClassBox>>) -> Self {
         List_3 { elements }
     }
-    fn elements(&self) -> &js::Elements<js::Nullable<ClassBox>> {
+    fn elements(&self) -> &js::Elements<js::NullableSmall<ClassBox>> {
         &self.elements
     }
 }
 fn list_new_3<const N: usize>(
-    elements: [js::Nullable<ClassBox>; N],
+    elements: [js::NullableSmall<ClassBox>; N],
 ) -> js::Instance<List_3> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
@@ -428,7 +429,7 @@ fn later_direct_start() -> js::Completion {
 }
 async fn boxed_direct(
     coroutine: &js::Coroutine,
-    yields: &js::Yields<js::Instance<ClassBox>>,
+    yields: &js::Yields<js::Small<ClassBox>>,
     values: &js::Instance<List_4>,
 ) -> js::StatementCompletion<js::Value> {
     {
@@ -451,7 +452,7 @@ async fn boxed_direct(
 }
 fn boxed_direct_each<'c>(
     coroutine: &'c js::Coroutine,
-    yields: &'c js::Yields<js::Instance<ClassBox>>,
+    yields: &'c js::Yields<js::Small<ClassBox>>,
     argument_0: &js::Instance<List_4>,
 ) -> js::Completion<
     impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>,
@@ -462,7 +463,7 @@ fn boxed_direct_each<'c>(
 }
 async fn pages_direct(
     coroutine: &js::Coroutine,
-    yields: &js::Yields<js::Instance<ClassBox>>,
+    yields: &js::Yields<js::Small<ClassBox>>,
     count: i64,
 ) -> js::StatementCompletion<js::Value> {
     {
@@ -473,8 +474,8 @@ async fn pages_direct(
                     .async_yield_items(
                         &yields,
                         self::list_new_3([
-                                js::Nullable::of(self::box_new_2(page)?),
-                                js::Nullable::of(self::box_new_2((page + 1_i64))?),
+                                js::NullableSmall::of(self::box_new_2(page)?),
+                                js::NullableSmall::of(self::box_new_2((page + 1_i64))?),
                             ])
                             .iterate()
                             .map(|item| item.known()),
@@ -497,7 +498,7 @@ async fn pages_direct(
 }
 fn pages_direct_each<'c>(
     coroutine: &'c js::Coroutine,
-    yields: &'c js::Yields<js::Instance<ClassBox>>,
+    yields: &'c js::Yields<js::Small<ClassBox>>,
     argument_0: i64,
 ) -> js::Completion<
     impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>,
@@ -508,7 +509,7 @@ fn pages_direct_each<'c>(
 async fn boxes_direct(coroutine: &js::Coroutine) -> js::Completion<f64> {
     let mut sum = 0_i64;
     {
-        let yields_ = js::Yields::<js::Instance<ClassBox>>::default();
+        let yields_ = js::Yields::<js::Small<ClassBox>>::default();
         let generator = ::std::pin::pin!(
             self::boxed_direct_each(& coroutine, & yields_, &
             self::list_new_4([js::OptionalInteger::of(1_i64),
@@ -541,7 +542,7 @@ async fn boxes_direct(coroutine: &js::Coroutine) -> js::Completion<f64> {
         }
     }
     {
-        let yields__2 = js::Yields::<js::Instance<ClassBox>>::default();
+        let yields__2 = js::Yields::<js::Small<ClassBox>>::default();
         let generator_2 = ::std::pin::pin!(
             self::pages_direct_each(& coroutine, & yields__2, 2_i64) ?
         );
@@ -786,15 +787,16 @@ fn passed_direct_start() -> js::Completion {
         Ok(js::Value::number(self::passed_direct(&coroutine).await?))
     })
 }
+#[derive(Clone)]
 struct ClassBox {
     value: ::std::cell::Cell<i64>,
 }
-fn box_constructor_direct(this: &js::Instance<ClassBox>, value: i64) -> js::Completion {
+fn box_constructor_direct(this: &js::Small<ClassBox>, value: i64) -> js::Completion {
     (this).value.set(value);
     Ok(js::Value::Undefined)
 }
-fn box_new_2(argument_0: i64) -> js::Completion<js::Instance<ClassBox>> {
-    let this = js::Instance::new(ClassBox {
+fn box_new_2(argument_0: i64) -> js::Completion<js::Small<ClassBox>> {
+    let this = js::Small::new(ClassBox {
         value: ::std::default::Default::default(),
     });
     self::box_constructor_direct(&this, argument_0)?;
