@@ -9,12 +9,15 @@ use crate::{
     coroutine::{self, Next},
     error,
     function::native_closure,
-    get_v_at, literal, object_literal,
+    get_v_at,
+    instance::Links,
+    literal, object_literal,
     operations::get_method_at,
     properties::Shape,
     realm::intrinsics,
     site,
     site::symbol_site,
+    trace::Trace as _,
 };
 
 /// An Iterator Record.
@@ -38,6 +41,23 @@ pub(crate) fn take_elements<const N: usize>(value: &Value) -> Completion<[Value;
     }
     elements.close()?;
     Ok(taken)
+}
+
+impl Iterator {
+    pub(crate) fn report(&self, links: &mut Links<'_, '_>) {
+        let tracer = links.tracer();
+        self.iterator.trace(tracer);
+        self.next.trace(tracer);
+        match &self.steps {
+            Steps::Array(array, _) => array.trace(tracer),
+            Steps::Entries(entries) => {
+                for (_, value) in entries.as_slice() {
+                    value.trace(tracer);
+                }
+            }
+            Steps::Call | Steps::Generator | Steps::BuiltIn => {}
+        }
+    }
 }
 
 /// How an iterator is asked for its next value.

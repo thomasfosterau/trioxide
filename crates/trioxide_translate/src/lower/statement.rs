@@ -587,6 +587,7 @@ impl<'a> Lowerer<'_, 'a> {
                 && !self.is_hoisted(symbol)
             {
                 let name = self.name(Capture::Symbol(symbol));
+                self.kept.symbols.push(symbol);
                 return if self.module.scoping.symbol_is_mutated(symbol) {
                     format!("mut {name}")
                 } else {
@@ -693,6 +694,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             self.generating(&it.right, Some((&coroutine, &yields)))
         };
+        let has_iterator = generating.is_none();
         let start = if generating.is_some() {
             let make = if suspends { "suspending" } else { "new" };
             format!("js::Generation::{make}(&{coroutine}, {generator})")
@@ -793,11 +795,17 @@ impl<'a> Lowerer<'_, 'a> {
             is_broken: false,
             is_continued: false,
         });
+        if has_iterator {
+            self.kept.names.push(iterator.clone());
+        }
         let (completion, exits) = self.boundary(Some(id), true, &mut body);
+        if has_iterator {
+            self.kept.names.pop();
+        }
         let step = if it.r#await {
-            format!(
-                "{{ let result = coroutine.await_value({iterator}.start_next()?).await?; {iterator}.complete_next(&result)? }}"
-            )
+            let next = format!("coroutine.await_value({iterator}.start_next()?)");
+            let next = self.keeping(it.node_id.get(), &next);
+            format!("{{ let result = {next}.await?; {iterator}.complete_next(&result)? }}")
         } else {
             format!("{iterator}.{step}")
         };

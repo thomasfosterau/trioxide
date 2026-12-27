@@ -18,7 +18,9 @@ use crate::{
     environment::DerivedThis,
     error,
     face::FunctionBehind,
-    heap, key,
+    heap,
+    instance::Links,
+    key,
     promise::{reject_promise, resolve_promise, turn, use_turn},
     realm::{self, Entered, Intrinsics, Place, intrinsics},
     site,
@@ -266,6 +268,14 @@ impl OwnedCall {
             new_target: self.new_target.as_ref(),
             visitor: None,
         }
+    }
+
+    pub(crate) fn report(&self, links: &mut Links<'_, '_>) {
+        let tracer = links.tracer();
+        self.function.trace(tracer);
+        self.this.trace(tracer);
+        self.arguments.trace(tracer);
+        self.new_target.trace(tracer);
     }
 }
 

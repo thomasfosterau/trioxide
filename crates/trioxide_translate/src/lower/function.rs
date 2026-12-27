@@ -66,6 +66,7 @@ struct Saved {
     patterns: Vec<String>,
     generated: Names,
     next_id: u32,
+    kept: super::Kept,
 }
 
 impl<'g, 'a> Lowerer<'g, 'a> {
@@ -83,6 +84,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             patterns: std::mem::take(&mut self.patterns),
             generated: std::mem::take(&mut self.generated),
             next_id: std::mem::replace(&mut self.next_id, 0),
+            kept: std::mem::take(&mut self.kept),
         };
         let result = lower(self);
         self.frame = saved.frame;
@@ -91,6 +93,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.patterns = saved.patterns;
         self.generated = saved.generated;
         self.next_id = saved.next_id;
+        self.kept = saved.kept;
         result
     }
 
@@ -405,6 +408,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         code: Code<'_, 'a>,
     ) -> String {
         let mut start = String::new();
+        let is_coroutine = self.body.is_async || self.body.is_generator;
+        if is_coroutine && !self.body.is_direct && !self.body.is_started {
+            self.kept.names.push("own_call".to_owned());
+        }
         self.prologue(own_name, &mut start);
         // Parameters with expressions can use `arguments`, and aren't tied to it.
         let has_expressions = params.is_some_and(|it| {
@@ -485,7 +492,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             (false, false) => format!("{start}{run}"),
             // An error in an async function's parameters rejects its promise.
             (true, false) => format!(
-                "let call = call.to_owned(); js::async_function_start(move |coroutine| async move {{ let call = call.borrow(); {start}{run} }})"
+                "let own_call = call.to_owned(); js::async_function_start(move |coroutine| async move {{ let call = own_call.borrow(); {start}{run} }})"
             ),
             (is_async, true) => {
                 let begin = if is_async {
@@ -495,7 +502,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 };
                 let captures = self.capture_list() + &self.own_this();
                 format!(
-                    "{start} js::{begin}(call, {{ let call = call.to_owned(); move |coroutine| async move {{ let call = call.borrow(); {captures}{run} }} }})"
+                    "{start} js::{begin}(call, {{ let own_call = call.to_owned(); move |coroutine| async move {{ let call = own_call.borrow(); {captures}{run} }} }})"
                 )
             }
         }
@@ -819,6 +826,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 continue;
             };
             let name = self.name(Capture::Symbol(symbol));
+            if variable.storage != Storage::Fixed {
+                self.kept.symbols.push(symbol);
+            }
             let _ = match (variable.storage, variable.ty) {
                 // One for instances is empty until its first declaration, which runs before
                 // anything uses it.
@@ -967,7 +977,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 {
                     Ok(())
                 }
-                _ => writeln!(out, "let mut {name} = js::Value::Object({object});"),
+                _ => {
+                    self.kept.symbols.push(symbol);
+                    writeln!(out, "let mut {name} = js::Value::Object({object});")
+                }
             };
         }
     }
@@ -1219,6 +1232,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                         ""
                     };
                     signature.push(format!("{mutable}{name}: {representation}"));
+                    this.kept.symbols.push(symbol);
                     continue;
                 }
                 let name = this.temporary(&format!("argument_{index}"));

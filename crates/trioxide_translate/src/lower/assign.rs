@@ -152,6 +152,7 @@ impl<'a> Lowerer<'_, 'a> {
             return;
         };
         let value = &self.as_function(value, variable.ty);
+        self.kept.symbols.push(symbol);
         let found;
         let value = if self.is_lasting(value) {
             found = value.clone().found(variable.ty);

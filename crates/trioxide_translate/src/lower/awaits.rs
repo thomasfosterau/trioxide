@@ -10,12 +10,12 @@ use oxc_ast::{
     AstKind,
     ast::{AwaitExpression, CallExpression, Expression},
 };
-use oxc_syntax::node::NodeId;
+use oxc_syntax::{node::NodeId, scope::ScopeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Ex, Lowerer, expression::returned};
 use crate::{
-    analysis::{Analysis, Direct, FrameId, FunctionPlace, Type, home},
+    analysis::{Analysis, Capture, Direct, FrameId, FunctionPlace, Storage, Type, Variable, home},
     module::{Graph, Module},
     structs::{StructId, array_from, implied_call},
 };
@@ -30,12 +30,15 @@ impl<'a> Lowerer<'_, 'a> {
             && self.names.async_kinds.contains(&kind)
             && let Some(called) = self.call_of_kind(call, "Some(coroutine.handle())")
         {
-            return Ex::value(format!("coroutine.call_value({called}).await?"));
+            let call = self.keeping(it.node_id.get(), &format!("coroutine.call_value({called})"));
+            return Ex::value(format!("{call}.await?"));
         }
         let value = self.expression(&it.argument);
         match value.ty {
             Type::Any | Type::Unknown | Type::Undefined | Type::Instance(_) => {
-                Ex::value(format!("coroutine.await_value({}).await?", value.owned()))
+                let settled = format!("coroutine.await_value({})", value.owned());
+                let settled = self.keeping(it.node_id.get(), &settled);
+                Ex::value(format!("{settled}.await?"))
             }
             ty => {
                 let value = value.represented_as(ty);
@@ -81,18 +84,85 @@ impl<'a> Lowerer<'_, 'a> {
         if function.is_generator() || !self.awaited.contains(&call) {
             return Ex::value(format!("{path}_start({arguments})?"));
         }
-        let mut body = format!("{path}(&coroutine, {arguments})");
-        if self.names.recursive.contains(&place) {
-            body = format!("::std::boxed::Box::pin({body})");
-        }
-        let method = match function.returns {
-            Type::Any => "call_any",
-            _ => "call",
+        let method = match (function.returns, self.names.recursive.contains(&place)) {
+            (Type::Any, false) => "call_any",
+            (Type::Any, true) => "call_any_recursive",
+            (_, false) => "call",
+            (_, true) => "call_recursive",
         };
-        returned(
-            function.result(),
-            format!("coroutine.{method}({body}).await?"),
-        )
+        let body = format!("coroutine.{method}({path}(&coroutine, {arguments}))");
+        let body = self.keeping(call, &body);
+        returned(function.result(), format!("{body}.await?"))
+    }
+
+    /// Code for a future that the code at `node` awaits, which lets the collector see what the
+    /// variables there refer to.
+    pub(super) fn keeping(&self, node: NodeId, future: &str) -> String {
+        let analysis = &self.module.analysis;
+        let scoping = &self.module.scoping;
+        let mut names = self.kept.names.clone();
+        let mut add = |symbol: SymbolId| {
+            // Another variable can have the name now. Each may only be reported once.
+            let name = self.name(Capture::Symbol(symbol));
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        };
+        let can_refer = |variable: Variable| {
+            let is_any = matches!(variable.ty, Type::Any | Type::Unknown | Type::Undefined);
+            let is_instance = matches!(variable.ty, Type::Instance(_) | Type::Mixed(_));
+            match variable.storage {
+                Storage::Shared => true,
+                Storage::Local | Storage::Fixed => is_any || is_instance,
+                _ => false,
+            }
+        };
+        let scopes = scoping.scope_ancestors(self.module.nodes.get_node(node).scope_id());
+        let scopes: Vec<_> = scopes.collect();
+        for symbol in &self.kept.symbols {
+            let Some(variable) = self.variable(*symbol) else {
+                continue;
+            };
+            let is_in_scope = if self.is_hoisted(*symbol) {
+                scopes.contains(&scoping.symbol_scope_id(*symbol))
+            } else {
+                self.is_around(*symbol, node, &scopes)
+            };
+            let is_plain = !self.is_slot(*symbol) && !self.borrowed.contains(symbol);
+            // One for instances may have no value yet.
+            let is_set = variable.storage == Storage::Shared
+                || !self.is_hoisted(*symbol)
+                || !matches!(variable.ty, Type::Instance(_) | Type::Mixed(_));
+            if is_in_scope && is_plain && is_set && can_refer(variable) {
+                add(*symbol);
+            }
+        }
+        if analysis
+            .slots
+            .keys()
+            .any(|it| analysis.variables[it].frame == self.frame)
+        {
+            names.push(self.name(Capture::Scope(self.frame)));
+        }
+        if names.is_empty() {
+            return future.to_owned();
+        }
+        keeping(future, &names)
+    }
+
+    /// Whether the Rust variable for one that its declaration declares is visible at `node`, which is
+    /// in `scopes`.
+    fn is_around(&self, symbol: SymbolId, node: NodeId, scopes: &[ScopeId]) -> bool {
+        let Module { scoping, nodes, .. } = self.module;
+        let declarator = scoping.symbol_declaration(symbol);
+        if !matches!(nodes.kind(declarator), AstKind::VariableDeclarator(_)) {
+            return scopes.contains(&scoping.symbol_scope_id(symbol));
+        }
+        // The scope of the symbol is still the function for a `var` that is like a `let`.
+        let place = nodes.parent_id(nodes.parent_id(declarator));
+        let is_in_case = matches!(nodes.kind(place), AstKind::SwitchCase(_));
+        scopes.contains(&nodes.get_node(declarator).scope_id())
+            && (!is_in_case || nodes.ancestor_ids(node).any(|it| it == place))
     }
 
     /// Lowers the call that gives the generator which `it` is or has, if the generator needs no
@@ -209,11 +279,13 @@ impl<'a> Lowerer<'_, 'a> {
             return;
         }
         let (mut signature, mut kept, mut passed) = (String::new(), String::new(), String::new());
+        let mut owned = Vec::new();
         for (index, ty) in types.iter().enumerate() {
             let _ = write!(signature, "argument_{index}: {ty}, ");
             if ty.starts_with('&') {
                 let _ = write!(kept, "let argument_{index} = argument_{index}.clone(); ");
                 let _ = write!(passed, ", &argument_{index}");
+                owned.push(format!("argument_{index}"));
             } else {
                 let _ = write!(passed, ", argument_{index}");
             }
@@ -235,7 +307,11 @@ impl<'a> Lowerer<'_, 'a> {
         if function.yields().is_some() {
             return self.each_function(id, name, public, function, (&signature, &kept, &passed));
         }
-        let result = returned(returns, format!("self::{name}(&coroutine{passed}).await?"));
+        let mut body = format!("self::{name}(&coroutine{passed})");
+        if !owned.is_empty() {
+            body = keeping(&body, &owned);
+        }
+        let result = returned(returns, format!("{body}.await?"));
         let start = match (function.is_generator(), function.is_async_generator()) {
             (false, _) => "async_function_start",
             (true, false) => "generator",
@@ -277,6 +353,12 @@ impl<'a> Lowerer<'_, 'a> {
             }}\n",
         );
     }
+}
+
+/// Code for a future with the variables that the collector sees while something awaits it.
+fn keeping(future: &str, names: &[String]) -> String {
+    let names = names.join(", ");
+    format!("js::keeping(&coroutine, {future}, js::variables![{names}])")
 }
 
 /// The call of a function without an object that an expression is, and the function's kind.

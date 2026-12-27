@@ -452,6 +452,12 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
+            if !borrowed.is_empty() {
+                this.kept.names.push("held_this".to_owned());
+            }
+            if is_async && !analysis.frames[frame.0].captures.is_empty() {
+                this.kept.names.push("call".to_owned());
+            }
             for (index, given) in fields[parameter_field(0)..].iter().enumerate() {
                 let symbol = function.parameters().get(index).copied();
                 let Some(symbol) = symbol.filter(|it| !scoping.symbol_is_unused(*it)) else {
@@ -472,6 +478,7 @@ impl<'a> Lowerer<'_, 'a> {
                 signature.push(format!("{name}: {}", this.passed_type(*given)));
                 if !given.is_copied() {
                     borrowed.push(name.clone());
+                    this.kept.names.push(format!("held_{name}"));
                 }
                 let value = if given.is_copied() {
                     returned(*given, name)
@@ -848,8 +855,8 @@ fn started(code: &str, mut kept: String, borrowed: &[String], is_called: bool) -
     }
     let mut lent = String::new();
     for name in borrowed {
-        let _ = write!(kept, "let {name} = {name}.clone(); ");
-        let _ = write!(lent, "let {name} = &{name}; ");
+        let _ = write!(kept, "let held_{name} = {name}.clone(); ");
+        let _ = write!(lent, "let {name} = &held_{name}; ");
     }
     let body = format!("move |coroutine| async move {{ {lent} {code} }}");
     if is_called {

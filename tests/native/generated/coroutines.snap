@@ -75,20 +75,28 @@ async fn delayed_direct(
                 .close_after(
                     async {
                         let value = js::OptionalNumber::declared(&value_2)?;
-                        coroutine
-                            .async_yield_value(
+                        js::keeping(
+                                &coroutine,
                                 coroutine
-                                    .await_value(
-                                        js::Method::member(
-                                                &js::global_at(js::site!("Promise"))?,
-                                                js::site!("resolve"),
-                                            )?
-                                            .call(
-                                                &[js::Value::number(value.number() * 2.0)],
-                                                "Promise.resolve",
-                                            )?,
-                                    )
-                                    .await?,
+                                    .async_yield_value(
+                                        js::keeping(
+                                                &coroutine,
+                                                coroutine
+                                                    .await_value(
+                                                        js::Method::member(
+                                                                &js::global_at(js::site!("Promise"))?,
+                                                                js::site!("resolve"),
+                                                            )?
+                                                            .call(
+                                                                &[js::Value::number(value.number() * 2.0)],
+                                                                "Promise.resolve",
+                                                            )?,
+                                                    ),
+                                                js::variables![iterator, values],
+                                            )
+                                            .await?,
+                                    ),
+                                js::variables![iterator, values],
                             )
                             .await?;
                         Ok::<(), js::Abrupt>(())
@@ -111,7 +119,14 @@ fn delayed_direct_start(argument_0: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let argument_0 = argument_0.clone();
     js::async_generator(move |coroutine| async move {
-        Ok(self::delayed_direct(&coroutine, &argument_0).await?)
+        Ok(
+            js::keeping(
+                    &coroutine,
+                    self::delayed_direct(&coroutine, &argument_0),
+                    js::variables![argument_0],
+                )
+                .await?,
+        )
     })
 }
 /// Creates the module's functions.
@@ -135,8 +150,11 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                 "delayed(...)",
                             )?;
                             while let Some(value_2) = {
-                                let result = coroutine
-                                    .await_value(iterator.start_next()?)
+                                let result = js::keeping(
+                                        &coroutine,
+                                        coroutine.await_value(iterator.start_next()?),
+                                        js::variables![all],
+                                    )
                                     .await?;
                                 iterator.complete_next(&result)?
                             } {
@@ -170,10 +188,14 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                coroutine
-                    .call_value({
-                        (collect.code)(&collect.captures, Some(coroutine.handle()))?
-                    })
+                js::keeping(
+                        &coroutine,
+                        coroutine
+                            .call_value({
+                                (collect.code)(&collect.captures, Some(coroutine.handle()))?
+                            }),
+                        js::variables![collect],
+                    )
                     .await?,
             ],
             "console.log",
