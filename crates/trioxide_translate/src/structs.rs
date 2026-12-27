@@ -2636,7 +2636,9 @@ fn find_in<'a>(
     let elsewhere = opened::Writes::outside(context, modules);
     // Untyped code calls methods of what is opened, which may call functions that nothing else does.
     let mut fills_functions = false;
-    while state.known.kinds.contains(&false) {
+    // Functions that replace matches of a pattern need no structs.
+    while state.known.kinds.contains(&false) || inlined(&context.modules, modules).next().is_some()
+    {
         let before = state.known.clone();
         let State {
             count,
@@ -6343,6 +6345,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 return ty;
             }
             match (self.here().primitive)(expression) {
+                // What is known here can be more, too.
+                Some((declared, true)) if ty.primitive() == Some(declared) => ty,
                 Some((declared, true)) => Ty::declared(declared),
                 Some((Primitive::Number, _)) => Ty::NUMBER,
                 Some((Primitive::Boolean, _)) => Ty::BOOLEAN,

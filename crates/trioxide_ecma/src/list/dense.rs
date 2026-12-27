@@ -55,6 +55,21 @@ impl<T: Default> Dense<T> {
         self.places.push(value);
     }
 
+    /// Adds an element at the end if that moves no others.
+    #[inline]
+    pub(super) fn push_in_room(&mut self, value: T) -> Result<(), T> {
+        let length = self.places.len();
+        if length == self.places.capacity() {
+            return Err(value);
+        }
+        // SAFETY: there is room for another one after the last.
+        unsafe {
+            self.places.as_mut_ptr().add(length).write(value);
+            self.places.set_len(length + 1);
+        }
+        Ok(())
+    }
+
     #[inline]
     pub(super) fn pop(&mut self) -> Option<T> {
         if self.places.len() == self.start {

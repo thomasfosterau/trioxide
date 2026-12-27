@@ -68,7 +68,26 @@ impl<T: ListElement> Elements<T> {
 
     /// Adds an element at the end if that is all there is to do, and returns the length before.
     #[inline]
+    #[expect(clippy::cast_possible_truncation, reason = "arrays aren't longer")]
     pub(super) fn push(&self, value: T) -> Result<u32, T> {
+        let count = self.count.get();
+        if count == 0 || count >= super::MOST_ELEMENTS as usize - 1 {
+            return self.push_further(value);
+        }
+        // The others stay where they are.
+        match self.contents.borrow_mut().dense.push_in_room(value) {
+            Ok(()) => {
+                self.count.set(count + 1);
+                Ok(count as u32)
+            }
+            Err(value) => self.push_further(value),
+        }
+    }
+
+    /// The same for a list that is empty or has no room, or whose contents have to be looked at.
+    #[cold]
+    #[inline(never)]
+    fn push_further(&self, value: T) -> Result<u32, T> {
         let mut contents = self.contents.borrow_mut();
         if contents.sparse.is_some() || contents.dense.len() >= super::MOST_ELEMENTS as usize - 1 {
             return Err(value);
