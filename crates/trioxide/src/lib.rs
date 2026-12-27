@@ -34,6 +34,7 @@ mod groups;
 mod helpers;
 mod islands;
 mod json_types;
+mod kinds;
 mod mixins;
 mod named_keys;
 mod omitted;

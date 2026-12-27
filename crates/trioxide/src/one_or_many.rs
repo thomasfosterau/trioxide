@@ -1,4 +1,4 @@
-//! A copy of functions that take one value or an array of them for each of both.
+//! A copy of functions that take values of several kinds for each kind.
 //!
 //! ```ts
 //! add(items: Item | Item[]) {
@@ -8,11 +8,13 @@
 //! ```
 //!
 //! Compiled as it is, `items` would hold any value, so every `Item` would be an object. TypeScript
-//! knows for most calls whether they pass an array, though. Those call `add$array_l` or
-//! `add$array_o` instead, two copies in which the test is `true` or `false`. This comes before the
+//! knows for most calls whether they pass an array, though. Those call `add$kind_l` or
+//! `add$kind_L` instead, two copies in which the test is `true` or `false`. This comes before the
 //! JS passes, which remove the types and then the branches that never run.
 //!
-//! A function that only passes a parameter on to such a function is copied too.
+//! The same goes for `typeof it === "string"`, `it instanceof Item`, `it === undefined` and others,
+//! and for functions with several signatures. A function that only passes a parameter on to such a
+//! function is copied too.
 //!
 //! A method is only copied if no other object can stand in for one of its class.
 
@@ -22,42 +24,45 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     AstKind,
     ast::{
-        Argument, ArrowFunctionExpression, AssignmentTarget, BindingPattern, CallExpression, Class,
-        ClassElement, Declaration, ExportAllDeclaration, Expression, FormalParameters, Function,
-        ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, MethodDefinition,
-        MethodDefinitionKind, ModuleExportName, ObjectProperty, PropertyKey, Statement,
-        TSAccessibility, VariableDeclaration, VariableDeclarationKind,
+        Argument, ArrowFunctionExpression, AssignmentTarget, BinaryExpression, BindingPattern,
+        CallExpression, Class, ClassElement, ConditionalExpression, Declaration, DoWhileStatement,
+        ExportAllDeclaration, Expression, ForInStatement, ForOfStatement, ForStatement,
+        FormalParameters, Function, IdentifierReference, IfStatement, ImportDeclaration,
+        ImportDeclarationSpecifier, ImportExpression, MethodDefinition, MethodDefinitionKind,
+        MethodDefinitionType, ModuleExportName, ObjectProperty, ObjectPropertyKind, PropertyKey,
+        Statement, TSAccessibility, TSType, UnaryExpression, VariableDeclaration,
+        VariableDeclarationKind, WhileStatement,
     },
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_semantic::{Scoping, SemanticBuilder};
+use oxc_semantic::{AstNodes, Scoping, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan as _, Span};
-use oxc_syntax::{scope::ScopeFlags, symbol::SymbolId};
+use oxc_syntax::{
+    operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
+    scope::ScopeFlags,
+    symbol::{SymbolFlags, SymbolId},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::{ImportTarget, Module};
 use trioxide_types::{ClassId, Type, TypeOracle};
 
-use crate::text_edits::{Edit, apply};
+use crate::{
+    kinds::{Kinds, is_of_built_ins},
+    text_edits::{Edit, apply},
+};
 
-/// What separates the name of a function from what its copy is for: `l` for an array and `o` for
-/// anything else, for each parameter that is tested, or `_` if that isn't known.
-const COPY: &str = "$array_";
+/// What separates the name of a function from what its copy is for: the kinds of each parameter
+/// that is tested. `copies.rs` in `trioxide_translate` looks for this too.
+const COPY: &str = "$kind_";
 
 /// How large all copies can be together.
-const MOST_TEXT: usize = 200_000;
-
-/// The names of the copies that a function can have, as far as one parameter goes.
-pub(crate) fn copy_names(name: &str) -> [String; 2] {
-    ["l", "o"].map(|it| format!("{name}{COPY}{it}"))
-}
+const MOST_TEXT: usize = 400_000;
 
 /// The sources of the modules that change, by their places.
 pub(crate) fn split(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usize, String)> {
-    let is_known = modules
-        .iter()
-        .any(|it| it.source_type.is_typescript() && it.source.contains("isArray"));
+    let is_known = modules.iter().any(|it| it.source_type.is_typescript());
     if !is_known || modules.iter().any(|it| it.source.contains(COPY)) {
         return Vec::new();
     }
@@ -72,7 +77,7 @@ pub(crate) fn split(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usi
 /// Where the name of a function or class is declared.
 type Name = (ModuleId, Span);
 
-/// A function that may test parameters with `Array.isArray`.
+/// A function that may test its parameters.
 #[derive(Debug)]
 struct Tested {
     place: usize,
@@ -84,18 +89,151 @@ struct Tested {
     /// For a method, whether its class has private members.
     method: Option<bool>,
     is_exported: bool,
+    /// The type that it is declared to return.
+    returns: Option<Span>,
+    /// The other signatures: the name and the type that each returns, if that has no type
+    /// parameters.
+    signatures: Vec<Signature>,
 }
 
-/// A parameter that nothing assigns.
+/// One of several signatures of a function: its name, and what it returns.
+type Signature = (Span, Option<Span>);
+
+/// A parameter.
 #[derive(Debug)]
 struct Parameter {
     index: usize,
     symbol: SymbolId,
     /// Its type, if that can be narrowed.
     ty: Option<Span>,
-    tests: Vec<Span>,
-    /// Whether it is tested here, or by what gets it from here.
-    is_tested: bool,
+    /// The `?` after its name.
+    optional: Option<Span>,
+    /// Whether something assigns it. It still has what calls pass where it is tested.
+    is_assigned: bool,
+    tests: Vec<(Span, Test)>,
+    /// What it is tested for here, or by what gets it from here.
+    tested: Vec<Test>,
+}
+
+/// What a test says of values, by their kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Test {
+    /// The kinds for which it is `true`.
+    holds: Kinds,
+    /// Those for which it is `false`.
+    fails: Kinds,
+    /// Whether it asks for `undefined`. Types leave that out where they shouldn't, as for
+    /// `list[index]`.
+    is_strict: bool,
+}
+
+impl Test {
+    /// One that is `true` for these kinds and `false` for the others.
+    fn of(holds: Kinds) -> Self {
+        Self {
+            holds,
+            fails: holds.others(),
+            is_strict: Kinds::UNDEFINED.is_in(holds) && holds.is_in(Kinds::NULLISH),
+        }
+    }
+
+    fn not(self) -> Self {
+        Self {
+            holds: self.fails,
+            fails: self.holds,
+            ..self
+        }
+    }
+
+    /// Whether a value is `true` as a condition.
+    fn truth() -> Self {
+        let holds = Kinds::SYMBOL
+            .or(Kinds::FUNCTION)
+            .or(Kinds::ARRAY)
+            .or(Kinds::OBJECT);
+        Self {
+            holds,
+            fails: Kinds::NULLISH,
+            is_strict: true,
+        }
+    }
+
+    /// What it is for a value, if that is certain.
+    fn result(self, value: Value) -> Option<bool> {
+        let mut kinds = value.kinds;
+        if self.is_strict && !value.is_sure {
+            kinds = kinds.or(Kinds::UNDEFINED);
+        }
+        if kinds.is_in(self.holds) {
+            return Some(true);
+        }
+        kinds.is_in(self.fails).then_some(false)
+    }
+}
+
+/// What is known of a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Value {
+    kinds: Kinds,
+    /// Whether it is certain that it isn't `undefined`, if `kinds` says that.
+    is_sure: bool,
+}
+
+impl Value {
+    const UNKNOWN: Self = Self {
+        kinds: Kinds::ANY,
+        is_sure: true,
+    };
+
+    const fn sure(kinds: Kinds) -> Self {
+        Self {
+            kinds,
+            is_sure: true,
+        }
+    }
+
+    /// As much of this as tests can tell.
+    fn as_tested(self, tests: &[Test]) -> Self {
+        let mut kinds = Kinds::ANY;
+        let mut is_sure = true;
+        for test in tests {
+            match test.result(self) {
+                Some(true) => kinds = kinds.and(test.fails.others()),
+                Some(false) => kinds = kinds.and(test.holds.others()),
+                None if test.is_strict => is_sure &= self.is_sure,
+                None => {}
+            }
+        }
+        if kinds == Kinds::ANY {
+            return Self::UNKNOWN;
+        }
+        Self { kinds, is_sure }
+    }
+}
+
+/// What a copy is for: each parameter that is tested, and the signature if that says more of the
+/// result.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Copied {
+    values: Vec<Value>,
+    signature: Option<usize>,
+}
+
+impl Copied {
+    fn name(&self) -> String {
+        let values = self.values.iter().map(|it| {
+            if *it == Value::UNKNOWN {
+                return String::new();
+            }
+            let maybe = if it.is_sure { "" } else { "$" };
+            format!("{}{maybe}", it.kinds.letters())
+        });
+        let mut name = format!("{COPY}{}", values.collect::<Vec<_>>().join("_"));
+        if let Some(signature) = self.signature {
+            name.push_str(&format!("${signature}"));
+        }
+        name
+    }
 }
 
 /// A call of something with a name.
@@ -110,18 +248,32 @@ struct Call {
 
 #[derive(Debug, Clone, Copy)]
 enum Passed {
-    Array,
+    /// What the syntax says.
+    Known(Kinds),
     /// It is or comes after `...values`.
     Unknown,
-    /// An expression, and the variable that it is.
-    At(Span, Option<SymbolId>),
+    /// An expression.
+    At {
+        span: Span,
+        /// The variable that it is.
+        symbol: Option<SymbolId>,
+        lack: Lack,
+    },
 }
 
-/// What tells whether an array could be an instance of a class.
+/// Whether an expression can be `undefined` although its type says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lack {
+    No,
+    Maybe,
+    /// It is an element.
+    Likely,
+}
+
+/// What tells whether something else could be an instance of a class.
 #[derive(Debug)]
 struct ClassInfo {
-    /// Whether it has a member that no array has.
-    has_own: bool,
+    members: Vec<String>,
     heritage: Option<(ModuleId, Span, String)>,
 }
 
@@ -135,6 +287,10 @@ struct Program {
     defined: FxHashSet<String>,
     /// How many classes have a member of each name.
     members: FxHashMap<String, usize>,
+    /// The names of properties that the program gives functions.
+    of_functions: FxHashSet<String>,
+    /// Whether it gives them others too.
+    has_other_functions: bool,
     /// Whether the program can see which methods an object has.
     sees_methods: bool,
     /// The names that each import of a module imports, with their own ones, and where to add more.
@@ -174,42 +330,122 @@ impl Program {
                     let span = it.expression.span();
                     (module.id, span, span.source_text(source).to_owned())
                 });
-                let mut members = it.body.body.iter();
-                let has_own = members.any(|it| match it {
-                    // `constructor(readonly name: string)` declares a property.
-                    ClassElement::MethodDefinition(it)
-                        if it.kind == MethodDefinitionKind::Constructor =>
+                let mut members = Vec::new();
+                for it in &it.body.body {
+                    if let ClassElement::MethodDefinition(it) = it
+                        && it.kind == MethodDefinitionKind::Constructor
                     {
-                        let mut parameters = it.value.params.items.iter();
-                        parameters.any(|it| {
-                            let name = it.pattern.get_identifier_name();
-                            (it.accessibility.is_some() || it.readonly)
-                                && name.is_some_and(|it| !is_of_arrays(&it))
-                        })
+                        // `constructor(readonly name: string)` declares a property.
+                        let parameters = it.value.params.items.iter();
+                        let declared =
+                            parameters.filter(|it| it.accessibility.is_some() || it.readonly);
+                        let names = declared.filter_map(|it| it.pattern.get_identifier_name());
+                        members.extend(names.map(|it| it.to_string()));
+                        continue;
                     }
-                    it => it.property_key().is_some_and(|it| {
-                        it.static_name()
-                            .is_some_and(|name| !name.as_str().is_some_and(is_of_arrays))
-                    }),
-                });
-                self.classes.insert(id, ClassInfo { has_own, heritage });
+                    let Some(key) = it.property_key() else {
+                        continue;
+                    };
+                    // Nothing else has a private member.
+                    let name = key.static_name();
+                    let name = name.as_ref().map_or("#", |it| it.as_str().unwrap_or("#"));
+                    if key.is_private_identifier() || !it.r#static() {
+                        members.push(name.to_owned());
+                    } else {
+                        self.of_functions.insert(name.to_owned());
+                    }
+                }
+                self.classes.insert(id, ClassInfo { members, heritage });
                 if let Some(name) = &it.id {
                     self.class_names.insert((module.id, name.span), id);
                 }
             }
         }
+        self.read_functions(&semantic);
         let mut reader = Reader {
             place,
             module: module.id,
             scoping: semantic.scoping(),
+            nodes: semantic.nodes(),
             is_typescript: module.source_type.is_typescript(),
             program: self,
             class: None,
-            overloaded: FxHashSet::default(),
+            overloaded: FxHashMap::default(),
+            signatures: Vec::new(),
+            is_declared: false,
             is_exported: false,
             depth: 0,
         };
         reader.visit_program(&parsed.program);
+    }
+
+    /// Finds the properties that a module gives functions.
+    fn read_functions(&mut self, semantic: &Semantic<'_>) {
+        let (nodes, scoping) = (semantic.nodes(), semantic.scoping());
+        let is_function = |it: &Expression<'_>| match it.get_inner_expression() {
+            Expression::Identifier(id) => {
+                let symbol = id
+                    .reference_id
+                    .get()
+                    .and_then(|it| scoping.get_reference(it).symbol_id());
+                symbol.is_some_and(|it| match nodes.kind(scoping.symbol_declaration(it)) {
+                    AstKind::VariableDeclarator(it) => it.init.as_ref().is_some_and(|it| {
+                        let it = it.get_inner_expression();
+                        it.is_function() || matches!(it, Expression::CallExpression(_))
+                    }),
+                    it => !matches!(it, AstKind::Class(_) | AstKind::FormalParameter(_)),
+                })
+            }
+            it => it.is_function(),
+        };
+        for node in nodes.iter() {
+            match node.kind() {
+                AstKind::AssignmentExpression(it) => match &it.left {
+                    AssignmentTarget::StaticMemberExpression(it) if is_function(&it.object) => {
+                        self.of_functions.insert(it.property.name.to_string());
+                    }
+                    AssignmentTarget::ComputedMemberExpression(it) if is_function(&it.object) => {
+                        self.has_other_functions = true;
+                    }
+                    _ => {}
+                },
+                // `Object.assign(function, { … })`, or `defineProperty`.
+                AstKind::CallExpression(it) => {
+                    let mut arguments = it.arguments.iter().filter_map(Argument::as_expression);
+                    let is_of_object = matches!(&it.callee, Expression::StaticMemberExpression(it)
+                        if matches!(&it.object, Expression::Identifier(id) if id.name == "Object")
+                            && matches!(it.property.name.as_str(),
+                                "assign" | "defineProperty" | "defineProperties" | "setPrototypeOf"));
+                    if is_of_object && arguments.next().is_some_and(is_function) {
+                        for it in arguments {
+                            let Expression::ObjectExpression(it) = it else {
+                                self.has_other_functions = true;
+                                continue;
+                            };
+                            for it in &it.properties {
+                                let name = match it {
+                                    ObjectPropertyKind::ObjectProperty(it) => it.key.static_name(),
+                                    ObjectPropertyKind::SpreadProperty(_) => None,
+                                };
+                                match name.as_ref().and_then(|it| it.as_str()) {
+                                    Some(name) => {
+                                        self.of_functions.insert(name.to_owned());
+                                    }
+                                    None => self.has_other_functions = true,
+                                }
+                            }
+                        }
+                    }
+                }
+                AstKind::TSNamespaceDeclaration(_) => self.has_other_functions = true,
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether only objects made for it have a property with this name.
+    fn is_own(&self, name: &str) -> bool {
+        !is_of_built_ins(name) && !self.has_other_functions && !self.of_functions.contains(name)
     }
 
     /// Leaves out the methods that something else could stand in for.
@@ -229,35 +465,51 @@ impl Program {
         });
     }
 
-    /// Whether a value of a type is an array, if that is certain.
-    fn is_array(&self, oracle: &mut dyn TypeOracle, ty: &Type) -> Option<bool> {
+    /// The kinds that values of a type can be of.
+    fn kinds(&self, oracle: &mut dyn TypeOracle, ty: &Type) -> Kinds {
         match ty {
-            Type::Unknown | Type::Never => None,
-            Type::Array(_) | Type::Tuple(_) => Some(true),
-            Type::Union(all) => {
-                let first = self.is_array(oracle, all.first()?)?;
-                let mut rest = all[1..].iter();
-                rest.all(|it| self.is_array(oracle, it) == Some(first))
-                    .then_some(first)
-            }
-            // An array has every type whose properties it has.
+            Type::Unknown | Type::Never => Kinds::ANY,
+            Type::Number(_) => Kinds::NUMBER,
+            Type::Boolean => Kinds::BOOLEAN,
+            Type::String => Kinds::STRING,
+            Type::BigInt => Kinds::BIGINT,
+            Type::Symbol => Kinds::SYMBOL,
+            Type::Null => Kinds::NULL,
+            Type::Undefined => Kinds::UNDEFINED,
+            Type::Array(_) | Type::Tuple(_) => Kinds::ARRAY,
+            Type::Function(..) => Kinds::FUNCTION,
+            Type::TypedArray(_) | Type::BuiltIn(_) => Kinds::OBJECT,
+            Type::Union(all) => all
+                .iter()
+                .fold(Kinds::NONE, |kinds, it| kinds.or(self.kinds(oracle, it))),
+            // A string has every type whose properties it has.
             Type::Object(shape) => {
                 let mut names = shape.properties.iter();
-                names.any(|(name, _)| !is_of_arrays(name)).then_some(false)
+                if names.any(|(name, _)| self.is_own(name)) {
+                    Kinds::OBJECT
+                } else {
+                    Kinds::ANY
+                }
             }
-            Type::Instance(class) => self.is_no_array(oracle, *class).then_some(false),
-            _ => Some(false),
+            Type::Instance(class) => {
+                if self.is_nothing_else(oracle, *class) {
+                    Kinds::OBJECT
+                } else {
+                    Kinds::ANY
+                }
+            }
         }
     }
 
-    fn is_no_array(&self, oracle: &mut dyn TypeOracle, class: ClassId) -> bool {
+    /// Whether all values with the type of a class are objects that aren't arrays.
+    fn is_nothing_else(&self, oracle: &mut dyn TypeOracle, class: ClassId) -> bool {
         let mut class = class;
         let mut has_own = false;
         for _ in 0..64 {
             let Some(info) = self.classes.get(&class) else {
                 return false;
             };
-            has_own |= info.has_own;
+            has_own |= info.members.iter().any(|it| self.is_own(it));
             let Some((module, span, name)) = &info.heritage else {
                 return has_own;
             };
@@ -274,15 +526,22 @@ impl Program {
 
     /// The function that each call calls, by the places of both. Adds the parameters that functions
     /// only pass on to what they test.
-    fn resolve(&mut self, oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usize, usize)> {
-        let by_name: FxHashMap<Name, usize> = self.tested.iter().map(|it| it.at).zip(0..).collect();
+    fn resolve(&mut self, oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<Resolved> {
+        let mut by_name: FxHashMap<Name, (usize, Option<usize>)> = FxHashMap::default();
+        for (index, it) in self.tested.iter().enumerate() {
+            by_name.insert(it.at, (index, None));
+            for (place, (name, returns)) in it.signatures.iter().enumerate() {
+                let place = returns.is_some().then_some(place);
+                by_name.insert((it.at.0, *name), (index, place));
+            }
+        }
         let mut found = Vec::new();
         let mut names: FxHashSet<String> = FxHashSet::default();
         let mut seen: FxHashSet<usize> = FxHashSet::default();
         loop {
             let count = names.len();
             let tested = self.tested.iter();
-            let tested = tested.filter(|it| it.parameters.iter().any(|it| it.is_tested));
+            let tested = tested.filter(|it| it.parameters.iter().any(Parameter::is_tested));
             names.extend(tested.map(|it| it.name.clone()));
             if names.len() == count {
                 return found;
@@ -301,27 +560,40 @@ impl Program {
                 let declared = oracle.declaration_of(module.id, call.callee);
                 let callee = declared.and_then(|it| by_name.get(&it));
                 let is_method = |it: usize| self.tested[it].method.is_some();
-                if let Some(&callee) = callee.filter(|it| is_method(**it) == call.is_method) {
-                    found.push((index, callee));
+                if let Some(&(callee, signature)) =
+                    callee.filter(|it| is_method(it.0) == call.is_method)
+                {
+                    found.push(Resolved {
+                        call: index,
+                        callee,
+                        signature,
+                    });
                 }
             }
             loop {
-                let mut passed: FxHashSet<(usize, SymbolId)> = FxHashSet::default();
-                for (call, callee) in &found {
-                    let call = &self.calls[*call];
-                    let parameters = self.tested[*callee].parameters.iter();
-                    for it in parameters.filter(|it| it.is_tested) {
-                        if let Some(Passed::At(_, Some(symbol))) = call.arguments.get(it.index) {
-                            passed.insert((call.place, *symbol));
+                let mut passed: FxHashMap<(usize, SymbolId), Vec<Test>> = FxHashMap::default();
+                for it in &found {
+                    let call = &self.calls[it.call];
+                    let parameters = self.tested[it.callee].parameters.iter();
+                    for it in parameters.filter(|it| it.is_tested()) {
+                        if let Some(Passed::At {
+                            symbol: Some(symbol),
+                            ..
+                        }) = call.arguments.get(it.index)
+                        {
+                            let tests = passed.entry((call.place, *symbol)).or_default();
+                            tests.extend(&it.tested);
                         }
                     }
                 }
                 let mut has_more = false;
                 for tested in &mut self.tested {
-                    for it in &mut tested.parameters {
-                        if !it.is_tested && passed.contains(&(tested.place, it.symbol)) {
-                            it.is_tested = true;
-                            has_more = true;
+                    for it in tested.parameters.iter_mut().filter(|it| !it.is_assigned) {
+                        for test in passed.get(&(tested.place, it.symbol)).into_iter().flatten() {
+                            if !it.tested.contains(test) {
+                                it.tested.push(*test);
+                                has_more = true;
+                            }
                         }
                     }
                 }
@@ -333,41 +605,52 @@ impl Program {
     }
 
     /// What a call passes for each tested parameter, where `known` says it for variables.
-    fn kind(
+    fn copied(
         &self,
         oracle: &mut dyn TypeOracle,
         module: ModuleId,
-        call: &Call,
-        callee: usize,
-        known: &FxHashMap<SymbolId, char>,
-    ) -> Option<String> {
-        let mut kind = String::new();
-        let mut parameters = self.tested[callee].parameters.iter();
-        for it in parameters.by_ref().filter(|it| it.is_tested) {
-            let is_array = match call.arguments.get(it.index) {
-                Some(Passed::Array) => Some(true),
-                Some(Passed::At(span, symbol)) => {
+        call: Resolved,
+        known: &FxHashMap<SymbolId, Value>,
+    ) -> Option<Copied> {
+        let arguments = &self.calls[call.call].arguments;
+        let has_all = !arguments.iter().any(|it| matches!(it, Passed::Unknown));
+        let tested = &self.tested[call.callee];
+        let mut values = Vec::new();
+        for it in tested.parameters.iter().filter(|it| it.is_tested()) {
+            let value = match arguments.get(it.index) {
+                Some(Passed::Known(kinds)) => Value::sure(*kinds),
+                Some(Passed::At { span, symbol, lack }) => {
                     let ty = oracle.type_at(module, *span);
-                    let is_array = ty.and_then(|it| self.is_array(oracle, &it));
-                    let known = symbol.and_then(|it| known.get(&it));
-                    is_array.or(known.map(|it| *it == 'l'))
+                    let kinds = ty.map_or(Kinds::ANY, |it| self.kinds(oracle, &it));
+                    let is_element = *lack == Lack::Likely
+                        && it.tested.iter().any(|it| *it != Test::of(Kinds::ARRAY));
+                    let kinds = if is_element {
+                        kinds.or(Kinds::UNDEFINED)
+                    } else {
+                        kinds
+                    };
+                    match symbol.and_then(|it| known.get(&it)) {
+                        Some(known) => Value {
+                            kinds: kinds.and(known.kinds),
+                            is_sure: known.is_sure && !Kinds::UNDEFINED.is_in(known.kinds)
+                                || *lack == Lack::No,
+                        },
+                        None => Value {
+                            kinds,
+                            is_sure: *lack == Lack::No,
+                        },
+                    }
                 }
-                None if call
-                    .arguments
-                    .iter()
-                    .all(|it| !matches!(it, Passed::Unknown)) =>
-                {
-                    Some(false)
-                }
-                _ => None,
+                None if has_all => Value::sure(Kinds::UNDEFINED),
+                _ => Value::UNKNOWN,
             };
-            kind.push(match is_array {
-                Some(true) => 'l',
-                Some(false) => 'o',
-                None => '_',
-            });
+            values.push(value.as_tested(&it.tested));
         }
-        kind.bytes().any(|it| it != b'_').then_some(kind)
+        let is_known = values.iter().any(|it| *it != Value::UNKNOWN);
+        is_known.then_some(Copied {
+            values,
+            signature: call.signature,
+        })
     }
 
     /// The specifier that a call in another module imports the function with, if a copy can be
@@ -405,13 +688,12 @@ impl Program {
         let mut plan = Plan::default();
         // What the calls become, in the program and in the copies that say nothing else of them.
         let mut plain: Vec<(usize, Edit)> = Vec::new();
-        for &(index, callee) in &calls {
-            let call = &self.calls[index];
-            let module = modules[call.place].id;
-            if let Some(kind) = self.kind(oracle, module, call, callee, &FxHashMap::default())
-                && let Some(edit) = plan.rename(self, modules, call, callee, &kind)
+        for &it in &calls {
+            let module = modules[self.calls[it.call].place].id;
+            if let Some(copied) = self.copied(oracle, module, it, &FxHashMap::default())
+                && let Some(edit) = plan.rename(self, modules, it, &copied)
             {
-                plain.push((index, edit));
+                plain.push((it.call, edit));
             }
         }
         let mut edits: Vec<(usize, Edit)> = plain
@@ -421,7 +703,7 @@ impl Program {
         let mut texts = Vec::new();
         let mut size = 0;
         let mut next = 0;
-        while let Some((function, kind)) = plan.copies.get(next).cloned() {
+        while let Some((function, copied)) = plan.copies.get(next).cloned() {
             next += 1;
             let tested = &self.tested[function];
             size += tested.whole.size() as usize;
@@ -432,44 +714,46 @@ impl Program {
                 |it: &Call| it.place == tested.place && tested.whole.contains_inclusive(it.callee);
             let inside = plain.iter().filter(|it| is_inside(&self.calls[it.0]));
             let mut own: FxHashMap<usize, Edit> = inside.cloned().collect();
-            let parameters = tested.parameters.iter().filter(|it| it.is_tested);
-            let parameters: Vec<(&Parameter, char)> = parameters
-                .zip(kind.chars())
-                .filter(|(_, kind)| *kind != '_')
+            let parameters = tested.parameters.iter().filter(|it| it.is_tested());
+            let parameters: Vec<(&Parameter, Value)> = parameters
+                .zip(copied.values.iter().copied())
+                .filter(|(_, value)| *value != Value::UNKNOWN)
                 .collect();
             let known = parameters
                 .iter()
-                .map(|(it, kind)| (it.symbol, *kind))
+                .filter(|(it, _)| !it.is_assigned)
+                .map(|(it, value)| (it.symbol, *value))
                 .collect();
-            for &(index, callee) in &calls {
-                let call = &self.calls[index];
+            for &it in &calls {
+                let call = &self.calls[it.call];
                 if is_inside(call)
-                    && let Some(kind) =
-                        self.kind(oracle, modules[call.place].id, call, callee, &known)
-                    && let Some(edit) = plan.rename(self, modules, call, callee, &kind)
+                    && let Some(copied) = self.copied(oracle, modules[call.place].id, it, &known)
+                    && let Some(edit) = plan.rename(self, modules, it, &copied)
                 {
-                    own.insert(index, edit);
+                    own.insert(it.call, edit);
                 }
             }
             let mut own: Vec<Edit> = own.into_values().collect();
-            own.push(Edit::insert(tested.at.1.end, format!("{COPY}{kind}")));
-            for (it, kind) in parameters {
-                let (utility, test) = if kind == 'l' {
-                    ("Extract", "true")
-                } else {
-                    ("Exclude", "false")
-                };
-                if let Some(ty) = it.ty {
-                    own.push(Edit::insert(ty.start, format!("{utility}<")));
-                    own.push(Edit::insert(ty.end, ", readonly any[]>".to_owned()));
-                }
-                own.extend(it.tests.iter().map(|it| Edit {
-                    span: *it,
-                    text: test.to_owned(),
+            let source = &modules[tested.place].source;
+            own.push(Edit::insert(tested.at.1.end, copied.name()));
+            for (it, value) in parameters {
+                own.extend(it.narrowed(oracle, &modules[tested.place], value));
+                own.extend(it.tests.iter().filter_map(|(span, test)| {
+                    Some(Edit {
+                        span: *span,
+                        text: test.result(value)?.to_string(),
+                    })
                 }));
             }
-            let text = apply(&modules[tested.place].source, tested.whole, own);
-            texts.push(((function, kind), text));
+            let signature = copied.signature.and_then(|it| tested.signatures[it].1);
+            if let (Some(returns), Some(signature)) = (tested.returns, signature) {
+                own.push(Edit {
+                    span: returns,
+                    text: signature.source_text(source).to_owned(),
+                });
+            }
+            let text = apply(source, tested.whole, own);
+            texts.push(((function, copied), text));
         }
         for (copy, text) in texts {
             let tested = &self.tested[copy.0];
@@ -492,13 +776,58 @@ impl Program {
     }
 }
 
+/// A call of a function that is known, with the signature that it uses.
+#[derive(Debug, Clone, Copy)]
+struct Resolved {
+    call: usize,
+    callee: usize,
+    signature: Option<usize>,
+}
+
+impl Parameter {
+    fn is_tested(&self) -> bool {
+        !self.tested.is_empty()
+    }
+
+    /// Gives it the type that it has in a copy.
+    fn narrowed(&self, oracle: &mut dyn TypeOracle, module: &Module, value: Value) -> Vec<Edit> {
+        let mut edits = Vec::new();
+        let kinds = if value.is_sure {
+            value.kinds
+        } else {
+            value.kinds.or(Kinds::UNDEFINED)
+        };
+        if self.is_assigned {
+            return edits;
+        }
+        if let Some(ty) = self.ty {
+            let flags = oracle.type_flags_at(module.id, ty);
+            let text = ty.source_text(&module.source);
+            let is_known = !matches!(text, "any" | "unknown" | "{}" | "object")
+                && !flags.is_some_and(|it| it.any || it.unknown);
+            if let Some(text) = kinds.narrowed(text, is_known) {
+                edits.push(Edit { span: ty, text });
+            }
+        }
+        if let Some(span) = self.optional
+            && kinds.and(Kinds::UNDEFINED) == Kinds::NONE
+        {
+            edits.push(Edit {
+                span,
+                text: String::new(),
+            });
+        }
+        edits
+    }
+}
+
 /// The copies that a program gets.
 #[derive(Default)]
 struct Plan {
     /// Which function each is of, and for what.
-    copies: Vec<(usize, String)>,
+    copies: Vec<(usize, Copied)>,
     /// Those that other modules import.
-    exported: FxHashSet<(usize, String)>,
+    exported: FxHashSet<(usize, Copied)>,
     imported: FxHashSet<(usize, Span, String)>,
     /// What imports the copies, by the modules that do.
     imports: Vec<(usize, Edit)>,
@@ -510,21 +839,19 @@ impl Plan {
         &mut self,
         program: &Program,
         modules: &[Module],
-        call: &Call,
-        callee: usize,
-        kind: &str,
+        resolved: Resolved,
+        copied: &Copied,
     ) -> Option<Edit> {
-        let copy = (callee, kind.to_owned());
+        let (call, callee) = (&program.calls[resolved.call], resolved.callee);
+        let name = copied.name();
+        let copy = (callee, copied.clone());
         if program.tested[callee].place != call.place && !call.is_method {
             let specifier = program.import(modules, call, callee)?;
             self.exported.insert(copy.clone());
-            if self
-                .imported
-                .insert((call.place, specifier, kind.to_owned()))
-            {
+            if self.imported.insert((call.place, specifier, name.clone())) {
                 let local = call.callee.source_text(&modules[call.place].source);
-                let name = &program.tested[callee].name;
-                let text = format!(", {name}{COPY}{kind} as {local}{COPY}{kind}");
+                let imported = &program.tested[callee].name;
+                let text = format!(", {imported}{name} as {local}{name}");
                 let edit = Edit::insert(specifier.end, text);
                 self.imports.push((call.place, edit));
             }
@@ -532,59 +859,8 @@ impl Plan {
         if !self.copies.contains(&copy) {
             self.copies.push(copy);
         }
-        Some(Edit::insert(call.callee.end, format!("{COPY}{kind}")))
+        Some(Edit::insert(call.callee.end, name))
     }
-}
-
-/// Whether arrays have a property of a name.
-fn is_of_arrays(name: &str) -> bool {
-    matches!(
-        name,
-        "length"
-            | "at"
-            | "concat"
-            | "copyWithin"
-            | "entries"
-            | "every"
-            | "fill"
-            | "filter"
-            | "find"
-            | "findIndex"
-            | "findLast"
-            | "findLastIndex"
-            | "flat"
-            | "flatMap"
-            | "forEach"
-            | "includes"
-            | "indexOf"
-            | "join"
-            | "keys"
-            | "lastIndexOf"
-            | "map"
-            | "pop"
-            | "push"
-            | "reduce"
-            | "reduceRight"
-            | "reverse"
-            | "shift"
-            | "slice"
-            | "some"
-            | "sort"
-            | "splice"
-            | "toLocaleString"
-            | "toReversed"
-            | "toSorted"
-            | "toSpliced"
-            | "toString"
-            | "unshift"
-            | "values"
-            | "with"
-            | "constructor"
-            | "valueOf"
-            | "hasOwnProperty"
-            | "isPrototypeOf"
-            | "propertyIsEnumerable"
-    ) || name.bytes().all(|it| it.is_ascii_digit())
 }
 
 /// Collects what a module declares and calls.
@@ -592,13 +868,18 @@ struct Reader<'s, 'p> {
     place: usize,
     module: ModuleId,
     scoping: &'s Scoping,
+    nodes: &'s AstNodes<'s>,
     is_typescript: bool,
     program: &'p mut Program,
     /// Whether the class that this is in has private members, another class or a decorator, and
     /// whether it has type parameters.
     class: Option<(bool, bool)>,
-    /// The names of the functions with several signatures.
-    overloaded: FxHashSet<String>,
+    /// The signatures of the functions with several, which come before the function.
+    overloaded: FxHashMap<String, Vec<Signature>>,
+    /// The same for the method that comes next.
+    signatures: Vec<(String, Signature)>,
+    /// Whether the class that this is in is only declared.
+    is_declared: bool,
     is_exported: bool,
     /// How many functions this is in.
     depth: usize,
@@ -608,7 +889,49 @@ struct Reader<'s, 'p> {
 struct Tests<'s> {
     scoping: &'s Scoping,
     symbols: Vec<SymbolId>,
-    found: Vec<Vec<Span>>,
+    /// Where each is first assigned.
+    assigned: Vec<Option<u32>>,
+    found: Vec<Vec<(Span, Test)>>,
+    /// The loops and functions that this is in.
+    around: Vec<Span>,
+}
+
+impl Tests<'_> {
+    /// Notes a test of a variable.
+    fn add(&mut self, id: &IdentifierReference<'_>, span: Span, test: Test) {
+        let symbol = symbol_of(self.scoping, id);
+        let index = symbol.and_then(|it| self.symbols.iter().position(|own| *own == it));
+        let Some(index) = index else { return };
+        let is_first = self.assigned[index]
+            .is_none_or(|at| span.end <= at && !self.around.iter().any(|it| it.end > at));
+        if is_first {
+            self.found[index].push((span, test));
+        }
+    }
+
+    /// Notes whether an expression that only matters as a condition is a variable.
+    fn condition(&mut self, it: &Expression<'_>) {
+        match it {
+            Expression::Identifier(id) => self.add(id, id.span, Test::truth()),
+            Expression::LogicalExpression(it) if it.operator != LogicalOperator::Coalesce => {
+                self.condition(&it.left);
+                self.condition(&it.right);
+            }
+            Expression::ParenthesizedExpression(it) => self.condition(&it.expression),
+            _ => {}
+        }
+    }
+
+    fn around(&mut self, span: Span, visit: impl FnOnce(&mut Self)) {
+        self.around.push(span);
+        visit(self);
+        self.around.pop();
+    }
+}
+
+fn symbol_of(scoping: &Scoping, it: &IdentifierReference<'_>) -> Option<SymbolId> {
+    let reference = it.reference_id.get()?;
+    scoping.get_reference(reference).symbol_id()
 }
 
 impl<'a> Visit<'a> for Tests<'_> {
@@ -622,25 +945,223 @@ impl<'a> Visit<'a> for Tests<'_> {
             && let [Argument::Identifier(argument)] = &it.arguments[..]
             && is_global(self.scoping, object)
         {
-            let symbol = argument
-                .reference_id
-                .get()
-                .and_then(|it| self.scoping.get_reference(it).symbol_id());
-            let index = symbol.and_then(|it| self.symbols.iter().position(|own| *own == it));
-            if let Some(index) = index {
-                self.found[index].push(it.span);
-            }
+            self.add(argument, it.span, Test::of(Kinds::ARRAY));
         }
         walk::walk_call_expression(self, it);
     }
+
+    fn visit_binary_expression(&mut self, it: &BinaryExpression<'a>) {
+        let is_other = match it.operator {
+            BinaryOperator::StrictEquality | BinaryOperator::Equality => Some(false),
+            BinaryOperator::StrictInequality | BinaryOperator::Inequality => Some(true),
+            _ => None,
+        };
+        let is_loose = matches!(
+            it.operator,
+            BinaryOperator::Equality | BinaryOperator::Inequality
+        );
+        if let Some(is_other) = is_other {
+            for (value, to) in [(&it.left, &it.right), (&it.right, &it.left)] {
+                let (id, test) = match (value, to) {
+                    (Expression::UnaryExpression(of), Expression::StringLiteral(name))
+                        if of.operator == UnaryOperator::Typeof =>
+                    {
+                        let Expression::Identifier(id) = &of.argument else {
+                            continue;
+                        };
+                        (
+                            id,
+                            name.value.as_str().and_then(Kinds::of_name).map(Test::of),
+                        )
+                    }
+                    (Expression::Identifier(id), Expression::NullLiteral(_)) => {
+                        let kinds = if is_loose {
+                            Kinds::NULLISH
+                        } else {
+                            Kinds::NULL
+                        };
+                        (id, Some(Test::of(kinds)))
+                    }
+                    (Expression::Identifier(id), Expression::Identifier(of))
+                        if of.name == "undefined" && is_global(self.scoping, of) =>
+                    {
+                        let kinds = if is_loose {
+                            Kinds::NULLISH
+                        } else {
+                            Kinds::UNDEFINED
+                        };
+                        (id, Some(Test::of(kinds)))
+                    }
+                    _ => continue,
+                };
+                if let Some(test) = test {
+                    self.add(id, it.span, if is_other { test.not() } else { test });
+                }
+            }
+        }
+        if it.operator == BinaryOperator::Instanceof
+            && let (Expression::Identifier(id), Expression::Identifier(_)) = (&it.left, &it.right)
+        {
+            let objects = Kinds::FUNCTION.or(Kinds::ARRAY).or(Kinds::OBJECT);
+            let test = Test {
+                holds: Kinds::NONE,
+                fails: objects.others(),
+                is_strict: false,
+            };
+            self.add(id, it.span, test);
+        }
+        walk::walk_binary_expression(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::LogicalNot {
+            self.condition(&it.argument);
+        }
+        walk::walk_unary_expression(self, it);
+    }
+
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        self.condition(&it.test);
+        walk::walk_if_statement(self, it);
+    }
+
+    fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
+        self.condition(&it.test);
+        walk::walk_conditional_expression(self, it);
+    }
+
+    fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
+        self.around(it.span, |this| walk::walk_for_statement(this, it));
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        self.around(it.span, |this| walk::walk_for_in_statement(this, it));
+    }
+
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.around(it.span, |this| walk::walk_for_of_statement(this, it));
+    }
+
+    fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
+        self.around(it.span, |this| walk::walk_while_statement(this, it));
+    }
+
+    fn visit_do_while_statement(&mut self, it: &DoWhileStatement<'a>) {
+        self.around(it.span, |this| walk::walk_do_while_statement(this, it));
+    }
+
+    // These can run after anything else.
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        let whole = Span::new(it.span.start, u32::MAX);
+        self.around(whole, |this| walk::walk_function(this, it, flags));
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        let whole = Span::new(it.span.start, u32::MAX);
+        self.around(whole, |this| {
+            walk::walk_arrow_function_expression(this, it);
+        });
+    }
 }
 
-fn is_global(scoping: &Scoping, it: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+/// One of several signatures.
+fn signature(name: Span, it: &Function<'_>) -> Signature {
+    let returns = it.type_parameters.is_none().then(|| returned(it));
+    (name, returns.flatten())
+}
+
+/// The type that a function is declared to return.
+fn returned(it: &Function<'_>) -> Option<Span> {
+    let ty = &it.return_type.as_ref()?.type_annotation;
+    // `this is Item` is about a parameter.
+    (!matches!(ty, TSType::TSTypePredicate(_))).then(|| ty.span())
+}
+
+fn is_global(scoping: &Scoping, it: &IdentifierReference<'_>) -> bool {
     let reference = it.reference_id.get();
     reference.is_some_and(|it| scoping.get_reference(it).symbol_id().is_none())
 }
 
 impl Reader<'_, '_> {
+    /// What a call passes.
+    fn passed(&self, it: &Expression<'_>) -> Passed {
+        match it {
+            Expression::ArrayExpression(_) => Passed::Known(Kinds::ARRAY),
+            Expression::ObjectExpression(_) => Passed::Known(Kinds::OBJECT),
+            it if it.is_function() => Passed::Known(Kinds::FUNCTION),
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => {
+                Passed::Known(Kinds::STRING)
+            }
+            Expression::NumericLiteral(_) => Passed::Known(Kinds::NUMBER),
+            Expression::BooleanLiteral(_) => Passed::Known(Kinds::BOOLEAN),
+            Expression::NullLiteral(_) => Passed::Known(Kinds::NULL),
+            it => Passed::At {
+                span: it.span(),
+                symbol: match it {
+                    Expression::Identifier(id) => symbol_of(self.scoping, id),
+                    _ => None,
+                },
+                lack: self.lack(it, 0),
+            },
+        }
+    }
+
+    /// Whether an expression can be `undefined` although its type says otherwise.
+    fn lack(&self, it: &Expression<'_>, depth: usize) -> Lack {
+        match it {
+            Expression::ComputedMemberExpression(_) => Lack::Likely,
+            Expression::ParenthesizedExpression(it) => self.lack(&it.expression, depth),
+            Expression::TSNonNullExpression(it) => self.lack(&it.expression, depth),
+            Expression::TSAsExpression(it) => self.lack(&it.expression, depth),
+            Expression::Identifier(id) if depth < 8 => {
+                let Some(symbol) = symbol_of(self.scoping, id) else {
+                    return Lack::Maybe;
+                };
+                let declaration = self.scoping.symbol_declaration(symbol);
+                let AstKind::VariableDeclarator(it) = self.nodes.kind(declaration) else {
+                    let is_code = self.scoping.symbol_flags(symbol);
+                    let is_code = is_code.intersects(SymbolFlags::Function | SymbolFlags::Class);
+                    return if is_code { Lack::No } else { Lack::Maybe };
+                };
+                let (BindingPattern::BindingIdentifier(_), Some(first)) = (&it.id, &it.init) else {
+                    return Lack::Maybe;
+                };
+                // `index++` and `sum += 1` give a value.
+                let mut writes = self.scoping.get_resolved_references(symbol);
+                let is_plain = !writes.any(|it| {
+                    let is_other = |node| match self.nodes.parent_kind(node) {
+                        AstKind::UpdateExpression(_) => false,
+                        AstKind::AssignmentExpression(it) => {
+                            matches!(it.operator, AssignmentOperator::Assign)
+                                || it.operator.is_logical()
+                        }
+                        _ => true,
+                    };
+                    it.is_write() && is_other(it.node_id())
+                });
+                match self.lack(first, depth + 1) {
+                    Lack::No if !is_plain => Lack::Maybe,
+                    lack => lack,
+                }
+            }
+            Expression::BinaryExpression(_)
+            | Expression::NewExpression(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::ThisExpression(_)
+            | Expression::UpdateExpression(_) => Lack::No,
+            Expression::UnaryExpression(it) if it.operator != UnaryOperator::Void => Lack::No,
+            it if it.is_function() => Lack::No,
+            _ => Lack::Maybe,
+        }
+    }
+
     /// Adds a function that could test parameters.
     fn add(
         &mut self,
@@ -649,6 +1170,7 @@ impl Reader<'_, '_> {
         parameters: &FormalParameters<'_>,
         can_narrow: bool,
         method: Option<bool>,
+        (returns, signatures): (Option<Span>, Vec<Signature>),
         visit: impl FnOnce(&mut Tests<'_>),
     ) {
         // A function in another one would need a copy in each copy of that.
@@ -656,22 +1178,31 @@ impl Reader<'_, '_> {
             return;
         }
         let mut symbols = Vec::new();
+        let mut assigned = Vec::new();
         let mut places = Vec::new();
         for (index, it) in parameters.items.iter().enumerate() {
             let is_plain = it.initializer.is_none() && it.decorators.is_empty();
             if let BindingPattern::BindingIdentifier(id) = &it.pattern
                 && is_plain
                 && let Some(symbol) = id.symbol_id.get()
-                && !self.scoping.symbol_is_mutated(symbol)
             {
                 symbols.push(symbol);
+                let references = self.scoping.get_resolved_references(symbol);
+                let written = references.filter(|it| it.is_write());
+                let first = written
+                    .map(|it| self.nodes.kind(it.node_id()).span().start)
+                    .min();
+                assigned.push(first);
                 let ty = it.type_annotation.as_ref().filter(|_| can_narrow);
                 places.push(Parameter {
                     index,
                     symbol,
                     ty: ty.map(|it| it.type_annotation.span()),
+                    // Only spaces and comments can come before it.
+                    optional: it.optional.then(|| Span::new(id.span.end, id.span.end)),
+                    is_assigned: first.is_some(),
                     tests: Vec::new(),
-                    is_tested: false,
+                    tested: Vec::new(),
                 });
             }
         }
@@ -679,15 +1210,25 @@ impl Reader<'_, '_> {
             scoping: self.scoping,
             found: symbols.iter().map(|_| Vec::new()).collect(),
             symbols,
+            assigned,
+            around: Vec::new(),
         };
         visit(&mut tests);
         let parameters: Vec<Parameter> = places
             .into_iter()
             .zip(tests.found)
-            .map(|(it, tests)| Parameter {
-                is_tested: !tests.is_empty(),
-                tests,
-                ..it
+            .map(|(it, tests)| {
+                let mut tested: Vec<Test> = Vec::new();
+                for (_, test) in &tests {
+                    if !tested.contains(test) {
+                        tested.push(*test);
+                    }
+                }
+                Parameter {
+                    tests,
+                    tested,
+                    ..it
+                }
             })
             .collect();
         if !parameters.is_empty() {
@@ -699,21 +1240,30 @@ impl Reader<'_, '_> {
                 parameters,
                 method,
                 is_exported: self.is_exported,
+                returns,
+                signatures,
             });
         }
     }
 
     fn add_function(&mut self, it: &Function<'_>, whole: Span) {
         let Some(id) = &it.id else { return };
+        if self.depth > 0 {
+            return;
+        }
         if it.body.is_none() {
-            self.overloaded.insert(id.name.to_string());
-        } else if !self.overloaded.contains(id.name.as_str()) {
+            let signature = signature(id.span, it);
+            let signatures = self.overloaded.entry(id.name.to_string()).or_default();
+            signatures.push(signature);
+        } else {
+            let signatures = self.overloaded.remove(id.name.as_str());
             self.add(
                 (&id.name, id.span),
                 whole,
                 &it.params,
                 it.type_parameters.is_none(),
                 None,
+                (returned(it), signatures.unwrap_or_default()),
                 |tests| tests.visit_function_body(it.body.as_ref().expect("it has one")),
             );
         }
@@ -730,17 +1280,18 @@ impl Reader<'_, '_> {
             return;
         }
         let name = (id.name.as_str(), id.span);
+        let none = (None, Vec::new());
         match &declarator.init {
             Some(Expression::ArrowFunctionExpression(it)) => {
                 let can_narrow = it.type_parameters.is_none();
-                self.add(name, whole, &it.params, can_narrow, None, |tests| {
+                self.add(name, whole, &it.params, can_narrow, None, none, |tests| {
                     tests.visit_arrow_function_body(&it.body);
                 });
             }
             Some(Expression::FunctionExpression(it)) if it.id.is_none() => {
                 if let Some(body) = &it.body {
                     let can_narrow = it.type_parameters.is_none();
-                    self.add(name, whole, &it.params, can_narrow, None, |tests| {
+                    self.add(name, whole, &it.params, can_narrow, None, none, |tests| {
                         tests.visit_function_body(body);
                     });
                 }
@@ -756,10 +1307,19 @@ impl Reader<'_, '_> {
         let PropertyKey::StaticIdentifier(key) = &it.key else {
             return;
         };
+        let is_abstract = it.r#type == MethodDefinitionType::TSAbstractMethodDefinition;
         let Some(body) = &it.value.body else {
-            self.program.defined.insert(key.name.to_string());
+            if is_abstract || it.optional || self.is_declared {
+                self.program.defined.insert(key.name.to_string());
+            } else {
+                let signature = signature(key.span, &it.value);
+                self.signatures.push((key.name.to_string(), signature));
+            }
             return;
         };
+        let signatures = std::mem::take(&mut self.signatures).into_iter();
+        let signatures = signatures.filter(|(name, _)| *name == *key.name.as_str());
+        let signatures = signatures.map(|it| it.1).collect();
         let is_plain = it.kind == MethodDefinitionKind::Method
             && !it.r#static
             && !it.optional
@@ -777,6 +1337,7 @@ impl Reader<'_, '_> {
             &it.value.params,
             can_narrow,
             Some(is_private),
+            (returned(&it.value), signatures),
             |tests| tests.visit_function_body(body),
         );
     }
@@ -836,6 +1397,8 @@ impl<'a> Visit<'a> for Reader<'_, '_> {
         let outer = self
             .class
             .replace((is_private, it.type_parameters.is_some()));
+        self.is_declared = it.declare;
+        self.signatures.clear();
         let mut names: FxHashSet<String> = FxHashSet::default();
         for element in &it.body.body {
             if let Some(name) = element.property_key().and_then(PropertyKey::static_name) {
@@ -913,17 +1476,9 @@ impl<'a> Visit<'a> for Reader<'_, '_> {
             let mut is_spread = false;
             let arguments = it.arguments.iter().map(|it| {
                 is_spread |= it.is_spread();
-                match it {
-                    _ if is_spread => Passed::Unknown,
-                    Argument::ArrayExpression(_) => Passed::Array,
-                    Argument::Identifier(id) => {
-                        let symbol = id
-                            .reference_id
-                            .get()
-                            .and_then(|it| self.scoping.get_reference(it).symbol_id());
-                        Passed::At(id.span, symbol)
-                    }
-                    it => Passed::At(it.span(), None),
+                match it.as_expression() {
+                    Some(it) if !is_spread => self.passed(it),
+                    _ => Passed::Unknown,
                 }
             });
             let arguments = arguments.collect();
