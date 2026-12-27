@@ -388,6 +388,21 @@ fn copies_of_generic_classes() {
     }
 }
 
+/// Classes that functions make of the class they are given are structs too.
+#[test]
+fn mixins() {
+    let source = repo().join("tests/native/fixtures/structs-mixins-typed/input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    let start = text.find("struct Entity {").expect("Entity is a struct");
+    let fields = &text[start..start + text[start..].find('}').unwrap()];
+    for name in ["id", "name", "x", "y", "health"] {
+        assert!(
+            fields.contains(&format!(" {name}: ")),
+            "no {name} in {fields}"
+        );
+    }
+}
+
 /// A result that is passed on as one of another type doesn't make both one struct.
 #[test]
 fn results_of_several_types() {
@@ -412,6 +427,8 @@ fn methods_of_lists_keep_instances_typed() {
         ("structs-given-functions", "Item"),
         ("structs-named-fields", "Named"),
         ("structs-join", "Money"),
+        ("classes-as-keys", "Component"),
+        ("classes-as-keys", "Message"),
         ("structs-one-or-many-typed", "Rule"),
         ("structs-one-or-many-typed", "Engine"),
     ] {

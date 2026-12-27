@@ -21,7 +21,7 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    declared_names, function_texts, generics, islands, json_types, one_or_many,
+    declared_names, function_texts, generics, islands, json_types, mixins, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -540,6 +540,8 @@ impl Project {
         let mut workers = project.graph.add_entries(&paths).ok()?;
         let entry = workers.remove(0);
         project.built_from_entries = true;
+        let classes = mixins::declare(project.graph.modules());
+        project.replace_sources(classes);
         project.analyse();
         if project.describe_types() {
             project.analyse();
@@ -578,6 +580,20 @@ impl Project {
         Some((project, entry, workers))
     }
 
+    /// Gives the modules at some places other sources. Returns whether there are any.
+    fn replace_sources(&mut self, sources: Vec<(usize, String)>) -> bool {
+        let modules = self.graph.modules();
+        let sources = sources.into_iter();
+        let sources: Vec<_> = sources
+            .map(|(place, source)| (modules[place].path.clone(), source))
+            .collect();
+        let has_any = !sources.is_empty();
+        for (path, source) in sources {
+            self.graph.set_source(&path, Some(source));
+        }
+        has_any
+    }
+
     /// Writes the types of variables, and those that calls of `JSON.parse` are declared to return,
     /// into their modules. Returns whether there are any.
     fn describe_types(&mut self) -> bool {
@@ -586,16 +602,8 @@ impl Project {
             return false;
         }
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());
-        let mut has_any = !split.is_empty();
+        let mut has_any = self.replace_sources(split);
         if has_any {
-            let modules = self.graph.modules();
-            let sources = split.into_iter();
-            let sources: Vec<_> = sources
-                .map(|(place, source)| (modules[place].path.clone(), source))
-                .collect();
-            for (path, source) in sources {
-                self.graph.set_source(&path, Some(source));
-            }
             self.analyse();
         }
         for index in 0..2 {

@@ -1148,6 +1148,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   doesn't know use the original. Methods are only copied if no other object can stand in for one of
   their class, functions only at the top of a module, and nothing of a module whose exports the
   program can list is copied for other modules.
+- `class Player extends Named(Entity)`, where all that `Named` does is return a class that extends
+  its parameter, extends a class that is declared right before it instead, `Named$mixin_0`
+  (`mixins.rs` in `trioxide`). Each call makes a class of its own in JavaScript too, so only its
+  name differs. Programs that could see that, because they ask for prototypes or use `Player` as
+  a value, stay as they are. The function can be in another module if the class uses none of that
+  module's variables.
+- The constructor of an object can be the key of a `Map` or `Set`, as in
+  `parts.set(part.constructor, part)`. It may come out again somewhere else, so built-in classes
+  only count as unchanged if nothing in the program does more with a `prototype` than to read it,
+  or assigns a property called like one of their functions, such as `from` (`intrinsics.rs`).
+  Doing that to a class or an object that the program names is fine.
 - `new this.constructor(…)` makes structs. The classes that the object can be of are then
   constructed with any arguments, which are checked (`structs/class_values.rs`).
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
