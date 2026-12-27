@@ -20,7 +20,6 @@ use rustc_hash::FxHashMap;
 use self::dense::Dense;
 pub use self::{
     bigint::OptionalBigInt,
-    callbacks::JoinedText,
     changes::ListPart,
     integer::{OptionalInteger, is_at_least, is_at_most, is_greater, is_less},
     view::Elements,

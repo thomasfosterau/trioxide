@@ -10,8 +10,11 @@ use oxc_semantic::SymbolFlags;
 use oxc_syntax::{node::NodeId, operator::BinaryOperator, symbol::SymbolId};
 
 use super::{
-    Cut, Ex, Integer, Kind, Lowerer, Stored, Unit, assign::Place, expression::returned, quote,
-    tag_of,
+    Cut, Ex, Integer, Kind, Lowerer, Stored, Unit,
+    assign::Place,
+    expression::returned,
+    quote, tag_of,
+    writers::{TextPart, codes, is_written, written},
 };
 use crate::analysis::{Capture, Storage, Type};
 
@@ -25,8 +28,15 @@ impl Ex {
     }
 
     /// The concatenation of code for `js::Part`s, evaluated in order.
-    pub(super) fn concatenation(parts: Vec<String>) -> Self {
-        let code = format!("js::concat(&[{}])?", parts.join(", "));
+    pub(super) fn concatenation(parts: Vec<TextPart>) -> Self {
+        let code = if is_written(&parts) {
+            format!(
+                "({{ let joined_text = &mut js::TextWriter::new(); {} joined_text.finish()? }})",
+                written(&parts)
+            )
+        } else {
+            format!("js::concat(&[{}])?", codes(&parts))
+        };
         Self {
             parts: Some(parts),
             ..Self::string(code)
@@ -36,7 +46,7 @@ impl Ex {
     /// `ToString` of a Number.
     pub(super) fn number_text(number: &str) -> Self {
         Self {
-            parts: Some(vec![format!("js::Part::number({number})")]),
+            parts: Some(vec![format!("js::Part::number({number})").into()]),
             ..Self::string(format!("js::number_to_string({number})"))
         }
     }
@@ -45,20 +55,25 @@ impl Ex {
     /// only does that.
     pub(super) fn added_to(&self, held: &Self) -> Option<String> {
         let (first, rest) = self.parts.as_ref()?.split_first()?;
-        (held.parts.is_none() && held.string_parts("to_text") == [first.as_str()])
-            .then(|| rest.join(", "))
+        (held.parts.is_none() && codes(&held.string_parts("to_text")) == first.code)
+            .then(|| codes(rest))
     }
 
     /// The code for what this adds to the end of the variable `name`, if it only does that.
-    pub(super) fn added_to_variable(&self, name: &str) -> Option<String> {
+    pub(super) fn added_to_variable(&self, name: &str) -> Option<&[TextPart]> {
+        let rest = self.parts_after(name)?;
+        (!has_word(&codes(rest), name)).then_some(rest)
+    }
+
+    /// The parts after the variable `name`, if this starts with that.
+    pub(super) fn parts_after(&self, name: &str) -> Option<&[TextPart]> {
         let (first, rest) = self.parts.as_ref()?.split_first()?;
-        let rest = rest.join(", ");
         let is_first = [
             format!("js::Part::text(&{name})"),
             format!("js::Part::optional(&{name})"),
         ]
-        .contains(first);
-        (is_first && !has_word(&rest, name)).then_some(rest)
+        .contains(&first.code);
+        is_first.then_some(rest)
     }
 
     /// The code for what this adds before and after the String of the variable `name`, if it only
@@ -71,15 +86,15 @@ impl Ex {
         );
         let index = parts
             .iter()
-            .position(|part| *part == text || *part == optional)?;
-        let (before, after) = (parts[..index].join(", "), parts[index + 1..].join(", "));
+            .position(|part| part.code == text || part.code == optional)?;
+        let (before, after) = (codes(&parts[..index]), codes(&parts[index + 1..]));
         (!has_word(&before, name) && !has_word(&after, name)).then_some((before, after))
     }
 
     /// Whether this concatenation is the same as `other`, or the other way around, without making
     /// a String of it.
     pub(super) fn concatenation_is(&self, other: &Self, is_first: bool) -> Option<String> {
-        let parts = self.parts.as_ref()?.join(", ");
+        let parts = codes(self.parts.as_ref()?);
         if !matches!(other.ty, Type::String | Type::OptionalString) || other.text.is_some() {
             return None;
         }
@@ -116,7 +131,8 @@ impl Ex {
                 "js::StackText::new().{method}({text}, {arguments})"
             ));
         }
-        let parts = self.parts.as_ref()?.join(", ");
+        let parts = self.parts.as_ref().filter(|it| !is_written(it))?;
+        let parts = codes(parts);
         Some(format!("js::StackText::new().concat(&[{parts}])?"))
     }
 
@@ -228,23 +244,27 @@ impl Ex {
 
     /// The `js::Part`s that this adds to a String. `convert` is what converts a value that
     /// isn't primitive.
-    pub(super) fn string_parts(&self, convert: &str) -> Vec<String> {
+    pub(super) fn string_parts(&self, convert: &str) -> Vec<TextPart> {
         if let Some(parts) = &self.parts {
             return parts.clone();
         }
         if let Some(text) = &self.text {
-            return vec![format!("js::Part::ascii({text})")];
+            return vec![format!("js::Part::ascii({text})").into()];
         }
         if let Some(unit) = &self.unit {
             let otherwise = if unit.or_empty { "" } else { "undefined" };
-            return vec![format!("js::Part::unit({}, {otherwise:?})", unit.code)];
+            return vec![format!("js::Part::unit({}, {otherwise:?})", unit.code).into()];
         }
-        vec![match self.ty {
+        let code = match self.ty {
             Type::String => format!("js::Part::text({})", self.string_ref()),
             Type::Number => format!("js::Part::number({})", self.code),
             Type::Boolean => format!("js::Part::boolean({})", self.code),
             Type::OptionalString => format!("js::Part::optional({})", self.string_ref()),
             _ => format!("js::Part::text(&{})", self.converted(convert)),
+        };
+        vec![TextPart {
+            code,
+            written: self.written.as_deref().map(str::to_owned),
         }]
     }
 }
@@ -294,7 +314,7 @@ fn single_unit(text: &str) -> Option<String> {
 
 impl<'a> Lowerer<'_, 'a> {
     /// The variable that a concatenation starts with.
-    fn first_of(&self, mut it: &Expression<'a>) -> Option<SymbolId> {
+    pub(super) fn first_of(&self, mut it: &Expression<'a>) -> Option<SymbolId> {
         loop {
             it = match it.without_parentheses() {
                 Expression::BinaryExpression(sum) if sum.operator == BinaryOperator::Addition => {
@@ -398,7 +418,10 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let name = self.name(Capture::Symbol(*symbol));
         match value.added_to_variable(&name) {
-            Some(added) => Ex::string(format!("js::appended({name}, &[{added}])?")),
+            Some(added) => {
+                let added = codes(added);
+                Ex::string(format!("js::appended({name}, &[{added}])?"))
+            }
             None => value,
         }
     }
@@ -427,7 +450,8 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let added = value.added_to(&held)?;
-        let is_simple = |part: &String| {
+        let is_simple = |part: &TextPart| {
+            let part = &part.code;
             part.starts_with("js::Part::ascii(")
                 || part
                     .split_once('(')
@@ -458,7 +482,7 @@ impl<'a> Lowerer<'_, 'a> {
                 "{{ let {x} = {}; let {y} = {}; js::concat(&[js::Part::text(&js::to_text(&{x})?), {}])? }}",
                 left.owned(),
                 right.represented_as(right.ty),
-                bound.string_parts("to_text").join(", ")
+                codes(&bound.string_parts("to_text"))
             ));
         }
         let mut parts = left.string_parts("to_text");
@@ -473,11 +497,12 @@ impl<'a> Lowerer<'_, 'a> {
             if let Some(cooked) = quasi.value.cooked
                 && !cooked.is_empty()
             {
-                parts.push(match cooked.as_str() {
+                let part = match cooked.as_str() {
                     Some(text) if text.is_ascii() => format!("js::Part::ascii({})", quote(text)),
                     Some(text) => format!("js::Part::text(&js::text!({}))", quote(text)),
                     None => format!("js::Part::text(&{})", super::units(cooked)),
-                });
+                };
+                parts.push(part.into());
             }
             if let Some(expression) = it.expressions.get(index) {
                 let mut value = self.primitive(expression);
@@ -603,7 +628,7 @@ impl<'a> Lowerer<'_, 'a> {
         if check.is_empty()
             && let Some(parts) = &object.parts
         {
-            let length = format!("js::concatenation_length(&[{}])?", parts.join(", "));
+            let length = format!("js::concatenation_length(&[{}])?", codes(parts));
             return Some(Ex::integer(Integer::Unsigned(length)));
         }
         let around = self.view(&it.object).unwrap_or_else(|| object.place());
@@ -732,7 +757,7 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex {
             parts: cut.as_ref().filter(|_| is_unchanged).map(|it| {
                 let (method, text) = (it.method, operands[0].string_ref());
-                vec![format!("js::Part::{method}({text}, {})", it.arguments)]
+                vec![format!("js::Part::{method}({text}, {})", it.arguments).into()]
             }),
             cut,
             ..returned(method.returns(&types), around.wrap(&code))

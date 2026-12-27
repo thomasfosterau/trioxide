@@ -15,6 +15,7 @@ const RESERVED: &[&str] = &[
     "yields",
     "returned",
     "joined_text",
+    "text_start",
     "this",
     "arguments",
     "argument_count",

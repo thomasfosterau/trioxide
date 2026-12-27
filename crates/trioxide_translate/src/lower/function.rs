@@ -1273,6 +1273,29 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     fn direct_code(&mut self, id: NodeId, code: Code<'_, 'a>, function: &Direct, receiver: Type) {
+        let names = self.names;
+        let Some(writer) = names.writers[self.place].get(&id) else {
+            return self.direct_copy(id, code, function, receiver, false);
+        };
+        // How its variables are held is found out anew.
+        let (borrowed, units) = (self.borrowed.clone(), self.units.clone());
+        self.direct_copy(id, code, function, receiver, false);
+        (self.borrowed, self.units) = (borrowed, units);
+        self.text_variables.clone_from(&writer.variables);
+        self.direct_copy(id, code, function, receiver, true);
+        self.text_variables.clear();
+    }
+
+    /// Lowers a function that direct calls call, or its [copy](super::writers) that adds what it
+    /// returns to a text.
+    fn direct_copy(
+        &mut self,
+        id: NodeId,
+        code: Code<'_, 'a>,
+        function: &Direct,
+        receiver: Type,
+        is_writer: bool,
+    ) {
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&id];
         let body = Body {
@@ -1284,10 +1307,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             makes: self.makers.get(&id).copied(),
+            is_joined: is_writer,
+            is_writer,
             ..Body::PLAIN
         };
         let mut signature = Vec::new();
         let mut types = Vec::new();
+        let earlier_items = self.items.len();
         if function.is_method() {
             types.push(format!("&{}", self.representation(receiver)));
             signature.push(format!("this: {}", types[0]));
@@ -1383,6 +1409,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.starting_function(id, &name, public, &types, function, suspends);
             return;
         }
+        if is_writer {
+            // Its closures and objects have the functions that the first copy made.
+            let items = self.items.split_off(earlier_items);
+            let is_whole = self.items.contains(&items)
+                // It returns from a Rust closure, or keeps what it returns.
+                && !code.contains("js::Abrupt")
+                && !code.contains("returned");
+            self.writer_function(id, &signature, public, is_whole.then_some(code));
+            return;
+        }
         if function.passes().is_some() {
             self.object_function((self.place, id), &name, public, &types);
         }
@@ -1394,6 +1430,42 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let _ = write!(
             self.items,
             "\n{public}fn {name}({}) -> js::Completion{returns} {{ {depth} {code} }}\n",
+            signature.join(", ")
+        );
+    }
+
+    /// The copy of a function that adds what it returns to a text.
+    fn writer_function(
+        &mut self,
+        id: NodeId,
+        signature: &[String],
+        public: &str,
+        code: Option<String>,
+    ) {
+        let writer = &self.names.writers[self.place][&id].name;
+        let mut code = code.unwrap_or_else(|| {
+            let names = signature.iter().filter_map(|it| it.split_once(':'));
+            let names = names.map(|(name, _)| name.trim_start_matches("mut "));
+            let arguments: Vec<&str> = names.collect();
+            format!(
+                "let text = self::{}({})?; joined_text.concat(&[js::Part::text(&text)]); Ok(())",
+                self.names.direct[self.place][&id],
+                arguments.join(", ")
+            )
+        });
+        if code.contains("text_start") {
+            code.insert_str(0, "let text_start = joined_text.mark(); ");
+        }
+        let depth = if is_leaf(&code) {
+            ""
+        } else {
+            "let _depth = js::Depth::enter()?;"
+        };
+        let mut signature = signature.to_vec();
+        signature.push("joined_text: &mut js::TextWriter".to_owned());
+        let _ = write!(
+            self.items,
+            "\n{public}fn {writer}({}) -> js::Completion<()> {{ {depth} {code} }}\n",
             signature.join(", ")
         );
     }

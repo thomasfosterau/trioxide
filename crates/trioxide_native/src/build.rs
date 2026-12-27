@@ -623,6 +623,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ("tag.rs", include_str!("../../trioxide_ecma/src/tag.rs")),
     ("task.rs", include_str!("../../trioxide_ecma/src/task.rs")),
     ("text.rs", include_str!("../../trioxide_ecma/src/text.rs")),
+    (
+        "text_writer.rs",
+        include_str!("../../trioxide_ecma/src/text_writer.rs"),
+    ),
     ("thin.rs", include_str!("../../trioxide_ecma/src/thin.rs")),
     (
         "thread.rs",

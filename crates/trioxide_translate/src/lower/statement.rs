@@ -188,6 +188,11 @@ impl<'a> Lowerer<'_, 'a> {
             Statement::ExpressionStatement(_) | Statement::IfStatement(_)
                 if self.is_error_statement(statement) => {}
             Statement::ExpressionStatement(it)
+                if let Some(code) = self.add_to_text(&it.expression) =>
+            {
+                let _ = writeln!(out, "{code}");
+            }
+            Statement::ExpressionStatement(it)
                 if let Some(name) = own_method(&it.expression)
                     && let Some(receiver) = self.receiver_of(self.frame) =>
             {
@@ -346,6 +351,13 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 continue;
             };
+            if let Some(symbol) = id
+                && self.is_in_text(symbol)
+            {
+                let code = self.start_text(init);
+                let _ = writeln!(out, "{code}");
+                continue;
+            }
             if let Some(symbol) = id
                 && let Some(variable) = self.variable(symbol)
                 && variable.storage == Storage::Constant
@@ -1386,7 +1398,9 @@ impl<'a> Lowerer<'_, 'a> {
             };
             // A boundary keeps a `js::Value`, or the function what it returns.
             let result = match self.body.returns {
-                _ if self.body.is_joined && !self.is_in_boundary() => self.joined_element(&result),
+                _ if self.body.is_joined && !self.is_in_boundary() => {
+                    format!("{{ {} }}", self.joined_element(&result))
+                }
                 _ if self.keeps_result() && !self.is_in_boundary() => {
                     "returned.take().unwrap()".to_owned()
                 }

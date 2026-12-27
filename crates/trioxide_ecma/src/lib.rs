@@ -76,6 +76,7 @@ mod table;
 mod tag;
 mod task;
 mod text;
+mod text_writer;
 mod thin;
 mod thread;
 mod trace;
@@ -123,8 +124,8 @@ pub use self::{
         own_date::OwnDate,
         regexp::{
             Matcher, RegExp, is_at_edge, position_of, regexp_create, regexp_exec_in,
-            regexp_literal, regexp_match_all_in, regexp_match_in, regexp_split_in, regexp_test_in,
-            unit_table,
+            regexp_is_match_in, regexp_literal, regexp_match_all_in, regexp_match_in,
+            regexp_split_in, regexp_test_in, unit_table,
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
@@ -206,9 +207,9 @@ pub use self::{
         shared_symbol,
     },
     list::{
-        Elements, JoinedText, List, ListIteration, ListKey, ListPart, OptionalBigInt,
-        OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, added, array_length,
-        is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
+        Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,
+        OptionalInteger, OptionalNumber, OptionalString, added, array_length, is_at_least,
+        is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
@@ -245,6 +246,7 @@ pub use self::{
         known_string, owned_string_of, owned_to_string, owned_to_text, string_of, surround,
         to_text, unit_of,
     },
+    text_writer::{TextWriter, append_written},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
         start_worker,

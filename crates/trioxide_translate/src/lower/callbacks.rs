@@ -11,6 +11,7 @@ use super::{
     expression::returned,
     quote,
     structs::{lent, method_receiver, stored_element},
+    writers::written,
 };
 use crate::{
     analysis::Type,
@@ -178,8 +179,17 @@ impl<'a> Lowerer<'_, 'a> {
             }
             ListMethod::FlatMap => format!("flat_map_to_values({closure})"),
             ListMethod::Map if let Some(separator) = separator => {
-                let _ = write!(code, "{list}.map_joined({separator}, {closure})? }}");
-                return Some(Ex::string(code));
+                return Some(Ex {
+                    written: Some(
+                        format!(
+                            "{code}{list}.write_joined(joined_text, {separator}, {closure})? }}"
+                        )
+                        .into(),
+                    ),
+                    ..Ex::string(format!(
+                        "{code}{list}.map_joined({separator}, {closure})? }}"
+                    ))
+                });
             }
             ListMethod::Map if let Some(mapped) = mapped => {
                 let name = self.type_name(mapped.of);
@@ -371,7 +381,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.body = body;
         self.jumps = jumps;
         if is_joined {
-            signature.push("joined_text: &mut js::JoinedText<'_>".to_owned());
+            signature.push("joined_text: &mut js::TextWriter".to_owned());
         }
         (signature.join(", "), task)
     }
@@ -413,8 +423,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// The same for a value.
     pub(super) fn joined_element(&self, value: &Ex) -> String {
         if matches!(value.ty, Type::String | Type::Number | Type::Boolean) {
-            let parts = value.string_parts("to_text").join(", ");
-            return format!("joined_text.concat(&[{parts}])");
+            return written(&value.string_parts("to_text"));
         }
         let value = value.represented_as(self.body.returns);
         format!("joined_text.add(&{value})?")
@@ -432,12 +441,22 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Results::Condition if !self.is_in_boundary() => self.condition(value),
             _ => {
+                if let Some(rest) = self.rest_of_text(value) {
+                    let _ = write!(out, "{rest}");
+                    return "()".to_owned();
+                }
                 let consumed = self.consumed.len();
                 if !self.is_in_boundary() && !self.body.suspends() {
                     self.consume(value);
                 }
                 if self.body.is_joined && !self.is_in_boundary() {
                     let code = self.joined_result(value);
+                    let code = if self.body.is_writer && !self.text_variables.is_empty() {
+                        format!("joined_text.cut(text_start); {code}")
+                    } else {
+                        code
+                    };
+                    let code = format!("{{ {code} }}");
                     self.consumed.truncate(consumed);
                     return code;
                 }

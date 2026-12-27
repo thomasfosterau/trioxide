@@ -9,7 +9,10 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Ex, Lowerer};
+use super::{
+    Ex, Lowerer,
+    writers::{codes, is_written},
+};
 use crate::{
     analysis::{Type, Variable},
     globals::GlobalFunction,
@@ -45,7 +48,8 @@ impl Lowerer<'_, '_> {
                 "{own}let mut {place} = js::StackText::new(); let {name} = {place}.{method}({text}, {arguments});"
             ));
         }
-        let parts = value.parts.as_ref()?.join(", ");
+        let parts = value.parts.as_ref().filter(|it| !is_written(it))?;
+        let parts = codes(parts);
         let place = self.temporary(&format!("{name}_place"));
         Some(format!(
             "let mut {place} = js::StackText::new(); let {name} = {place}.concat(&[{parts}])?;"

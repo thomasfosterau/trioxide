@@ -1716,6 +1716,47 @@ impl StringBuilder {
         }
     }
 
+    /// One that goes on with a text, which is empty until [`Self::into_text`] gives it back.
+    pub(crate) fn taking(text: &mut JsString) -> Self {
+        let header = text.header();
+        // SAFETY: the header is there.
+        let is_growing = unsafe {
+            (*header).kind == Kind::Growing && (*header).count == 1 && room_before(header) == 0
+        };
+        if is_growing {
+            return Self::from_growing(mem::replace(text, JsString::empty()));
+        }
+        let size = text.len() << u32::from(text.units().is_wide());
+        let mut builder = Self::with_capacity(roomy(size).max(FIRST_CAPACITY));
+        builder.push_units(text.units());
+        *text = JsString::empty();
+        builder
+    }
+
+    /// The string, with room for more.
+    #[inline]
+    pub(crate) fn into_text(self) -> JsString {
+        if self.length == 0 || self.is_truncated {
+            return self.finish();
+        }
+        self.into_growing()
+    }
+
+    /// A string of what there is, with no more memory than that needs.
+    #[inline]
+    pub(crate) fn copy(&self) -> JsString {
+        match self.length {
+            0 => JsString::empty(),
+            length => JsString::joining(length, iter::once(self.units())),
+        }
+    }
+
+    /// Drops everything, and keeps the memory.
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        (self.length, self.is_wide, self.is_truncated) = (0, false, false);
+    }
+
     /// How many code units there are so far.
     pub(crate) fn len(&self) -> usize {
         self.length
