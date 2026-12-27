@@ -636,17 +636,9 @@ fn set_max_listeners_of(call: &Call<'_>) -> Completion {
 }
 
 /// `EventEmitter.EventEmitterAsyncResource`, which is only there if the program names it.
-fn async_resource(call: &Call<'_>) -> Completion {
-    thread_local!(static CLASS: std::cell::OnceCell<Value> = const { std::cell::OnceCell::new() });
-    if let Some(class) = CLASS.with(|class| class.get().cloned()) {
-        return Ok(class);
-    }
-    let make = optional::part(&"events/asyncResource".into());
-    if make.is_undefined() {
-        return Ok(make);
-    }
-    let class = js::call(&make, &Value::Undefined, std::slice::from_ref(call.this))?;
-    Ok(CLASS.with(|own| own.get_or_init(|| class).clone()))
+#[expect(clippy::unnecessary_wraps, reason = "as all functions")]
+fn async_resource(_: &Call<'_>) -> Completion {
+    Ok(optional::part(&js::text!("events/asyncResource")))
 }
 
 const METHODS: &[(&str, &str, u32, js::Code)] = &[

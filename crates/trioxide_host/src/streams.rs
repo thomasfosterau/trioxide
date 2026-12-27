@@ -4,23 +4,23 @@
 //! structs, which `_readableState` and `_writableState` show. As in Node, streams call their
 //! own methods (`_read`, `emit`, `destroy`) by name, so that a program can replace any.
 
-mod classes;
+pub(crate) mod classes;
 mod failures;
-mod finished;
-mod iterate;
+pub(crate) mod finished;
+pub(crate) mod iterate;
 mod legacy;
 mod operators;
 mod pipe;
-mod pipeline;
+pub(crate) mod pipeline;
 mod readable;
 mod state;
+mod web;
 mod writable;
 
 use trioxide_ecma::{
     self as js, Binding, Call, Completion, FunctionKind, Instance, PropertyKey, Value,
 };
 
-pub use self::classes::exports;
 #[cfg(all(
     any(feature = "process_input", feature = "worker_stdio"),
     not(feature = "http1")
@@ -28,6 +28,7 @@ pub use self::classes::exports;
 pub(crate) use self::classes::readable_class;
 #[cfg(any(feature = "compression", feature = "net"))]
 pub(crate) use self::classes::{Class, constructed_by};
+pub use self::classes::{exports, promises as promises_exports};
 #[cfg(feature = "process_output")]
 pub(crate) use self::classes::{start_writable_side, writable_class};
 #[cfg(not(feature = "http1"))]
@@ -45,7 +46,6 @@ pub(crate) use self::{
 use crate::{
     buffer,
     functions::{function_of, is_function},
-    optional,
 };
 
 type Readable = Instance<ReadableState>;
@@ -145,11 +145,6 @@ pub(crate) fn waiting_chunks(stream: &Value) -> Completion<Vec<(Value, Value)>> 
 #[cold]
 fn not_a_stream() -> js::Throw {
     js::type_error("The value is not a stream")
-}
-
-/// `streams/web`, or `undefined` if the program has no web streams.
-fn web() -> Value {
-    optional::part(&js::text!("streams/web"))
 }
 
 /// How much of a buffer a chunk takes.

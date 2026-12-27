@@ -881,6 +881,25 @@ fn new_signal() -> Object {
     Object::with_slots(Some(prototype), Slots::EventTarget(Box::new(target)))
 }
 
+/// Whether a value is an `AbortSignal`.
+pub fn is_abort_signal(value: &Value) -> bool {
+    value.as_object().and_then(signal_of).is_some()
+}
+
+/// The signal of a new `AbortController`.
+pub fn new_abort_signal() -> Value {
+    new_signal().into()
+}
+
+/// Aborts a signal, as its `AbortController` does.
+pub fn abort_signal(signal: &Value, reason: Value) {
+    if let Value::Object(signal) = signal
+        && !signal_of(signal).is_some_and(Signal::is_aborted)
+    {
+        abort(signal, &reason_or_default(reason));
+    }
+}
+
 /// The reason for `abort(reason)`.
 fn reason_or_default(reason: Value) -> Value {
     match reason {

@@ -743,6 +743,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/asymmetric/rsa.rs"),
     ),
     (
+        "async_resource.rs",
+        include_str!("../../trioxide_host/src/async_resource.rs"),
+    ),
+    (
         "async_hooks.rs",
         include_str!("../../trioxide_host/src/async_hooks.rs"),
     ),
@@ -913,6 +917,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "domain.rs",
         include_str!("../../trioxide_host/src/domain.rs"),
+    ),
+    (
+        "duplexify.rs",
+        include_str!("../../trioxide_host/src/duplexify.rs"),
     ),
     (
         "errors.rs",
@@ -1246,6 +1254,58 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "workers.rs",
         include_str!("../../trioxide_host/src/workers.rs"),
     ),
+    (
+        "web_adapters.rs",
+        include_str!("../../trioxide_host/src/web_adapters.rs"),
+    ),
+    (
+        "web_classes.rs",
+        include_str!("../../trioxide_host/src/web_classes.rs"),
+    ),
+    (
+        "web_streams.rs",
+        include_str!("../../trioxide_host/src/web_streams.rs"),
+    ),
+    (
+        "web_streams/bytes.rs",
+        include_str!("../../trioxide_host/src/web_streams/bytes.rs"),
+    ),
+    (
+        "web_streams/common.rs",
+        include_str!("../../trioxide_host/src/web_streams/common.rs"),
+    ),
+    (
+        "web_streams/iterate.rs",
+        include_str!("../../trioxide_host/src/web_streams/iterate.rs"),
+    ),
+    (
+        "web_streams/pipe.rs",
+        include_str!("../../trioxide_host/src/web_streams/pipe.rs"),
+    ),
+    (
+        "web_streams/readable.rs",
+        include_str!("../../trioxide_host/src/web_streams/readable.rs"),
+    ),
+    (
+        "web_streams/reader.rs",
+        include_str!("../../trioxide_host/src/web_streams/reader.rs"),
+    ),
+    (
+        "web_streams/tee.rs",
+        include_str!("../../trioxide_host/src/web_streams/tee.rs"),
+    ),
+    (
+        "web_streams/transform.rs",
+        include_str!("../../trioxide_host/src/web_streams/transform.rs"),
+    ),
+    (
+        "web_streams/writable.rs",
+        include_str!("../../trioxide_host/src/web_streams/writable.rs"),
+    ),
+    (
+        "web_transfer.rs",
+        include_str!("../../trioxide_host/src/web_transfer.rs"),
+    ),
     ("x509.rs", include_str!("../../trioxide_host/src/x509.rs")),
     (
         "x509/site.rs",
@@ -1262,6 +1322,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/digest.rs"),
     ),
     ("dns.rs", include_str!("../../trioxide_host/src/dns.rs")),
+    (
+        "stream_consumers.rs",
+        include_str!("../../trioxide_host/src/stream_consumers.rs"),
+    ),
     (
         "streams.rs",
         include_str!("../../trioxide_host/src/streams.rs"),
@@ -1305,6 +1369,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "streams/legacy.rs",
         include_str!("../../trioxide_host/src/streams/legacy.rs"),
+    ),
+    (
+        "streams/web.rs",
+        include_str!("../../trioxide_host/src/streams/web.rs"),
     ),
     (
         "streams/writable.rs",

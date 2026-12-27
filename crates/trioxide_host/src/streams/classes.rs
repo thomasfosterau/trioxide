@@ -29,11 +29,11 @@ pub(crate) struct Class {
 }
 
 /// The classes, which each thread has once.
-pub(super) struct Classes {
+pub(crate) struct Classes {
     stream: Class,
-    pub(super) readable: Class,
-    writable: Class,
-    duplex: Class,
+    pub(crate) readable: Class,
+    pub(crate) writable: Class,
+    pub(crate) duplex: Class,
     transform: Class,
     pub(super) pass_through: Class,
     duplex_side: Class,
@@ -54,7 +54,7 @@ thread_local! {
     static WRITTEN: Symbol = Symbol::new(Some("Callback".into()));
 }
 
-pub(super) fn classes() -> Completion<Rc<Classes>> {
+pub(crate) fn classes() -> Completion<Rc<Classes>> {
     if let Some(classes) = CLASSES.with(|own| own.get().cloned()) {
         return Ok(classes);
     }
@@ -1288,4 +1288,12 @@ fn fill_stream(made: &Classes) -> Completion<()> {
 /// `Stream`, which is what `node:stream` exports.
 pub fn exports(_: &Call<'_>) -> Completion {
     Ok((&classes()?.stream.constructor).into())
+}
+
+/// `node:stream/promises`.
+pub fn promises(_: &Call<'_>) -> Completion {
+    js::get_v_at(
+        &(&classes()?.stream.constructor).into(),
+        js::site!("promises"),
+    )
 }

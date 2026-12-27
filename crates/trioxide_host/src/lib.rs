@@ -28,6 +28,7 @@
     feature = "messaging",
     feature = "process",
     feature = "tls",
+    feature = "web_streams",
     feature = "worker_threads"
 ))]
 mod access;
@@ -39,6 +40,8 @@ pub mod asymmetric;
 pub mod async_context;
 #[cfg(feature = "async_hooks")]
 pub mod async_hooks;
+#[cfg(feature = "async_resource")]
+pub mod async_resource;
 #[cfg(feature = "blocklist")]
 pub mod blocklist;
 #[cfg(feature = "brotli")]
@@ -105,6 +108,8 @@ pub mod digest;
 pub mod dns;
 #[cfg(feature = "domain")]
 pub mod domain;
+#[cfg(feature = "duplexify")]
+pub mod duplexify;
 pub mod errors;
 #[cfg(feature = "events")]
 pub mod events;
@@ -116,7 +121,7 @@ mod failure;
 pub mod file_url;
 #[cfg(feature = "fs")]
 pub mod fs;
-#[cfg(any(feature = "events", feature = "streams"))]
+#[cfg(any(feature = "events", feature = "streams", feature = "web_streams"))]
 mod functions;
 #[cfg(feature = "glob")]
 pub mod glob;
@@ -198,6 +203,8 @@ pub mod readline;
 pub mod roots;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(feature = "stream_consumers")]
+pub mod stream_consumers;
 #[cfg(feature = "streams")]
 pub mod streams;
 #[cfg(feature = "string_decoder")]
@@ -228,10 +235,18 @@ pub mod v8;
 pub mod warning;
 #[cfg(feature = "watch")]
 pub mod watch;
+#[cfg(feature = "web_adapters")]
+pub mod web_adapters;
+#[cfg(feature = "web_classes")]
+pub mod web_classes;
 #[cfg(feature = "web_crypto")]
 pub mod web_crypto;
 #[cfg(feature = "web_keys")]
 pub use web_crypto::keys as web_keys;
+#[cfg(feature = "web_streams")]
+pub mod web_streams;
+#[cfg(feature = "web_transfer")]
+pub mod web_transfer;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 #[cfg(feature = "worker_threads")]
