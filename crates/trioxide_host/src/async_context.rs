@@ -46,5 +46,5 @@ pub fn end(call: &Call<'_>) -> Completion {
 
 /// `enter(context)`: makes it the current one, and returns the one before.
 pub fn enter(call: &Call<'_>) -> Completion {
-    Ok(js::set_async_context(call.argument(0)))
+    Ok(js::enter_async_context(call.argument(0)))
 }

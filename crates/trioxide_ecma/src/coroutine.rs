@@ -78,6 +78,20 @@ impl Suspension {
     }
 }
 
+thread_local! {
+    /// Whether the body that runs was resumed by a job that does nothing else, and has nothing but
+    /// other bodies between it and the job.
+    static IS_ALL_OF_JOB: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a body that suspended now for something that is ready would be the next to run. Then it
+/// makes no difference if it goes on at once. Hooks hear of the promises, and the context at the
+/// time matters if code can change it for what comes after.
+#[inline]
+fn would_go_on() -> bool {
+    IS_ALL_OF_JOB.get() && promise::is_idle() && context::is_scoped() && !hooks::hears_promises()
+}
+
 /// Suspends once.
 struct Suspend(bool);
 
@@ -130,11 +144,19 @@ impl Coroutine {
 
     /// `Await`.
     pub async fn await_value(&self, value: Value) -> Completion {
+        if would_go_on()
+            && let Some(value) = promise::ready_value(&value)
+        {
+            return Ok(value);
+        }
         function_result(self.suspend(Suspension::Await(value)).await)
     }
 
     /// Lets the jobs run that are waiting, as awaiting a value does that isn't a promise.
     pub async fn turn(&self) {
+        if would_go_on() {
+            return;
+        }
         let _ = self.suspend(Suspension::Turn).await;
     }
 
@@ -599,6 +621,9 @@ impl<T, F: Future<Output = Completion<T>>> Future for Calling<'_, T, F> {
         }
         let (ended, context) = task::ready!(body.poll(cx));
         context::restore(context);
+        if would_go_on() {
+            return Poll::Ready(ended);
+        }
         *result = Some(ended);
         caller.will_suspend(Suspension::Turn);
         Poll::Pending
@@ -705,10 +730,19 @@ impl<F: Future<Output = Completion>> Future for CalledAny<'_, F> {
             let promise = promise::new_promise();
             promise::resolve_promise(&promise, value);
             context::restore(context);
+            let promise = promise.into();
+            if would_go_on()
+                && let Some(value) = promise::ready_value(&promise)
+            {
+                return Poll::Ready(Ok(value));
+            }
             *then = Some(Then::ReturnAwaited);
-            caller.will_suspend(Suspension::Await(promise.into()));
+            caller.will_suspend(Suspension::Await(promise));
         } else {
             context::restore(context);
+            if would_go_on() {
+                return Poll::Ready(ended);
+            }
             *then = Some(Then::Return(ended));
             caller.will_suspend(Suspension::Turn);
         }
@@ -833,6 +867,18 @@ impl Suspended {
 
     /// Runs the body until it next suspends. The body must not be running already.
     fn resume(&self, with: StatementCompletion<Value>) -> Step {
+        self.resume_in(with, false)
+    }
+
+    /// The same, `is_all_of_job` if this is all that a job does.
+    fn resume_in(&self, with: StatementCompletion<Value>, is_all_of_job: bool) -> Step {
+        let outer = IS_ALL_OF_JOB.replace(is_all_of_job);
+        let step = self.go_on(with);
+        IS_ALL_OF_JOB.set(outer);
+        step
+    }
+
+    fn go_on(&self, with: StatementCompletion<Value>) -> Step {
         self.started.set(true);
         let own = &mut *self.body.borrow_mut();
         let channel = &*self.channel.0;
@@ -879,6 +925,17 @@ impl Suspended {
                 && let Some(frame) = calls.frames.pop()
             {
                 let (suspension, ended) = frame.end(function_result(completion));
+                if would_go_on() {
+                    let ended = ended.or_else(|| match &suspension {
+                        Suspension::Await(value) => promise::ready_value(value).map(Ok),
+                        _ => None,
+                    });
+                    if let Some(ended) = ended {
+                        channel.resume_with(ended.map_err(Into::into));
+                        continue;
+                    }
+                    return Step::Suspended(suspension);
+                }
                 calls.result = ended;
                 return Step::Suspended(suspension);
             }
@@ -945,7 +1002,10 @@ fn when_settled(value: &Value, handler: Handler) {
         },
         Ok(_) => unreachable!("PromiseResolve returns an object"),
         // Awaiting it throws at once, but the body is still suspended here.
-        Err(throw) => handler.run(Err(throw)),
+        Err(throw) => match handler {
+            Handler::Await(waiting) => waiting.go_on(Err(throw), false),
+            handler => handler.run(Err(throw)),
+        },
     }
 }
 
@@ -957,9 +1017,13 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
-    /// Runs the function until it waits again or ends.
-    pub(crate) fn go_on(self, with: Completion) {
-        match self.body.resume(with.map_err(Into::into)) {
+    /// Runs the function until it waits again or ends, as all that a job does.
+    pub(crate) fn go_on_in_job(self, with: Completion) {
+        self.go_on(with, true);
+    }
+
+    fn go_on(self, with: Completion, is_all_of_job: bool) {
+        match self.body.resume_in(with.map_err(Into::into), is_all_of_job) {
             Step::Completed(Ok(value)) => promise::resolve_promise(&self.promise, value),
             Step::Completed(Err(throw)) => {
                 promise::reject_promise(&self.promise, throw.into_value());
@@ -988,7 +1052,7 @@ fn start(body: Suspended) -> Value {
         body: Rc::new(body),
         promise: promise.clone(),
     };
-    waiting.go_on(Ok(Value::Undefined));
+    waiting.go_on(Ok(Value::Undefined), false);
     promise.into()
 }
 
