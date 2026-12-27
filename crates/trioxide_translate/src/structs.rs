@@ -5496,8 +5496,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn class_named(&self, module: usize, name: &str) -> Option<usize> {
         let candidates = self.context.candidates.iter().enumerate();
         let named = candidates.filter(|(_, it)| {
-            let id = it.class.and_then(|it| it.id.as_ref());
-            id.is_some_and(|it| it.name == name)
+            it.class.is_some_and(|class| match &class.id {
+                Some(id) => id.name == name,
+                None => {
+                    self.context.modules[it.module]
+                        .scoping
+                        .symbol_name(it.symbol)
+                        == name
+                }
+            })
         });
         let is_library = |module: usize| self.context.modules[module].is_library;
         let (class, _) = named.max_by_key(|(_, it)| {
