@@ -60,19 +60,14 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some(class) = ty.class else {
             return;
         };
-        if self.drop_function(expression) {
+        if self.drop_new(expression) {
             return;
         }
-        let is_new = class >= self.context.candidates.len()
-            && matches!(
-                expression.get_inner_expression(),
-                Expression::ObjectExpression(_)
-            );
         if !self.is_opened(class) && self.is_idle(expression) {
-            self.idle.values.push((class, is_new));
+            self.idle.values.push(class);
             return;
         }
-        if !self.let_out(class, is_new) {
+        if !self.let_out(class) {
             return;
         }
         if self.claimed(expression, self.own_ty(expression)).is_some() {
@@ -84,30 +79,32 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Has the instances of a class or kind be objects for other code, or drops it.
-    pub(super) fn let_out(&mut self, class: usize, is_new: bool) -> bool {
+    pub(super) fn let_out(&mut self, class: usize) -> bool {
         self.note_loose(class);
-        let is_open = !is_new && self.open(class);
+        let is_open = self.open(class);
         if !is_open {
             self.drop_class(Some(class));
         }
         is_open
     }
 
-    /// If this is a function expression, has it make an object. Others of its kind don't have to:
-    /// what they are used for doesn't change if this one is any value.
-    fn drop_function(&mut self, expression: &Expression<'a>) -> bool {
+    /// If this is an object literal or a function expression, has it make an object. Others of its
+    /// kind don't have to: what they are used for doesn't change if this one is any value.
+    fn drop_new(&mut self, expression: &Expression<'a>) -> bool {
         let it = expression.get_inner_expression();
-        let is_function = matches!(
+        let is_new = matches!(
             it,
-            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            Expression::ArrowFunctionExpression(_)
+                | Expression::FunctionExpression(_)
+                | Expression::ObjectExpression(_)
         );
         let place = (self.module, it.node_id());
-        let Some(literal) = self.literals.by_node.get(&place).filter(|_| is_function) else {
+        let Some(literal) = self.literals.by_node.get(&place).filter(|_| is_new) else {
             return false;
         };
         let literal = literal + self.context.candidates.len();
         if self.is_idle(expression) {
-            self.idle.functions.push(literal);
+            self.idle.new.push(literal);
             return true;
         }
         self.has_dropped |= !std::mem::replace(&mut self.dropped[literal], true);

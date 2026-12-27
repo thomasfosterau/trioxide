@@ -6032,6 +6032,11 @@ impl Analysis {
             (_, Some((_, element))) if matches!(it.id, BindingPattern::ArrayPattern(_)) => {
                 element.or_undefined()
             }
+            _ if !structs::is_inherited(taken.name)
+                && let Some((_, ty)) = self.record(init) =>
+            {
+                ty.or_undefined()
+            }
             _ => return self.type_of_getter(taken.node).unwrap_or(Type::Any),
         };
         match taken.default {
