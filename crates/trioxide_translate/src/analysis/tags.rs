@@ -10,7 +10,7 @@ use std::rc::Rc;
 use rustc_hash::FxHashSet;
 
 use super::{Analysis, Type, tag_type};
-use crate::structs::Form;
+use crate::structs::{Form, parameter_field};
 
 fn is_string(ty: Type) -> bool {
     matches!(ty, Type::String | Type::OptionalString)
@@ -29,10 +29,12 @@ pub(super) fn find(analyses: &mut [Analysis]) {
             structure.form,
             Form::List | Form::Map | Form::Set | Form::Record
         );
-        for field in &mut structure.fields {
-            field.is_tag &= (is_field || is_item) && is_string(field.ty);
+        let is_function = structure.form == Form::Function;
+        for (index, field) in structure.fields.iter_mut().enumerate() {
+            let is_parameter = is_function && index >= parameter_field(0);
+            field.is_tag &= (is_field || is_item || is_parameter) && is_string(field.ty);
             has_tags |= field.is_tag;
-            if field.is_tag && is_item {
+            if field.is_tag && (is_item || is_parameter) {
                 field.ty = tag_type(field.ty);
             }
         }

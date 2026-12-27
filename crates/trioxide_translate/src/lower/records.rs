@@ -49,7 +49,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let is_numbered = self.is_numbered(record);
         match name.ty {
-            Type::Number if is_numbered => format!("&js::IndexKey::from({})", name.code),
+            Type::Number | Type::OptionalNumber if is_numbered => {
+                format!("&js::IndexKey::from({})", name.code)
+            }
             _ if is_numbered => format!("&js::IndexKey::from({})", text_key(&name)),
             _ => text_key(&name),
         }
@@ -482,8 +484,18 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(Ex::value(format!("js::object_from_pairs({pairs})?")));
         };
         let (key, value) = self.structure(ty.of).0.entry()?;
-        let entries = self.pairs(from, stored_element(key), stored_element(value?))?;
-        let name = if self.has_tags(ty) {
+        let named = |given| match given {
+            Type::Number | Type::Integer => Type::Number,
+            Type::OptionalNumber | Type::OptionalInteger => Type::OptionalNumber,
+            _ => stored_element(key),
+        };
+        let (entries, given) = self.pairs_named(from, &named, stored_element(value?))?;
+        let is_number = matches!(given, Type::Number | Type::OptionalNumber);
+        let name = if is_number && self.is_numbered(ty) {
+            "js::IndexKey::from(key)".to_owned()
+        } else if is_number {
+            "js::IndexKey::from(key).text()".to_owned()
+        } else if self.has_tags(ty) {
             format!("key.or_name({})", super::tag_of("\"undefined\""))
         } else if self.is_numbered(ty) {
             "js::IndexKey::from(&key.or_undefined())".to_owned()

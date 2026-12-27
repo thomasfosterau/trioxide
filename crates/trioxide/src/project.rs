@@ -652,6 +652,10 @@ impl Project {
         if self.replace_sources(empties) {
             self.analyse();
         }
+        let numbered = plainer::declare_numbered(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(numbered) {
+            self.analyse();
+        }
         let same = plainer::declare_comparisons(&mut *self.oracle, self.graph.modules());
         if self.replace_sources(same) {
             self.analyse();

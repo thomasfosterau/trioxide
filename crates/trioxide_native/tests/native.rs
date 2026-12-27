@@ -523,6 +523,26 @@ fn objects_compared_by_key() {
     snapshot(&dir, "generated", source);
 }
 
+/// Numbers that become texts only to name properties stay numbers.
+#[test]
+fn names_from_numbers() {
+    let dir = repo().join("tests/native/fixtures/names-from-numbers");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let mut modules = program.modules.iter();
+    let (_, source) = modules.find(|it| it.0.contains("input")).unwrap();
+    snapshot(&dir, "generated", source);
+}
+
+/// Functions of objects get the numbers of texts of the program.
+#[test]
+fn texts_given_to_functions() {
+    let dir = repo().join("tests/native/fixtures/texts-given-to-functions");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let mut modules = program.modules.iter();
+    let (_, source) = modules.find(|it| it.0.contains("input")).unwrap();
+    snapshot(&dir, "generated", source);
+}
+
 /// Properties whose names the program chooses are fields of structs, if it only reads them.
 #[test]
 fn properties_by_name() {

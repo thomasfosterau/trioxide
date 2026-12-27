@@ -393,11 +393,7 @@ pub fn function_code_2(
     deps.hold_cyclic::<crate::input::Tuple>(js::Nullable::of(new_deps.clone()));
     result
         .initialize({
-            crate::input::function_code_2(
-                &fn_,
-                new_deps.n0.peek(),
-                &new_deps.n1.text(&crate::TAGS).known_string(),
-            )?
+            crate::input::function_code_2(&fn_, new_deps.n0.peek(), new_deps.n1)?
         });
     let _ = {
         let callee = opts.on_change.peek().clone();

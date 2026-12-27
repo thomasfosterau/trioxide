@@ -428,7 +428,7 @@ impl<'a> Walker<'_, '_, 'a> {
         } else if ty != Ty::default() && !ty.is_text() {
             self.named.borrow_mut().insert(record);
         }
-        if self.is_checking && ty == Ty::NUMBER {
+        if self.is_checking && ty.primitive() == Some(Primitive::Number) {
             self.numbered.borrow_mut().insert(record);
         }
         self.is_name(name)
@@ -977,6 +977,11 @@ impl<'a> Walker<'_, '_, 'a> {
                 ..name
             };
             self.join(Slot::Key(self.kind(record)), name);
+        } else if name.primitive() == Some(Primitive::Number) {
+            self.join(Slot::Key(self.kind(record)), Ty::STRING);
+            if self.is_checking {
+                self.numbered.borrow_mut().insert(record);
+            }
         } else if self.is_checking {
             self.drop_class(Some(record));
         }
