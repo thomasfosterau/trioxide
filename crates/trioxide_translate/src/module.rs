@@ -34,7 +34,7 @@ use crate::{
     annotations, arguments, block_functions, block_variables,
     bound_methods::{self, Methods},
     called_values, catch_variables, class_variables, commonjs, comparisons, declared,
-    default_exports, keys, methods,
+    default_exports, direct_evals, keys, methods,
     names::Names,
     namespaces::{Namespaces, given_specifiers},
     older_fields, parameter_scopes, patterns, scripts,
@@ -362,6 +362,8 @@ pub fn parse<'a>(
     if is_script(module.source) {
         scripts::lower(allocator, program, module.source);
     }
+    // Before the calls look up `eval` in the objects around them.
+    let has_eval = direct_evals::is_in(program);
     with_statements::lower(allocator, program);
     // Strict code can't assign it.
     if is_sloppy(module.source) && module.source.contains("arguments") {
@@ -379,8 +381,8 @@ pub fn parse<'a>(
     if !commonjs.has_export_assignment {
         default_exports::name(allocator, program);
     }
-    // Code from strings can use any variable.
-    if module.source.contains("var") && !module.source.contains("eval") {
+    // Code from strings can use any variable around it.
+    if module.source.contains("var") && !has_eval {
         block_variables::declare(program, is_script(module.source));
     }
     let has_swaps = patterns::lower(allocator, program, can_swap);

@@ -19,7 +19,7 @@ use oxc_ast::{
     AstKind,
     ast::{
         Argument, BindingIdentifier, CallExpression, ClassElement, Expression, IdentifierReference,
-        MethodDefinitionKind, PropertyKey,
+        MethodDefinitionKind, Program, PropertyKey,
     },
 };
 use oxc_ast_visit::{Visit, VisitMut};
@@ -72,6 +72,13 @@ impl<'a> Visit<'a> for HasEval {
         self.0 |= is_direct(it);
         oxc_ast_visit::walk::walk_call_expression(self, it);
     }
+}
+
+/// Whether there is a direct `eval`, before [`crate::with_statements`] lowers them.
+pub fn is_in(program: &Program<'_>) -> bool {
+    let mut found = HasEval::default();
+    found.visit_program(program);
+    found.0
 }
 
 /// One in the program.
