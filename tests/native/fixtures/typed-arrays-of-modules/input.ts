@@ -1,5 +1,5 @@
 // Typed arrays and other values that variables of a module hold.
-import { counts, limit, shared, total } from "./tables.js";
+import { changed, counts, limit, shared, total } from "./tables.js";
 
 const table = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -52,5 +52,6 @@ export function main(): void {
   console.log(label, renamed[1], exported[2]);
   for (let i = 0; i < shared.length; i++) counts[shared[i]! % 4]!++;
   console.log(counts, limit, total());
+  console.log(changed([0, 1, 1, 4, 7, 4], "1"), changed([2], "x"));
   console.log(Object.keys(counts).join(), data instanceof Uint8Array, typeof table);
 }

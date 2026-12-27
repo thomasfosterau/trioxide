@@ -8,3 +8,20 @@ export function total(): number {
   for (let i = 0; i < weights.length; i++) sum += weights[i]! * limit;
   return sum;
 }
+
+const histogram = new Uint32Array(5);
+const prefix = new Float64Array(6);
+const small = new Uint8ClampedArray(3);
+// Elements that are changed in place, some of which aren't there.
+export function changed(values: number[], step: string): string {
+  for (const it of values) histogram[it]!++;
+  for (let i = 0; i < 6; i++) prefix[i]! += (prefix[i - 1] ?? 0) + (histogram[i] ?? 0.5);
+  small[0]! -= 5;
+  small[1]! += 300;
+  small[2] = small[1]!-- + --small[0]!;
+  const read = [histogram[1]!++, ++histogram[1]!, histogram[9]!++, (prefix[2]! *= 2), (prefix[9]! += 1)];
+  (histogram as unknown as Record<number, unknown>)[3] += step;
+  histogram[4]! <<= 3;
+  histogram[4]! |= 1;
+  return [histogram.join(), prefix.join(), small.join(), read.join()].join(" ");
+}

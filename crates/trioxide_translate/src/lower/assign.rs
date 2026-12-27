@@ -798,7 +798,20 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The type of what a compound assignment or an update reads from its target.
     fn before(&self, target: &SimpleAssignmentTarget<'a>) -> Type {
-        self.module.analysis.known.node(target.node_id())
+        let known = self.module.analysis.known.node(target.node_id());
+        match target {
+            SimpleAssignmentTarget::ComputedMemberExpression(it)
+                if known == Type::Any
+                    && !it.optional
+                    && self.type_of(&it.expression) == Type::Number
+                    && self
+                        .elements(&it.object)
+                        .is_some_and(|it| !it.are_bigints()) =>
+            {
+                Type::OptionalNumber
+            }
+            _ => known,
+        }
     }
 
     pub(super) fn assignment(&mut self, it: &AssignmentExpression<'a>) -> Ex {
