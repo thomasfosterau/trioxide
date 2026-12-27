@@ -295,6 +295,7 @@ pub type Code = fn(&Call<'_>) -> Completion;
 /// The kinds of ECMAScript function objects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunctionKind {
+    // Calls tell the classes, the last ones, apart with one comparison.
     /// A `function`, which is also a constructor.
     Normal,
     /// A `function` in sloppy code.
@@ -307,15 +308,15 @@ pub enum FunctionKind {
     Generator,
     /// An async generator function or method.
     AsyncGenerator,
-    /// A class without `extends`.
-    Class,
-    /// A class with `extends`.
-    DerivedClass,
     /// A [`Normal`](Self::Normal) one that starts by assigning properties of `this`. `new` gives
     /// it `new.target` as `this`, and it returns the object, which it [makes](make_instance).
     Maker,
     /// The same for a class without `extends`.
     MakerClass,
+    /// A class without `extends`.
+    Class,
+    /// A class with `extends`.
+    DerivedClass,
 }
 
 impl FunctionKind {
