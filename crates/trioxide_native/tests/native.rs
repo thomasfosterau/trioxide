@@ -133,7 +133,6 @@ fn untyped_servers() {
             "buffer",
             "errors",
             "events",
-            "global",
             "held",
             "http",
             "optional",
