@@ -10,6 +10,7 @@ use std::{
     fmt,
     future::{Future, poll_fn, ready},
     pin::{Pin, pin},
+    ptr::NonNull,
     rc::Rc,
     task::{self, Context, Poll, Waker},
 };
@@ -20,10 +21,12 @@ use crate::{
     context, create_iter_result_object, error,
     function::too_deep,
     function_result, get_v_at, hooks,
-    promise::{self, Capability, Handler},
+    instance::Links,
+    promise::{self, Capability, Handler, Reaction},
     realm::{Entered, Intrinsics, intrinsics},
     site,
     site::symbol_site,
+    task::Settles,
     to_boolean,
     trace::{Trace, Tracer},
 };
@@ -42,9 +45,15 @@ struct Channel {
     called: Cell<Option<Body>>,
     /// Once it awaited one. Bodies have the channel, so these are dropped with [`Suspended`].
     calls: Cell<Option<Box<Calls>>>,
+    /// While the collector looks into the body: see [`keeping`](crate::keeping()).
+    tracer: Cell<Option<NonNull<Tracer<'static>>>>,
 }
 
 impl Channel {
+    fn is_traced(&self) -> bool {
+        self.tracer.get().is_some()
+    }
+
     fn resume_with(&self, with: StatementCompletion<Value>) {
         let is_returning = matches!(with, Err(Abrupt::Return(_)));
         self.is_returning.set(is_returning);
@@ -59,11 +68,12 @@ impl fmt::Debug for Channel {
 }
 
 /// Why a body suspended.
-#[derive(Debug)]
-enum Suspension {
+pub(crate) enum Suspension {
     Await(Value),
     /// Like awaiting a primitive value.
     Turn,
+    /// Awaiting a promise without an object.
+    Task(Rc<dyn Settles>),
     Yield(Value),
     /// A result object passed on by `yield*` as it is.
     YieldResult(Value),
@@ -73,7 +83,7 @@ impl Suspension {
     fn awaited(self) -> Value {
         match self {
             Self::Await(value) | Self::Yield(value) | Self::YieldResult(value) => value,
-            Self::Turn => Value::Undefined,
+            Self::Turn | Self::Task(_) => Value::Undefined,
         }
     }
 }
@@ -138,16 +148,19 @@ impl CallerContext {
 }
 
 /// Suspends once.
-struct Suspend(bool);
+struct Suspend<'c> {
+    channel: &'c Channel,
+    is_suspended: bool,
+}
 
-impl Future for Suspend {
+impl Future for Suspend<'_> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        if self.0 {
+        if self.is_suspended && !self.channel.is_traced() {
             return Poll::Ready(());
         }
-        self.0 = true;
+        self.is_suspended = true;
         Poll::Pending
     }
 }
@@ -155,8 +168,30 @@ impl Future for Suspend {
 impl Coroutine {
     async fn suspend(&self, with: Suspension) -> StatementCompletion<Value> {
         self.will_suspend(with);
-        Suspend(false).await;
+        self.pause().await;
         self.resumed()
+    }
+
+    fn pause(&self) -> Suspend<'_> {
+        Suspend {
+            channel: &self.0,
+            is_suspended: false,
+        }
+    }
+
+    /// If the collector looks into the body, lets `report` tell it what the body refers to.
+    #[inline]
+    pub(crate) fn report(&self, report: impl Fn(&mut Links<'_, '_>)) {
+        if let Some(tracer) = self.0.tracer.get() {
+            // SAFETY: `Suspended::trace` keeps it there only while it has the tracer, and one
+            // variable is reported after the other.
+            report(&mut Links::new(unsafe { &mut *tracer.as_ptr() }));
+        }
+    }
+
+    /// Whether the collector looks into the body.
+    pub(crate) fn is_traced(&self) -> bool {
+        self.0.is_traced()
     }
 
     /// This, for a function that may run as part of the body.
@@ -166,12 +201,12 @@ impl Coroutine {
     }
 
     /// Says why the body is about to suspend.
-    fn will_suspend(&self, with: Suspension) {
+    pub(crate) fn will_suspend(&self, with: Suspension) {
         *self.0.suspended_with.borrow_mut() = Some(with);
     }
 
     /// What the body was resumed with.
-    fn resumed(&self) -> StatementCompletion<Value> {
+    pub(crate) fn resumed(&self) -> StatementCompletion<Value> {
         self.0
             .resumed_with
             .borrow_mut()
@@ -232,6 +267,37 @@ impl Coroutine {
         }
     }
 
+    /// [`call`](Self::call) for a function that may call itself. Only the innermost of its bodies
+    /// runs when they go on, however many there are.
+    pub fn call_recursive<'c, T: 'c, F>(
+        &'c self,
+        body: F,
+    ) -> impl Future<Output = Completion<T>> + use<'c, T, F>
+    where
+        F: Future<Output = Completion<T>> + 'c,
+    {
+        Apart::new(
+            self,
+            body,
+            |result, value| {
+                result.set(Some(value));
+                Value::Undefined
+            },
+            |result, _| result.take().unwrap_or_else(|| unreachable!("it ended")),
+        )
+    }
+
+    /// [`call_any`](Self::call_any) for a function that may call itself.
+    pub fn call_any_recursive<'c, F>(
+        &'c self,
+        body: F,
+    ) -> impl Future<Output = Completion> + use<'c, F>
+    where
+        F: Future<Output = Completion> + 'c,
+    {
+        Apart::new(self, body, |_, value| value, |_, value| value)
+    }
+
     /// Awaits a call of a function that is a value and may be async.
     pub async fn call_value(&self, called: Called) -> Completion {
         match called.0 {
@@ -244,7 +310,7 @@ impl Coroutine {
             Outcome::Suspends { body, .. } => {
                 // Whatever resumes this one runs that one first.
                 self.0.called.set(Some(body));
-                Suspend(false).await;
+                self.pause().await;
                 function_result(self.resumed())
             }
         }
@@ -427,6 +493,7 @@ impl<F> Running<F> {
     /// What the body gives, once it ended, and the caller's context.
     fn poll<T>(
         self: Pin<&mut Self>,
+        caller: &Coroutine,
         cx: &mut Context<'_>,
     ) -> Poll<(Completion<T>, &mut CallerContext)>
     where
@@ -437,6 +504,10 @@ impl<F> Running<F> {
             let this = self.get_unchecked_mut();
             (Pin::new_unchecked(&mut this.body), &mut this.context)
         };
+        if caller.0.is_traced() {
+            let _pending = body.poll(cx);
+            return Poll::Pending;
+        }
         let polled = match Nested::enter() {
             Ok(_depth) => body.poll(cx),
             Err(throw) => Poll::Ready(Err(throw)),
@@ -466,6 +537,9 @@ impl<F: Future<Output = StatementCompletion<Value>>> Future for Delegated<'_, F>
                 &mut this.is_started,
             )
         };
+        if caller.0.is_traced() {
+            return body.poll(cx);
+        }
         let was_resumed = std::mem::replace(is_started, true);
         let _depth = Nested::enter()?;
         let result = task::ready!(body.poll(cx));
@@ -538,7 +612,7 @@ impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
                 self.is_done = value.is_err();
                 value.map(Some)
             }
-            Some(Suspension::Await(_) | Suspension::Turn) => {
+            Some(Suspension::Await(_) | Suspension::Turn | Suspension::Task(_)) => {
                 unreachable!("generators can't await")
             }
         }
@@ -664,11 +738,14 @@ impl<T, F: Future<Output = Completion<T>>> Future for Calling<'_, T, F> {
                 &mut this.result,
             )
         };
+        if result.is_some() && caller.0.is_traced() {
+            return Poll::Pending;
+        }
         if let Some(result) = result.take() {
             let _ = caller.resumed();
             return Poll::Ready(result);
         }
-        let (ended, context) = task::ready!(body.poll(cx));
+        let (ended, context) = task::ready!(body.poll(caller, cx));
         context.enter();
         if would_go_on() {
             skip();
@@ -677,6 +754,109 @@ impl<T, F: Future<Output = Completion<T>>> Future for Calling<'_, T, F> {
         *result = Some(ended);
         caller.will_suspend(Suspension::Turn);
         Poll::Pending
+    }
+}
+
+/// A call whose body isn't part of the caller's but the next of its [`Calls`].
+struct Apart<'c, T, F> {
+    caller: &'c Coroutine,
+    /// Until it starts.
+    body: Option<Pin<Box<Ending<T, F>>>>,
+    /// Where the body puts what it returns.
+    result: Cell<Option<T>>,
+    returned: fn(&Cell<Option<T>>, Value) -> T,
+}
+
+/// Such a body.
+pub(crate) struct Ending<T, F> {
+    body: F,
+    /// The caller's, once this starts.
+    result: Option<NonNull<Cell<Option<T>>>>,
+    /// Leaves the result there, or gives it to be awaited if that could be a promise.
+    leave: fn(&Cell<Option<T>>, T) -> Value,
+}
+
+impl<T, F> Ending<T, F> {
+    /// One that leaves what `body` returns in `result`.
+    ///
+    /// # Safety
+    ///
+    /// The result has to be there whenever this is polled.
+    pub(crate) unsafe fn new(
+        body: F,
+        result: NonNull<Cell<Option<T>>>,
+        leave: fn(&Cell<Option<T>>, T) -> Value,
+    ) -> Self {
+        Self {
+            body,
+            result: Some(result),
+            leave,
+        }
+    }
+}
+
+impl<'c, T: 'c, F: Future<Output = Completion<T>> + 'c> Apart<'c, T, F> {
+    fn new(
+        caller: &'c Coroutine,
+        body: F,
+        leave: fn(&Cell<Option<T>>, T) -> Value,
+        returned: fn(&Cell<Option<T>>, Value) -> T,
+    ) -> Self {
+        Self {
+            caller,
+            body: Some(Box::pin(Ending {
+                body,
+                result: None,
+                leave,
+            })),
+            result: Cell::new(None),
+            returned,
+        }
+    }
+}
+
+impl<'c, T: 'c, F: Future<Output = Completion<T>> + 'c> Future for Apart<'c, T, F> {
+    type Output = Completion<T>;
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Completion<T>> {
+        // SAFETY: the box can move, and nothing moves the result, which the body refers to.
+        let this = unsafe { self.get_unchecked_mut() };
+        let channel = &*this.caller.0;
+        let Some(mut body) = this.body.take() else {
+            if channel.is_traced() {
+                return Poll::Pending;
+            }
+            let resumed = function_result(this.caller.resumed());
+            return Poll::Ready(resumed.map(|value| (this.returned)(&this.result, value)));
+        };
+        // SAFETY: this doesn't move the body.
+        unsafe { body.as_mut().get_unchecked_mut() }.result = Some(NonNull::from(&this.result));
+        let body: Pin<Box<dyn Future<Output = StatementCompletion<Value>> + 'c>> = body;
+        // SAFETY: the body borrows from its caller, which stays where it is until the body is
+        // dropped: it goes on only when the body has ended, and [`Calls`] and what has them drop
+        // each body before its caller.
+        let body =
+            unsafe { std::mem::transmute::<Pin<Box<dyn Future<Output = _> + 'c>>, Body>(body) };
+        channel.called.set(Some(here(body)));
+        Poll::Pending
+    }
+}
+
+impl<T, F: Future<Output = Completion<T>>> Future for Ending<T, F> {
+    type Output = StatementCompletion<Value>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: nothing moves the body, which stays pinned with this.
+        let (body, result, leave) = unsafe {
+            let this = self.get_unchecked_mut();
+            (Pin::new_unchecked(&mut this.body), this.result, this.leave)
+        };
+        let value = task::ready!(body.poll(cx))?;
+        let Some(result) = result else {
+            unreachable!("the caller sets it first");
+        };
+        // SAFETY: the caller waits where it is until this has ended.
+        Poll::Ready(Ok(leave(unsafe { result.as_ref() }, value)))
     }
 }
 
@@ -767,6 +947,9 @@ impl<F: Future<Output = Completion>> Future for CalledAny<'_, F> {
                 &mut this.then,
             )
         };
+        if then.is_some() && caller.0.is_traced() {
+            return Poll::Pending;
+        }
         if let Some(then) = then.take() {
             let awaited = caller.resumed();
             return Poll::Ready(match then {
@@ -774,7 +957,7 @@ impl<F: Future<Output = Completion>> Future for CalledAny<'_, F> {
                 Then::ReturnAwaited => function_result(awaited),
             });
         }
-        let (ended, context) = task::ready!(body.poll(cx));
+        let (ended, context) = task::ready!(body.poll(caller, cx));
         if let Ok(value @ Value::Object(_)) = ended {
             // It could be a promise, or something else with a method `then`.
             let promise = promise::new_promise();
@@ -813,6 +996,16 @@ fn in_realm(
         let _entered = Entered::new(realm);
         body.as_mut().poll(cx)
     }))
+}
+
+/// A body that goes on in the realm that it starts in.
+fn here(body: Body) -> Body {
+    let realm = intrinsics();
+    if realm.is_first() {
+        body
+    } else {
+        in_realm(realm, body)
+    }
 }
 
 type Body = Pin<Box<dyn Future<Output = StatementCompletion<Value>>>>;
@@ -854,6 +1047,46 @@ impl Drop for Suspended {
     }
 }
 
+impl Trace for Suspended {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        // One that runs is in use.
+        let Ok(mut own) = self.body.try_borrow_mut() else {
+            return;
+        };
+        let channel = &*self.channel.0;
+        if tracer.is_clearing() {
+            // Those that others called may borrow from them.
+            drop(channel.calls.take());
+            let body = own.take();
+            drop(own);
+            drop(body);
+            return;
+        }
+        // Polling one that didn't start would start it.
+        if !self.started.get() {
+            return;
+        }
+        let mut calls = channel.calls.take();
+        channel.tracer.set(Some(NonNull::from(&mut *tracer).cast()));
+        let frames = calls.iter_mut().flat_map(|it| &mut it.frames);
+        for body in own.iter_mut().chain(frames.map(|it| &mut it.body)) {
+            let polled = body.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            debug_assert!(polled.is_pending(), "a suspended body stays suspended");
+        }
+        channel.tracer.set(None);
+        if let Some(calls) = &calls {
+            for frame in &calls.frames {
+                if let Some((context, _)) = &frame.context.start {
+                    context.trace(tracer);
+                }
+                frame.context.known.trace(tracer);
+            }
+            calls.result.trace(tracer);
+        }
+        channel.calls.set(calls);
+    }
+}
+
 /// The bodies that one [awaits](Coroutine::call_value).
 #[derive(Default)]
 struct Calls {
@@ -862,6 +1095,13 @@ struct Calls {
     frames: Vec<Frame>,
     /// How the last one ended, for its caller when that goes on.
     result: Option<Completion>,
+}
+
+impl Drop for Calls {
+    fn drop(&mut self) {
+        // Each can borrow from the one before.
+        while self.frames.pop().is_some() {}
+    }
 }
 
 /// The body of an async function that runs in place of its caller, which awaits it.
@@ -898,7 +1138,7 @@ enum Step {
 }
 
 impl Suspended {
-    fn new<F>(body: impl FnOnce(Coroutine) -> F) -> Self
+    pub(crate) fn new<F>(body: impl FnOnce(Coroutine) -> F) -> Self
     where
         F: Future<Output = StatementCompletion<Value>> + 'static,
     {
@@ -1032,7 +1272,10 @@ impl Suspended {
 /// Continues with `value`'s outcome once it settles (`Await` steps 2 to 9).
 fn when_settled(value: &Value, handler: Handler) {
     if hooks::hears_promises() {
-        if let Handler::Await(Waiting { promise: outer, .. }) = &handler
+        if let Handler::Await(Waiting {
+            goal: Goal::Promise(outer),
+            ..
+        }) = &handler
             && !promise::is_promise(value)
         {
             // The same, for hooks to hear where the promise is from.
@@ -1064,10 +1307,41 @@ fn when_settled(value: &Value, handler: Handler) {
 pub(crate) struct Waiting {
     body: Rc<Suspended>,
     /// The function's own.
-    promise: Object,
+    goal: Goal,
+}
+
+/// The promise of an async function.
+enum Goal {
+    Promise(Object),
+    Task(Rc<dyn Settles>),
+}
+
+impl Trace for Waiting {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match &self.goal {
+            Goal::Promise(promise) => promise.trace(tracer),
+            Goal::Task(task) => tracer.instance(task),
+        }
+        if Rc::strong_count(&self.body) == 1 {
+            self.body.trace(tracer);
+        }
+    }
 }
 
 impl Waiting {
+    /// The body of a function that hasn't started, whose promise is `task`.
+    pub(crate) fn of_task(body: Suspended, task: Rc<dyn Settles>) -> Self {
+        Self {
+            body: Rc::new(body),
+            goal: Goal::Task(task),
+        }
+    }
+
+    /// Runs the function up to its first `await`.
+    pub(crate) fn start(self) {
+        self.go_on(Ok(Value::Undefined), false);
+    }
+
     /// Runs the function until it waits again or ends, as all that a job does.
     pub(crate) fn go_on_in_job(self, with: Completion) {
         self.go_on(with, true);
@@ -1075,9 +1349,16 @@ impl Waiting {
 
     fn go_on(self, with: Completion, is_all_of_job: bool) {
         match self.body.resume_in(with.map_err(Into::into), is_all_of_job) {
-            Step::Completed(Ok(value)) => promise::resolve_promise(&self.promise, value),
-            Step::Completed(Err(throw)) => {
-                promise::reject_promise(&self.promise, throw.into_value());
+            Step::Completed(outcome) => match (self.goal, outcome) {
+                (Goal::Promise(promise), Ok(value)) => promise::resolve_promise(&promise, value),
+                (Goal::Promise(promise), Err(throw)) => {
+                    promise::reject_promise(&promise, throw.into_value());
+                }
+                (Goal::Task(task), outcome) => task.settlement().settle(outcome),
+            },
+            Step::Suspended(Suspension::Task(task)) => {
+                let reaction = Reaction::new(Handler::Await(self), context::async_context());
+                task.settlement().react(reaction);
             }
             Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
                 when_settled(&suspension.awaited(), Handler::Await(self));
@@ -1101,9 +1382,9 @@ fn start(body: Suspended) -> Value {
     let promise = promise::new_promise();
     let waiting = Waiting {
         body: Rc::new(body),
-        promise: promise.clone(),
+        goal: Goal::Promise(promise.clone()),
     };
-    waiting.go_on(Ok(Value::Undefined), false);
+    waiting.start();
     promise.into()
 }
 
@@ -1161,7 +1442,7 @@ pub(crate) fn generator_next(generator: &Suspended) -> Completion<Next> {
         Step::Completed(result) => result.map(|_| Next::Done),
         Step::Suspended(Suspension::Yield(value)) => Ok(Next::Value(value)),
         Step::Suspended(Suspension::YieldResult(result)) => Ok(Next::Result(result)),
-        Step::Suspended(Suspension::Await(_) | Suspension::Turn) => {
+        Step::Suspended(Suspension::Await(_) | Suspension::Turn | Suspension::Task(_)) => {
             unreachable!("generators can't await")
         }
     }
@@ -1201,7 +1482,7 @@ pub(crate) fn generator_resume(
         Step::Completed(result) => Ok(create_iter_result_object(result?, true)),
         Step::Suspended(Suspension::Yield(value)) => Ok(create_iter_result_object(value, false)),
         Step::Suspended(Suspension::YieldResult(result)) => Ok(result),
-        Step::Suspended(Suspension::Await(_) | Suspension::Turn) => {
+        Step::Suspended(Suspension::Await(_) | Suspension::Turn | Suspension::Task(_)) => {
             unreachable!("generators can't await")
         }
     }
@@ -1218,7 +1499,7 @@ pub(crate) struct AsyncGenerator {
 
 impl Trace for AsyncGenerator {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        // The body's variables can't be looked into.
+        self.body.trace(tracer);
         tracer.cell(&self.queue);
     }
 }
@@ -1333,6 +1614,14 @@ fn async_generator_drain(object: &Object) {
     }
 }
 
+/// Goes on with an async generator that awaited something.
+pub(crate) fn async_generator_go_on(object: &Object, with: Completion) {
+    async_generator_step(object, with.map_err(Into::into));
+    if !slots_of(object).executing.get() {
+        async_generator_drain(object);
+    }
+}
+
 /// Runs the body until it yields, awaits or completes.
 fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
     let generator = slots_of(object);
@@ -1347,15 +1636,12 @@ fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
             async_generator_complete(generator, Ok((value, false)));
         }
         Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
-            let value = suspension.awaited();
-            let object = object.clone();
-            let continuation = move |outcome: Completion| {
-                async_generator_step(&object, outcome.map_err(Into::into));
-                if !slots_of(&object).executing.get() {
-                    async_generator_drain(&object);
-                }
-            };
-            when_settled(&value, Handler::Native(Box::new(continuation)));
+            when_settled(&suspension.awaited(), Handler::Generator(object.clone()));
+        }
+        Step::Suspended(Suspension::Task(task)) => {
+            let handler = Handler::Generator(object.clone());
+            let reaction = Reaction::new(handler, context::async_context());
+            task.settlement().react(reaction);
         }
     }
 }

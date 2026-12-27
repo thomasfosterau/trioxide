@@ -474,6 +474,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ("boxed.rs", include_str!("../../trioxide_ecma/src/boxed.rs")),
     ("copy.rs", include_str!("../../trioxide_ecma/src/copy.rs")),
     ("json.rs", include_str!("../../trioxide_ecma/src/json.rs")),
+    (
+        "keeping.rs",
+        include_str!("../../trioxide_ecma/src/keeping.rs"),
+    ),
     ("mixed.rs", include_str!("../../trioxide_ecma/src/mixed.rs")),
     ("list.rs", include_str!("../../trioxide_ecma/src/list.rs")),
     (
@@ -597,6 +601,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/string/block.rs"),
     ),
     ("tag.rs", include_str!("../../trioxide_ecma/src/tag.rs")),
+    ("task.rs", include_str!("../../trioxide_ecma/src/task.rs")),
     ("text.rs", include_str!("../../trioxide_ecma/src/text.rs")),
     ("thin.rs", include_str!("../../trioxide_ecma/src/thin.rs")),
     (

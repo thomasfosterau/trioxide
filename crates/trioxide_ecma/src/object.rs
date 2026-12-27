@@ -24,7 +24,7 @@ use crate::{
     heap::{self, Header},
     key,
     operations::exact_index,
-    properties::{Properties, Shape, Slot},
+    properties::{Layout, Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
     site::{Chain, InstanceSite, Known, Place, Run, Site},
@@ -1060,6 +1060,20 @@ impl Object {
         self.0.properties.borrow().shape()
     }
 
+    /// The layout of an ordinary object.
+    pub(crate) fn plain_layout(&self) -> Option<Layout> {
+        matches!(self.slots(), Slots::Ordinary).then(|| self.0.properties.borrow().layout())
+    }
+
+    /// The keys of an ordinary object that `for…in` visits, and its layout.
+    pub(crate) fn plain_enumerable(&self) -> Option<(Vec<PropertyKey>, Layout)> {
+        if !matches!(self.slots(), Slots::Ordinary) {
+            return None;
+        }
+        let properties = self.0.properties.borrow();
+        Some((properties.enumerable_keys(), properties.layout()))
+    }
+
     /// What a data property holds, by its position in the object's shape. `None` if that is no
     /// longer `shape`.
     pub(crate) fn value_in_shape(&self, shape: &'static Shape, position: usize) -> Option<Value> {
@@ -1129,6 +1143,51 @@ impl Object {
         };
         for (key, value) in copies {
             self.literal_property(key.clone(), value);
+        }
+        true
+    }
+
+    /// Assigns the enumerable properties of `source`, if [`copy_plain`](Self::copy_plain) can and
+    /// that comes to the same: if no setter runs and every property can be written. Returns
+    /// whether it did.
+    pub(crate) fn assign_plain(&self, source: &Self) -> bool {
+        if self == source || !matches!(self.slots(), Slots::Ordinary) {
+            return false;
+        }
+        let Some(shape) = source.plain_shape() else {
+            return false;
+        };
+        let is_simple = {
+            let own = self.0.properties.borrow();
+            let entries = shape.entries().iter();
+            entries
+                .filter(|(_, it)| it.enumerable)
+                .all(|(key, _)| match own.position(key) {
+                    Some(position) => {
+                        own.entries()[position].1 == Attributes::ALL
+                            && matches!(own.slot_at(position), Some(Slot::Data(_)))
+                    }
+                    None => self.0.is_extensible() && self.inherits_none_of(key),
+                })
+        };
+        if !is_simple || !self.copy_plain(source, &[]) {
+            return false;
+        }
+        self.changed();
+        true
+    }
+
+    /// Whether everything that it inherits from is an ordinary object without `key`.
+    fn inherits_none_of(&self, key: &PropertyKey) -> bool {
+        let mut next = self.0.prototype.get();
+        while let Some(object) = next {
+            let is_without = matches!(object.slots(), Slots::Ordinary)
+                && object.0.properties.borrow().position(key).is_none();
+            if !is_without {
+                return false;
+            }
+            let prototype = object.0.prototype.get();
+            next = prototype;
         }
         true
     }

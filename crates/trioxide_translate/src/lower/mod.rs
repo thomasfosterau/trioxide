@@ -904,6 +904,8 @@ struct ProgramNames {
     recursive: FxHashSet<FunctionPlace>,
     /// The generators that loops go through without an object.
     looped: FxHashSet<FunctionPlace>,
+    /// The async functions that start without a promise's object somewhere.
+    joined: FxHashSet<FunctionPlace>,
     /// The kinds of functions without objects that can be async.
     async_kinds: FxHashSet<crate::structs::StructId>,
     structs: Vec<structs::StructNames>,
@@ -982,6 +984,16 @@ struct Lowerer<'g, 'a> {
     units: FxHashMap<SymbolId, bool>,
     /// The variables that hold a reference to a field that nothing changes.
     borrowed: FxHashSet<SymbolId>,
+    kept: Kept,
+}
+
+/// What a function keeps while it waits.
+#[derive(Default)]
+struct Kept {
+    /// Its variables that are declared so far.
+    symbols: Vec<SymbolId>,
+    /// Other Rust variables.
+    names: Vec<String>,
 }
 
 /// How errors refer to a value a pattern takes apart, which follows V8.
@@ -1161,6 +1173,7 @@ pub fn program(
         shared: calls.map(|it| (it.module, it.function)).collect(),
         recursive: awaits::recursive(graph),
         looped: awaits::looped(graph),
+        joined: awaits::joined(graph),
         async_kinds: awaits::async_kinds(graph),
         structs: Vec::new(),
     };
@@ -1207,6 +1220,7 @@ pub fn program(
             chains: Vec::new(),
             disposables: Vec::new(),
             awaited: FxHashSet::default(),
+            kept: Kept::default(),
             generating: RefCell::default(),
             own: None,
             held: FxHashMap::default(),

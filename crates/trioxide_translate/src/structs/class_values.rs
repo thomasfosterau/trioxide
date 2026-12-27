@@ -17,7 +17,7 @@ use rustc_hash::FxHashSet;
 
 use super::{Direct, ModuleContext, Slot, Ty, Walker};
 
-impl Walker<'_, '_, '_> {
+impl<'a> Walker<'_, '_, 'a> {
     /// Goes through a name of a class that is used as a value.
     pub(super) fn use_class(&mut self, node: NodeId, class: usize) {
         let candidates = &self.context.candidates;
@@ -37,6 +37,35 @@ impl Walker<'_, '_, '_> {
             self.class_values.push((self.module, node, class));
         } else {
             self.drop_class(Some(class));
+        }
+    }
+
+    /// Goes through `object.constructor`, which `node` is. If the program does more with that than
+    /// to compare it, it may construct the class with it.
+    pub(super) fn hand_out_class(&mut self, node: NodeId, object: &Expression<'a>) {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let class = self.ty(object).only();
+        let Some(class) = class.filter(|it| *it < candidates.len()) else {
+            return;
+        };
+        if (self.context.modules[self.module].only_reads)(node) {
+            return;
+        }
+        let classes = families.below(class);
+        let classes: Vec<_> = classes.filter(|it| self.constructed.contains(it)).collect();
+        for class in classes {
+            let can_be_value =
+                self.context.has_plain_classes && !candidates[class].is_early_variable();
+            if !self.is_checking {
+                if can_be_value && self.is_opened(class) {
+                    self.construct_anyhow(class);
+                }
+            } else if can_be_value && !self.has_other_prototype(class) && self.open(class) {
+                self.construct_anyhow(class);
+                self.handed_out.insert(class);
+            } else {
+                self.drop_class(Some(class));
+            }
         }
     }
 

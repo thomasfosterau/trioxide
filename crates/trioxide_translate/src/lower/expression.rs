@@ -2829,7 +2829,12 @@ impl<'a> Lowerer<'_, 'a> {
             (true, false) => "async_yield_value",
             (true, true) => "async_yield_delegate",
         };
-        self.resumed(format!("coroutine.{method}({value}).await"))
+        let mut resumed = format!("coroutine.{method}({value})");
+        // Loops go through the others without an object, so those yield often and need this least.
+        if self.body.is_async || !self.body.is_direct {
+            resumed = self.keeping(it.node_id.get(), &resumed);
+        }
+        self.resumed(resumed + ".await")
     }
 
     /// The value that a generator goes on with, given how it was resumed.
