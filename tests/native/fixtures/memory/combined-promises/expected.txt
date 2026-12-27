@@ -1,0 +1,7 @@
+then 0
+catch 0
+finally 0
+all 0
+race 0
+any 0
+allSettled 0

@@ -679,6 +679,8 @@ pub enum ListMethod {
     Reduce,
     ReduceRight,
     Sort,
+    /// Not a method, but `new Promise(…)`, which calls its function right away too.
+    Settle,
 }
 
 /// What a method does with what its callback returns.
@@ -755,7 +757,7 @@ impl ListMethod {
     /// it does with what that returns.
     pub fn callback(self) -> Option<(usize, Results)> {
         Some(match self {
-            Self::ForEach => (2, Results::Nothing),
+            Self::ForEach | Self::Settle => (2, Results::Nothing),
             Self::Some | Self::Every | Self::Filter => (2, Results::Condition),
             _ if self.visits_holes() => (2, Results::Condition),
             Self::Map | Self::FlatMap => (2, Results::Value),
@@ -2622,6 +2624,25 @@ impl<'a> Literals<'a> {
 
 /// Whether this can be `new Array(length)`. If `Array` is a variable, then what it holds is no
 /// global, which [`Walker::made`] checks.
+/// The function written in a `new Promise((resolve, reject) => …)`, and the `Promise`. If that is a
+/// variable, then this is no such thing.
+pub fn executor<'e, 'a>(
+    it: &'e NewExpression<'a>,
+) -> Option<(&'e IdentifierReference<'a>, Callback<'e, 'a>)> {
+    let Expression::Identifier(promise) = &it.callee else {
+        return None;
+    };
+    let [function] = &it.arguments[..] else {
+        return None;
+    };
+    let callback = Callback {
+        method: ListMethod::Settle,
+        function: function.as_expression()?,
+        initial: None,
+    };
+    (promise.name == "Promise" && callback.is_written()).then_some((promise, callback))
+}
+
 fn is_new_array(it: &NewExpression<'_>) -> bool {
     matches!(&it.callee, Expression::Identifier(id) if id.name == "Array")
         && matches!(&it.arguments[..], [length] if length.as_expression().is_some())
@@ -8106,7 +8127,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     let from = it.arguments.first().and_then(|it| it.as_expression());
                     self.walk_new_collection(it.node_id.get(), from, kind, form);
                 }
-                None if self.walk_iterating_new(it) => {}
+                None if self.walk_iterating_new(it) || self.walk_executor(it) => {}
                 None => self.walk_new_list(it, false),
             }
             return;
@@ -8119,6 +8140,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.made.push((self.module, it.node_id.get(), class));
         }
         self.run_constructor(it.node_id.get(), class, &it.arguments);
+    }
+
+    /// Goes through a `new Promise(…)` whose function needs no object. Returns whether it is one.
+    fn walk_executor(&mut self, it: &NewExpression<'a>) -> bool {
+        let Some((_, callback)) = executor(it) else {
+            return false;
+        };
+        let id = callback.function.node_id();
+        if !self
+            .direct((self.module, id))
+            .is_some_and(Direct::is_callback)
+        {
+            return false;
+        }
+        self.give(id, &[Ty::OTHER, Ty::OTHER]);
+        self.enter_callback(callback.function, callback.method);
+        true
     }
 
     /// Something makes instances of a class.

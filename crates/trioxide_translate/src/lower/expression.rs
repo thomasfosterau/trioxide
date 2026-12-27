@@ -1211,6 +1211,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.visiting_call(it) {
             return call;
         }
+        if let Some(call) = self.later_call(it) {
+            return call;
+        }
         if !it.optional
             && let Some(method) = self.called_method(it)
         {
@@ -1459,6 +1462,37 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::value(format!(
             "js::Visited::of({object}, {site})?.{method}(&{visitor}, {initial}{source})?"
         )))
+    }
+
+    /// `promise.then((value) => …)`, `catch` or `finally`. The function only needs an object if the
+    /// method isn't that of promises.
+    fn later_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let name @ ("then" | "catch" | "finally") = member.property.name.as_str() else {
+            return None;
+        };
+        let [function] = it.arguments.as_slice() else {
+            return None;
+        };
+        let function = function.as_expression()?;
+        let is_super = matches!(member.object, Expression::Super(_));
+        if it.optional || is_super || !self.can_visit(function) {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let mut object = self.object_of(&member.object, member.optional);
+        self.keep(&mut object, &[function]);
+        let object = object.by_ref();
+        let site = super::site(name);
+        let method = format!("js::Method::member({object}, {site})?");
+        Some(Ex::value(match self.later(function) {
+            Ok(later) => format!("{method}.{name}({later}, {source})?"),
+            Err(function) => {
+                format!("{method}.call(&[js::Value::Object({function})], {source})?")
+            }
+        }))
     }
 
     /// The function of a method call, as a `js::Method`.
@@ -1878,6 +1912,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(date) = self.new_date(it) {
             return date;
+        }
+        if let Some(promise) = self.new_promise(it) {
+            return promise;
         }
         let source = quote(&self.describe(&it.callee));
         let mut constructor = self.expression(&it.callee);

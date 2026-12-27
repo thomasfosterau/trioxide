@@ -169,10 +169,10 @@ pub use self::{
         unwritable,
     },
     function::{
-        AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
-        Passing, bindings, captured, derived_constructor_result, function_create, lend_bindings,
-        lend_values, lent, make_instance, make_method, make_or_assign, make_or_start,
-        native_closure, native_function, passing, shared_closure,
+        AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Later, Lent, LentText, OwnedCall,
+        Passing, bindings, captured, derived_constructor_result, function_create, later,
+        lend_bindings, lend_values, lent, make_instance, make_method, make_or_assign,
+        make_or_start, native_closure, native_function, passing, shared_closure,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
@@ -223,7 +223,7 @@ pub use self::{
     parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     passed::{Callable, Passed, PassedCall, passed},
     path::Path,
-    promise::set_handled,
+    promise::{promise_resolved_by, promise_with, set_handled},
     realm::{Realm, define_library_global, hide_globals, host_global},
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
