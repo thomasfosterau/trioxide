@@ -24,6 +24,7 @@ mod catch_variables;
 mod class_variables;
 mod commonjs;
 mod comparisons;
+mod copies;
 mod declared;
 mod default_exports;
 mod direct_evals;
@@ -64,7 +65,6 @@ use std::{collections::BTreeSet, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_span::SourceType;
-use oxc_str::Ident;
 use oxc_transformer::TransformOptions;
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::Facts;
@@ -72,6 +72,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
     analysis::Analysis,
+    copies::Copies,
     facts::Known,
     features::Features,
     forwards::Forwards,
@@ -79,7 +80,7 @@ use crate::{
     keys::Constants,
     library::Library,
     members::Members,
-    module::{DEFER, ExportEntry, Graph, Module, Parsed},
+    module::{DEFER, Graph, Module, Parsed},
     rests::Rests,
     statics::Statics,
 };
@@ -132,6 +133,8 @@ pub struct Input<'s> {
     pub facts: Option<&'s Facts>,
     /// How functions were written, by how passes print them.
     pub texts: &'s FxHashMap<String, String>,
+    /// The names of the classes and functions that had type parameters.
+    pub generics: &'s FxHashSet<String>,
     /// What there is besides the language where it runs.
     pub environment: &'s Environment,
     /// How many threads run copies of a server, with 0 for one on each core. `None` for the usual
@@ -354,30 +357,49 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         if let Some(facts) = input.facts {
             known[place] = Known::new(facts, &parsed.module, &parsed.nodes);
         }
-        let module = &mut graph.0[place];
         let imports = imports.into_iter();
-        module
-            .requests
-            .extend(imports.map(|(specifier, from)| (specifier, ids[from])));
-        module.program = parsed.program;
-        module.exports = parsed.exports;
-        for (export, name) in exports {
-            let symbol = parsed.scoping.get_root_binding(Ident::from(name.as_str()));
-            module
-                .exports
-                .extend(symbol.map(|it| (export, ExportEntry::Local(it))));
-        }
-        module.scoping = parsed.scoping;
-        module.nodes = parsed.nodes;
-        module.imports = parsed.imports;
-        module.helpers = parsed.helpers;
-        module.block_assignments = parsed.block_assignments;
+        let requests = imports.map(|(specifier, from)| (specifier, ids[from]));
+        let syntaxes = module::Syntaxes::new(parsed, requests.collect(), exports);
+        graph.0[place].replace(syntaxes);
     }
     if has_changed {
         graph.resolve_required();
         links = graph.links(&cyclic);
     }
-    let analyses = analysis::analyse(&graph, &links, known, changes);
+    let copies = Copies::find(&graph, &links, input.generics);
+    let kept = copies.as_ref().map(|_| known.clone());
+    let mut analyses = analysis::analyse(&graph, &links, known, changes);
+    if let (Some(copies), Some(known)) = (copies, kept) {
+        let reanalyse = |graph: &Graph<'_>, changed: &[usize]| {
+            let mut known = known.clone();
+            for &place in changed {
+                if let Some(facts) = input.facts {
+                    let module = &graph.0[place];
+                    known[place] = Known::new(facts, &sources[place].0, &module.nodes);
+                }
+            }
+            analysis::analyse(graph, &graph.links(&cyclic), known, changes)
+        };
+        let specialised = copies.specialise(
+            &allocator,
+            &mut graph,
+            &links,
+            &analyses,
+            &reanalyse,
+            &|place, program| {
+                let (source, syntax) = &sources[place];
+                let syntax = module::Syntax {
+                    program,
+                    required: syntax.0.clone(),
+                    has_export_assignment: syntax.1,
+                    has_swaps: false,
+                    is_moved: true,
+                };
+                module::analyse(*source, syntax, &mut Vec::new())
+            },
+        );
+        analyses = specialised.unwrap_or(analyses);
+    }
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());
         module.analysis = analysis;

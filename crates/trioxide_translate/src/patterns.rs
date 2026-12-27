@@ -33,7 +33,7 @@ use oxc_syntax::{
 };
 use rustc_hash::FxHashSet;
 
-use crate::{declared::untyped_name, statics::member_in_errors};
+use crate::{declared::untyped_name, statics::original_name};
 
 /// What V8 calls the value of a loop in its errors. No variable of the program has this name.
 const ELEMENT: &str = ".for";
@@ -69,7 +69,7 @@ pub fn name_in_errors(variable: &str) -> &str {
     if variable.starts_with(PARAMETER) || variable.starts_with(DEFAULT) {
         ""
     } else {
-        member_in_errors(untyped_name(variable))
+        original_name(untyped_name(variable))
     }
 }
 

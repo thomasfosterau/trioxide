@@ -20,12 +20,13 @@ use trioxide_types::Type as ValueType;
 use crate::{
     SourceModule,
     analysis::{Elements, Type},
+    copies::is_copy,
     integers::Range,
     structs::Primitive,
 };
 
 /// The values of a module that are proven to always be Numbers, Booleans or Strings.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Known {
     nodes: FxHashMap<NodeId, Type>,
     symbols: FxHashMap<SymbolId, Type>,
@@ -55,15 +56,27 @@ impl Known {
             .semantic;
         let own = by_place(nodes);
         let analysed = by_place(semantic.nodes());
+        let has_copies = own.keys().any(|(copy, _)| *copy > 0);
+        let copied: FxHashSet<Place> = own
+            .keys()
+            .filter(|(copy, _)| *copy > 0)
+            .map(|(_, place)| *place)
+            .collect();
         let same = |node: NodeRef| {
             if node.module != module.id {
                 return None;
             }
             let kind = semantic.nodes().kind(node.node);
-            *own.get(&(kind.ty(), kind.span()))?
+            let place = (kind.ty(), kind.span());
+            // It could be any of the copies.
+            if has_copies && copied.contains(&place) {
+                return None;
+            }
+            *own.get(&(0, place))?
         };
-        for (&place, &id) in &own {
-            let (Some(id), Some(Some(other))) = (id, analysed.get(&place)) else {
+        // What is proven of all calls of a function is of those of each copy.
+        for (&(_, place), &id) in &own {
+            let (Some(id), Some(Some(other))) = (id, analysed.get(&(0, place))) else {
                 continue;
             };
             let node = NodeRef {
@@ -164,11 +177,33 @@ impl Known {
     }
 }
 
-/// The nodes by their kind and place, or `None` where several share those.
-fn by_place(nodes: &AstNodes<'_>) -> FxHashMap<(AstType, Span), Option<NodeId>> {
+/// The kind of a node and where it is in the text.
+type Place = (AstType, Span);
+
+/// The nodes by the number of the [copy](crate::copies) that they are in, or 0, and their place.
+/// There is `None` where several share those.
+fn by_place(nodes: &AstNodes<'_>) -> FxHashMap<(usize, Place), Option<NodeId>> {
     let mut places = FxHashMap::default();
+    let mut copy = 0;
+    let mut copies = 0;
     for node in nodes.iter() {
-        match places.entry((node.kind().ty(), node.kind().span())) {
+        // Nodes come after the one they are in.
+        if matches!(nodes.parent_kind(node.id()), AstKind::Program(_)) {
+            let name = match node.kind() {
+                AstKind::Class(it) => it.id.as_ref(),
+                AstKind::Function(it) => it.id.as_ref(),
+                AstKind::VariableDeclaration(it) => {
+                    let first = it.declarations.first();
+                    first.and_then(|it| it.id.get_binding_identifier())
+                }
+                _ => None,
+            };
+            let is_copy = name.is_some_and(|it| is_copy(&it.name));
+            copies += usize::from(is_copy);
+            copy = if is_copy { copies } else { 0 };
+        }
+        let place = (node.kind().ty(), node.kind().span());
+        match places.entry((copy, place)) {
             Entry::Vacant(entry) => {
                 entry.insert(Some(node.id()));
             }

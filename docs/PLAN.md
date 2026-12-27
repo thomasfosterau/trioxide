@@ -1123,6 +1123,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   properties. The analysis starts again when it finds two that meet. Methods dispatch on the class
   as they do there; a property can be a field in some of them and a getter in others, `?.()` gives
   `undefined` for those without the method, and `"name" in object` compares the class.
+- A generic class or function that is used with several types is copied for each of them, as Rust
+  does (`trioxide_translate::copies`). `Queue<Job>` and `Queue<string>` are then two structs with
+  fields of one type each, and the jobs don't have to be objects. The JS passes have removed the
+  types by then, so only the names of what has type parameters are taken from the source
+  (`trioxide::generics`). Each call, `new` or `extends` of those gets a copy of its own at first, a
+  class or function called `02.Queue`. Copies whose fields, parameters and results have the same
+  types after an analysis become one again, and so do those whose instances meet in a variable or
+  are seen by untyped code. Then the analysis runs again. If a class would stop being a struct,
+  its modules get no copies. What the program uses in any other way, such as a class as a value,
+  isn't copied, and neither is what is used in more than 24 places.
+- `new this.constructor(…)` makes structs. The classes that the object can be of are then
+  constructed with any arguments, which are checked (`structs/class_values.rs`).
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
   program uses the class for nothing but `new`, `extends`, `instanceof` and those members, and
   mentions `constructor` as a property only to compare it or read its `name`.

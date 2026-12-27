@@ -63,19 +63,30 @@ pub fn function_name(variable: &str) -> &str {
 /// Whether a variable is for a static member. These have no dead zone: they are `undefined` until
 /// their class gives them a value.
 pub fn is_member(variable: &str) -> bool {
-    variable.find('.').is_some_and(|at| at > 0)
+    original_name(variable).find('.').is_some_and(|at| at > 0)
 }
 
-/// The name of a member that a module imports, as its class has it.
-pub fn member_in_errors(variable: &str) -> &str {
-    match variable.split_once('.') {
-        Some((module, member))
-            if !module.is_empty() && module.bytes().all(|it| it.is_ascii_digit()) =>
-        {
-            member
-        }
-        _ => variable,
+/// The name of a variable that a module imports, or of a [copy](crate::copies), as the program has
+/// it.
+pub fn original_name(variable: &str) -> &str {
+    let mut name = variable;
+    while let Some((number, rest)) = name.split_once('.')
+        && !number.is_empty()
+        && number.bytes().all(|it| it.is_ascii_digit())
+    {
+        name = rest;
     }
+    name
+}
+
+/// What a module requests to import what only the modules of the program see of the one at `place`.
+pub fn specifier(place: usize) -> String {
+    format!("{SPECIFIER}{place}")
+}
+
+/// The name that a module exports a variable by for those.
+pub fn hidden_export(variable: &str) -> String {
+    format!("{variable}{EXPORT}")
 }
 
 /// Whether modules only have an export of this name for each other.
@@ -480,11 +491,11 @@ impl Statics {
         let mut requests = Vec::new();
         let mut imports = Vec::new();
         for ((from, name), local) in std::mem::take(&mut mover.imported) {
-            let specifier = format!("{SPECIFIER}{from}");
+            let specifier = specifier(from);
             imports.push(import(
                 &mover.ast,
                 &specifier,
-                &format!("{name}{EXPORT}"),
+                &hidden_export(&name),
                 &local,
             ));
             if !requests.contains(&(specifier.clone(), from)) {
@@ -510,7 +521,7 @@ impl Statics {
         let mut names: Vec<String> = names.collect();
         names.sort_unstable();
         let exports = names.into_iter();
-        exports.map(|it| (format!("{it}{EXPORT}"), it)).collect()
+        exports.map(|it| (hidden_export(&it), it)).collect()
     }
 
     /// The class that `class` has a member from, itself or one it extends.

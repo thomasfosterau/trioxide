@@ -336,6 +336,20 @@ fn classes_that_extend_collections() {
     assert!(text.contains("struct List"), "no list is one: {text}");
 }
 
+/// Generic classes and functions have a copy for each type they are used with, which no output
+/// shows.
+#[test]
+fn copies_of_generic_classes() {
+    let source = repo().join("tests/native/fixtures/structs-generics/input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    for name in ["Queue", "Queue_2", "Queue_3", "Cell_2", "Point"] {
+        assert!(
+            text.contains(&format!("struct {name} {{")),
+            "{name} is no struct: {text}"
+        );
+    }
+}
+
 #[test]
 fn methods_of_lists_keep_instances_typed() {
     let dir = repo().join("tests/native/fixtures");

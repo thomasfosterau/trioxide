@@ -2846,8 +2846,13 @@ impl<'a> Lowerer<'_, 'a> {
                 target.returns
             }
         });
-        let ty = match analysis.structs.own(call) {
-            Some(ty) => Type::Instance(ty),
+        let own = analysis.structs.own(call).map(Type::Instance);
+        let mixed = || match analysis.structs.mixed.get(&call) {
+            Some(ty @ Type::Mixed(_)) => Some(*ty),
+            _ => None,
+        };
+        let ty = match own.or_else(mixed) {
+            Some(ty) => ty,
             None => analysis.with_others(call, results.fold(Type::Unknown, Type::join)),
         };
         if targets.is_empty() && others.is_none() {
