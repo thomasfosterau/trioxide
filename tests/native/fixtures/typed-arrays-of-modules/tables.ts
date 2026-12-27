@@ -25,3 +25,7 @@ export function changed(values: number[], step: string): string {
   histogram[4]! |= 1;
   return [histogram.join(), prefix.join(), small.join(), read.join()].join(" ");
 }
+const from = (text: string) => JSON.parse(text);
+// Nothing between two declarations, and values that only the declarations say more about.
+export const first: number = from("4");export const second: string = from('"two"'), third: number = from("3")
+export const all = [first, second, third];

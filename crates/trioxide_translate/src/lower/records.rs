@@ -329,7 +329,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let record = match self.module.analysis.record(object) {
             Some((record, _)) => self.iterated_record(object, record, items),
-            None if items == crate::structs::Items::Entries => Iteration {
+            None if items == Items::Entries => Iteration {
                 code: format!("js::object_pairs({})?", self.expression(object).by_ref()),
                 items: vec![Type::String, Type::Any],
             },

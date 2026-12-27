@@ -517,9 +517,10 @@ fn describe(
             }
         });
         let exports: Vec<String> = exports.collect();
-        places.push((span.start, "export ".to_owned(), String::new()));
+        places.push((span.start, 0, "export ".to_owned(), String::new()));
         let text = format!("\nexport {{ {} }};", exports.join(", "));
-        places.push((span.end, String::new(), text));
+        // After what ends there and before what starts there, as `nesting` orders them.
+        places.push((span.end, -(1 << 39), String::new(), text));
     }
     for field in &finder.fields {
         if made_by_language(&field.class) {

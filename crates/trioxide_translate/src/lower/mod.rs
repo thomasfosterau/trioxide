@@ -528,7 +528,7 @@ impl Ex {
         }
         let is_index =
             index.ty == Type::Number || items.is_some() && index.ty == Type::OptionalNumber;
-        if !are_bigints && !(is_index && ty.defined() == Type::Number) {
+        if !are_bigints && (!is_index || ty.defined() != Type::Number) {
             return value.known(ty);
         }
         let elements = items.map(|it| it.elements);

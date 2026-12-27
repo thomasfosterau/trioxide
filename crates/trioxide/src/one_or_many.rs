@@ -767,10 +767,9 @@ impl<'a> Visit<'a> for Tests<'_> {
             && object.name == "Array"
             && let [Argument::Identifier(argument)] = &it.arguments[..]
             && is_global(self.scoping, object)
+            && let Some(index) = self.index(argument)
         {
-            if let Some(index) = self.index(argument) {
-                self.found[index].push(it.span);
-            }
+            self.found[index].push(it.span);
         }
         walk::walk_call_expression(self, it);
     }
