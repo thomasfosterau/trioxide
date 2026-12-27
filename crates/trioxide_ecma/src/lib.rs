@@ -49,6 +49,7 @@ mod instance;
 mod interpret;
 mod items;
 mod json;
+mod keeping;
 mod key;
 mod lasting;
 mod list;
@@ -180,6 +181,7 @@ pub use self::{
         JsonKind, JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
         json_stringify,
     },
+    keeping::{Report, ReportNothing, Variable, keeping},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
         Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,

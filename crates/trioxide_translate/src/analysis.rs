@@ -2401,6 +2401,19 @@ pub fn analyse(
             .retain(|function, it| !it.is_value || functions.contains(function));
     }
     use_structs(&mut drafts, &found);
+    for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
+        for symbol in structs.itselves.keys() {
+            if let Some(variable) = draft.variables.get_mut(symbol) {
+                variable.storage = Storage::Fixed;
+                variable.is_checked = false;
+                variable.is_early = false;
+                variable.is_read_early = false;
+            }
+        }
+        for (literal, functions) in &structs.holders {
+            draft.move_variables(*literal, functions);
+        }
+    }
     let mut parts = Vec::new();
     let mut analyses = Vec::new();
     for (draft, (structs, values)) in drafts.into_iter().zip(found) {
@@ -2906,6 +2919,169 @@ impl<'s, 'a> Draft<'s, 'a> {
         self.variables = variables;
     }
 
+    /// Has the object of a literal hold variables themselves, and not references to them. Those
+    /// are the variables that only `functions` use once the literal made its only object, which
+    /// get them from the object.
+    fn move_variables(&mut self, literal: NodeId, functions: &[NodeId]) {
+        let Collector {
+            scoping,
+            nodes,
+            frames,
+            ..
+        } = &self.collector;
+        let around = |node: NodeId| {
+            let mut ancestors = nodes.ancestors(node);
+            let found = ancestors
+                .find(|it| it.kind().is_function_like() || matches!(it.kind(), AstKind::Class(_)));
+            found.map(oxc_semantic::AstNode::id)
+        };
+        let start = nodes.kind(literal).span();
+        let own = around(literal);
+        let loops = nodes.ancestor_kinds(literal);
+        let loops = loops.take_while(|it| !it.is_function_like());
+        let bodies = loops.filter_map(|it| match it {
+            AstKind::ForStatement(it) => Some(it.body.span()),
+            AstKind::ForInStatement(it) => Some(it.body.span()),
+            AstKind::ForOfStatement(it) => Some(it.body.span()),
+            AstKind::WhileStatement(it) => Some(it.body.span()),
+            AstKind::DoWhileStatement(it) => Some(it.body.span()),
+            _ => None,
+        });
+        let bodies: Vec<_> = bodies.collect();
+        let is_moved = |symbol: SymbolId| {
+            let flags = scoping.symbol_flags(symbol);
+            let is_mapped = |it: &Frame| it.mapped.iter().flatten().any(|it| *it == symbol);
+            let mut uses = scoping.get_resolved_references(symbol);
+            // Each round of a loop has its own.
+            let declared = scoping.symbol_span(symbol);
+            (flags.intersects(SymbolFlags::BlockScopedVariable)
+                || self.collector.parameters.contains(&symbol))
+                && !flags.intersects(SymbolFlags::Class | SymbolFlags::Function)
+                && scoping.symbol_redeclarations(symbol).is_empty()
+                && around(scoping.symbol_declaration(symbol)) == own
+                && bodies.iter().all(|it| it.contains_inclusive(declared))
+                && !frames.iter().any(is_mapped)
+                && uses.all(|it| {
+                    let function = around(it.node_id());
+                    function.is_some_and(|it| functions.contains(&it))
+                        || function == own && nodes.kind(it.node_id()).span().end <= start.start
+                })
+        };
+        for (symbol, variable) in &mut self.variables {
+            if variable.storage == Storage::Shared
+                && !variable.is_checked
+                && !variable.is_early
+                && is_moved(*symbol)
+            {
+                variable.storage = Storage::Cell;
+            }
+        }
+    }
+
+    /// The constants that hold what an object literal makes, if only functions in the literal can
+    /// use them before that, with those functions. By the literals.
+    fn itselves(&self) -> FxHashMap<NodeId, (SymbolId, Vec<NodeId>)> {
+        let Collector { scoping, nodes, .. } = &self.collector;
+        let mut found = FxHashMap::default();
+        for (&symbol, variable) in &self.variables {
+            if variable.storage != Storage::Shared
+                || !scoping.symbol_flags(symbol).is_const_variable()
+            {
+                continue;
+            }
+            let declaration = scoping.symbol_declaration(symbol);
+            let AstKind::VariableDeclarator(declarator) = nodes.kind(declaration) else {
+                continue;
+            };
+            let init = declarator
+                .init
+                .as_ref()
+                .map(Expression::get_inner_expression);
+            let Some(Expression::ObjectExpression(literal)) = init else {
+                continue;
+            };
+            let is_name = matches!(declarator.id, BindingPattern::BindingIdentifier(_));
+            let mut around = nodes.ancestor_kinds(declaration);
+            let is_const = matches!(around.next(), Some(AstKind::VariableDeclaration(it))
+                if it.kind == VariableDeclarationKind::Const);
+            // Another `case` can run without the declaration.
+            let is_in_case = matches!(around.next(), Some(AstKind::SwitchCase(_)));
+            if !is_name || !is_const || is_in_case {
+                continue;
+            }
+            let home = scoping.get_node_id(scoping.symbol_scope_id(symbol));
+            let mut functions = Vec::new();
+            let is_later = scoping.get_resolved_references(symbol).all(|it| {
+                let node = it.node_id();
+                let is_inside = literal.span.contains_inclusive(nodes.kind(node).span());
+                let mut outermost = None;
+                for it in nodes.ancestors(node) {
+                    if it.id() == literal.node_id.get() || it.id() == home {
+                        break;
+                    }
+                    let is_hoisted = matches!(it.kind(), AstKind::Function(it)
+                        if it.is_declaration());
+                    if is_hoisted && !is_inside {
+                        return false;
+                    }
+                    if it.kind().is_function_like() || matches!(it.kind(), AstKind::Class(_)) {
+                        outermost = Some(it.id());
+                    }
+                }
+                if is_inside {
+                    functions.extend(outermost.filter(|it| !functions.contains(it)));
+                    outermost.is_some()
+                } else {
+                    nodes.kind(node).span().start >= literal.span.end
+                }
+            });
+            if is_later && !functions.is_empty() {
+                found.insert(literal.node_id.get(), (symbol, functions));
+            }
+        }
+        found
+    }
+
+    /// The functions that may use something of the code around them which isn't static, besides
+    /// what [`Self::itselves`] found.
+    fn capturing(
+        &self,
+        itselves: &FxHashMap<NodeId, (SymbolId, Vec<NodeId>)>,
+    ) -> FxHashSet<FrameId> {
+        let frames = &self.collector.frames;
+        let own = frames.iter().enumerate();
+        let own = own.filter(|(_, it)| !it.captures.is_empty());
+        let mut found: FxHashSet<_> = own.map(|(frame, _)| FrameId(frame)).collect();
+        let itself = itselves.values().map(|(symbol, it)| (*symbol, it));
+        let itself: FxHashMap<_, _> = itself.collect();
+        let variables = self.collector.references.iter().chain(&self.passed);
+        let variables = variables.filter_map(|it| {
+            let variable = self.variables.get(&it.symbol)?;
+            let is_itself = |frame: FrameId| {
+                let functions = itself.get(&it.symbol).into_iter().copied().flatten();
+                let mut functions = functions.filter_map(|it| self.collector.frame_of.get(it));
+                functions.any(|it| *it == frame)
+            };
+            if variable.storage.is_static() || is_itself(home(frames, it.frame)) {
+                return None;
+            }
+            Some((it.frame, variable.frame))
+        });
+        let names = self.collector.private_uses.iter();
+        let names = names.map(|&(id, frame)| (frame, self.collector.private_names[id].frame));
+        for (from, to) in variables.chain(names) {
+            let (mut frame, to) = (home(frames, from), home(frames, to));
+            while frame != to {
+                found.insert(frame);
+                let Some(parent) = parent(frames, frame) else {
+                    break;
+                };
+                frame = parent;
+            }
+        }
+        found
+    }
+
     /// The analysis without its types, and what those are inferred from.
     fn analysis(
         self,
@@ -3248,6 +3424,8 @@ fn find_structs<'a>(
             Some(first + id)
         };
         let frame = |node: NodeId| &collector.frames[collector.frame_of[&node].0];
+        let itselves = draft.itselves();
+        let capturing = draft.capturing(&itselves);
         let imports = links.imports.iter().map(|(local, it)| (*local, *it));
         let imports: FxHashMap<_, _> = imports
             .filter(|(_, (home, symbol))| !drafts[*home].links.opaque.contains(symbol))
@@ -3321,6 +3499,8 @@ fn find_structs<'a>(
                 reads.only_reads(node)
             }),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
+            captures: Box::new(move |node| capturing.contains(&collector.frame_of[&node])),
+            itselves,
             takes_only_this: Box::new(move |node| {
                 let it = frame(node);
                 let outer = it.parent.map(|parent| &collector.frames[parent.0]);

@@ -1403,7 +1403,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that the promise would take. So there is no promise and no second coroutine, and other code runs
   in the same order as in JavaScript. The result keeps its Rust type. Calls without `await` make a
   promise as before, and so do results that can have a method `then`
-  (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`).
+  (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`). The bodies of functions that
+  can call themselves are a stack too (`Coroutine::call_recursive`), so going on with one takes as
+  long however deep it is.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
   a job of the microtask queue runs it, with only other async functions in between, and no other
   job waits (`would_go_on` in `trioxide_ecma/src/coroutine.rs`). Once a program calls
@@ -1533,9 +1535,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   any other are part of the shape instances are made with, in one step.
 - Cycles are freed by trial deletion (`trioxide_ecma::heap`), generationally. A cycle needs a
   reference from an object to a newer one, so only objects that get one after their creation are
-  ever looked at, with what they lead to. References the runtime can't see (Rust's stack, the
-  variables of suspended functions, what built-in closures capture) keep things alive, so a
-  collection is safe at any time, and a cycle through one of those isn't freed.
+  ever looked at, with what they lead to. References the runtime can't see (Rust's stack, what
+  built-in closures capture) keep things alive, so a collection is safe at any time, and a cycle
+  through one of those isn't freed.
+- Nothing can look into a suspended function, which is a Rust future. So an `await` that can last
+  has references to the variables around it (`js::keeping`, `trioxide_ecma/src/keeping.rs`), and the
+  collector polls the future once to have them reported, which doesn't resume it. Without that, a
+  function that awaits a promise in one of its variables would never be freed if that never
+  settles. Left out are temporaries, instances whose types can't be part of a cycle, built-in
+  iterators, and the variables of generators that need no object.
   `TRIOXIDE_COLLECT_EVERY=1` collects at almost every chance, for tests.
 - Threads share the rounds of a `for` loop over numbers and typed arrays when nothing can tell
   (`lower/shared_rounds.rs`, `trioxide_ecma::parallel`). The compiler picks loops that run none

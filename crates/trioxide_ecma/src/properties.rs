@@ -226,6 +226,22 @@ fn restricted(attributes: Attributes, frozen: bool) -> Attributes {
     }
 }
 
+/// Keys in the order of `OrdinaryOwnPropertyKeys`.
+fn in_order(mut keys: Vec<PropertyKey>) -> Vec<PropertyKey> {
+    if keys
+        .iter()
+        .any(|key| !matches!(key, PropertyKey::String(_)))
+    {
+        // Stable, so creation order stays where the ranks are equal.
+        keys.sort_by_key(|key| match key {
+            PropertyKey::Index(index) => (0, *index),
+            PropertyKey::String(_) => (1, 0),
+            PropertyKey::Symbol(_) => (2, 0),
+        });
+    }
+    keys
+}
+
 fn index<'a>(keys: impl Iterator<Item = &'a PropertyKey>) -> Index {
     keys.enumerate().map(|(i, key)| (key.clone(), i)).collect()
 }
@@ -492,7 +508,7 @@ impl Properties {
         }
     }
 
-    fn entries(&self) -> &[(PropertyKey, Attributes)] {
+    pub(crate) fn entries(&self) -> &[(PropertyKey, Attributes)] {
         match self.keys.get() {
             Either::Shared(shape) => &shape.keys,
             Either::Own(own) => &own.keys,
@@ -711,15 +727,14 @@ impl Properties {
     /// `OrdinaryOwnPropertyKeys`: array indices ascending, then strings and then symbols in
     /// creation order.
     pub(crate) fn keys(&self) -> Vec<PropertyKey> {
-        let mut keys: Vec<PropertyKey> =
-            self.entries().iter().map(|(key, _)| key.clone()).collect();
-        // Stable, so creation order stays where the ranks are equal.
-        keys.sort_by_key(|key| match key {
-            PropertyKey::Index(index) => (0, *index),
-            PropertyKey::String(_) => (1, 0),
-            PropertyKey::Symbol(_) => (2, 0),
-        });
-        keys
+        in_order(self.entries().iter().map(|(key, _)| key.clone()).collect())
+    }
+
+    /// Those of enumerable properties, without symbols.
+    pub(crate) fn enumerable_keys(&self) -> Vec<PropertyKey> {
+        let entries = self.entries().iter();
+        let entries = entries.filter(|(key, it)| it.enumerable && !key.is_symbol());
+        in_order(entries.map(|(key, _)| key.clone()).collect())
     }
 }
 

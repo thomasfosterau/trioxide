@@ -651,7 +651,7 @@ impl<'a, 't> Links<'a, 't> {
 
     /// Whether this reports what the instance refers to, and doesn't clear it.
     #[inline]
-    pub(crate) fn is_visiting(&self) -> bool {
+    pub fn is_visiting(&self) -> bool {
         !self.0.is_clearing()
     }
 
@@ -696,8 +696,13 @@ impl<'a, 't> Links<'a, 't> {
     }
 
     /// Reports a variable that a function captured.
-    pub(crate) fn binding(&mut self, binding: &Binding) {
+    pub fn binding(&mut self, binding: &Binding) {
         binding.trace(self.0);
+    }
+
+    /// Reports an object.
+    pub(crate) fn object(&mut self, object: &crate::Object) {
+        object.trace(self.0);
     }
 
     /// Reports a value that a table refers to.

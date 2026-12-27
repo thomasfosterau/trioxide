@@ -239,10 +239,9 @@ impl Slots {
             }
             #[cfg(feature = "temporal")]
             Self::Temporal(_) => {}
-            // The variables of a suspended body can't be looked into, no more than instances, and
-            // weak references aren't counted.
-            Self::Generator(_)
-            | Self::Host(_)
+            Self::Generator(body) => body.trace(tracer),
+            // Weak references aren't counted.
+            Self::Host(_)
             | Self::WeakRef(_)
             | Self::Ordinary
             | Self::ArrayBuffer(_)

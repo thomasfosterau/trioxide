@@ -66,6 +66,7 @@ struct Saved {
     patterns: Vec<String>,
     generated: Names,
     next_id: u32,
+    kept: super::Kept,
 }
 
 impl<'g, 'a> Lowerer<'g, 'a> {
@@ -83,6 +84,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             patterns: std::mem::take(&mut self.patterns),
             generated: std::mem::take(&mut self.generated),
             next_id: std::mem::replace(&mut self.next_id, 0),
+            kept: std::mem::take(&mut self.kept),
         };
         let result = lower(self);
         self.frame = saved.frame;
@@ -91,6 +93,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.patterns = saved.patterns;
         self.generated = saved.generated;
         self.next_id = saved.next_id;
+        self.kept = saved.kept;
         result
     }
 
@@ -416,6 +419,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         code: Code<'_, 'a>,
     ) -> String {
         let mut start = String::new();
+        let is_coroutine = self.body.is_async || self.body.is_generator;
+        if is_coroutine && !self.body.is_direct && !self.body.is_started {
+            self.kept.names.push("own_call".to_owned());
+        }
         self.prologue(own_name, &mut start);
         // Parameters with expressions can use `arguments`, and aren't tied to it.
         let has_expressions = params.is_some_and(|it| {
@@ -496,7 +503,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             (false, false) => format!("{start}{run}"),
             // An error in an async function's parameters rejects its promise.
             (true, false) => format!(
-                "let call = call.to_owned(); js::async_function_start(move |coroutine| async move {{ let call = call.borrow(); {start}{run} }})"
+                "let own_call = call.to_owned(); js::async_function_start(move |coroutine| async move {{ let call = own_call.borrow(); {start}{run} }})"
             ),
             (is_async, true) => {
                 let begin = if is_async {
@@ -506,7 +513,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 };
                 let captures = self.capture_list() + &self.own_this();
                 format!(
-                    "{start} js::{begin}(call, {{ let call = call.to_owned(); move |coroutine| async move {{ let call = call.borrow(); {captures}{run} }} }})"
+                    "{start} js::{begin}(call, {{ let own_call = call.to_owned(); move |coroutine| async move {{ let call = own_call.borrow(); {captures}{run} }} }})"
                 )
             }
         }
@@ -524,6 +531,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         last.is_some_and(leaves) && !Self::has_using(statements)
     }
 
+    /// The bindings, values and instances among what a function made here captures.
+    fn captured_parts(&self, captures: &[Capture]) -> [Vec<Capture>; 3] {
+        let (instances, others): (Vec<Capture>, Vec<Capture>) = captures
+            .iter()
+            .partition(|capture| self.captured_instance(**capture).is_some());
+        let (values, bindings) = others
+            .into_iter()
+            .partition(|capture| self.is_fixed(*capture));
+        [bindings, values, instances]
+    }
+
     /// `let [a, b] = call.captures();`
     fn capture_list(&self) -> String {
         let captures = &self.module.analysis.frames[self.frame.0].captures;
@@ -531,20 +549,23 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if captures.is_empty() || self.body.is_direct || self.body.is_passed {
             return String::new();
         }
-        let (instances, others): (Vec<&Capture>, Vec<&Capture>) = captures
-            .iter()
-            .partition(|capture| self.captured_instance(**capture).is_some());
-        let (values, bindings): (Vec<&Capture>, Vec<&Capture>) = others
-            .into_iter()
-            .partition(|capture| self.is_fixed(**capture));
         let mut list = String::new();
-        for (captures, method) in [
-            (bindings, "captures"),
-            (values, "values"),
-            (instances, "instances"),
-        ] {
-            if !captures.is_empty() {
-                let names = captures.into_iter().map(|it| self.captured_name(*it));
+        if let Some(of) = self.holders.get(&self.frame) {
+            for capture in captures.iter().filter(|it| self.is_itself(**it, *of)) {
+                let _ = writeln!(list, "let {} = call;", self.captured_name(*capture));
+            }
+            let held = self.held[of].iter();
+            for it in held.filter(|it| captures.contains(&it.capture)) {
+                let name = self.captured_name(it.capture);
+                let reference = if it.is_copied { "" } else { "&" };
+                let _ = writeln!(list, "let {name} = {reference}call.{};", it.field);
+            }
+            return list;
+        }
+        let parts = self.captured_parts(captures);
+        for (all, method) in parts.into_iter().zip(["captures", "values", "instances"]) {
+            if !all.is_empty() {
+                let names = all.into_iter().map(|it| self.captured_name(it));
                 let names: Vec<String> = names.collect();
                 let _ = writeln!(list, "let [{}] = call.{method}();", names.join(", "));
             }
@@ -816,6 +837,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 continue;
             };
             let name = self.name(Capture::Symbol(symbol));
+            if variable.storage != Storage::Fixed {
+                self.kept.symbols.push(symbol);
+            }
             let _ = match (variable.storage, variable.ty) {
                 // One for instances is empty until its first declaration, which runs before
                 // anything uses it.
@@ -964,7 +988,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 {
                     Ok(())
                 }
-                _ => writeln!(out, "let mut {name} = js::Value::Object({object});"),
+                _ => {
+                    self.kept.symbols.push(symbol);
+                    writeln!(out, "let mut {name} = js::Value::Object({object});")
+                }
             };
         }
     }
@@ -1216,6 +1243,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                         ""
                     };
                     signature.push(format!("{mutable}{name}: {representation}"));
+                    this.kept.symbols.push(symbol);
                     continue;
                 }
                 let name = this.temporary(&format!("argument_{index}"));

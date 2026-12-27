@@ -157,8 +157,11 @@ pub struct Struct {
     pub is_shown: bool,
     /// Whether `in` looks for one of its fields by name, so that a variant says which it has.
     pub is_searched: bool,
-    /// Whether this stands for the only function of a [`Place::Called`], which no value is.
-    pub is_called: bool,
+    /// What calls pass to the only function that this stands for, if that is the one of a
+    /// [`Place::Called`], which no value is.
+    pub called: Option<Passed>,
+    /// Whether its objects hold what the functions of such fields capture.
+    pub has_captures: bool,
     /// How instances are put in objects, if they are.
     pub boxing: Option<Boxing>,
     /// Whether code that doesn't know its class can get its instances, as objects that stand for
@@ -226,6 +229,16 @@ pub enum Place {
     Bound,
     /// Nowhere, as calls pass the instance to the code of its function.
     Called,
+}
+
+/// What the function of a [`Place::Called`] gets besides `this` and its arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passed {
+    Nothing,
+    /// The instance with the field, which is the `this` around it.
+    Instance,
+    /// The object with the field, which holds what its functions capture.
+    Object,
 }
 
 /// A class whose instances are of a struct.
@@ -955,6 +968,12 @@ pub struct Structs {
     pub made: FxHashMap<NodeId, usize>,
     /// The variant of what each object literal makes, if that is an enum.
     pub variants: FxHashMap<NodeId, usize>,
+    /// The object literals whose objects hold what functions among their fields capture, with
+    /// those functions.
+    pub holders: FxHashMap<NodeId, Vec<NodeId>>,
+    /// The constants that hold the object of a literal, whose functions among its fields get them
+    /// from the call, with the literal.
+    pub itselves: FxHashMap<SymbolId, NodeId>,
     /// The functions that are values and use `this`, with the struct that it is an instance of.
     pub receivers: FxHashMap<NodeId, StructId>,
     /// The `super(…)`s, with the struct and the number of the class they are in.
@@ -1117,6 +1136,11 @@ pub struct ModuleContext<'c, 'a> {
     /// Whether a function captures nothing besides the `this` of a field definition or of the
     /// constructor of a class that extends nothing.
     pub takes_only_this: Box<dyn Fn(NodeId) -> bool + 'c>,
+    /// Whether a function captures anything other than what [`Self::itselves`] says.
+    pub captures: Box<dyn Fn(NodeId) -> bool + 'c>,
+    /// The constants that hold what an object literal makes, if only functions in the literal can
+    /// use them before that, and those functions. By the literals.
+    pub itselves: FxHashMap<NodeId, (SymbolId, Vec<NodeId>)>,
     pub private_id: Box<dyn Fn(NodeId) -> Option<usize> + 'c>,
     /// The first of these numbers in the module.
     pub first_private: usize,
@@ -4213,7 +4237,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &class in roots.iter().chain(&self.evaluated) {
             ids.insert(class, StructId(all.len() + ids.len()));
         }
-        let called = self.called_fields(&roots);
+        let (called, itselves) = self.called_fields(&roots);
+        for (module, symbol, literal) in itselves {
+            found[module].0.itselves.insert(symbol, literal);
+        }
         // One that is never constructed has no instances.
         let instance = |ty: Ty| {
             Some(InstanceType {
@@ -4253,7 +4280,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             all.push(self.class_struct(root, kept));
             if let Some(it) = all.last_mut() {
-                for called in called.iter().filter(|it| it.root == root) {
+                for called in called.iter().filter(|it| it.of == root) {
                     it.fields[called.field].place = Place::Called;
                 }
             }
@@ -4396,14 +4423,28 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &kind in &self.evaluated {
             let mut it = self.literal_struct(kind, kept);
             if let Some(called) = called.iter().find(|it| it.kind == kind) {
-                it.is_called = true;
-                let class = self.context.candidates[called.root].name();
-                let (key, _) = families.fields(called.root)[called.field];
-                let name = match key {
-                    Key::Public(name) => name.to_owned(),
-                    _ => families.private_field(called.root, called.field),
+                it.called = Some(called.passed);
+                let name = self.field_name(called.of, called.field);
+                let name = name.map_or_else(
+                    || families.private_field(called.of, called.field),
+                    str::to_owned,
+                );
+                let candidate = self.context.candidates.get(called.of);
+                it.name = match candidate.map(Candidate::name) {
+                    Some(class) => format!("{class}_{name}"),
+                    None => format!("object_{name}"),
                 };
-                it.name = format!("{class}_{name}");
+            }
+            for called in called.iter().filter(|it| it.of == kind) {
+                if let Some(literal) = called.holder {
+                    it.has_captures = true;
+                    let holders = &mut found[it.module].0.holders;
+                    holders.entry(literal).or_default().push(called.function);
+                }
+                let names = self.names(kind).unwrap_or_default();
+                if let Some(field) = names.iter().position(|it| *it == called.field) {
+                    it.fields[field].place = Place::Called;
+                }
             }
             it.is_foreign = foreign.iter().any(|it| it.1 == kind);
             all.push(it);
@@ -4643,7 +4684,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .get(&root)
                 .map(|it| (*it, self.may_omit(root))),
             is_shown: self.shown.contains(&root),
-            is_called: false,
+            called: None,
+            has_captures: false,
             is_searched: false,
             boxing: self.boxable.contains(&root).then(|| Boxing {
                 is_fixed: self.is_fixed(root),
@@ -4729,7 +4771,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_written: self.written.contains(&kind),
             json_call: None,
             is_shown: self.shown.contains(&kind),
-            is_called: false,
+            called: None,
+            has_captures: false,
             boxing: None,
             is_searched: self.searched.iter().any(|(_, _, of, _)| *of == kind),
             given: Vec::new(),
@@ -8946,7 +8989,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
         .map(|it| {
             // What a function holds is what it captured, and objects that stand for instances can
             // have other properties.
-            let any = (it.form == Form::Function || it.is_opened).then_some(values);
+            let holds_any = it.form == Form::Function || it.is_opened || it.has_captures;
+            let any = holds_any.then_some(values);
             it.fields.iter().filter_map(target).chain(any).collect()
         })
         .chain([captured])
@@ -8973,7 +9017,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
         let changes = |to: &usize| {
             of.is_none_or(|it| {
                 let mut fields = it.fields.iter();
-                it.is_opened && *to == values
+                (it.is_opened || it.has_captures) && *to == values
                     || fields.any(|field| !field.is_fixed && target(field) == Some(*to))
             })
         };
