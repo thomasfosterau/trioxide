@@ -696,18 +696,27 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             self.entries_of(&it.right)
         };
-        let coroutine = self.unique("channel");
+        // The code of an async generator suspends together with the code here.
+        let coroutine = if it.r#await {
+            "coroutine".to_owned()
+        } else {
+            self.unique("channel")
+        };
         let generator = self.unique("generator");
         let yields = self.unique("yields");
-        let generating = if it.r#await || entries.is_some() {
+        let generating = if entries.is_some() {
             None
         } else {
-            self.generating(&it.right, Some((&coroutine, &yields)))
+            self.generating(&it.right, it.r#await, Some((&coroutine, &yields)))
         };
         let has_iterator = generating.is_none();
         let start = if generating.is_some() {
-            let make = if suspends { "suspending" } else { "new" };
-            format!("js::Generation::{make}(&{coroutine}, {generator})")
+            let make = match (it.r#await, suspends) {
+                (true, _) => "AsyncGeneration::new",
+                (false, true) => "Generation::suspending",
+                (false, false) => "Generation::new",
+            };
+            format!("js::{make}(&{coroutine}, {generator})")
         } else if let Some(object) = entries {
             format!("js::iterate_entries({object})?")
         } else {
@@ -731,10 +740,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let ty = self.representation(ty);
                 let _ = write!(out, "let {yields} = js::Yields::<{ty}>::default();");
             }
-            let _ = write!(
-                out,
-                "let {coroutine} = js::Coroutine::default(); let {generator} = ::std::pin::pin!({body});"
-            );
+            if !it.r#await {
+                let _ = write!(out, "let {coroutine} = js::Coroutine::default();");
+            }
+            let _ = write!(out, "let {generator} = ::std::pin::pin!({body});");
         }
         let _ = write!(out, " let mut {iterator} = {start};");
         let using = match &it.left {
@@ -805,16 +814,25 @@ impl<'a> Lowerer<'_, 'a> {
             is_broken: false,
             is_continued: false,
         });
-        if has_iterator {
+        // It has the variables of an async generator too.
+        let is_kept = has_iterator || it.r#await;
+        if is_kept {
             self.kept.names.push(iterator.clone());
         }
         let (completion, exits) = self.boundary(Some(id), true, &mut body);
-        if has_iterator {
+        if is_kept {
             self.kept.names.pop();
         }
-        let step = if it.r#await {
+        let step = if it.r#await && !has_iterator {
+            let next = match yielded {
+                Some(_) => format!("{iterator}.step_into(&{yields})"),
+                None => format!("{iterator}.step_value()"),
+            };
+            let next = self.keeping_with(it.node_id.get(), &next, std::slice::from_ref(&iterator));
+            format!("{next}.await?")
+        } else if it.r#await {
             let next = format!("coroutine.await_value({iterator}.start_next()?)");
-            let next = self.keeping(it.node_id.get(), &next);
+            let next = self.keeping_with(it.node_id.get(), &next, std::slice::from_ref(&iterator));
             format!("{{ let result = {next}.await?; {iterator}.complete_next(&result)? }}")
         } else {
             format!("{iterator}.{step}")

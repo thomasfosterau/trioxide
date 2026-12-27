@@ -818,7 +818,7 @@ impl<'a> Collector<'_, 'a> {
         let mut parents = self.nodes.ancestor_kinds(declarator);
         match (parents.next()?, parents.next()?) {
             (AstKind::VariableDeclaration(it), AstKind::ForOfStatement(of))
-                if !it.kind.is_var() && !it.kind.is_using() && !of.r#await =>
+                if !it.kind.is_var() && !it.kind.is_using() =>
             {
                 Some(of.node_id.get())
             }
@@ -1547,9 +1547,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         let kind = AstKind::ForOfStatement(self.alloc(it));
         self.enter_node(kind);
         self.enter_scope(ScopeFlags::empty(), &it.scope_id);
-        if !it.r#await {
-            self.goes_through(&it.right);
-        }
+        self.goes_through(&it.right);
         self.visit_expression(&it.right);
         self.visit_for_statement_left(&it.left);
         self.for_left(&it.left);
@@ -4597,6 +4595,8 @@ impl Analysis {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
+                            // Only of async generators, which `structs` knows.
+                            AstKind::ForOfStatement(of) if of.r#await => Type::Any,
                             AstKind::ForOfStatement(of) if self.numbered_loop(of).is_some() => {
                                 Type::Number
                             }

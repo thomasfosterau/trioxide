@@ -5160,7 +5160,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn is_spreadable(&self, it: &Expression<'a>) -> bool {
         self.ty(it) == Ty::default()
             || self.list(it).is_some()
-            || self.direct_generator(it).is_some()
+            || self.direct_generator(it, false).is_some()
     }
 
     /// The function that a call passes to a method of arrays, if that can be a closure.
@@ -9042,11 +9042,16 @@ pub enum LoopVariables {
 
 impl LoopVariables {
     pub fn of(it: &ForOfStatement<'_>) -> Option<Self> {
+        (!it.r#await).then(|| Self::of_any(it)).flatten()
+    }
+
+    /// The same for a loop that may be a `for await`.
+    fn of_any(it: &ForOfStatement<'_>) -> Option<Self> {
         let ForStatementLeft::VariableDeclaration(declaration) = &it.left else {
             return None;
         };
         let kind = declaration.kind;
-        if it.r#await || kind.is_var() || kind.is_using() {
+        if kind.is_var() || kind.is_using() {
             return None;
         }
         match &declaration.declarations.first()?.id {

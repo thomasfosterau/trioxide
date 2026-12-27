@@ -6,4 +6,6 @@ typed 0
 typed list 0
 arrows 0
 variable 0
+loop 0
+loop body 0
 true

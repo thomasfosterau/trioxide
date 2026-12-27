@@ -74,6 +74,29 @@ async function variable(held: object) {
   return [await first, await second, held];
 }
 
+async function* yieldsOf(held: object) {
+  yield 1;
+  yield held;
+}
+
+async function* yieldsLate(held: object) {
+  yield new Held({});
+  await new Promise(() => {});
+  yield new Held(held);
+}
+
+/** The generator waits. */
+async function loop(held: object) {
+  let last: Held | undefined;
+  for await (const item of yieldsLate(held)) last = item;
+  return last;
+}
+
+/** The loop waits, and only the generator has the object. */
+async function loopBody(held: object) {
+  for await (const _ of yieldsOf(held)) await new Promise(() => {});
+}
+
 /** What goes on later must still have all of its variables. */
 async function goesOn(index: number) {
   let go = (_: unknown) => {};
@@ -104,6 +127,8 @@ export async function main() {
     ['typed list', typedList],
     ['arrows', arrows],
     ['variable', variable],
+    ['loop', loop],
+    ['loop body', loopBody],
   ];
   for (const [name, start] of starts) {
     const refs: WeakRef<object>[] = [];
@@ -112,8 +137,7 @@ export async function main() {
       refs.push(new WeakRef(held));
       start(held);
     }
-    await null;
-    await null;
+    for (let i = 0; i < 10; i++) await null;
     garbage();
     console.log(name, refs.filter((ref) => ref.deref()).length);
   }

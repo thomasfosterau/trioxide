@@ -1109,6 +1109,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   loop's pattern then takes them apart as a declaration would. Other values that a generator yields
   are any value on their way. A program that can reach
   what generators inherit (`Changes::generators`) makes the objects.
+- `for await` over a call of an async generator does the same (`js::AsyncGeneration`). The
+  generator's code suspends with the coroutine of the loop, so what it awaits, the loop's function
+  awaits. A value it yields is awaited first, so only instances without a `then` go as they are.
+  `yield*` in an async generator still makes the object of what it goes through.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
   the class has that and it returns a String, Number or Boolean.

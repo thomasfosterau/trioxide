@@ -10,21 +10,26 @@ use crate::analysis::{Direct, FunctionPlace};
 
 impl<'a> Walker<'_, '_, 'a> {
     /// What the generator yields that a loop or `yield*` goes through, if `it` gives one that needs
-    /// no object. Its call is noted then, for [`Self::note_generator`].
-    fn generated(&mut self, it: &Expression<'a>) -> Option<Slot> {
-        let (call, function) = self.direct_generator(it)?;
+    /// no object. Its call is noted then, for [`Self::note_generator`]. `is_async` is whether that
+    /// is a `for await`, which goes through async generators.
+    fn generated(&mut self, it: &Expression<'a>, is_async: bool) -> Option<Slot> {
+        let (call, function) = self.direct_generator(it, is_async)?;
         self.generating.insert((self.module, call));
         Some(Slot::Yield(function))
     }
 
     /// The generator function that going through what `it` gives calls and that then needs to make
     /// no object, with the call.
-    pub(super) fn direct_generator(&self, it: &Expression<'a>) -> Option<(NodeId, FunctionPlace)> {
+    pub(super) fn direct_generator(
+        &self,
+        it: &Expression<'a>,
+        is_async: bool,
+    ) -> Option<(NodeId, FunctionPlace)> {
         let called = match self.called_generator(it) {
             Some(called) => called,
-            None => (implied_call(it), self.implied_generator(it)?),
+            None => (implied_call(it), self.implied_generator(it, is_async)?),
         };
-        let is_generator = |it: &Direct| it.is_generator() && !it.is_async_generator();
+        let is_generator = |it: &Direct| it.is_generator() && it.is_async_generator() == is_async;
         let is_direct = self.direct(called.1).is_some_and(is_generator);
         (is_direct && !self.context.changes.generators).then_some(called)
     }
@@ -53,9 +58,9 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// The only method that going through the instance which `it` gives can call.
-    fn implied_generator(&self, it: &Expression<'a>) -> Option<FunctionPlace> {
+    fn implied_generator(&self, it: &Expression<'a>, is_async: bool) -> Option<FunctionPlace> {
         let ty = self.ty(it);
-        let (property, targets) = self.iterator_methods(it, false)?;
+        let (property, targets) = self.iterator_methods(it, is_async)?;
         match &targets[..] {
             [target] if !ty.undefined && !ty.null && self.lacking(property, false).is_none() => {
                 Some(self.place(target.owner, target.function))
@@ -76,14 +81,23 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// What the generator that this is in yields, if it is one that can be called directly.
     fn yielded(&self) -> Option<Slot> {
-        let function = self.function.filter(|_| !self.is_async_generator)?;
-        Some(Slot::Yield((self.module, function)))
+        Some(Slot::Yield((self.module, self.function?)))
     }
 
     /// Goes through `yield value`.
     pub(super) fn walk_yielded(&mut self, value: Option<&Expression<'a>>) {
         match (self.yielded(), value) {
-            (Some(slot), Some(value)) => self.flow(value, slot),
+            (Some(slot), Some(value)) => {
+                self.flow(value, slot);
+                let class = self.slot(slot).class;
+                if self.is_async_generator
+                    && self.is_checking
+                    && class.is_some_and(|class| self.has_then(class))
+                {
+                    // An async one awaits what it yields.
+                    self.drop_class(class);
+                }
+            }
             (Some(slot), None) => self.join(slot, Ty::UNDEFINED),
             (None, Some(value)) => self.visit_expression(value),
             (None, None) => {}
@@ -94,11 +108,14 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn walk_delegated(&mut self, values: &Expression<'a>) {
         if self.is_async_generator {
             // That prefers async iterators.
+            if let Some(own) = self.yielded() {
+                self.join(own, Ty::OTHER);
+            }
             self.visit_iterable(values, true);
             return;
         }
         // Both yield to the same loop, so what they yield is of one type.
-        let inner = self.generated(values);
+        let inner = self.generated(values, false);
         let own = self.yielded();
         if let (Some(own), Some(inner)) = (own, inner) {
             self.join(own, self.slot(inner));
@@ -131,14 +148,11 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through a loop over what a generator yields that needs no object. Returns whether it is
     /// one.
     pub(super) fn walk_generated(&mut self, it: &ForOfStatement<'a>) -> bool {
-        if it.r#await {
-            return false;
-        }
-        let Some(yielded) = self.generated(&it.right) else {
+        let Some(yielded) = self.generated(&it.right, it.r#await) else {
             return false;
         };
         let item = self.slot(yielded);
-        if let Some(LoopVariables::Item(symbol)) = LoopVariables::of(it) {
+        if let Some(LoopVariables::Item(symbol)) = LoopVariables::of_any(it) {
             let variable = Slot::Variable((self.module, symbol));
             if self.is_tracked((self.module, symbol)) {
                 self.join(variable, item);
@@ -154,7 +168,7 @@ impl<'a> Walker<'_, '_, 'a> {
             return false;
         }
         self.guarded(|this| {
-            this.visit_iterable(&it.right, false);
+            this.visit_iterable(&it.right, it.r#await);
             this.visit_statement(&it.body);
         });
         true
@@ -163,7 +177,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through `from`, whose items a list gets, if that is a generator that needs no object.
     /// Returns whether it is one.
     pub(super) fn walk_generated_items(&mut self, from: &Expression<'a>, list: usize) -> bool {
-        let Some(yielded) = self.generated(from) else {
+        let Some(yielded) = self.generated(from, false) else {
             return false;
         };
         let item = self.slot(yielded);
@@ -186,10 +200,13 @@ impl<'a> Walker<'_, '_, 'a> {
         ty: Ty,
         variables: Option<LoopVariables>,
     ) {
+        // A `for await` awaits what it gets.
+        let variables = variables.or_else(|| LoopVariables::of_any(it));
         let symbols = variables.iter().flat_map(LoopVariables::symbols).flatten();
         let module = self.module;
         for symbol in symbols.map(|symbol| (module, symbol)) {
             if ty.is_string()
+                && !it.r#await
                 && !self.context.changes.strings
                 && matches!(variables, Some(LoopVariables::Item(_)))
             {
