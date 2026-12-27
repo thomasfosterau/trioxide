@@ -526,12 +526,14 @@ impl Ex {
         if are_bigints && index.ty != Type::Number {
             return value.known(ty);
         }
-        if !are_bigints && (index.ty, ty.defined()) != (Type::Number, Type::Number) {
+        let is_index =
+            index.ty == Type::Number || items.is_some() && index.ty == Type::OptionalNumber;
+        if !are_bigints && !(is_index && ty.defined() == Type::Number) {
             return value.known(ty);
         }
         let elements = items.map(|it| it.elements);
         let element = if let Some(element) = elements.and_then(Elements::representation) {
-            let (holder, index) = (holder_of(&object.by_ref()), index.index());
+            let (holder, index) = (holder_of(&object.by_ref()), index.any_index());
             let code = match items.and_then(|it| it.view.as_ref()) {
                 Some(view) => format!("{view}.get({holder}, {index})?"),
                 None => format!("js::get_typed_element::<{element}>({holder}, {index})?"),
@@ -551,7 +553,7 @@ impl Ex {
             let code = format!(
                 "js::get_number_element({}, {})?",
                 object.by_ref(),
-                index.code
+                index.to_number()
             );
             Self::optional(Type::OptionalNumber, code)
         };
