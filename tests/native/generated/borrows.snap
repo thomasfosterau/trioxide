@@ -187,14 +187,9 @@ struct Item {
     name: js::Field<js::OptionalString>,
     weight: ::std::cell::Cell<i64>,
 }
-fn item_constructor_direct(
-    this: &js::Small<Item>,
-    name: &js::JsString,
-    weight: i64,
-) -> js::Value {
+fn item_constructor_direct(this: &js::Small<Item>, name: &js::JsString, weight: i64) {
     (this).name.set(js::OptionalString::from(name.clone()));
     (this).weight.set(weight);
-    js::Value::Undefined
 }
 fn item_new_2(argument_0: &js::JsString, argument_1: i64) -> js::Small<Item> {
     let this = js::Small::new(Item {
@@ -208,7 +203,10 @@ struct Bag {
     items: js::Field<js::Nullable<List>>,
     heaviest: js::Field<js::NullableSmall<Item>>,
 }
-fn bag_add_direct(this: &js::Instance<Bag>, item: &js::Small<Item>) -> js::Completion {
+fn bag_add_direct(
+    this: &js::Instance<Bag>,
+    item: &js::Small<Item>,
+) -> js::Completion<()> {
     this.items.peek().known_ref().push(js::NullableSmall::of(item.clone()))?;
     if (!this.heaviest.get().is_object())
         || self::heavier_direct(
@@ -218,7 +216,7 @@ fn bag_add_direct(this: &js::Instance<Bag>, item: &js::Small<Item>) -> js::Compl
     {
         (this).heaviest.set(js::NullableSmall::of(item.clone()));
     }
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn bag_total_direct(this: &js::Instance<Bag>) -> js::Completion<f64> {
     return Ok({
@@ -263,7 +261,7 @@ fn bag_forget_direct(this: &js::Instance<Bag>) -> js::NullableSmall<Item> {
     (this).heaviest.set(js::NullableSmall::NULL);
     return heaviest.clone();
 }
-fn bag_double_direct(this: &js::Instance<Bag>) -> js::Completion {
+fn bag_double_direct(this: &js::Instance<Bag>) -> js::Completion<()> {
     let _ = {
         this.items
             .peek()
@@ -282,7 +280,7 @@ fn bag_double_direct(this: &js::Instance<Bag>) -> js::Completion {
             })?;
         js::Value::Undefined
     };
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn bag_new() -> js::Instance<Bag> {
     let this = js::Instance::new(Bag {

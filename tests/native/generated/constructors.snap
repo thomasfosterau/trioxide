@@ -25,10 +25,10 @@ fn point_constructor_direct(
     this: &js::Value,
     x: js::OptionalNumber,
     y: js::OptionalNumber,
-) -> js::Completion {
+) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     js::put_values_at(this, js::run!("x", "y"), [x.value(), y.value()])?;
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn point_new(
     class: &js::Value,
@@ -37,17 +37,20 @@ fn point_new(
 ) -> js::Completion {
     js::construct_with(
         class,
-        |this| self::point_constructor_direct(this, argument_0, argument_1),
+        |this| {
+            self::point_constructor_direct(this, argument_0, argument_1)
+                .map(|()| js::Value::Undefined)
+        },
     )
 }
 fn box_constructor_direct(
     this: &js::Value,
     item: &js::Value,
     label: &js::Value,
-) -> js::Completion {
+) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     if item.is_null() {
-        return Ok(js::Value::Undefined);
+        return Ok(());
     }
     js::push(
         &js::get_v_at(this, js::site!("items"))?,
@@ -63,7 +66,7 @@ fn box_constructor_direct(
             if left.is_nullish() { js::string!("none") } else { left }
         },
     )?;
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn box_new(
     class: &js::Value,
@@ -72,7 +75,10 @@ fn box_new(
 ) -> js::Completion {
     js::construct_with(
         class,
-        |this| self::box_constructor_direct(this, argument_0, argument_1),
+        |this| {
+            self::box_constructor_direct(this, argument_0, argument_1)
+                .map(|()| js::Value::Undefined)
+        },
     )
 }
 fn pick_direct(first: bool) -> js::Value {
@@ -88,11 +94,14 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| self::point_constructor_direct(
-                call.this,
-                js::OptionalNumber::declared(call.borrowed(0))?,
-                js::OptionalNumber::declared(call.borrowed(1))?,
-            ),
+            |call| {
+                self::point_constructor_direct(
+                        call.this,
+                        js::OptionalNumber::declared(call.borrowed(0))?,
+                        js::OptionalNumber::declared(call.borrowed(1))?,
+                    )
+                    .map(|()| js::Value::Undefined)
+            },
         )?;
         let mut fields = ::std::vec::Vec::new();
         fields.push(js::FieldDefinition::new(js::key!("x"), None));
@@ -107,11 +116,14 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| self::box_constructor_direct(
-                call.this,
-                call.borrowed(0),
-                call.borrowed(1),
-            ),
+            |call| {
+                self::box_constructor_direct(
+                        call.this,
+                        call.borrowed(0),
+                        call.borrowed(1),
+                    )
+                    .map(|()| js::Value::Undefined)
+            },
         )?;
         let mut fields_2 = ::std::vec::Vec::new();
         fields_2.push(js::FieldDefinition::new(js::key!("items"), None).empty_array());

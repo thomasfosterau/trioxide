@@ -99,7 +99,7 @@ fn adler_direct(data: &js::Value) -> js::Completion<f64> {
     }
     return Ok((((b * 65536_i64) + a) as f64));
 }
-fn main_direct() -> js::Completion {
+fn main_direct() -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
@@ -134,7 +134,7 @@ fn main_direct() -> js::Completion {
             ],
             "console.log",
         )?;
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 /// Creates the module's functions.
 pub fn instantiate() {}

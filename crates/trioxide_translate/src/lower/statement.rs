@@ -52,9 +52,15 @@ struct Subject {
 
 impl<'a> Lowerer<'_, 'a> {
     pub(super) fn statements(&mut self, statements: &[Statement<'a>], out: &mut String) {
+        let late = self.late_functions(statements);
         let mut rest = statements;
         while let [statement, others @ ..] = rest {
-            let count = self.assign_together(rest, out);
+            for (_, function) in late.iter().filter(|(it, _)| *it == statement.node_id()) {
+                self.hoisted_function(function, out, None);
+            }
+            let is_apart = |it: &Statement<'a>| late.iter().any(|(at, _)| *at == it.node_id());
+            let together = others.iter().take_while(|it| !is_apart(it)).count();
+            let count = self.assign_together(&rest[..=together], out);
             if count > 0 {
                 rest = &rest[count..];
             } else {

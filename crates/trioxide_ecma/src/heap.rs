@@ -46,6 +46,10 @@ const YOUNG_LIMIT: usize = 1_000;
 /// takes what is about to be freed for something that stays.
 const MOST_YOUNG_LIMIT: usize = 10_000;
 
+/// How many nodes a collection goes through one by way of the other without making them members. Those
+/// take stack.
+const MOST_NESTED: usize = 16;
+
 /// At least how many nodes collections look at between two full ones.
 const LEAST_UNTIL_FULL: usize = 20_000;
 
@@ -271,6 +275,24 @@ impl<'a> Reference<'a> {
             Self::Object(object) => object.header(),
             Self::Binding(binding) => binding.header(),
             Self::Instance(_, header) => header,
+        }
+    }
+
+    /// Whether this is the only reference to the node.
+    #[inline]
+    fn is_only(self) -> bool {
+        match self {
+            Self::Object(object) => object.strong_count() == 1,
+            Self::Binding(binding) => binding.strong_count() == 1,
+            Self::Instance(instance, _) => instance.is_only(),
+        }
+    }
+
+    fn trace_contents(self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Object(object) => object.trace_contents(tracer),
+            Self::Binding(binding) => binding.trace_contents(tracer),
+            Self::Instance(instance, _) => instance.trace_contents(tracer),
         }
     }
 }
@@ -529,11 +551,18 @@ pub(crate) fn free_later(contents: Freed) {
 
 /// The nodes that a collection looks at. Nothing is freed until all that is live is known, so
 /// nothing needs counting till then.
+///
+/// A node with a single reference, from one that is looked at, is in use exactly if that one is.
+/// It isn't made a member, but looked through where the reference is found.
 pub(crate) struct Members {
     all: Vec<Uncounted>,
     full: bool,
-    /// Whether the node that is looked at refers to any member.
+    /// Whether the node that is looked at refers to any that the collection looks at.
     leads_on: bool,
+    /// In how many nodes that aren't members the one is that is looked at.
+    depth: usize,
+    /// How many nodes that aren't members haven't been through a collection.
+    nested: usize,
 }
 
 impl Members {
@@ -551,6 +580,12 @@ impl Members {
     /// Makes a node a member that one of the others refers to.
     #[inline]
     pub(crate) fn add(&mut self, reference: Reference<'_>) {
+        if self.depth < MOST_NESTED && reference.is_only() {
+            self.nest(reference.header(), |tracer| {
+                reference.trace_contents(tracer);
+            });
+            return;
+        }
         let (node, count) = Uncounted::of(reference);
         self.push(node, count - 1);
     }
@@ -558,7 +593,21 @@ impl Members {
     /// The same for an instance, apart from what goes through one's fields so that this stays short.
     #[inline(never)]
     pub(crate) fn add_instance(&mut self, instance: &impl Counted) {
-        self.add(Reference::instance(instance));
+        if self.depth < MOST_NESTED && instance.is_only() {
+            self.nest(instance.header(), |tracer| instance.trace_contents(tracer));
+            return;
+        }
+        let (node, count) = Uncounted::of(Reference::instance(instance));
+        self.push(node, count - 1);
+    }
+
+    /// Looks through a node that only the one being looked at refers to.
+    #[inline]
+    fn nest(&mut self, header: &Header, trace: impl FnOnce(&mut Tracer<'_>)) {
+        self.nested += usize::from(!header.old.get());
+        self.depth += 1;
+        trace(&mut Tracer::Count(self));
+        self.depth -= 1;
     }
 
     /// Accounts for one reference to the node with this header, and calls `add` if it isn't a member
@@ -597,6 +646,8 @@ pub(crate) fn collect(full: bool) {
         all: HEAP.with(|heap| heap.members.take()),
         full,
         leads_on: false,
+        depth: 0,
+        nested: 0,
     };
     for candidate in candidates {
         let count = candidate.strong_count();
@@ -620,6 +671,7 @@ pub(crate) fn collect(full: bool) {
         }
         next += 1;
     }
+    let nested = members.nested;
     let mut members = members.all;
 
     // Those that are live and lead on.
@@ -633,24 +685,17 @@ pub(crate) fn collect(full: bool) {
             }
         }
     }
+    let mut live_nested = Nested::default();
     while let Some(node) = reached.pop() {
         node.trace_contents(&mut Tracer::Visit(&mut |reference| {
-            let header = reference.header();
-            let known = header.place.get();
-            if header.is_outside(full) || known & LIVE != 0 {
-                return;
-            }
-            header.place.set(known | LIVE);
-            if known & LEADS_ON != 0 {
-                reached.push(Uncounted::of(reference).0);
-            }
+            reach(reference, full, &mut reached, &mut live_nested);
         }));
     }
 
     let garbage: Vec<Node> = HEAP.with(|heap| {
         let mut garbage = Vec::new();
         let mut old = heap.old.borrow_mut();
-        let (mut young, mut young_live, mut live) = (0, 0, 0);
+        let (mut young, mut young_live, mut live) = (nested, live_nested.young, live_nested.all);
         for member in &members {
             let header = member.header();
             let is_live = header.place.replace(0) & LIVE != 0;
@@ -691,6 +736,36 @@ pub(crate) fn collect(full: bool) {
     });
     for node in &garbage {
         node.trace_contents(&mut Tracer::Clear);
+    }
+}
+
+/// How many nodes that aren't members are in use.
+#[derive(Default)]
+struct Nested {
+    all: usize,
+    /// Those that haven't been through a collection.
+    young: usize,
+}
+
+/// Notes that something in use has this reference.
+fn reach(reference: Reference<'_>, full: bool, reached: &mut Vec<Uncounted>, nested: &mut Nested) {
+    let header = reference.header();
+    let known = header.place.get();
+    if header.is_outside(full) || known & LIVE != 0 {
+        return;
+    }
+    if known == 0 {
+        // Not a member: what it refers to is found through it alone.
+        nested.all += 1;
+        nested.young += usize::from(!header.old.replace(true));
+        reference.trace_contents(&mut Tracer::Visit(&mut |reference| {
+            reach(reference, full, reached, nested);
+        }));
+        return;
+    }
+    header.place.set(known | LIVE);
+    if known & LEADS_ON != 0 {
+        reached.push(Uncounted::of(reference).0);
     }
 }
 
@@ -886,6 +961,64 @@ mod tests {
         drop((outer, inner, newest));
         collect(true);
         assert!(weak.upgrade().is_none());
+    }
+
+    /// Random objects that refer to each other, compared with a search from what is in use. Most have
+    /// one reference, so chains of those are often longer than [`MOST_NESTED`].
+    #[test]
+    fn frees_exactly_what_nothing_in_use_leads_to() {
+        let mut state = 7_u32;
+        let mut random = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % below
+        };
+        for round in 0..200 {
+            let count = 2 + random(80);
+            let mut roots: Vec<_> = (0..count).map(|_| Some(Object::new())).collect();
+            let all: Vec<_> = roots.iter().flatten().map(Object::downgrade).collect();
+            let mut edges = Vec::new();
+            for step in 0..count * 3 {
+                let (from, to) = match random(3) {
+                    0 => (random(count), random(count)),
+                    _ => (step % count, (step + 1) % count),
+                };
+                if let (Some(holder), Some(held)) = (all[from].upgrade(), all[to].upgrade())
+                    && random(4) > 0
+                {
+                    let key = format!("k{}", random(2));
+                    set(&holder, &key, &held);
+                    edges.retain(|(it, name, _)| (*it, name) != (from, &key));
+                    edges.push((from, key, to));
+                }
+                if random(3) == 0 {
+                    roots[random(count)] = None;
+                }
+                let full = random(8) == 0;
+                if full || random(8) == 0 {
+                    collect(full);
+                }
+                let mut used: Vec<_> = roots.iter().map(Option::is_some).collect();
+                let mut open: Vec<_> = (0..count).filter(|it| used[*it]).collect();
+                while let Some(next) = open.pop() {
+                    for (_, _, to) in edges.iter().filter(|(from, ..)| *from == next) {
+                        if !std::mem::replace(&mut used[*to], true) {
+                            open.push(*to);
+                        }
+                    }
+                }
+                for (it, used) in all.iter().zip(used) {
+                    let is_there = it.upgrade().is_some();
+                    assert!(is_there || !used, "round {round}: freed while in use");
+                    assert!(used || !full || !is_there, "round {round}: not freed");
+                }
+            }
+            drop(roots);
+            collect(true);
+            assert!(all.iter().all(|it| it.upgrade().is_none()));
+        }
+        assert_eq!(candidates(), 0);
     }
 
     #[test]

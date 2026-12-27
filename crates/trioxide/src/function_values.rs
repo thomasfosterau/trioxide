@@ -7,10 +7,11 @@
 //!
 //! A function expression makes something new like a literal does, so the translator knows where it
 //! ends up and what calls there pass. A declaration is what direct calls look for, and as a value it
-//! is an object that anything could call. This makes a constant of those that are values too. It is
-//! the first statement of the function or module that has the declaration, so that nothing runs
-//! before it. Other modules could see an exported one earlier if they import each other, which
-//! this leaves out.
+//! is an object that anything could call. This makes a constant of those that are values too. In a
+//! function it goes before the first statement that mentions it, so that constants which it uses
+//! have their values already. In a module it is the first statement, so that nothing runs before
+//! it. Other modules could see an exported one earlier if they import each other, which this
+//! leaves out.
 
 use oxc_ast::{
     AstKind,
@@ -20,6 +21,7 @@ use oxc_semantic::{Semantic, SymbolFlags};
 use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_analysis::first_uses::first_use;
 use trioxide_common::ModuleId;
 use trioxide_project::{ImportTarget, Module, ModuleGraph};
 
@@ -171,7 +173,7 @@ fn edits(
     is_in_cycle: &dyn Fn() -> bool,
 ) -> Vec<Edit> {
     let nodes = semantic.nodes();
-    let mut found: Vec<(Span, u32, String)> = Vec::new();
+    let mut found: Vec<Constant> = Vec::new();
     for node in nodes.iter() {
         let AstKind::Function(it) = node.kind() else {
             continue;
@@ -180,22 +182,25 @@ fn edits(
             found.push(constant);
         }
     }
-    let spans: Vec<Span> = found.iter().map(|it| it.0).collect();
-    found.retain(|(span, ..)| {
+    let spans: Vec<Span> = found.iter().map(|it| it.span).collect();
+    found.retain(|it| {
         let mut others = spans.iter();
-        !others.any(|it| it != span && span.contains_inclusive(*it))
+        !others.any(|other| *other != it.span && it.span.contains_inclusive(*other))
     });
-    let mut firsts: FxHashMap<u32, String> = FxHashMap::default();
-    let mut edits = Vec::new();
-    for (span, start, text) in found {
-        firsts.entry(start).or_default().push_str(&text);
-        edits.push(Edit {
-            span,
+    let mut edits: Vec<Edit> = found
+        .iter()
+        .map(|it| Edit {
+            span: it.span,
             text: String::new(),
-        });
+        })
+        .collect();
+    let mut firsts: FxHashMap<u32, Vec<Constant>> = FxHashMap::default();
+    for it in found {
+        firsts.entry(it.start).or_default().push(it);
     }
-    // What comes first there can be one of them.
-    for (start, text) in firsts {
+    for (start, constants) in firsts {
+        let text = in_order(semantic, constants);
+        // What comes first there can be one of them.
         match edits.iter_mut().find(|it| it.span.start == start) {
             Some(edit) => edit.text = text,
             None => edits.push(Edit::insert(start, text)),
@@ -204,7 +209,39 @@ fn edits(
     edits
 }
 
-/// The part of the source that declares a function, where its constant goes, and that.
+/// The declarations of constants that go to one place. Those that others use come first.
+fn in_order(semantic: &Semantic<'_>, mut constants: Vec<Constant>) -> String {
+    let nodes = semantic.nodes();
+    let is_used_by = |it: &Constant, other: &Constant| {
+        let mut uses = semantic.scoping().get_resolved_references(it.symbol);
+        uses.any(|it| {
+            let span = nodes.kind(it.node_id()).span();
+            other.span.contains_inclusive(span)
+        })
+    };
+    let mut text = String::new();
+    while !constants.is_empty() {
+        let is_free = |it: &Constant| {
+            let mut others = constants.iter().filter(|other| other.symbol != it.symbol);
+            !others.any(|other| is_used_by(other, it))
+        };
+        let next = constants.iter().position(is_free).unwrap_or(0);
+        text.push_str(&constants.remove(next).text);
+    }
+    text
+}
+
+/// A function declaration that becomes a constant.
+struct Constant {
+    symbol: SymbolId,
+    /// What declares it now.
+    span: Span,
+    /// Where the constant goes.
+    start: u32,
+    text: String,
+}
+
+/// The constant that a function declaration becomes, if it does.
 fn constant(
     semantic: &Semantic<'_>,
     source: &str,
@@ -212,7 +249,7 @@ fn constant(
     it: &Function<'_>,
     is_passed: &dyn Fn(&str) -> bool,
     is_in_cycle: &dyn Fn() -> bool,
-) -> Option<(Span, u32, String)> {
+) -> Option<Constant> {
     let id = it.id.as_ref().filter(|_| it.is_declaration())?;
     it.body.as_ref()?;
     let symbol = id.symbol_id.get()?;
@@ -250,13 +287,20 @@ fn constant(
     let imports = statements.iter().take_while(is_import).last();
     let after = imports.map(|it| it.span().end);
     let after = after.or_else(|| directives.last().map(|it| it.span.end));
+    let first = first_use(scoping, nodes, node).map(|it| nodes.kind(it).span().start);
+    let start = first.or(after);
     let start =
-        after.unwrap_or_else(|| statements.first().map_or(span.start, |it| it.span().start));
+        start.unwrap_or_else(|| statements.first().map_or(span.start, |it| it.span().start));
     let export = if is_exported { "export " } else { "" };
     let suspends = if it.r#async { "async " } else { "" };
     let star = if it.generator { "*" } else { "" };
     let rest = Span::new(id.span.end, it.span.end).source_text(source);
     let name = id.name;
     let text = format!("\n{export}const {name} = {suspends}function{star} {rest};\n");
-    Some((span, start, text))
+    Some(Constant {
+        symbol,
+        span,
+        start,
+        text,
+    })
 }

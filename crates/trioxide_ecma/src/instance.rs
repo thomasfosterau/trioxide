@@ -977,6 +977,12 @@ pub(crate) trait Counted {
     fn header(&self) -> &Header;
     fn share(&self) -> Rc<dyn Cyclic>;
 
+    /// Whether this is the only reference to the instance.
+    fn is_only(&self) -> bool;
+
+    /// [`Cyclic::trace`] of the instance.
+    fn trace_contents(&self, tracer: &mut Tracer<'_>);
+
     /// [`share`](Self::share) that isn't counted, and the count.
     fn uncounted(&self) -> (ManuallyDrop<Rc<dyn Cyclic>>, usize) {
         let instance = self.share();
@@ -995,6 +1001,16 @@ impl<T: Cyclic> Counted for Instance<T> {
     fn share(&self) -> Rc<dyn Cyclic> {
         self.clone().into_rc()
     }
+
+    #[inline]
+    fn is_only(&self) -> bool {
+        self.strong_count() == 1
+    }
+
+    #[inline]
+    fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        self.trace(&mut Links(tracer));
+    }
 }
 
 impl Counted for Rc<dyn Cyclic> {
@@ -1004,6 +1020,14 @@ impl Counted for Rc<dyn Cyclic> {
 
     fn share(&self) -> Rc<dyn Cyclic> {
         self.clone()
+    }
+
+    fn is_only(&self) -> bool {
+        Rc::strong_count(self) == 1
+    }
+
+    fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        self.trace(&mut Links(tracer));
     }
 }
 
