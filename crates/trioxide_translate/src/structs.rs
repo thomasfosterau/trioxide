@@ -9202,10 +9202,9 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let target = |field: &Field| match field.ty {
         _ if field.place == Place::Called => None,
         Type::Instance(InstanceType { of, .. }) | Type::Mixed(of) => Some(of.0),
-        Type::Any | Type::Numbers(_) | Type::BuiltIn(_) | Type::Unknown | Type::Undefined => {
-            Some(values)
-        }
+        Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => Some(values),
         Type::Number
+        | Type::BuiltIn(_)
         | Type::OptionalNumber
         | Type::Boolean
         | Type::OptionalBoolean

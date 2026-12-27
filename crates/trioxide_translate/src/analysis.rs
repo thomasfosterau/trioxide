@@ -279,8 +279,8 @@ pub enum Type {
     BigInt(Width),
     /// A typed array whose elements are Numbers. What holds one keeps it as any value.
     Numbers(Elements),
-    /// An instance of one of the language's classes, `null` or `undefined`. What holds one keeps it
-    /// as any value, and the runtime looks at what it is.
+    /// An instance of one of the language's classes, `null` or `undefined`, in a Rust type of its
+    /// own, such as `js::OwnDate`. Bindings, lists and statics keep it as any value.
     BuiltIn(BuiltInClass),
     /// An instance of this struct, `null`, `undefined`, a Boolean, a Number or a String.
     Mixed(StructId),
@@ -4222,7 +4222,7 @@ fn optional(it: Primitive) -> Type {
 
 /// Makes the type of what is kept as any value that of any value, and returns it.
 fn take_kept(ty: &mut Type) -> Option<Type> {
-    let is_kept = matches!(ty, Type::Numbers(_) | Type::BuiltIn(_));
+    let is_kept = matches!(ty, Type::Numbers(_) | Type::BuiltIn(BuiltInClass::DataView));
     is_kept.then(|| std::mem::replace(ty, Type::Any))
 }
 
@@ -4277,6 +4277,10 @@ fn infer_types(analyses: &mut [Analysis], structs: Vec<Struct>, parts: &[Parts<'
         }
         for variable in analysis.variables.values_mut() {
             variable.kept = take_kept(&mut variable.ty);
+            // Bindings and statics hold any value.
+            if matches!(variable.ty, Type::BuiltIn(_)) && !variable.is_held() {
+                variable.kept = Some(std::mem::replace(&mut variable.ty, Type::Any));
+            }
         }
         for symbol in &parts.candidates {
             if let Some(variable) = analysis.variables.get_mut(symbol) {

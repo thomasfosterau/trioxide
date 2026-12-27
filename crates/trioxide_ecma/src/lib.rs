@@ -118,6 +118,7 @@ pub use self::{
         known_date::Date,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
+        own_date::OwnDate,
         regexp::{
             Matcher, RegExp, is_at_edge, position_of, regexp_create, regexp_exec_in,
             regexp_literal, regexp_match_all_in, regexp_match_in, regexp_split_in, regexp_test_in,
