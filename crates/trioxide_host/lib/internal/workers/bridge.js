@@ -11,7 +11,7 @@ import { FormData, isFormData } from 'internal/fetch/formdata';
 import { HeaderList, Headers, HeadersState, createHeaders, fill, headersOf } from 'internal/fetch/headers';
 import { Request, createRequest, requestOf } from 'internal/fetch/request';
 import { Response, createResponse, createState, responseOf, setExtension } from 'internal/fetch/response';
-import { ReadableStream, readableOf } from 'internal/streams/readable';
+import { ReadableStream, isDisturbed, isLocked, isReadableStream } from 'internal/streams/readable';
 import { WritableStream } from 'internal/streams/writable';
 import { BASES, RpcTarget } from 'internal/workers/bases';
 import {
@@ -348,7 +348,7 @@ function call(args, action) {
 export function toEngine(value, seen = undefined) {
   if (!isObject(value)) return value;
   const known = handles.get(value);
-  if (known !== undefined && readableOf(value) === undefined) return known;
+  if (known !== undefined && !isReadableStream(value)) return known;
   if (typeof value === 'function') return fromFunction(value);
   if (value instanceof Promise) return fromPromise(value);
   if (value instanceof Error) return fromError(value);
@@ -362,7 +362,7 @@ export function toEngine(value, seen = undefined) {
   if (value instanceof Request) return fromRequest(value);
   if (value instanceof Response) return fromResponse(value);
   if (value instanceof AbortSignal) return fromSignal(value);
-  if (readableOf(value) !== undefined) return fromStream(value);
+  if (isReadableStream(value)) return fromStream(value);
   if (blobOf(value) !== undefined) return fromBlob(value);
   if (isFormData(value)) return fromFormData(value);
   if (value instanceof RpcTarget) return construct(fromClass(value.constructor, () => value), []);
@@ -548,8 +548,7 @@ function fromSignal(signal) {
 
 function fromStream(stream) {
   const known = handles.get(stream);
-  const { isDisturbed, reader: lock } = readableOf(stream);
-  if (known !== undefined && !isDisturbed && lock === undefined) {
+  if (known !== undefined && !isDisturbed(stream) && !isLocked(stream)) {
     // Nothing has read from the engine's own, so it can go on without the program.
     stream.getReader();
     return known;

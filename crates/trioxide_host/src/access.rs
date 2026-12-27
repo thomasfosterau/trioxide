@@ -15,6 +15,12 @@ macro_rules! is {
 }
 
 /// `object.name = value`.
+#[cfg(any(
+    feature = "duplexify",
+    feature = "http1",
+    feature = "tls",
+    feature = "web_transfer"
+))]
 macro_rules! put {
     ($object:expr, $name:literal, $value:expr) => {{
         let value = ::trioxide_ecma::Value::from($value);
@@ -30,4 +36,11 @@ macro_rules! call {
     };
 }
 
-pub(crate) use {call, get, is, put};
+#[cfg(any(
+    feature = "duplexify",
+    feature = "http1",
+    feature = "tls",
+    feature = "web_transfer"
+))]
+pub(crate) use put;
+pub(crate) use {call, get, is};

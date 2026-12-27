@@ -14,7 +14,7 @@ fn shown(value: &Value, most: usize, kept: usize) -> String {
 }
 
 /// `ERR_INVALID_RETURN_VALUE`, for what a function of the program returned.
-#[cfg(any(feature = "assert", feature = "fs"))]
+#[cfg(any(feature = "assert", feature = "duplexify", feature = "fs"))]
 #[cold]
 pub(crate) fn invalid_return(expected: &str, name: &str, value: &Value) -> Completion<Throw> {
     let received = describe_received(value)?;

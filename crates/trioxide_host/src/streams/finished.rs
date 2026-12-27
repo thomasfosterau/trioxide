@@ -62,7 +62,7 @@ macro_rules! states {
 }
 
 /// Whether a value is a stream of any library.
-pub(super) fn is_stream(value: &Value) -> Completion<bool> {
+pub(crate) fn is_stream(value: &Value) -> Completion<bool> {
     if !js::to_boolean(value) || !is_function(&js::get_v_at(value, js::site!("on"))?) {
         return Ok(false);
     }
@@ -154,16 +154,16 @@ fn has_side(state: &Value, side: Completion) -> Completion<bool> {
 
 /// Which sides of a stream to wait for. Where nothing is said, what the stream has counts.
 #[derive(Debug, Default)]
-pub(super) struct Wanted<'v> {
-    pub(super) readable: Option<bool>,
-    pub(super) writable: Option<bool>,
+pub(crate) struct Wanted<'v> {
+    pub(crate) readable: Option<bool>,
+    pub(crate) writable: Option<bool>,
     /// Whether errors aren't waited for.
-    pub(super) ignores_errors: bool,
-    pub(super) signal: Option<&'v Value>,
+    pub(crate) ignores_errors: bool,
+    pub(crate) signal: Option<&'v Value>,
 }
 
 /// Calls `callback` once a stream has ended, finished or failed. Returns a function that undoes it.
-pub(super) fn finished(stream: &Value, wanted: &Wanted<'_>, callback: Value) -> Completion {
+pub(crate) fn finished(stream: &Value, wanted: &Wanted<'_>, callback: Value) -> Completion {
     let (r, w) = states!(stream);
     let has_read = has_side(&r, of_state!(&r, "readable"))?;
     let has_write = has_side(&w, of_state!(&w, "writable"))?;
@@ -343,7 +343,7 @@ pub(crate) fn finished_once(stream: &Value, callback: &Value) -> Completion<()> 
 }
 
 /// [`finished`] for any value, which may be a web stream or no stream at all.
-pub(super) fn finished_any(stream: &Value, options: &Value, callback: &Value) -> Completion {
+pub(crate) fn finished_any(stream: &Value, options: &Value, callback: &Value) -> Completion {
     if !is_function(callback) {
         return Err(crate::errors::invalid_type(
             "callback",
@@ -351,22 +351,13 @@ pub(super) fn finished_any(stream: &Value, options: &Value, callback: &Value) ->
             callback,
         ));
     }
-    let web = web();
-    if !web.is_undefined() {
-        let is_web = |method: Completion<js::Method<'_>>| {
-            flag(method?.call(std::slice::from_ref(stream), "isReadableStream"))
+    if web::is_readable(stream) || web::is_writable(stream) {
+        let signal = if is_nullish(options) {
+            Value::Undefined
+        } else {
+            js::get_v_at(options, js::site!("signal"))?
         };
-        if is_web(js::Method::member(&web, js::site!("isReadableStream")))?
-            || is_web(js::Method::member(&web, js::site!("isWritableStream")))?
-        {
-            let options = if is_nullish(options) {
-                js::object_literal(js::literal![], []).into()
-            } else {
-                options.clone()
-            };
-            let arguments = [stream.clone(), options, callback.clone()];
-            return js::Method::member(&web, js::site!("finished"))?.call(&arguments, "finished");
-        }
+        return web::finished(stream, &signal, callback);
     }
     if !is_stream(stream)? {
         return Err(failures::not_a_stream(stream));
