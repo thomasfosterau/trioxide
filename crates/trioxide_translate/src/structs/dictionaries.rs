@@ -744,21 +744,21 @@ impl<'a> Walker<'_, '_, 'a> {
             (!self.dropped[inside]).then(|| self.kind(inside))
         });
         let of = inside.unwrap_or(Some(list))?;
-        let text = self.ty(call.text);
-        if text == Ty::default() {
-            return Some(Matched {
-                ty: text,
-                of,
-                element: text,
-                has_groups: false,
-            });
-        }
         let is_every = call.method == MatchMethod::Match && is_global;
         let element = if is_every || !pattern.source.contains('(') {
             Ty::STRING
         } else {
             Ty::STRING.join(Ty::UNDEFINED)
         };
+        let text = self.ty(call.text);
+        if text == Ty::default() {
+            return Some(Matched {
+                ty: text,
+                of,
+                element,
+                has_groups: false,
+            });
+        }
         let is_text = text.primitive() == Some(Primitive::String);
         let ty = if is_all {
             Ty::instance(list)
@@ -776,10 +776,11 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through a call that finds such lists.
     pub(super) fn walk_matched(&mut self, it: &CallExpression<'a>, matched: &Matched) {
         walk::walk_call_expression(self, it);
+        // Also as long as the text isn't known, or the list would count as one that stays empty.
+        self.join(Slot::Element(matched.of), matched.element);
         let Some(list) = matched.ty.class else {
             return;
         };
-        self.join(Slot::Element(matched.of), matched.element);
         if matched.of != list {
             self.join(Slot::Element(list), Ty::instance(matched.of));
         }

@@ -1,4 +1,5 @@
 // Values that are null or of one primitive type.
+import { maker } from './untyped.js';
 interface Row {
   name: string | null;
   score: number | null;
@@ -166,4 +167,9 @@ export function main(): void {
   const o: Record<string, string | null> = { x: null, y: "1" };
   o.z = name(2);
   console.log(o.x, o.y, o.z, o.w === undefined, Object.values(o));
+  for (const seen of ['1', null, {}, 1n]) {
+    const { make, clone } = maker(seen);
+    const made = make('a', { key: 1, ref: 4 });
+    console.log(made, make('b', null), clone(made));
+  }
 }

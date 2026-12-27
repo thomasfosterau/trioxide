@@ -7696,10 +7696,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         } else if let Some((ty, has_groups)) = self.split_list(it) {
             walk::walk_call_expression(self, it);
-            let Some(list) = ty.class else {
+            let Some(list) = ty.class.or_else(|| self.made(it.node_id.get())) else {
                 return;
             };
             self.join(Slot::Element(list), Ty::STRING);
+            if ty.class.is_none() {
+                return;
+            }
             if has_groups {
                 self.join(Slot::Element(list), Ty::UNDEFINED);
             }

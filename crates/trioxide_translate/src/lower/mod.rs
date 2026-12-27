@@ -794,6 +794,7 @@ impl Ex {
             (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                 self.string_owned()
             }
+            (Type::String, Type::Mixed(_)) => format!("{}.known_text().clone()", self.operand()),
             (Type::String, _) => format!("js::into_string({})", self.owned()),
             (Type::OptionalString, Type::Mixed(_)) => {
                 format!("{}.declared_text()?", self.operand())
