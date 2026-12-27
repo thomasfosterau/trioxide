@@ -1036,6 +1036,14 @@ impl<L: List> Instance<L> {
         Ok(Self::new(L::holding(Elements::of(contents))))
     }
 
+    /// What `new Array(first)` makes, given a list of only that element.
+    pub fn constructed(&self, first: &Value) -> Completion<Self> {
+        match first {
+            Value::Number(length) => Self::with_length(length.get()),
+            _ => Ok(self.clone()),
+        }
+    }
+
     /// `new Array(length).fill(value)`.
     pub fn filled(length: u32, value: L::Element) -> Self {
         Self::new(L::holding(Elements::of(Contents {

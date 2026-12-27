@@ -301,6 +301,13 @@ fn classes_that_extend_collections() {
             "{name} is no struct: {text}"
         );
     }
+    let text = program_text(&compile(&source("structs-extends-array")).unwrap());
+    for name in ["Stack", "Item", "Cart", "Vector"] {
+        assert!(
+            text.contains(&format!("struct {name} {{")),
+            "{name} is no struct: {text}"
+        );
+    }
     let text = program_text(&compile(&source("arrays-extended")).unwrap());
     assert!(text.contains("struct List"), "no list is one: {text}");
 }

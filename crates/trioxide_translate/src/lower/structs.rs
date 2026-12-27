@@ -748,7 +748,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Values for a list, in the representation that stores them.
-    fn list_values(&mut self, values: &[&Expression<'a>], element: Type) -> String {
+    pub(super) fn list_values(&mut self, values: &[&Expression<'a>], element: Type) -> String {
         let stored = stored_element(element);
         let values = self.operands(values);
         let values: Vec<String> = values.iter().map(|it| it.represented_as(stored)).collect();
@@ -756,7 +756,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// A `Vec` of values for a list. Those with `true` are lists whose elements are spread.
-    fn spread_values<'e>(
+    pub(super) fn spread_values<'e>(
         &mut self,
         values: impl Iterator<Item = (&'e Expression<'a>, bool)>,
         element: Type,
@@ -1098,7 +1098,56 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return self.filled_list(new, arguments[0]);
         }
-        let mut object = self.object_of(&member.object, member.optional);
+        let returns_it = matches!(
+            method,
+            ListMethod::Fill | ListMethod::Reverse | ListMethod::Sort
+        );
+        if returns_it
+            && self
+                .module
+                .analysis
+                .structs
+                .kept
+                .contains_key(&member.object.node_id())
+        {
+            // The instance, not its list.
+            let object = self.whole_object_of(&member.object, member.optional);
+            let Type::Instance(of) = object.ty else {
+                return None;
+            };
+            let this = self.temporary("keeper");
+            let receiver = method_receiver(&object, &member.property.name);
+            let list = self.kept_in(&member.object, &object, &this)?;
+            let call = self.call_of_list(it, method, list, (ty, element))?.code;
+            let ty = InstanceType {
+                is_nullable: false,
+                ..of
+            };
+            let code = format!("{{ let {this} = {receiver}.clone(); let _ = {call}; {this} }}");
+            return Some(Ex::instance(code, ty));
+        }
+        let object = self.object_of(&member.object, member.optional);
+        self.call_of_list(it, method, object, (ty, element))
+    }
+
+    /// The same once the list is known.
+    fn call_of_list(
+        &mut self,
+        it: &CallExpression<'a>,
+        method: ListMethod,
+        mut object: Ex,
+        (ty, element): (InstanceType, Type),
+    ) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let arguments = it.arguments.iter();
+        let arguments: Vec<_> = arguments
+            .map(|it| match it {
+                Argument::SpreadElement(it) => &it.argument,
+                it => it.to_expression(),
+            })
+            .collect();
         self.keep(&mut object, &arguments);
         if method.callback().is_some() && !arguments.is_empty() {
             return self.callback_call(it, &object, ty, element);
@@ -2310,6 +2359,9 @@ impl<'a> Lowerer<'_, 'a> {
         arguments: &[Argument<'a>],
     ) -> Option<String> {
         let (ty, _) = self.kept_field(id)?;
+        if self.structure(ty.of).0.form == Form::List {
+            return Some(self.new_elements(ty, arguments)?.owned());
+        }
         let from = arguments.first().and_then(Argument::as_expression);
         Some(self.filled(ty, from)?.owned())
     }

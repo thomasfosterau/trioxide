@@ -5036,7 +5036,7 @@ impl Analysis {
 
     /// The type of an expression that evaluates to a list, and that of its elements.
     pub fn list(&self, expression: &Expression<'_>) -> Option<(InstanceType, Type)> {
-        let list = *self.structs.types.get(&expression.node_id())?;
+        let list = self.kept(expression)?;
         Some((list, self.structs.all[list.of.0].element()?))
     }
 
@@ -5054,10 +5054,10 @@ impl Analysis {
 
     /// The type of the instance that an expression evaluates to, or that of its collection if the
     /// class extends one and this is what something uses.
-    fn kept(&self, expression: &Expression<'_>) -> Option<InstanceType> {
+    pub fn kept(&self, expression: &Expression<'_>) -> Option<InstanceType> {
         let node = expression.node_id();
         let ty = *self.structs.types.get(&node)?;
-        if !self.structs.kept.contains(&node) {
+        if !self.structs.kept.contains_key(&node) {
             return Some(ty);
         }
         let structure = &self.structs.all[ty.of.0];

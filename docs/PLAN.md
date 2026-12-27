@@ -1053,7 +1053,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   language's methods, called on an instance or by `super`, are those of that collection, and a
   method that the class overrides is called directly. No object can stand for such an instance, so
   the class stays an object if something needs one, like `console.log(it)` or a parameter that also
-  gets other `Map`s. A class that extends `Array` is an object, but others stay structs then.
+  gets other `Map`s.
+- A class that extends `Array` holds a typed list in the same way. Where `map`, `filter` and the like
+  make an instance of the class, the struct is a plain list, if making one does nothing else
+  (`note_species`) and the program neither prints the result nor tests its class.
 - `new` of a value that can only be one of certain classes, as in `new makers[kind](size)` with
   `const makers = { circle: Circle, square: Square }`, compares it with each of them and calls that
   class's maker directly (`new_of_value` in `lower/expression.rs`). The result is an instance of the

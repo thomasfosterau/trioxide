@@ -887,9 +887,9 @@ pub struct Structs {
     /// The `it.constructor.name`s and `new.target.name`s of instances, with the numbers of the classes that `it` can be
     /// of and their names.
     pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
-    /// The expressions of instances of classes that extend `Map` or `Set`, or the `super`s, of
-    /// which something uses the collection.
-    pub kept: FxHashSet<NodeId>,
+    /// The expressions of instances of classes that extend `Map`, `Set` or `Array`, or the
+    /// `super`s, of which something uses the collection, and the property that it reads to do so.
+    pub kept: FxHashMap<NodeId, String>,
     /// The calls of `Object.assign` that assign fields, with the names of those that are only
     /// there in the source if they aren't `undefined`.
     pub assigns: FxHashMap<NodeId, Vec<String>>,
@@ -2844,7 +2844,12 @@ struct Walker<'w, 'c, 'a> {
     /// What [`Structs::class_values`] has, with the module and the class.
     class_values: Vec<(usize, NodeId, usize)>,
     /// What [`Structs::kept`] has, with the module.
-    kept: Vec<(usize, NodeId)>,
+    kept: Vec<(usize, NodeId, String)>,
+    /// The kinds of list that a method made where the language makes an instance of a class that
+    /// extends `Array`, and that class.
+    species: Vec<(usize, usize)>,
+    /// The kinds of list of which something tests whether they are instances of such a class.
+    tested_lists: Vec<usize>,
     /// The `instanceof`s of `Map` and `Set` in each module, and whether they are `true` for all
     /// that isn't `null` or `undefined`.
     kept_tests: Vec<(usize, NodeId, bool)>,
@@ -2977,6 +2982,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             early: Vec::new(),
             class_values: Vec::new(),
             kept: Vec::new(),
+            species: Vec::new(),
+            tested_lists: Vec::new(),
             kept_tests: Vec::new(),
             assigns: Vec::new(),
             undefined: FxHashSet::default(),
@@ -3545,6 +3552,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.show(kind, &mut done);
         }
         self.shown = done;
+        self.check_species();
         self.check_searched();
     }
 
@@ -4188,8 +4196,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             found[module].0.tests.insert(node, test);
         }
-        for &(module, node) in &self.kept {
-            found[module].0.kept.insert(node);
+        for (module, node, name) in &self.kept {
+            found[*module].0.kept.insert(*node, name.clone());
         }
         for &(module, node, class) in &self.class_values {
             let Some(of) = ids.get(&families.root(class)) else {
@@ -4672,15 +4680,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The kind of list that is all that an expression can evaluate to besides `null` and
     /// `undefined`.
     fn list(&self, expression: &Expression<'a>) -> Option<usize> {
-        let class = self.ty(expression).only()?;
-        (self.form(class) == Form::List).then_some(class)
+        let ty = self.ty(expression);
+        let is_nullish = ty.null || ty.undefined;
+        self.list_with(expression, symbol_name(false))
+            .filter(|it| !is_nullish || ty.only().map(|it| self.kind(it)) == Some(self.kind(*it)))
     }
 
     /// The same for `Map`s and `Set`s, and for classes that extend them, if `name` is a method or
     /// getter that they leave as it is.
     fn collection(&self, expression: &Expression<'a>, name: &str) -> Option<(usize, Form)> {
         if let Some(kept) = self.kept_by(expression, name) {
-            return Some(kept);
+            return (kept.1 != Form::List).then_some(kept);
         }
         let class = self.ty(expression).only()?;
         let form = self.form(class);
@@ -4722,7 +4732,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             return Some((kind, it, items));
         }
-        if let Some((kind, form)) = self.kept_by(it, symbol_name(false)) {
+        if let Some((kind, form)) = self.kept_by(it, symbol_name(false))
+            && (form != Form::List || self.list(it).is_some())
+        {
             return Some((kind, it, Items::of(form)?));
         }
         let (object, name) = iterator_call(it)?;
@@ -4779,7 +4791,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return None;
         };
         let method = ListMethod::named(&member.property.name)?;
-        let list = self.list(&member.object)?;
+        let list = self.list_with(&member.object, &member.property.name)?;
         if method == ListMethod::Sort && it.arguments.is_empty() && !it.optional {
             return Some((list, method));
         }
@@ -4854,7 +4866,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(record) = self.record(&it.object) {
             return self.names_entry(record, &it.expression).then_some(record);
         }
-        let list = self.list(&it.object)?;
+        let list = self.list_with(&it.object, "length")?;
+        let object = self.ty(&it.object);
+        // Reading an element of `null` throws an error that has the index.
+        if (object.null || object.undefined)
+            && !it.optional
+            && object.only() != Some(list)
+            && !matches!(it.expression, Expression::NumericLiteral(_))
+        {
+            return None;
+        }
         let index = self.ty(&it.expression);
         (index.is_number() || index == Ty::default()).then_some(list)
     }
@@ -5364,7 +5385,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 emitters::can_give(arguments)
             }
             None if families.keeper(&self.context.candidates, class).is_some() => {
-                kept::can_give(arguments)
+                let keeper = families.keeper(&self.context.candidates, class);
+                let form = keeper.and_then(|it| self.context.candidates[it].keeps);
+                form.is_some_and(|form| kept::can_give(form, arguments))
             }
             None => arguments.is_empty(),
         }
@@ -5668,7 +5691,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Whether a property is the `length` of a list or the `size` of a `Map` or `Set`.
     fn is_count(&self, it: Property<'_, 'a>) -> bool {
         match it.key {
-            Key::Public("length") => self.list(it.object).is_some(),
+            Key::Public("length") => self.list_with(it.object, "length").is_some(),
             Key::Public("size") => self.collection(it.object, "size").is_some(),
             _ => false,
         }
@@ -5811,6 +5834,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.slot(Slot::Result((self.module, function)))
                 });
             }
+            Some((_, ListMethod::Fill | ListMethod::Reverse | ListMethod::Sort)) => {
+                return self.ty_of_receiver(it);
+            }
             Some((list, _)) => return Ty::instance(list),
             None => {}
         }
@@ -5937,7 +5963,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     && self.list(&it.right).is_some() =>
             {
                 self.walk(&it.left);
-                self.walk(&it.right);
+                self.walk_keeper(&it.right);
             }
             Expression::BinaryExpression(it)
                 if it.operator == BinaryOperator::In
@@ -5973,6 +5999,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.note_named(it.node_id.get(), right);
                 if self.is_checking {
                     let ty = self.ty(&it.left);
+                    if self.context.candidates[right].keeps == Some(Form::List) {
+                        self.tested_lists.extend(ty.class);
+                    }
                     if self.kept(ty).is_none() && left.is_some_and(|it| !self.is_boxable(it)) {
                         // An instance can't be something else too.
                         self.drop_class(left);
@@ -6357,7 +6386,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if class.is_none() {
             return false;
         }
-        self.walk_keeper(it.object);
+        match it.key {
+            Key::Public(name) if self.is_count(it) => self.walk_keeper_of(it.object, name),
+            _ => self.walk(it.object),
+        }
         self.may_lack(it);
         self.note_property(it);
         let is_known = self.is_count(it) || self.is_entry(it) || self.field(it).is_some();
@@ -6397,7 +6429,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             walk::walk_computed_member_expression(self, it);
             return;
         }
-        self.walk(&it.object);
+        let name = match &it.expression {
+            Expression::NumericLiteral(it) => it.value.to_string(),
+            _ => String::new(),
+        };
+        self.walk_keeper_of(&it.object, &name);
         self.visit_expression(&it.expression);
     }
 
@@ -6510,7 +6546,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 } else if let Some(list) = self.list(from)
                     && let Some(entry) = self.entry_of(list)
                 {
-                    self.walk(from);
+                    self.walk_keeper(from);
                     self.join_entries(kind, entry.map(|(ty, _)| ty));
                     self.check_entries(from, kind);
                 } else {
@@ -6594,7 +6630,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         };
-        self.walk(from);
+        self.walk_keeper(from);
         self.either(Ty::instance(list), Ty::instance(to));
     }
 
@@ -6987,9 +7023,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     {
                         self.walk_new_list(new, true);
                     }
-                    _ => self.walk(&member.object),
+                    _ => self.walk_keeper_of(&member.object, &member.property.name),
                 }
             }
+            self.note_species(it, method);
             if let Some(callback) = self.callback(it) {
                 self.walk_callback(it.node_id.get(), list, callback);
                 return;
@@ -7034,7 +7071,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && self.slot(Slot::Element(list)).is_numeric()
             && (self.here().is_math_spread)(it)
         {
-            self.walk(&argument.argument);
+            self.walk_keeper(&argument.argument);
         } else if let Some((function, _)) = self.function(it) {
             self.note_generator(it.node_id.get(), function);
             self.pass_arguments(function, &it.arguments);
@@ -7089,8 +7126,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         } else if let Some(argument) = array_test(it)
             && self.kept(self.ty(argument)).is_some()
             && self.is_global(&it.callee)
+            && let Some(is_array) = self.has_form(argument, Form::List)
         {
             self.walk(argument);
+            if self.is_checking {
+                self.kept_tests
+                    .push((self.module, it.node_id.get(), is_array));
+            }
         } else if let Some(kind) = self.called_kind(it) {
             self.walk_function_call(it, kind);
         } else if self.walk_iterating_call(it) || self.walk_text_call(it) {
@@ -7402,8 +7444,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         if let Some(class) = class
-            && self.context.candidates[class].keeps.is_some()
-            && kept::can_give(&it.arguments)
+            && let Some(form) = self.context.candidates[class].keeps
+            && kept::can_give(form, &it.arguments)
         {
             self.give_kept(it.node_id.get(), class, &it.arguments);
             if self.is_checking {
@@ -7713,7 +7755,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 None if it.operator == AssignmentOperator::Assign
                     && member.key == Key::Public("length")
-                    && let Some(list) = self.list(member.object) =>
+                    && let Some(list) = self.list_with(member.object, "length") =>
                 {
                     self.assign_length(&it.right, list);
                 }
@@ -7819,7 +7861,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && candidates[class].class.is_some()
             && families.native(candidates, class).is_none()
             && !self.inherits_from_emitter(class, name)
-            && !(families.keeper(candidates, class).is_some() && kept::is_inherited(name))
+            && families
+                .keeper(candidates, class)
+                .and_then(|it| candidates[it].keeps)
+                .is_none_or(|form| !kept::is_inherited(form, name))
             && !is_inherited(name)
             && !self.context.named_writes.may_be_inherited(name)
             && families
@@ -8372,7 +8417,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
                 LoopVariables::Entry(_) => self.entry_of(list).map(Vec::from),
             };
             if let Some(items) = items {
-                self.walk(&it.right);
+                self.walk_keeper(&it.right);
                 for (variable, (item, _)) in variables.symbols().zip(items) {
                     let Some(symbol) = variable.map(|symbol| (self.module, symbol)) else {
                         continue;
