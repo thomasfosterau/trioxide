@@ -81,6 +81,14 @@ pub(super) struct Writer {
     pub variables: Vec<SymbolId>,
 }
 
+/// Code that adds the text of a function that returns nothing.
+pub(super) const MISSING: &str = "joined_text.concat(&[js::Part::ascii(\"undefined\")])";
+
+/// Whether a type is that of texts. A missing one is added as `undefined`, as templates do.
+pub(super) fn is_text(ty: Type) -> bool {
+    matches!(ty, Type::String | Type::OptionalString)
+}
+
 /// The functions of each module that have such a copy, with the variables of that.
 pub(super) fn find(graph: &Graph<'_>) -> Vec<FxHashMap<NodeId, Vec<SymbolId>>> {
     let mut waiting: Vec<(FunctionPlace, Vec<FunctionPlace>)> = Vec::new();
@@ -89,7 +97,7 @@ pub(super) fn find(graph: &Graph<'_>) -> Vec<FxHashMap<NodeId, Vec<SymbolId>>> {
     for (place, module) in graph.0.iter().enumerate() {
         let mut variables = FxHashMap::default();
         for (id, function) in &module.analysis.direct {
-            let is_plain = function.result() == Type::String
+            let is_plain = is_text(function.result())
                 && !function.is_callback()
                 && !function.is_value()
                 && !function.is_coroutine()
@@ -141,8 +149,7 @@ struct Returned<'g, 'a> {
     declared: Vec<SymbolId>,
     /// Those of them that start as empty Strings.
     empty: Vec<SymbolId>,
-    /// Whether it has a `try`, or functions of its own that are Rust functions. Or it often returns
-    /// a String that it got, as functions do that escape characters, and that needs no copy.
+    /// Whether it has a `try` or a class. Or it often returns a String that it got, as functions do that escape characters, and that needs no copy.
     is_odd: bool,
 }
 
@@ -296,13 +303,9 @@ fn is_cut(value: &Expression<'_>) -> bool {
 }
 
 impl<'a> Visit<'a> for Returned<'_, 'a> {
-    fn visit_function(&mut self, it: &Function<'a>, _: ScopeFlags) {
-        self.is_odd |= self.is_item(it.node_id.get());
-    }
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
 
-    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        self.is_odd |= self.is_item(it.node_id.get());
-    }
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
 
     fn visit_class(&mut self, _: &Class<'a>) {
         self.is_odd = true;
@@ -345,14 +348,6 @@ impl<'a> Visit<'a> for Returned<'_, 'a> {
             }
         }
         walk::walk_variable_declaration(self, it);
-    }
-}
-
-impl Returned<'_, '_> {
-    /// Whether a function in this one could be a Rust function, which can only be there once.
-    fn is_item(&self, function: NodeId) -> bool {
-        let direct = self.module.analysis.direct.get(&function);
-        direct.is_none_or(|it| !it.is_callback() && !it.is_value())
     }
 }
 

@@ -1028,6 +1028,8 @@ struct Lowerer<'g, 'a> {
     consumed: Vec<(NodeId, SymbolId)>,
     /// See [`Writer::variables`], for the function that is lowered.
     text_variables: Vec<SymbolId>,
+    /// Whether it lowers a function again, whose own functions are there already.
+    is_copying: bool,
     body: Body,
     jumps: Vec<Jump>,
     chains: Vec<Chain>,
@@ -1338,6 +1340,7 @@ pub fn program(
             frame: PROGRAM,
             consumed: Vec::new(),
             text_variables: Vec::new(),
+            is_copying: false,
             body: Body {
                 is_async: module.is_async,
                 ..Body::PLAIN

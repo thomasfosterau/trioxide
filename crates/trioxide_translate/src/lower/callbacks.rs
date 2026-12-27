@@ -11,7 +11,7 @@ use super::{
     expression::returned,
     quote,
     structs::{lent, method_receiver, stored_element},
-    writers::written,
+    writers::{MISSING, is_text, written},
 };
 use crate::{
     analysis::Type,
@@ -397,6 +397,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// What a function returns that returns nothing.
     pub(super) fn no_result(&self) -> String {
+        if self.body.is_writer && self.body.returns == Type::OptionalString {
+            return MISSING.to_owned();
+        }
         if self.body.is_joined {
             return "()".to_owned();
         }
@@ -422,6 +425,13 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The same for a value.
     pub(super) fn joined_element(&self, value: &Ex) -> String {
+        if self.body.is_writer && self.body.returns == Type::OptionalString {
+            if is_text(value.ty) {
+                return written(&value.string_parts("to_text"));
+            }
+            let value = value.represented_as(Type::OptionalString);
+            return format!("joined_text.concat(&[js::Part::optional(&{value})])");
+        }
         if matches!(value.ty, Type::String | Type::Number | Type::Boolean) {
             return written(&value.string_parts("to_text"));
         }

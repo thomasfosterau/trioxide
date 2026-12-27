@@ -15,7 +15,10 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use rustc_hash::FxHashMap;
 
-use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, Maker, expression::returned, quote};
+use super::{
+    Body, Destructured, Ex, Jump, Kind, Lowerer, Maker, expression::returned, quote,
+    writers::MISSING,
+};
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
@@ -209,11 +212,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if code.len() < LONG_CODE {
             return format!("|call| {{ {code} }}");
         }
+        let rest = format!("(call: &js::Call<'_>) -> js::Completion {{ {code} }}");
+        if self.is_copying
+            && let Some((before, _)) = self.items.split_once(&rest)
+            && let Some((_, name)) = before.rsplit_once("fn ")
+        {
+            return format!("self::{name}");
+        }
         let name = self.item_names.unique("code".to_owned());
-        let _ = writeln!(
-            self.items,
-            "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}"
-        );
+        let _ = writeln!(self.items, "\nfn {name}{rest}");
         format!("self::{name}")
     }
 
@@ -551,7 +558,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     }
                 } else if self.body.returns.is_optional() || self.body.returns == Type::OptionalTag
                 {
-                    if !is_left {
+                    if !is_left && self.body.is_writer {
+                        let _ = write!(run, "{MISSING}; Ok(())");
+                    } else if !is_left {
                         let _ = write!(run, "Ok({})", super::undefined(self.body.returns));
                     }
                 } else if self.body.returns != Type::Any {
@@ -1306,6 +1315,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     fn direct_code(&mut self, id: NodeId, code: Code<'_, 'a>, function: &Direct, receiver: Type) {
+        if self.is_copying {
+            return;
+        }
         let names = self.names;
         let Some(writer) = names.writers[self.place].get(&id) else {
             return self.direct_copy(id, code, function, receiver, false);
@@ -1315,7 +1327,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.direct_copy(id, code, function, receiver, false);
         (self.borrowed, self.units) = (borrowed, units);
         self.text_variables.clone_from(&writer.variables);
+        self.is_copying = true;
         self.direct_copy(id, code, function, receiver, true);
+        self.is_copying = false;
         self.text_variables.clear();
     }
 
@@ -1477,8 +1491,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let names = signature.iter().filter_map(|it| it.split_once(':'));
             let names = names.map(|(name, _)| name.trim_start_matches("mut "));
             let arguments: Vec<&str> = names.collect();
+            let result = self.module.analysis.direct[&id].result();
+            let part = if result == Type::String {
+                "text"
+            } else {
+                "optional"
+            };
             format!(
-                "let text = self::{}({})?; joined_text.concat(&[js::Part::text(&text)]); Ok(())",
+                "let text = self::{}({})?; joined_text.concat(&[js::Part::{part}(&text)]); Ok(())",
                 self.names.direct[self.place][&id],
                 arguments.join(", ")
             )

@@ -208,7 +208,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let written = match (consequent.written_whole(), alternate.written_whole()) {
                     (None, None) => None,
-                    _ if ty != Type::String => None,
+                    _ if !super::writers::is_text(ty) => None,
                     (one, other) => {
                         let [one, other] =
                             [(one, &consequent), (other, &alternate)].map(|(written, value)| {
@@ -567,7 +567,7 @@ impl<'a> Lowerer<'_, 'a> {
         let ty = value.ty;
         let written = value
             .written_whole()
-            .filter(|_| ty == Type::String)
+            .filter(|_| super::writers::is_text(ty))
             .map(|it| format!("{code}{it} }}").into());
         code.push_str(&value.represented_as(ty));
         code.push_str(" }");
