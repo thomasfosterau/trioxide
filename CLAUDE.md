@@ -45,7 +45,7 @@ Also useful:
   language's goes in `HOST_GLOBALS` in `trioxide_translate/src/environment.rs`.
 - `trioxide native src/index.ts --target workers -o out` writes a Cloudflare Worker as a `workers-rs`
   project (`trioxide_translate/src/target.rs`, `trioxide_host/src/workers.rs` and
-  `lib/internal/workers`). `pnpm --filter trioxide-workers-tests test` builds the one in
+  `workers/`). `pnpm --filter trioxide-workers-tests test` builds the one in
   `tests/workers` and compares its answers with the original's in workerd (about a minute). It installs
   `worker-build` the first time.
 - `trioxide svelte examples/sveltekit` compiles a small SvelteKit app to WASM through Rust, into

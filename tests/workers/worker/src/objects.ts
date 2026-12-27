@@ -16,6 +16,10 @@ interface Row {
   note: string;
 }
 
+interface Copied {
+  [name: string]: any;
+}
+
 export class Counter extends Named<Env> {
   readonly kind = "counter";
   #count = 0;
@@ -48,6 +52,11 @@ export class Counter extends Named<Env> {
 
   fail(): never {
     throw new RangeError("out of range");
+  }
+
+  /** Sends a copy back, which has gone from one side to the other four times. */
+  echo(value: Copied): Copied {
+    return value;
   }
 
   each(callback: (value: number) => Promise<number>): Promise<number[]> {
@@ -122,6 +131,36 @@ export const objects: Record<string, Route> = {
       return Response.json([error instanceof RangeError, String(error)]);
     }
     return new Response("no error");
+  },
+
+  "/object/copies": async (_, env) => {
+    const shared = { is: "shared" };
+    const list: unknown[] = [shared, shared];
+    list.push(list);
+    const views = [new Uint8Array([1, 2]), new Float64Array([0.5]), new DataView(new ArrayBuffer(3)), new BigInt64Array([-1n])];
+    const own: Copied = await counter(env, "a").echo({
+      list,
+      views,
+      buffer: Uint8Array.of(7, 8).buffer,
+      map: new Map<unknown, unknown>([["shared", shared], [1, new Set(["in", "a", "set"])]]),
+      pattern: /a+(b)?/giu,
+      date: new Date(86_400_000),
+      errors: [new TypeError("own"), new Error("outer", { cause: new RangeError("inner") })],
+      primitives: [undefined, null, 1.5, -0, NaN, 2n ** 70n, "\ud800 ä 😀", true],
+    });
+    const { map, pattern, date, buffer } = own;
+    return Response.json([
+      own.list[0] === own.list[1],
+      own.list[2] === own.list,
+      own.views.map((view: ArrayBufferView) => [view.constructor.name, ...new Uint8Array(view.buffer as ArrayBuffer)]),
+      [...new Uint8Array(buffer)],
+      [map instanceof Map, map.get("shared") === own.list[0], [...map.get(1)]],
+      [pattern instanceof RegExp, String(pattern), pattern.exec("xAAb")?.[1]],
+      [date instanceof Date, date.toISOString()],
+      own.errors.map((error: Error) => [error instanceof TypeError, String(error), String(error.cause)]),
+      own.primitives.map((value: unknown) => [typeof value, Object.is(value, -0), String(value)]),
+      Object.keys(own),
+    ]);
   },
 
   "/object/callback": async (_, env) => Response.json(await counter(env, "a").each(async (value) => value * 10)),

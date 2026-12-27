@@ -16,7 +16,7 @@ use trioxide_ecma::{
     Throw, Value,
 };
 
-#[cfg(feature = "fs_blob")]
+#[cfg(any(feature = "fs_blob", feature = "workers"))]
 pub(crate) use self::parts::{Read, Source};
 use self::{
     parts::{Part, Sent, number, uint8_array},
@@ -106,7 +106,7 @@ fn create(parts: Vec<Part>, kind: JsString) -> Value {
 }
 
 /// A blob whose bytes something else has.
-#[cfg(feature = "fs_blob")]
+#[cfg(any(feature = "fs_blob", feature = "workers"))]
 pub(crate) fn of_source(source: Option<Rc<dyn Source>>, kind: JsString) -> Value {
     create(source.into_iter().map(Part::Source).collect(), kind)
 }
@@ -115,6 +115,46 @@ pub(crate) fn of_source(source: Option<Rc<dyn Source>>, kind: JsString) -> Value
 #[cfg(feature = "fetch")]
 pub(crate) fn of_bytes(bytes: Vec<u8>, kind: &str) -> Value {
     create(vec![Part::Bytes(Sent::new(bytes))], normal_type(kind))
+}
+
+/// The bytes of a blob, or where they are.
+#[cfg(feature = "workers")]
+pub(crate) enum Content<'b> {
+    Bytes(&'b [u8]),
+    Source(&'b dyn Source),
+}
+
+/// What a blob is made of: its type, and the name and time of a `File`.
+#[cfg(feature = "workers")]
+pub(crate) struct Taken<T> {
+    pub(crate) parts: Vec<T>,
+    pub(crate) kind: JsString,
+    pub(crate) file: Option<(JsString, f64)>,
+}
+
+/// Takes a blob apart, unless `value` isn't one.
+#[cfg(feature = "workers")]
+pub(crate) fn take_apart<T>(
+    value: &Value,
+    convert: impl Fn(Content<'_>) -> Completion<T>,
+) -> Completion<Option<Taken<T>>> {
+    let Some(blob) = blob_behind(value) else {
+        return Ok(None);
+    };
+    let parts = blob.parts.iter().map(|part| {
+        convert(match part {
+            Part::Bytes(own) => Content::Bytes(own.get()),
+            Part::Source(own) => Content::Source(&**own),
+        })
+    });
+    Ok(Some(Taken {
+        parts: parts.collect::<Completion<_>>()?,
+        kind: blob.kind.clone(),
+        file: blob
+            .file
+            .as_ref()
+            .map(|it| (it.name.clone(), it.last_modified)),
+    }))
 }
 
 /// Whether a value is a `Blob`.
@@ -425,7 +465,7 @@ fn file_class() -> Class {
     .tagged(FILE)
 }
 
-/// `internal/blob`: the classes, and what modules in JavaScript need of them.
+/// `internal/blob`: the classes.
 pub fn exports(_: &Call<'_>) -> Completion {
     let exports = crate::exports!({
         let exports = Object::new();
@@ -434,25 +474,6 @@ pub fn exports(_: &Call<'_>) -> Completion {
             js::define_library_global(name, &(&constructor).into(), Attributes::HIDDEN);
             exports.define_value(name, constructor, Attributes::ALL);
         }
-        exports.define_functions(&[
-            ("createBlob", 2, |call| {
-                let parts = js::create_list_from_array_like(call.borrowed(0))?;
-                let parts: Completion<Vec<Part>> = parts.iter().map(Part::given).collect();
-                Ok(create(parts?, js::to_string(call.borrowed(1))?))
-            }),
-            ("blobOf", 1, |call| {
-                let Some(blob) = blob_behind(call.borrowed(0)) else {
-                    return Ok(Value::Undefined);
-                };
-                let parts = blob.parts.iter().map(Part::shown).collect::<Vec<_>>();
-                Ok(crate::common::object([
-                    ("parts", js::create_array_from_list(parts).into()),
-                    ("size", blob.size()),
-                    ("type", blob.kind.clone().into()),
-                ])
-                .into())
-            }),
-        ]);
         exports
     });
     Ok(exports.into())

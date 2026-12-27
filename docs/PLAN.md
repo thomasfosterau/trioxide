@@ -1747,18 +1747,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_translate`'s `target.rs`). `native` is this machine. `workers` is Cloudflare Workers.
   A target decides how the program starts, who runs its event loop, which globals come from
   outside, and the environment, unless the options have one (`workers` for Workers).
-  It can also put a module in JavaScript in the place of one of `trioxide_host`'s, so that Workers have
+  It can also put a module in the place of one of `trioxide_host`'s, so that Workers have
   the same `node:process` and `node:util`, and only what those ask the system differs.
 - For Workers the output isn't a binary but a cargo project for `workers-rs`
   (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
   modules when an isolate starts. The program's graph starts with a module that isn't on disk and
-  passes the entry's exports to `lib/internal/workers/entry.js`. `src/index.js`, which has their names,
+  passes the entry's exports to `trioxide_host`'s `workers/modules.rs`. `src/index.js`, which has their names,
   waits for the evaluation and exports to workerd what that makes of them: an object with a function
   for each handler, or a class. The engine around the module runs the event loop
   (`trioxide_ecma::Embedder`): each call into the program runs until nothing but timers and the
   engine's promises are left, and each timer is one of the engine's, so that workerd knows which
   request it belongs to.
-- The program's objects aren't the engine's. `lib/internal/workers/bridge.js` copies what passes
+- The program's objects aren't the engine's. `trioxide_host`'s `workers/` copies what passes
   between them as `structuredClone` would, and makes requests, responses and streams anew, without
   their data passing through the program if it doesn't look at it. Everything else, such as bindings,
   is a proxy, the same one each time, so none needs code of its own. A class that the program
@@ -1767,7 +1767,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   methods and accessors are those of the program's class and all that it extends, and call an
   instance of the program's. `fetch`, `caches`, `crypto`, `HTMLRewriter`,
   `WebSocket`, `FixedLengthStream` and `navigator` are the engine's too. Missing are imports from `cloudflare:` other
-  than those of `cloudflare:workers` in `lib/internal/workers/module.js`, BYOB readers of the
+  than those of `cloudflare:workers` in `workers/modules.rs`, BYOB readers of the
   engine's streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
   processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract

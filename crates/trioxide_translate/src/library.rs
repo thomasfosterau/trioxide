@@ -142,7 +142,7 @@ const MODULES: &[Source] = sources![
         Network NetworkResources Session close console open url waitForDebugger
     ],
     "internal/async_hooks" = async_hooks::hooks [],
-    "internal/blob" = blob::exports [Blob File blobOf createBlob],
+    "internal/blob" = blob::exports [Blob File],
     "internal/blocklist" = blocklist::exports [BlockList SocketAddress],
     "internal/broadcast" = broadcast::exports [BroadcastChannel],
     "internal/commonjs" = commonjs::exports [define enter evaluate link pick],
@@ -176,10 +176,6 @@ const MODULES: &[Source] = sources![
     ],
     "internal/events/async_resource" = async_resource::exports [],
     "internal/fetch" = fetch::exports [],
-    "internal/fetch/bridge" = fetch::bridge_exports [
-        FormData Headers Request Response createHeaders createRequest createResponse headerPairs
-        isFormData replaceHeaders requestState responseState setExtension takeBody
-    ],
     "internal/fetch/fetch" = fetch_client::exports [],
     "internal/file_url" = file_url::exports [checkFileUrl isUrl pathOf],
     "internal/fs/blob" = fs_blob::exports [],
@@ -242,14 +238,14 @@ const MODULES: &[Source] = sources![
     "internal/websocket" = websocket::exports [],
     "internal/websocket/events" = web_events::exports [],
     "internal/worker/stdio" = worker_stdio::exports [],
-    "internal/workers/bases",
-    "internal/workers/bridge",
-    "internal/workers/crypto",
-    "internal/workers/entry",
-    "internal/workers/fetch",
-    "internal/workers/globals",
-    "internal/workers/module",
-    "internal/workers/process",
+    "internal/workers/crypto" = workers::crypto [],
+    "internal/workers/entry" = workers::entry [start],
+    "internal/workers/fetch" = workers::fetch [],
+    "internal/workers/globals" = workers::globals [],
+    "internal/workers/module" = workers::module [
+        DurableObject RpcStub RpcTarget WorkerEntrypoint WorkflowEntrypoint env exports waitUntil
+    ],
+    "internal/workers/process" = workers::process [],
     "internal/x509" = x509::exports [canonicalIp fromPem isIssuedBy read toLegacy toPem],
     "module" = module::exports [
         Module SourceMap _cache _extensions _load _nodeModulePaths _resolveFilename _resolveLookupPaths builtinModules constants createRequire enableCompileCache findPackageJSON findSourceMap flushCompileCache getCompileCacheDir getSourceMapsSupport globalPaths isBuiltin wrap wrapper
@@ -414,11 +410,11 @@ const NEEDED: &[(&str, &str)] = &[
     ("domain", "process"),
     ("internal/broadcast", "internal/websocket/events"),
     ("internal/fetch", "internal/blob"),
-    ("internal/fetch/bridge", "internal/blob"),
     ("internal/fetch/fetch", "internal/blob"),
     ("internal/messaging", "internal/websocket/events"),
     ("internal/websocket", "internal/blob"),
     ("internal/websocket", "internal/websocket/events"),
+    ("internal/workers/entry", "internal/blob"),
     ("test", "internal/fs/streams"),
     ("test", "process"),
     ("test/reporters", "process"),
