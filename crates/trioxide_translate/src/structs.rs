@@ -3206,10 +3206,10 @@ impl<'a> Visit<'a> for Literals<'a> {
 struct Idle {
     /// Those arguments.
     arguments: FxHashSet<(usize, NodeId)>,
-    /// The literals among them that are functions.
-    functions: Vec<usize>,
-    /// The classes and kinds of the others, and whether they are of new objects.
-    values: Vec<(usize, bool)>,
+    /// The literals among them of objects and functions.
+    new: Vec<usize>,
+    /// The classes and kinds of the others.
+    values: Vec<usize>,
     /// The parameters among them that can hold functions that the program knows nothing of.
     parameters: Vec<Variable>,
 }
@@ -3864,11 +3864,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         if !self.has_dropped && self.fills_functions {
-            for literal in std::mem::take(&mut self.idle.functions) {
+            for literal in std::mem::take(&mut self.idle.new) {
                 self.has_dropped |= !std::mem::replace(&mut self.dropped[literal], true);
             }
-            for (class, is_new) in std::mem::take(&mut self.idle.values) {
-                self.let_out(class, is_new);
+            for class in std::mem::take(&mut self.idle.values) {
+                self.let_out(class);
             }
             self.inexact.extend(self.idle.parameters.drain(..));
         }
@@ -9333,6 +9333,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.join(slot, value);
                 }
                 self.may_lack(property);
+                let is_same = is_tracked && self.fits(value, self.slot(slot));
+                if self.is_checking && !is_same {
+                    self.hand_out(value);
+                }
+            } else if self.is_entry(property) {
+                let mut value = self.ty_of_member(Some(property));
+                if it.default.is_some() {
+                    value.undefined = false;
+                }
+                if is_tracked {
+                    self.join(slot, value);
+                }
                 let is_same = is_tracked && self.fits(value, self.slot(slot));
                 if self.is_checking && !is_same {
                     self.hand_out(value);

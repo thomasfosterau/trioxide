@@ -16,6 +16,7 @@ const RESERVED: &[&str] = &[
     "loop_body",
     "returned",
     "joined_text",
+    "text_start",
     "this",
     "arguments",
     "argument_count",

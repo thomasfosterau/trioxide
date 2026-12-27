@@ -971,32 +971,60 @@ pub fn regexp_test_in(
         && let Slots::RegExp(regexp, _) = object.slots()
         && object.has_only_first(&intrinsics().regexp_prototype)
     {
-        let made;
-        let text = if let Value::String(text) = argument {
-            text
-        } else {
-            made = to_string(argument)?;
-            &made
-        };
-        let regexp = regexp.borrow();
-        let start = last_index(object)?;
-        let keeps_index = regexp.is_global || regexp.is_sticky;
-        if !keeps_index {
-            return Ok(regexp.test(text, is_remembered).into());
-        }
-        // Where the match ends is enough here.
-        if !is_remembered
-            && start <= text.len()
-            && let Some((matcher, units)) = regexp.matcher(text)
-        {
-            let found = (matcher.find)(units, start, regexp.is_sticky, &mut []);
-            set_last_index(object, found.map_or(0, |(_, end)| end))?;
-            return Ok(found.is_some().into());
-        }
-        let found = find(object, &regexp, text, is_remembered)?;
-        return Ok(found.is_some().into());
+        return Ok(test_plain(object, regexp, argument, is_remembered)?.into());
     }
     Method::member(object, site)?.call(std::slice::from_ref(argument), source)
+}
+
+/// `ToBoolean` of [`regexp_test_in`].
+#[inline]
+pub fn regexp_is_match_in(
+    object: &Value,
+    argument: &Value,
+    site: &'static Site,
+    source: &str,
+    is_remembered: bool,
+) -> Completion<bool> {
+    if let Value::Object(object) = object
+        && let Slots::RegExp(regexp, _) = object.slots()
+        && object.has_only_first(&intrinsics().regexp_prototype)
+    {
+        return test_plain(object, regexp, argument, is_remembered);
+    }
+    let result = regexp_test_in(object, argument, site, source, is_remembered)?;
+    Ok(to_boolean(&result))
+}
+
+/// The same for an expression that has only its own `lastIndex`.
+fn test_plain(
+    object: &Object,
+    regexp: &RefCell<Rc<RegExp>>,
+    argument: &Value,
+    is_remembered: bool,
+) -> Completion<bool> {
+    let made;
+    let text = if let Value::String(text) = argument {
+        text
+    } else {
+        made = to_string(argument)?;
+        &made
+    };
+    let regexp = regexp.borrow();
+    let start = last_index(object)?;
+    let keeps_index = regexp.is_global || regexp.is_sticky;
+    if !keeps_index {
+        return Ok(regexp.test(text, is_remembered));
+    }
+    // Where the match ends is enough here.
+    if !is_remembered
+        && start <= text.len()
+        && let Some((matcher, units)) = regexp.matcher(text)
+    {
+        let found = (matcher.find)(units, start, regexp.is_sticky, &mut []);
+        set_last_index(object, found.map_or(0, |(_, end)| end))?;
+        return Ok(found.is_some());
+    }
+    Ok(find(object, &regexp, text, is_remembered)?.is_some())
 }
 
 /// `text.replace(/pattern/, replacement)`, whose last argument is as above.

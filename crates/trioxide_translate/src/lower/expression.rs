@@ -199,10 +199,26 @@ impl<'a> Lowerer<'_, 'a> {
                     return choice;
                 }
                 let parts = match (&consequent.text, &alternate.text) {
-                    (Some(one), Some(other)) => Some(vec![format!(
-                        "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
-                    )]),
+                    (Some(one), Some(other)) => Some(vec![
+                        format!(
+                            "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
+                        )
+                        .into(),
+                    ]),
                     _ => None,
+                };
+                let written = match (consequent.written_whole(), alternate.written_whole()) {
+                    (None, None) => None,
+                    _ if !super::writers::is_text(ty) => None,
+                    (one, other) => {
+                        let [one, other] =
+                            [(one, &consequent), (other, &alternate)].map(|(written, value)| {
+                                written.unwrap_or_else(|| {
+                                    super::writers::written(&value.string_parts("to_text"))
+                                })
+                            });
+                        Some(format!("if {test} {{ {one} }} else {{ {other} }}").into())
+                    }
                 };
                 let has_tags = !self.module.analysis.structs.tags.is_empty();
                 let tag = match (consequent.as_tag(), alternate.as_tag()) {
@@ -223,6 +239,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex {
                     ty,
                     parts,
+                    written,
                     tag,
                     ..Ex::value(format!(
                         "if {test} {{ {consequent} }} else {{ {alternate} }}"
@@ -549,10 +566,15 @@ impl<'a> Lowerer<'_, 'a> {
             return Ex::wide(format!("({code}{} }})", value.to_whole()));
         }
         let ty = value.ty;
+        let written = value
+            .written_whole()
+            .filter(|_| super::writers::is_text(ty))
+            .map(|it| format!("{code}{it} }}").into());
         code.push_str(&value.represented_as(ty));
         code.push_str(" }");
         Ex {
             ty,
+            written,
             ..Ex::value(code)
         }
     }
@@ -1687,10 +1709,16 @@ impl<'a> Lowerer<'_, 'a> {
         let operands = self.passed_operands(&it.arguments);
         arguments.extend(self.all_passed(place.0, function, &operands));
         let name = self.item(place.0, &self.names.direct[place.0][&place.1]);
-        let result = self.called_result(it.node_id.get(), place, function, &name, &arguments);
+        let mut result = self.called_result(it.node_id.get(), place, function, &name, &arguments);
+        if let Some(writer) = self.names.writers[place.0].get(&place.1) {
+            let name = self.item(place.0, &writer.name);
+            arguments.push("joined_text".to_owned());
+            result.written = Some(format!("{name}({})?", arguments.join(", ")).into());
+        }
         Some(match self.dead_zone(place.0, function) {
             Some(check) => Ex {
                 code: format!("{{ {check} {} }}", result.code),
+                written: result.written.map(|it| format!("{check} {it}").into()),
                 ..result
             },
             None => result,
