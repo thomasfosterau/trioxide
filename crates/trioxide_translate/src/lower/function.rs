@@ -81,6 +81,16 @@ struct Saved {
     kept: super::Kept,
 }
 
+/// Which Rust function is made of a function that direct calls call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyKind {
+    Plain,
+    /// It adds what it returns to a text. See [`super::writers`].
+    Writer,
+    /// A generator that calls the body of a loop.
+    Loop,
+}
+
 impl<'g, 'a> Lowerer<'g, 'a> {
     /// Lowers `lower`'s code as part of another function.
     pub(super) fn in_function<T>(
@@ -1318,31 +1328,43 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if self.is_copying {
             return;
         }
+        let place = (self.place, id);
+        let generators = &self.names.generators;
+        let runs_loop = generators.running.contains(&place);
+        if runs_loop {
+            self.direct_copy(id, code, function, receiver, CopyKind::Loop);
+        }
+        // One that nothing uses has code too, for the errors in it.
+        let is_plain = !runs_loop || generators.suspending.contains(&place);
         let names = self.names;
         let Some(writer) = names.writers[self.place].get(&id) else {
-            return self.direct_copy(id, code, function, receiver, false);
+            if is_plain {
+                self.direct_copy(id, code, function, receiver, CopyKind::Plain);
+            }
+            return;
         };
         // How its variables are held is found out anew.
         let (borrowed, units) = (self.borrowed.clone(), self.units.clone());
-        self.direct_copy(id, code, function, receiver, false);
+        self.direct_copy(id, code, function, receiver, CopyKind::Plain);
         (self.borrowed, self.units) = (borrowed, units);
         self.text_variables.clone_from(&writer.variables);
         self.is_copying = true;
-        self.direct_copy(id, code, function, receiver, true);
+        self.direct_copy(id, code, function, receiver, CopyKind::Writer);
         self.is_copying = false;
         self.text_variables.clear();
     }
 
-    /// Lowers a function that direct calls call, or its [copy](super::writers) that adds what it
-    /// returns to a text.
+    /// Lowers one that direct calls call.
     fn direct_copy(
         &mut self,
         id: NodeId,
         code: Code<'_, 'a>,
         function: &Direct,
         receiver: Type,
-        is_writer: bool,
+        kind: CopyKind,
     ) {
+        let is_writer = kind == CopyKind::Writer;
+        let runs_loop = kind == CopyKind::Loop;
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&id];
         let body = Body {
@@ -1350,7 +1372,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             is_async: function.is_async() || function.is_async_generator(),
             is_generator: function.is_generator(),
             gives_task: function.passes().is_some(),
-            yields: function.yields(),
+            yields: if runs_loop {
+                self.given((self.place, id), function)
+            } else {
+                function.yields()
+            },
+            runs_loop,
+            is_recursive: runs_loop && self.names.recursive.contains(&(self.place, id)),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             makes: self.makers.get(&id).copied(),
@@ -1441,6 +1469,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         };
         if function.is_coroutine() {
             let signature = signature.join(", ");
+            if runs_loop {
+                let is_recursive = self.names.recursive.contains(&place);
+                let ty = self.given(place, function);
+                self.loop_function((&name, public), ty, is_recursive, (&signature, &code));
+                return;
+            }
             let yields = self.yields_parameter(function, "");
             // One that is told to return completes with that.
             let completion = if function.is_generator() {

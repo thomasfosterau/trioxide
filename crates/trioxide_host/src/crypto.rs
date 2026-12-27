@@ -11,6 +11,8 @@ pub(crate) mod digests;
 pub(crate) mod hash;
 pub(crate) mod keys;
 pub(crate) mod random;
+#[cfg(feature = "crypto_streams")]
+pub mod streams;
 mod web;
 pub(crate) mod web_key;
 

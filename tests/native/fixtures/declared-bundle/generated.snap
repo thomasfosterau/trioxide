@@ -34,13 +34,14 @@ pub fn format_direct(
     let source = parameter0.clone();
     let mut amount = source.amount;
     let currency = source.currency;
-    let note = js::Tag::of_string(
-        &crate::TAGS,
-        &js::OptionalString::declared({
-            let value = source.note.text(&crate::TAGS).value();
-            if value.is_undefined() { js::string!("none") } else { value }
-        })?,
-    );
+    let note = {
+        let value = source.note;
+        if value.is_undefined() {
+            const { js::Tag::of(&crate::TAGS, "none") }
+        } else {
+            value
+        }
+    };
     let digits = if default1.is_undefined() { 2.0 } else { default1.number() };
     let parts = self::object_new(amount, js::known_integer(digits));
     amount += 1.0;
@@ -72,13 +73,14 @@ pub fn format_direct_into(
     let source = parameter0.clone();
     let mut amount = source.amount;
     let currency = source.currency;
-    let note = js::Tag::of_string(
-        &crate::TAGS,
-        &js::OptionalString::declared({
-            let value = source.note.text(&crate::TAGS).value();
-            if value.is_undefined() { js::string!("none") } else { value }
-        })?,
-    );
+    let note = {
+        let value = source.note;
+        if value.is_undefined() {
+            const { js::Tag::of(&crate::TAGS, "none") }
+        } else {
+            value
+        }
+    };
     let digits = if default1.is_undefined() { 2.0 } else { default1.number() };
     let parts = self::object_new(amount, js::known_integer(digits));
     amount += 1.0;

@@ -149,6 +149,7 @@ impl Changes {
     }
 
     /// What either of two modules can change.
+    #[must_use]
     pub fn join(self, other: Self) -> Self {
         Self {
             arrays: self.arrays || other.arrays,
@@ -171,6 +172,7 @@ impl Changes {
     }
 
     /// The same once all modules are joined, as one may change what another uses as a key.
+    #[must_use]
     pub fn settle(self) -> Self {
         if !self.keyed || !self.patches_classes {
             return self;

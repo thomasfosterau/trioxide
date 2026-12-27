@@ -856,6 +856,21 @@ impl<T: ListElement> Contents<T> {
         slice
     }
 
+    /// What `map` gives for each element, in the same places.
+    pub(crate) fn map_all(&self, mut map: impl FnMut(&T) -> T) -> Self {
+        Self {
+            dense: self.dense.iter().map(&mut map).collect(),
+            sparse: self.sparse.as_ref().map(|sparse| {
+                let others = sparse.others.iter();
+                Box::new(Sparse {
+                    length: sparse.length,
+                    others: others.map(|(key, value)| (*key, map(value))).collect(),
+                    holes: sparse.holes.clone(),
+                })
+            }),
+        }
+    }
+
     fn reverse(&mut self) {
         let Some(sparse) = &self.sparse else {
             self.dense.reverse();
@@ -1016,6 +1031,12 @@ impl<T: ListElement> Contents<T> {
 }
 
 impl<T: ListElement> Elements<T> {
+    /// What `map` gives for each element, in the same places. It must not run code that could
+    /// change the list.
+    pub(crate) fn map_all(&self, map: impl FnMut(&T) -> T) -> Self {
+        Self::of(self.borrow().map_all(map))
+    }
+
     /// The elements that aren't holes, with their indexes in order.
     pub(crate) fn with_indexes(&self) -> Vec<(u32, T)> {
         let part = self.borrow();

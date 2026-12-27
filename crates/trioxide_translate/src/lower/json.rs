@@ -6,12 +6,14 @@ use oxc_ast::ast::CallExpression;
 
 use super::{
     Ex, Lowerer, quote,
-    structs::{numbers, stored_element},
+    structs::{VARIANT, numbers, stored_element},
 };
 use crate::{
     analysis::Type,
     declared::{Declared, DeclaredPrimitive, DeclaredShape, json_parse},
-    structs::{Boxing, InstanceType, Parsed, Primitive, StructId, json_stringify},
+    structs::{
+        Boxing, Form, InstanceType, Parsed, Primitive, StructId, json_stringify, structured_clone,
+    },
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -186,6 +188,55 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             Ex::string(format!("{code}.known_string()"))
         })
+    }
+
+    /// `structuredClone(value)`, if `value` is a list or object of a kind that has typed copies.
+    pub(super) fn clone_value(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (id, value) = structured_clone(it)?;
+        if self.symbol(id).is_some() {
+            return None;
+        }
+        let ty = *self.module.analysis.structs.types.get(&value.node_id())?;
+        if !self.structure(ty.of).0.is_cloned {
+            return None;
+        }
+        let value = self.expression(value).as_instance(ty);
+        Some(Ex::instance(format!("js::typed_clone(&{value})"), ty))
+    }
+
+    /// Has `structuredClone` copy instances of a struct that literals make.
+    pub(super) fn clone_struct(&self, id: StructId) -> String {
+        let (structure, names) = self.structure(id);
+        let name = &names.name;
+        let copy = match structure.form {
+            Form::List => "js::clone_list(self, clones)".to_owned(),
+            Form::Map | Form::Set | Form::Record => "js::clone_collection(self, clones)".to_owned(),
+            _ if structure.variants.is_empty() => self.cloned_object(id, None, &names.new),
+            _ => {
+                let variants = names.variants.iter().enumerate();
+                let arms = variants.map(|(index, it)| {
+                    let copy = self.cloned_object(id, Some(index), &it.new);
+                    format!("{}::{} {{ .. }} => {copy},", names.kinds, it.name)
+                });
+                let arms: String = arms.collect();
+                format!("match &self.{VARIANT} {{ {arms} }}")
+            }
+        };
+        format!(
+            "\nimpl js::CloneStruct for {name} {{
+                fn clone_instance(&self, clones: &mut js::Clones) -> js::Instance<Self> {{ {copy} }}
+            }}\n"
+        )
+    }
+
+    /// Code that calls the function which makes such an object with copies of what `self` holds.
+    fn cloned_object(&self, id: StructId, variant: Option<usize>, new: &str) -> String {
+        let fields = self.given_fields(id, variant).into_iter();
+        let values = fields.map(|index| {
+            let value = self.field_access(id, index).given_value();
+            format!("js::TypedClone::typed_clone(&{value}, clones)")
+        });
+        format!("self::{new}({})", values.collect::<Vec<_>>().join(", "))
     }
 
     /// `JSON.parse(text)`, if the program declares that it returns something that is a struct.
