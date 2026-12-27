@@ -660,15 +660,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// The same, with whether that can stand for a method.
     fn note_write(&mut self, name: &str, ty: Ty, may_replace: bool) {
         // Only those of classes and literals matter, whose names live as long as the program.
-        let candidates = self.context.candidates.iter();
-        let mut keys = candidates.flat_map(|it| {
-            let methods = it.methods.iter().map(|(key, _)| key.property());
-            methods.chain(it.fields.iter().map(|field| field.key))
-        });
-        let known = keys.find_map(|key| match key {
-            Key::Public(it) if it == name => Some(it),
-            _ => None,
-        });
+        let known = self.context.names.get(name).copied();
         let literal = || self.literals.by_name.get_key_value(name).map(|(it, _)| *it);
         let known = known.or_else(literal);
         let Some(name) = known else {

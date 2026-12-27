@@ -15,6 +15,8 @@ export function texts() {
     (class {}).toString(),
     { async foo(a) { await a; } }.foo.toString(),
     Object.keys({ [arrow]: 1 })[0],
+    Object.keys({ [() =>  1]() {} })[0],
+    Object.getOwnPropertyNames(class { static [() =>  2]() {} })[3],
     Methods.make.toString(),
     Methods[Symbol.iterator].toString(),
     Object.getOwnPropertyDescriptor(Methods.prototype, "size").get.toString(),

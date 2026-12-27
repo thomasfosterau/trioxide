@@ -53,6 +53,9 @@ pub struct Changes {
     /// `Object.create(Object.getPrototypeOf(it))`. They have the methods of its class but aren't
     /// instances that a constructor made.
     pub clones: bool,
+    /// Whether a module does more with `Promise` than to make promises, to test for them and to call
+    /// its functions, or can change what they inherit.
+    pub promises: bool,
 }
 
 /// The language's classes of errors that a class can extend and still be a struct.
@@ -94,6 +97,7 @@ impl Changes {
             pattern_property: false,
             errors: false,
             clones: false,
+            promises: false,
             holders: FxHashSet::default(),
             prototypes: FxHashSet::default(),
             inherited: FxHashSet::default(),
@@ -127,6 +131,7 @@ impl Changes {
             last_match: finder.found || finder.pattern || finder.pattern_property,
             errors: finder.found || finder.errors,
             clones: finder.found || clones,
+            promises: finder.found || finder.promises,
         }
     }
 
@@ -146,6 +151,7 @@ impl Changes {
             last_match: self.last_match || other.last_match,
             errors: self.errors || other.errors,
             clones: self.clones || other.clones,
+            promises: self.promises || other.promises,
         }
     }
 }
@@ -186,6 +192,9 @@ struct Finder<'s, 'n> {
     errors: bool,
     /// Whether it gives `Object.create` the prototype of an object right away.
     clones: bool,
+    /// Whether it uses `Promise` as a value, its `prototype` other than to read it, or assigns its
+    /// properties.
+    promises: bool,
     /// Constants that hold a prototype or a property of `globalThis`.
     holders: FxHashSet<SymbolId>,
     /// Those of them that hold the prototype of an object.
@@ -483,6 +492,8 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             self.globals |= name == "prototype";
         } else if self.is_error(&it.object) {
             self.errors |= name != "captureStackTrace";
+        } else if self.is_named(&it.object, "Promise") {
+            self.promises |= name == "prototype";
         } else if self.is_named(&it.object, "BigInt") {
             // Nothing here depends on what BigInts inherit.
         } else if self.global(&it.object).is_some() {
@@ -555,6 +566,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
         if self.global(&it.callee).is_none()
             && !self.is_collection(&it.callee)
             && !self.is_named(&it.callee, "RegExp")
+            && !self.is_named(&it.callee, "Promise")
             && !self.is_error(&it.callee)
         {
             self.visit_read(&it.callee);
@@ -588,6 +600,8 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
         };
         self.string_function |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.is_string(&it.object));
+        self.promises |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if self.is_named(&it.object, "Promise"));
         self.bigints |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.is_named(&it.object, "BigInt"));
         // `Array.from = …`.
@@ -608,6 +622,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             || self.global(&it.right).is_none()
                 && !self.is_collection(&it.right)
                 && !self.is_named(&it.right, "RegExp")
+                && !self.is_named(&it.right, "Promise")
                 && !self.is_error(&it.right)
         {
             self.visit_expression(&it.right);
@@ -629,6 +644,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             self.globals |= it.name == "Number";
             self.bigints |= it.name == "BigInt";
             self.pattern |= it.name == "RegExp";
+            self.promises |= it.name == "Promise";
             self.errors |= native_error(&it.name).is_some();
         }
         self.escaped.extend(self.symbol(it));
