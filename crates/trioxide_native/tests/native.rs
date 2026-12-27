@@ -466,6 +466,10 @@ fn methods_of_lists_keep_instances_typed() {
         ("structs-join", "Money"),
         ("classes-as-keys", "Component"),
         ("classes-as-keys", "Message"),
+        ("structs-grouped", "Player"),
+        ("structs-grouped", "Record"),
+        ("structs-reducers", "Record"),
+        ("structs-static-rests", "Rect"),
         ("structs-one-or-many-typed", "Rule"),
         ("structs-one-or-many-typed", "Engine"),
     ] {

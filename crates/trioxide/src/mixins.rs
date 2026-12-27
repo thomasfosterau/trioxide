@@ -14,7 +14,6 @@
 //!
 //! The only difference is the name of such a class, so this leaves programs alone that could see it.
 
-use oxc_allocator::Allocator;
 use oxc_ast::{
     AstKind,
     ast::{
@@ -23,15 +22,14 @@ use oxc_ast::{
         ImportDeclarationSpecifier, Statement,
     },
 };
-use oxc_parser::Parser;
-use oxc_semantic::{Semantic, SemanticBuilder};
+use oxc_semantic::Semantic;
 use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::{ImportTarget, Module};
 
-use crate::text_edits::{Edit, apply};
+use crate::text_edits::{Edit, apply, read};
 
 /// What separates the name of the function from the number of the class.
 const MADE: &str = "$mixin_";
@@ -121,16 +119,6 @@ fn extends_call(source: &str) -> bool {
         let after = rest.trim_start_matches(is_name);
         after.len() < rest.len() && after.starts_with('(')
     })
-}
-
-fn read<T>(module: &Module, with: impl FnOnce(&Semantic<'_>, &[Statement<'_>]) -> T) -> T {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
-    let semantic = SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(&parsed.program)
-        .semantic;
-    with(&semantic, &parsed.program.body)
 }
 
 fn symbol_of(semantic: &Semantic<'_>, it: &IdentifierReference<'_>) -> Option<SymbolId> {

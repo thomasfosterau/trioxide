@@ -598,6 +598,9 @@ pub struct Analysis {
     pub awaited: FxHashMap<NodeId, FrameId>,
     /// Each `await Promise.all([…])`, and the calls in the literals of those.
     pub together: FxHashSet<NodeId>,
+    /// The constants that hold the promise of a call which only `await`s use, with the calls. Those
+    /// are in `together`, too.
+    pub held: FxHashMap<SymbolId, NodeId>,
     /// The calls whose generator a loop, `yield*`, `...` or `Array.from` goes through right away, or
     /// would if they are of one, with the frame that does.
     pub generating: FxHashMap<NodeId, FrameId>,
@@ -759,6 +762,8 @@ pub(crate) struct Collector<'s, 'a> {
     awaited: FxHashMap<NodeId, FrameId>,
     /// See [`Analysis::together`].
     together: FxHashSet<NodeId>,
+    /// See [`Analysis::held`].
+    held: FxHashMap<SymbolId, NodeId>,
     /// Each `await Promise.all(list.map((it) => f(it)))` there, with `list.map(…)` and what makes
     /// the promises.
     mapped: Vec<[NodeId; 3]>,
@@ -2340,6 +2345,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         suspending: FxHashSet::default(),
         awaited: FxHashMap::default(),
         together: FxHashSet::default(),
+        held: FxHashMap::default(),
         mapped: Vec::new(),
         generating: FxHashMap::default(),
         nodes_open: Vec::new(),
@@ -2356,6 +2362,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         quiet: Vec::new(),
     };
     collector.visit_program(module.program);
+    collector.held = structs::held(scoping, nodes, &mut collector.together);
     if module.tracks_calls {
         // The runtime only sees the calls of functions that are objects.
         collector.direct.clear();
@@ -2391,6 +2398,7 @@ pub fn analyse(
             let mut collector = collect(module, slices);
             if changes.promises {
                 collector.together.clear();
+                collector.held.clear();
                 collector.mapped.clear();
                 collector.callbacks.retain(|_, (_, it)| !it.is_async);
             }
@@ -3211,6 +3219,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
             together: std::mem::take(&mut collector.together),
+            held: std::mem::take(&mut collector.held),
             generating: std::mem::take(&mut collector.generating),
             inside: bounds::find(
                 collector.nodes.program(),
@@ -3552,6 +3561,8 @@ fn find_structs<'a>(
             direct_calls: &draft.direct_calls,
             imported_calls: &draft.imported_calls,
             together: &collector.together,
+            nodes: collector.nodes,
+            held: &collector.held,
             is_shared: Box::new(|symbol| {
                 matches!(
                     variables[&symbol].storage,
@@ -4960,6 +4971,21 @@ impl Analysis {
         self.is_async_call(call.node_id.get()).then_some(call)
     }
 
+    /// The call whose promise a constant holds without an object, if this reads such a constant.
+    pub fn held_call(&self, scoping: &Scoping, it: &Expression<'_>) -> Option<NodeId> {
+        let Expression::Identifier(id) = it.get_inner_expression() else {
+            return None;
+        };
+        let symbol = scoping.get_reference(id.reference_id.get()?).symbol_id()?;
+        self.held_by(symbol)
+    }
+
+    /// The same for the constant itself.
+    pub fn held_by(&self, symbol: SymbolId) -> Option<NodeId> {
+        let call = self.held.get(&symbol).copied();
+        call.filter(|it| self.is_joined(*it))
+    }
+
     /// The literal of an `await Promise.all([…])`, which stands for what that gives.
     pub fn awaited_all<'e, 'a>(
         &self,
@@ -5083,6 +5109,10 @@ impl Analysis {
             Expression::AwaitExpression(it) => match self.awaited_call(it) {
                 Some(call) => {
                     let function = self.called_function(call.node_id.get());
+                    function.map_or(Type::Any, |(returns, _)| returns)
+                }
+                None if let Some(call) = self.held_call(scoping, &it.argument) => {
+                    let function = self.called_function(call);
                     function.map_or(Type::Any, |(returns, _)| returns)
                 }
                 // Awaiting a primitive value gives that.

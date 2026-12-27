@@ -17,7 +17,7 @@ use std::{
 use crate::{
     Completion, Coroutine, Object, Throw, Value,
     context::async_context,
-    coroutine::{Ending, Suspended, Suspension, Waiting},
+    coroutine::{Ending, Suspended, Suspension, Waiting, skip, would_go_on},
     create_array_from_list,
     function::closure,
     function_result, get_v_at,
@@ -145,6 +145,15 @@ impl Settlement {
         self.state.replace(state);
         for reaction in reactions {
             promise::enqueue_reaction(reaction, outcome.clone());
+        }
+    }
+
+    /// What it is for, if it is fulfilled.
+    fn ready_value(&self) -> Option<Value> {
+        match &*self.state.borrow() {
+            State::Fulfilled(value) => Some(value.clone()),
+            State::Promise(promise) => promise::ready_value(&promise.clone().into()),
+            _ => None,
         }
     }
 
@@ -303,6 +312,19 @@ impl<T: 'static> Task<T> {
         match self.0.result.take() {
             Some(value) => value,
             None => unreachable!("only taken once the function has returned"),
+        }
+    }
+}
+
+impl<T: Clone + 'static> Task<T> {
+    /// [`result`](Self::result) of one that is awaited more than once.
+    #[must_use]
+    pub fn shared_result(&self) -> T {
+        let value = self.0.result.take();
+        self.0.result.set(value.clone());
+        match value {
+            Some(value) => value,
+            None => unreachable!("only read once the function has returned"),
         }
     }
 }
@@ -510,6 +532,28 @@ impl Results {
 }
 
 impl Coroutine {
+    /// `await` of the promise that a call of an async function gave.
+    pub async fn task<T: Clone + 'static>(&self, task: &Task<T>) -> Completion<T> {
+        self.settled(task).await?;
+        Ok(task.shared_result())
+    }
+
+    /// The same for a function that can return anything.
+    pub async fn task_any(&self, task: &Task<Value>) -> Completion {
+        self.settled(task).await
+    }
+
+    async fn settled<T: 'static>(&self, task: &Task<T>) -> Completion {
+        if would_go_on()
+            && let Some(value) = task.0.settlement.ready_value()
+        {
+            skip();
+            return Ok(value);
+        }
+        let own: Rc<dyn Settles> = task.0.clone().into_rc();
+        function_result(self.suspend(Suspension::Task(own)).await)
+    }
+
     /// `await Promise.all([…])`.
     pub fn all<E: ExactSizeIterator<Item = Element> + Unpin>(
         &self,

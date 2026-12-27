@@ -26,6 +26,8 @@ use crate::{
 pub(crate) struct Promise {
     pub(crate) state: RefCell<State>,
     handled: Cell<bool>,
+    /// Whether the program heard that nothing handles its rejection.
+    is_told: Cell<bool>,
     /// How many pairs of resolving functions were used. There can be more than one, as resolving
     /// with a thenable makes the next, but only after the one before was used.
     used: Cell<u32>,
@@ -252,7 +254,9 @@ enum Job {
 thread_local! {
     static JOBS: RefCell<VecDeque<Job>> = RefCell::default();
     /// With the contexts that they were rejected in.
-    static UNHANDLED: RefCell<Vec<(Object, Value)>> = RefCell::default();
+    static UNHANDLED: RefCell<VecDeque<(Object, Value)>> = RefCell::default();
+    /// Those that got a handler after the program heard that they had none.
+    static HANDLED_LATE: RefCell<Vec<Object>> = RefCell::default();
 }
 
 /// `HostEnqueuePromiseJob`.
@@ -287,20 +291,27 @@ pub(crate) fn is_idle() -> bool {
 pub(crate) fn clear_jobs() {
     drop(JOBS.take());
     drop(UNHANDLED.take());
+    drop(HANDLED_LATE.take());
 }
 
-/// The first promise that was rejected and has no handler, if any, with the reason and the context
+/// The next promise that was rejected and has no handler, if any, with the reason and the context
 /// (`HostPromiseRejectionTracker`).
 pub(crate) fn take_unhandled_rejection() -> Option<(Object, Throw, Value)> {
-    let unhandled = UNHANDLED.with_borrow_mut(std::mem::take);
-    unhandled
-        .iter()
-        .find_map(|(promise, context)| match &*slots(promise).state.borrow() {
-            State::Rejected(reason) if !slots(promise).handled.get() => {
-                Some((promise.clone(), Throw::new(reason.clone()), context.clone()))
-            }
-            _ => None,
-        })
+    while let Some((promise, context)) = UNHANDLED.with_borrow_mut(VecDeque::pop_front) {
+        let slots = slots(&promise);
+        let reason = match &*slots.state.borrow() {
+            State::Rejected(reason) if !slots.handled.get() => reason.clone(),
+            _ => continue,
+        };
+        slots.is_told.set(true);
+        return Some((promise, Throw::new(reason), context));
+    }
+    None
+}
+
+/// The promises that [`take_unhandled_rejection`] gave and that got a handler since.
+pub(crate) fn take_handled_late() -> Vec<Object> {
+    HANDLED_LATE.take()
 }
 
 /// A pending promise of `%Promise%`.
@@ -366,7 +377,9 @@ fn settle(promise: &Object, outcome: &Completion) {
         unreachable!("promises settle once");
     };
     if outcome.is_err() && !slots.handled.get() {
-        UNHANDLED.with_borrow_mut(|unhandled| unhandled.push((promise.clone(), async_context())));
+        UNHANDLED.with_borrow_mut(|unhandled| {
+            unhandled.push_back((promise.clone(), async_context()));
+        });
     }
     match reactions {
         Reactions::None => {}
@@ -529,6 +542,9 @@ pub(crate) fn perform_then(promise: &Object, reaction: Reaction) {
         State::Rejected(reason) => Err(Throw::new(reason.clone())),
     };
     slots.handled.set(true);
+    if slots.is_told.take() {
+        HANDLED_LATE.with_borrow_mut(|late| late.push(promise.clone()));
+    }
     enqueue_reaction(Box::new(reaction), outcome);
 }
 

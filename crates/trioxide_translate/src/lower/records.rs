@@ -19,8 +19,8 @@ use crate::{
     analysis::Type,
     globals::Pattern,
     structs::{
-        InstanceType, MatchMethod, Part, Separator, StructId, match_call, name_variable,
-        object_items, parts, plain_name, split_call,
+        InstanceType, MatchMethod, Part, Separator, StructId, is_bare_object, match_call,
+        name_variable, object_items, parts, plain_name, split_call,
     },
 };
 
@@ -137,8 +137,13 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             record.operand()
         };
-        let check = if is_nullable && !is_method { "?" } else { "" };
         let name = self.record_key(ty, name);
+        if is_method {
+            let callee = quote(&self.describe(&it.callee));
+            let code = format!("{record}.calls_has_own({name}, {callee})?");
+            return Some(Ex::boolean(code).simple());
+        }
+        let check = if is_nullable { "?" } else { "" };
         Some(Ex::boolean(format!("{record}.has_own({name}){check}")).simple())
     }
 
@@ -174,8 +179,28 @@ impl<'a> Lowerer<'_, 'a> {
         let element = self.structure(ty.of).0.entry().and_then(|(_, value)| value);
         let stored = stored_element(element.unwrap_or(Type::Any));
         let record = self.temporary("record");
-        let mut code = format!("{{ let {record} = js::Instance::<{name}>::with_properties([])?; ");
-        for part in parts(it).unwrap_or_default() {
+        let empty = format!("js::Instance::<{name}>::with_properties([])?");
+        let mut all = parts(it).unwrap_or_default().into_iter().peekable();
+        // Copying a dictionary is faster than adding each of its entries.
+        let copied = all.next_if(|it| {
+            matches!(it, Part::Spread(from)
+                if matches!(self.type_of(from), Type::Instance(from) if from.of == ty.of))
+        });
+        let first = match copied {
+            Some(Part::Spread(from)) => {
+                let from = self.expression(from);
+                let object = from.operand();
+                match from.ty {
+                    Type::Instance(from) if from.is_nullable => format!(
+                        "match {object}.object() {{ Some(it) => it.spread(), None => {empty} }}"
+                    ),
+                    _ => format!("{object}.spread()"),
+                }
+            }
+            _ => empty.clone(),
+        };
+        let mut code = format!("{{ let {record} = {first}; ");
+        for part in all {
             let (key, value) = match part {
                 Part::Property(name, value) => (self.plain_key(ty, name), value),
                 Part::Computed(name, value) => {
@@ -201,9 +226,19 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let _ = write!(code, "{record} }}");
         if it.properties.is_empty() {
-            code = format!("js::Instance::<{name}>::with_properties([])?");
+            code = empty;
         }
         Ex::instance(code, ty)
+    }
+
+    /// `Object.create(null)`, if that makes a dictionary.
+    pub(super) fn bare_record(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        if !is_bare_object(it) {
+            return None;
+        }
+        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        let name = self.type_name(ty.of);
+        Some(Ex::instance(format!("js::Instance::<{name}>::bare()"), ty))
     }
 
     /// What JSON and `console.log` need of a dictionary.
@@ -225,6 +260,9 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(
                 out,
                 "\nimpl js::CopyStruct for {name} {{
+                    fn empty(&self) -> js::Object {{
+                        self.table.empty_object()
+                    }}
                     fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{
                         self.table.copy_to(object, copies);
                     }}

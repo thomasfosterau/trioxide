@@ -363,6 +363,16 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 continue;
             }
+            if let Some(symbol) = id
+                && self.module.analysis.held_by(symbol).is_some()
+            {
+                let task = self.expression(init);
+                self.tasks.insert(symbol, task.ty);
+                self.kept.symbols.push(symbol);
+                let name = self.name(Capture::Symbol(symbol));
+                let _ = writeln!(out, "let {name} = {};", task.code);
+                continue;
+            }
             if !it.kind.is_using() && self.take_apart(&declarator.id, init, out) {
                 continue;
             }

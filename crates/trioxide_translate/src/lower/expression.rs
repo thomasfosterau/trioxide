@@ -1112,6 +1112,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.split(it) {
             return list;
         }
+        if let Some(record) = self.bare_record(it) {
+            return record;
+        }
         if let Some(list) = self.matched(it) {
             return list;
         }

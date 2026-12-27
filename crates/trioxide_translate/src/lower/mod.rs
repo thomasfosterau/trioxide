@@ -958,6 +958,8 @@ struct Lowerer<'g, 'a> {
     regexps: FxHashMap<(String, String), String>,
     /// The variables that are constants among them.
     constants: FxHashSet<SymbolId>,
+    /// What the promises are for that constants [hold](crate::analysis::Analysis::held).
+    tasks: FxHashMap<SymbolId, Type>,
     /// The names of items.
     item_names: crate::names::Names,
     /// Names that other modules can use.
@@ -1238,6 +1240,7 @@ pub fn program(
             items: String::new(),
             regexps: FxHashMap::default(),
             constants: FxHashSet::default(),
+            tasks: FxHashMap::default(),
             item_names,
             names: &names,
             new_names,
