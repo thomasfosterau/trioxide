@@ -33,6 +33,7 @@ use trioxide_common::ModuleId;
 
 use crate::{
     analysis::{Analysis, Type},
+    declared::untyped_name,
     module::{ExportEntry, Graph, Links, Parsed, Syntaxes, Variable},
     statics::{
         function_name, hidden_export, import, is_hidden_export, original_name, resolve, specifier,
@@ -247,7 +248,7 @@ impl Copies {
                 let name = name.split_once("$key_").map_or(name, |(name, _)| name);
                 // Calls may be of copies of it for arrays and for names of properties.
                 let own = name.split_once("$array_").map_or(name, |it| it.0);
-                let is_generic = generics.contains(own);
+                let is_generic = generics.contains(untyped_name(own));
                 let Some(symbol) = id.symbol_id.get().filter(|_| is_generic) else {
                     continue;
                 };
