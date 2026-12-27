@@ -115,7 +115,8 @@ pub use self::{
         number::{number_to_radix, to_fixed},
         regexp::{
             Matcher, RegExp, is_at_edge, position_of, regexp_create, regexp_exec_in,
-            regexp_literal, regexp_match_all_in, regexp_match_in, regexp_test_in, unit_table,
+            regexp_literal, regexp_match_all_in, regexp_match_in, regexp_split_in, regexp_test_in,
+            unit_table,
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
@@ -185,6 +186,7 @@ pub use self::{
     },
     keeping::{Report, ReportNothing, Variable, keeping},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
+    lasting::Made,
     list::{
         Elements, JoinedText, List, ListIteration, ListKey, ListPart, OptionalBigInt,
         OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, added, array_length,
@@ -217,7 +219,7 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    task::{Element, Results, Task},
+    task::{Element, Results, Task, Tasks},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
         concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,

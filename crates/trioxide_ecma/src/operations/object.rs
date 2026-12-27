@@ -1,6 +1,6 @@
 //! Operations on objects (ECMA-262 §7.3).
 
-use std::any::Any;
+use std::{any::Any, mem::ManuallyDrop, ops::Deref};
 
 use super::{Operand, assign_script_variable, read_script_variable};
 use crate::{
@@ -539,15 +539,50 @@ impl Callee {
 /// The function of a method call whose object stays where it is.
 #[derive(Debug)]
 pub struct Method<'v> {
-    function: Value,
+    function: Called,
     this: &'v Value,
+}
+
+/// A value that is called, so nearly always an object: dropping one of those calls nothing unless
+/// this is the last reference to it.
+#[derive(Debug)]
+struct Called(ManuallyDrop<Value>);
+
+impl Called {
+    #[inline]
+    fn new(function: Value) -> Self {
+        Self(ManuallyDrop::new(function))
+    }
+}
+
+impl Deref for Called {
+    type Target = Value;
+
+    #[inline]
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl Drop for Called {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the value after this.
+        match unsafe { ManuallyDrop::take(&mut self.0) } {
+            Value::Object(object) => drop(object),
+            other => drop(crate::passing(other)),
+        }
+    }
 }
 
 impl<'v> Method<'v> {
     /// One that was found already.
     #[inline]
     pub fn of(function: Value, this: &'v Value) -> Self {
-        Self { function, this }
+        Self {
+            function: Called::new(function),
+            this,
+        }
     }
 
     /// The `this` value.
@@ -560,7 +595,7 @@ impl<'v> Method<'v> {
     #[inline]
     pub fn member(value: &'v Value, site: &'static Site) -> Completion<Self> {
         Ok(Self {
-            function: site::get_called_at(value, site)?,
+            function: Called::new(site::get_called_at(value, site)?),
             this: value,
         })
     }
@@ -569,7 +604,7 @@ impl<'v> Method<'v> {
     #[inline]
     pub fn element(value: &'v Value, property: impl Operand) -> Completion<Self> {
         Ok(Self {
-            function: get_element(value, property)?,
+            function: Called::new(get_element(value, property)?),
             this: value,
         })
     }
@@ -577,7 +612,7 @@ impl<'v> Method<'v> {
     /// `EvaluateCall`, as [`evaluate_call`].
     #[inline]
     pub fn call(&self, arguments: &[Value], source: &str) -> Completion {
-        match &self.function {
+        match &*self.function {
             Value::Object(object) => object.evaluate_call(self.this, arguments, source),
             _ => Err(not_a_function(source)),
         }

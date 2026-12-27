@@ -867,6 +867,7 @@ impl Finder<'_, '_> {
             scoping: &self.module.scoping,
             can_read_members: false,
             can_read_name: !classes.any(|it| it.members.contains_key("name")),
+            can_be_key: false,
         };
         reads.only_reads(node)
     }

@@ -16,7 +16,7 @@
 //!
 //! A method is only copied if no other object can stand in for one of its class.
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::collections::BTreeMap;
 
 use oxc_allocator::Allocator;
 use oxc_ast::{
@@ -38,6 +38,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::{ImportTarget, Module};
 use trioxide_types::{ClassId, Type, TypeOracle};
+
+use crate::text_edits::{Edit, apply};
 
 /// What separates the name of a function from what its copy is for: `l` for an array and `o` for
 /// anything else, for each parameter that is tested, or `_` if that isn't known.
@@ -532,42 +534,6 @@ impl Plan {
         }
         Some(Edit::insert(call.callee.end, format!("{COPY}{kind}")))
     }
-}
-
-#[derive(Debug, Clone)]
-struct Edit {
-    span: Span,
-    text: String,
-}
-
-impl Edit {
-    fn insert(at: u32, text: String) -> Self {
-        Self {
-            span: Span::empty(at),
-            text,
-        }
-    }
-}
-
-/// The text of a part of a source with other texts at some places.
-fn apply(source: &str, whole: Span, mut edits: Vec<Edit>) -> String {
-    edits.sort_by_key(|it| (it.span.start, it.span.end));
-    let mut out = String::new();
-    let mut done = whole.start;
-    for edit in edits {
-        if edit.span.start < done {
-            continue;
-        }
-        let _ = write!(
-            out,
-            "{}{}",
-            Span::new(done, edit.span.start).source_text(source),
-            edit.text
-        );
-        done = edit.span.end;
-    }
-    out.push_str(Span::new(done, whole.end).source_text(source));
-    out
 }
 
 /// Whether arrays have a property of a name.

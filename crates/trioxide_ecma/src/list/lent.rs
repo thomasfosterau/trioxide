@@ -8,7 +8,12 @@ use super::{
     callbacks::{JoinedText, add_elements, no_initial_value},
     copies::Joined,
 };
-use crate::{Completion, JsString, Value, array::create_array_from_literal, instance::Instance};
+use crate::{
+    Completion, JsString, Value,
+    array::create_array_from_literal,
+    instance::Instance,
+    task::{Task, Tasks},
+};
 
 /// How many elements a filtered list has room for at first, if as many are looked at. More only
 /// once there are more, as it may keep few.
@@ -160,6 +165,22 @@ impl<'l, L: List> Lent<'l, L> {
             callback(element, f64::from(index), &mut joined)
         })?;
         joined.finish(self.0.length())
+    }
+
+    /// `list.map(callback)`, if that calls async functions whose promises nothing else sees.
+    pub fn map_to_tasks<T: 'static>(
+        &self,
+        mut callback: impl FnMut(&L::Element, f64) -> Completion<Task<T>>,
+    ) -> Completion<Tasks<T>> {
+        let mut tasks = Vec::with_capacity(self.0.dense.len());
+        self.visit(|element, index| {
+            let task = callback(element, f64::from(index))?;
+            tasks.resize_with(index as usize, || None);
+            tasks.push(Some(task));
+            Ok(())
+        })?;
+        tasks.resize_with(self.0.length() as usize, || None);
+        Ok(Tasks::new(tasks))
     }
 
     /// `list.map(callback)`, if that makes any other array.
