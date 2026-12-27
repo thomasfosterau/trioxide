@@ -136,7 +136,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let ty = if ty == Type::Unknown { Type::Any } else { ty };
         let nullish = match ty {
-            Type::Instance(_) => format!("js::Nullable::from_nullish(&{task}.nullish())"),
+            Type::Instance(of) => nullish_instance(of, &task),
             _ => format!("{task}.nullish()"),
         };
         let turn = if late.is_empty() {
@@ -406,8 +406,22 @@ impl<'a> Lowerer<'_, 'a> {
             let value = self.expression(element);
             let is_joined = matches!(element, Expression::CallExpression(call)
                 if self.module.analysis.is_joined(call.node_id.get()));
+            let kind = match value.ty {
+                Type::Instance(kind) if !is_joined => Some(kind),
+                _ => None,
+            };
+            let promised = self.module.analysis.promised(value.ty);
             let (made, ty) = match value.ty {
                 ty if is_joined => (value.code, ty),
+                _ if let (Some(kind), Some(ty)) = (kind, promised) => {
+                    let of = self.promised_type(kind.of);
+                    parts.shared.push((task.clone(), kind.is_nullable, of));
+                    if kind.is_nullable {
+                        (value.owned(), ty)
+                    } else {
+                        (format!("js::Task::of_promise({})", value.owned()), of)
+                    }
+                }
                 Type::Any | Type::Unknown | Type::Undefined => {
                     (format!("js::Task::given({})", value.owned()), Type::Any)
                 }
@@ -424,10 +438,34 @@ impl<'a> Lowerer<'_, 'a> {
         parts
     }
 
+    /// What a promise that is a value was for, as something of type `ty`. If that can be any value,
+    /// then it is `value`.
+    fn shared_part((task, is_nullable, of): &(String, bool, Type), ty: Type, value: &str) -> Ex {
+        if *of == Type::Any {
+            return Ex::value(value.to_owned());
+        }
+        if !is_nullable {
+            return returned(ty, format!("{task}.shared_result()"));
+        }
+        let known = format!("js::Task::of_promise({task}.known()).shared_result()");
+        let known = returned(*of, known);
+        let (nullish, known) = match ty {
+            Type::Instance(of) => (nullish_instance(of, task), known.represented_as(ty)),
+            _ => (format!("{task}.nullish()"), known.handed().owned()),
+        };
+        returned(
+            ty,
+            format!("if {task}.is_nullish() {{ {nullish} }} else {{ {known} }}"),
+        )
+    }
+
     /// The array that such a `Promise.all([…])` is for, made of what the tasks and `results` have.
     fn gathered(&mut self, all: &ArrayExpression<'a>, parts: &Parts, results: &str) -> Ex {
         let values = parts.tasks.iter().zip(&parts.types).enumerate();
         let values = values.map(|(index, (task, ty))| match *ty {
+            _ if let Some(shared) = parts.shared.iter().find(|it| it.0 == *task) => {
+                Self::shared_part(shared, *ty, &format!("{results}.value({index})"))
+            }
             Type::Any => Ex::value(format!("{results}.value({index})")),
             ty if parts.held.contains(task) => returned(ty, format!("{task}.shared_result()")),
             ty => returned(ty, format!("{task}.result()")),
@@ -912,6 +950,11 @@ impl<'a> Lowerer<'_, 'a> {
     }
 }
 
+/// The `null` or `undefined` that the nullable promise `task` is, for an instance.
+fn nullish_instance(ty: InstanceType, task: &str) -> String {
+    format!("{}::from_nullish(&{task}.nullish())", ty.of.nullable())
+}
+
 /// The elements of a `Promise.all([…])`.
 #[derive(Default)]
 struct Parts {
@@ -923,6 +966,9 @@ struct Parts {
     types: Vec<Type>,
     /// Those that others may use too.
     held: Vec<String>,
+    /// Those of promises that are values, which others may use as well, whether each
+    /// can be nullish instead, and what it is for.
+    shared: Vec<(String, bool, Type)>,
 }
 
 /// How a function that starts another passes on its arguments.

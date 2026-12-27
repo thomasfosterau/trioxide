@@ -23,8 +23,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::analysis::Direct;
 
 use super::{
-    Callback, FieldValues, Form, FunctionPlace, INDEXES, Key, Kinds, ListMethod, Slot, StructId,
-    Structs, Ty, Walker,
+    Assigned, Callback, FieldValues, Form, FunctionPlace, INDEXES, Key, Kinds, ListMethod, Slot,
+    StructId, Structs, Ty, Walker,
 };
 
 /// The `Promise` and the literal of a `Promise.all([…])`. If that is a variable, then this is no
@@ -454,6 +454,8 @@ impl<'a> Walker<'_, '_, 'a> {
                 continue;
             };
             let mut ty = self.ty(element);
+            let promised = self.awaited_promise(ty);
+            ty = promised.unwrap_or(ty);
             if ty.others.has(Kinds::UNKNOWN) {
                 // Awaiting it can give something else.
                 ty.others = Kinds::ANY;
@@ -462,7 +464,9 @@ impl<'a> Walker<'_, '_, 'a> {
                 self.drop_class(ty.class);
             }
             let Some(list) = list else {
-                if self.is_checking && ty.class.is_some() {
+                if self.is_checking && promised.is_some() {
+                    self.hand_out(ty);
+                } else if self.is_checking && ty.class.is_some() {
                     self.hand_out_of(element, ty);
                 }
                 self.walk(element);
@@ -473,6 +477,17 @@ impl<'a> Walker<'_, '_, 'a> {
                 Form::Tuple => Slot::Field(list, self.literals.by_name[INDEXES[index]]),
                 _ => Slot::Element(list),
             };
+            if promised.is_some() {
+                self.walk(element);
+                self.join(slot, ty);
+                self.check_fits(ty, slot, true);
+                let value = Assigned::Known(ty.item_type());
+                match slot {
+                    Slot::Field(list, field) => self.value(list, field, value),
+                    _ => self.element_value(list, value),
+                }
+                continue;
+            }
             self.flow_as(element, slot, ty);
         }
         let Some(list) = list.map(|list| self.kind(list)) else {

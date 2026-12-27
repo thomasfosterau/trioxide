@@ -770,6 +770,29 @@ impl<T: 'static, G: Group> Group for (Task<T>, G) {
     }
 }
 
+impl<T: 'static> Nullable<Promised<T>> {
+    /// The promise, or one for the `null` or `undefined` that this is, for [`Coroutine::all`].
+    #[must_use]
+    pub fn element(&self) -> Element {
+        match self.object() {
+            Some(promise) => Element(promise.clone().into_rc()),
+            None => Task::settled_any(self.nullish()).element(),
+        }
+    }
+}
+
+impl<T: 'static, G: Group> Group for (Nullable<Promised<T>>, G) {
+    fn elements(&self, elements: &mut Vec<Element>) {
+        elements.push(self.0.element());
+        self.1.elements(elements);
+    }
+
+    fn report(&self, links: &mut Links<'_, '_>) {
+        links.instance(&self.0);
+        self.1.report(links);
+    }
+}
+
 impl<T: 'static> Group for Tasks<T> {
     fn elements(&self, elements: &mut Vec<Element>) {
         elements.extend(self.elements());
