@@ -846,7 +846,8 @@ fn run_finally(capability: &Capability, handler: &Callback, context: Value, outc
         Ok(result) => result,
         Err(throw) => return reject_promise(own, throw.into_value()),
     };
-    if matches!(result, Value::Object(_)) {
+    // The program can have changed `then` in the meantime.
+    if matches!(result, Value::Object(_)) || !is_unpatched(own) {
         let waited = run_in(context, || {
             let waited = promise_resolve(&intrinsics().promise(), &result)?;
             let give = closure(0, move |_| outcome.clone());
