@@ -1612,6 +1612,26 @@ impl StringBuilder {
         self.length += piece.len();
     }
 
+    /// Appends several pieces, which are likely short.
+    #[inline]
+    pub(crate) fn push_pieces<const N: usize>(&mut self, pieces: &[Piece<'_>; N]) {
+        let mut all: [&[u8]; N] = [&[]; N];
+        for (bytes, piece) in all.iter_mut().zip(pieces) {
+            let Some(short) = piece.short_bytes() else {
+                return self.push_any_pieces(pieces);
+            };
+            *bytes = short;
+        }
+        self.push_bytes(&all);
+    }
+
+    #[inline(never)]
+    fn push_any_pieces(&mut self, pieces: &[Piece<'_>]) {
+        for piece in pieces {
+            self.push_piece(*piece);
+        }
+    }
+
     /// What is left of the room.
     #[inline]
     fn room(&self) -> Room {

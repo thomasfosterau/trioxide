@@ -1295,7 +1295,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
   which stay on the stack, and `this` directly, as nothing calls it once the method is done.
   `map` makes a list of what the function returns, if anything is known of that, and `flatMap` does
-  if that is always a list. A last parameter can get the list itself. `Boolean`, `Number` and
+  if that is always a list. `list.map(…).join(", ")` makes no list if the function returns primitive
+  values: the closure adds each to the text (`js::JoinedText`), and of a template literal each part.
+  A last parameter can get the list itself. `Boolean`, `Number` and
   `String` count as such functions (`global_function` in `statics.rs`). Functions
   that are async or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,

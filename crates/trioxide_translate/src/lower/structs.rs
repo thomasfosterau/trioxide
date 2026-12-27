@@ -1195,8 +1195,49 @@ impl<'a> Lowerer<'_, 'a> {
             let code = format!("{{ let {this} = {receiver}.clone(); let _ = {call}; {this} }}");
             return Some(Ex::instance(code, ty));
         }
-        let object = self.object_of(&member.object, member.optional);
+        let object = match self.joined_map(it, method, element) {
+            Some(joined) if joined.ty == Type::String => return Some(joined),
+            Some(list) => list,
+            None => self.object_of(&member.object, member.optional),
+        };
         self.call_of_list(it, method, object, (ty, element))
+    }
+
+    /// The text of `list.map(function).join(separator)`, which needs no list in between. For other
+    /// functions than closures it is the list.
+    fn joined_map(
+        &mut self,
+        it: &CallExpression<'a>,
+        method: ListMethod,
+        element: Type,
+    ) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let Expression::CallExpression(map) = member.object.get_inner_expression() else {
+            return None;
+        };
+        let separator = match &it.arguments[..] {
+            [] => quote(","),
+            [Argument::StringLiteral(it)] => quote(it.value.as_str()?),
+            _ => return None,
+        };
+        let is_primitive = matches!(
+            stored_element(element).defined(),
+            Type::String | Type::Tag | Type::Number | Type::Boolean
+        );
+        let (_, inner) = self.module.analysis.list_call(map)?;
+        if method != ListMethod::Join
+            || inner != ListMethod::Map
+            || member.optional
+            || !is_primitive
+        {
+            return None;
+        }
+        self.joined = Some((map.node_id.get(), separator));
+        let made = self.expression(&member.object);
+        self.joined = None;
+        Some(made)
     }
 
     /// The same once the list is known.

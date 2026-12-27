@@ -44,6 +44,10 @@ impl<'a> Lowerer<'_, 'a> {
                     .returns
             }
         };
+        let joined = self
+            .joined
+            .take_if(|(map, _)| *map == it.node_id.get())
+            .map(|(_, separator)| separator);
         let stored = stored_element(element);
         let mapped = self.module.analysis.structs.types.get(&it.node_id.get());
         let maps = matches!(method, ListMethod::Map | ListMethod::FlatMap);
@@ -120,6 +124,7 @@ impl<'a> Lowerer<'_, 'a> {
             name
         });
         let joins = method == ListMethod::Map && self.module.analysis.gives_tasks(function);
+        let separator = joined.filter(|_| mapped.is_some() && !joins);
         let closure = match called {
             _ if joins => {
                 let is_async = self.module.analysis.direct[&function.node_id()].is_async();
@@ -137,9 +142,19 @@ impl<'a> Lowerer<'_, 'a> {
             Some((kind, name)) => {
                 let results = method.callback()?.1;
                 let returns = (results, returns);
-                self.closure_of_kind(&name, kind, &given, &is_lent_at, &whole, returns)
+                let called =
+                    self.closure_of_kind(&name, kind, &given, &is_lent_at, &whole, returns);
+                match separator {
+                    Some(_) => format!(
+                        "|element, index, joined_text| joined_text.add(&({called})(element, index)?)"
+                    ),
+                    None => called,
+                }
             }
-            None => self.closure(function, &given, &is_lent_at, Some(&whole), returns),
+            None => {
+                let returns = (returns, separator.is_some());
+                self.closure(function, &given, &is_lent_at, Some(&whole), returns)
+            }
         };
         let list_type = InstanceType {
             is_nullable: false,
@@ -161,6 +176,10 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("flat_map::<{name}>({closure})")
             }
             ListMethod::FlatMap => format!("flat_map_to_values({closure})"),
+            ListMethod::Map if let Some(separator) = separator => {
+                let _ = write!(code, "{list}.map_joined({separator}, {closure})? }}");
+                return Some(Ex::string(code));
+            }
             ListMethod::Map if let Some(mapped) = mapped => {
                 let name = self.type_name(mapped.of);
                 format!("map::<{name}>({closure})")
@@ -200,19 +219,29 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// A Rust closure that takes parameters of the types `given`, of which some are references to
-    /// where the values are stored. A parameter after those gets `whole`.
+    /// where the values are stored. A parameter after those gets `whole`. One that `is_joined` adds
+    /// what it returns to a `js::JoinedText`.
     pub(super) fn closure(
         &mut self,
         function: &Expression<'a>,
         given: &[Type],
         is_lent: &dyn Fn(usize) -> bool,
         whole: Option<&Ex>,
-        returns: Type,
+        (returns, is_joined): (Type, bool),
     ) -> String {
         let mut out = String::new();
-        let (signature, _) =
-            self.closure_parts(function, given, (is_lent, whole), returns, &mut out);
-        let returns = self.representation(returns);
+        let (signature, _) = self.closure_parts(
+            function,
+            given,
+            (is_lent, whole),
+            (returns, is_joined),
+            &mut out,
+        );
+        let returns = if is_joined {
+            "()".to_owned()
+        } else {
+            self.representation(returns)
+        };
         format!("|{signature}| -> js::Completion<{returns}> {{ {out} }}")
     }
 
@@ -227,7 +256,8 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> (String, Type) {
         let mut out = String::new();
         let lent = (is_lent, Some(whole));
-        let (signature, call) = self.closure_parts(function, given, lent, Type::Any, &mut out);
+        let (signature, call) =
+            self.closure_parts(function, given, lent, (Type::Any, false), &mut out);
         let (task, ty) = call.map_or((String::new(), Type::Any), |it| (it.code, it.ty));
         (format!("|{signature}| {{ {out} Ok({task}) }}"), ty)
     }
@@ -239,7 +269,7 @@ impl<'a> Lowerer<'_, 'a> {
         function: &Expression<'a>,
         given: &[Type],
         (is_lent, whole): (&dyn Fn(usize) -> bool, Option<&Ex>),
-        returns: Type,
+        (returns, is_joined): (Type, bool),
         out: &mut String,
     ) -> (String, Option<Ex>) {
         let direct = &self.module.analysis.direct[&function.node_id()];
@@ -247,6 +277,7 @@ impl<'a> Lowerer<'_, 'a> {
         let body = Body {
             returns,
             results,
+            is_joined,
             // An arrow function has the `this` of the code around it.
             receiver: matches!(function, Expression::ArrowFunctionExpression(_))
                 .then_some(self.body.receiver)
@@ -311,6 +342,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         self.body = body;
         self.jumps = jumps;
+        if is_joined {
+            signature.push("joined_text: &mut js::JoinedText<'_>".to_owned());
+        }
         (signature.join(", "), task)
     }
 
@@ -318,9 +352,44 @@ impl<'a> Lowerer<'_, 'a> {
         self.hoist_block(statements, out, None);
         self.scoped_statements(statements, out);
         if !Self::is_left(statements) {
-            let value = Ex::undefined().represented_as(self.body.returns);
+            let value = self.no_result();
             let _ = write!(out, "Ok({value})");
         }
+    }
+
+    /// What a function returns that returns nothing.
+    pub(super) fn no_result(&self) -> String {
+        if self.body.is_joined {
+            return "()".to_owned();
+        }
+        Ex::undefined().represented_as(self.body.returns)
+    }
+
+    /// Code that adds the value of an expression to a text that a list is joined to.
+    fn joined_result(&mut self, value: &Expression<'a>) -> String {
+        match value {
+            Expression::ParenthesizedExpression(it) => self.joined_result(&it.expression),
+            Expression::ConditionalExpression(it) => {
+                let test = self.condition(&it.test);
+                let consequent = self.joined_result(&it.consequent);
+                let alternate = self.joined_result(&it.alternate);
+                format!("if {test} {{ {consequent} }} else {{ {alternate} }}")
+            }
+            value => {
+                let value = self.expression(value);
+                self.joined_element(&value)
+            }
+        }
+    }
+
+    /// The same for a value.
+    pub(super) fn joined_element(&self, value: &Ex) -> String {
+        if matches!(value.ty, Type::String | Type::Number | Type::Boolean) {
+            let parts = value.string_parts("to_text").join(", ");
+            return format!("joined_text.concat(&[{parts}])");
+        }
+        let value = value.represented_as(self.body.returns);
+        format!("joined_text.add(&{value})?")
     }
 
     /// Code for what a function returns, in the representation it is returned in.
@@ -335,6 +404,11 @@ impl<'a> Lowerer<'_, 'a> {
                 let consumed = self.consumed.len();
                 if !self.is_in_boundary() && !self.body.suspends() {
                     self.consume(value);
+                }
+                if self.body.is_joined && !self.is_in_boundary() {
+                    let code = self.joined_result(value);
+                    self.consumed.truncate(consumed);
+                    return code;
                 }
                 let value = self.expression(value);
                 self.consumed.truncate(consumed);
