@@ -1275,6 +1275,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   array only becomes a list for instances.
 - A pattern in an object pattern is taken apart by a declaration of its own, in the same order
   (`patterns.rs`): `const { a: { b }, c } = it` is `const x = it, { a: y } = x, { b } = y, { c } = x`.
+- An assignment that takes an object apart, as a statement whose targets are variables or fields of
+  `this`, becomes such declarations too: `({ a: x, b: y } = f())` is
+  `{ const s = f(), { a: v } = s; x = v; const { b: w } = s; y = w; }`.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Namespace objects (`import * as`, `import()`)
   keep the objects of what they give access to. In an import cycle, imported functions and

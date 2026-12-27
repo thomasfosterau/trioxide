@@ -106,4 +106,6 @@ export function main(): void {
   let c, d;
   const whole = ({ c, d } = { c: 1, d: 2 });
   console.log(c, d, whole);
+  const [first, second = String(range.size), third = String(range.start), ...rest] = [1, undefined, null, 5];
+  console.log(first, second, third, rest);
 }
