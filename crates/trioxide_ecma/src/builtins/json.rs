@@ -4,9 +4,14 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     Attributes, Completion, JsString, Object, PropertyKey, PropertyValue, StringBuilder, Throw,
-    Value, builtins::Slots, call, create_array_from_list, error, get_v_at, is_array, key,
-    length_of_array_like, operations::check_length, realm::Intrinsics, same_value, site,
-    string::Units, to_number, to_string,
+    Value,
+    builtins::Slots,
+    call, create_array_from_list, error, get_v_at, is_array, key, length_of_array_like,
+    operations::{NumberText, check_length},
+    realm::Intrinsics,
+    same_value, site,
+    string::Units,
+    to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -588,6 +593,9 @@ impl Serializer {
         key: &PropertyKey,
         mut value: Value,
     ) -> Completion<bool> {
+        if self.replacer.is_none() && self.primitive(&value) {
+            return Ok(true);
+        }
         if matches!(value, Value::Object(_) | Value::BigInt(_)) {
             let to_json = get_v_at(&value, site!("toJSON"))?;
             if to_json.as_callable().is_some() {
@@ -611,14 +619,7 @@ impl Serializer {
             }
         }
         match &value {
-            Value::Boolean(value) => self
-                .text
-                .push_str(if value.get() { "true" } else { "false" }),
-            Value::String(value) => quote(value, &mut self.text),
-            Value::Number(value) if value.get().is_finite() => {
-                self.text.push(&crate::number_to_string(value.get()));
-            }
-            Value::Null | Value::Number(_) => self.text.push_str("null"),
+            value if self.primitive(value) => {}
             Value::BigInt(_) => {
                 return Err(error::type_error("Do not know how to serialize a BigInt"));
             }
@@ -632,6 +633,26 @@ impl Serializer {
         Ok(true)
     }
 
+    /// Writes a primitive value, and returns whether it is one that JSON has.
+    #[inline]
+    fn primitive(&mut self, value: &Value) -> bool {
+        match value {
+            Value::String(value) => quote(value, &mut self.text),
+            Value::Number(value) if value.get().is_finite() => {
+                let shown = NumberText::new(value.get());
+                self.text.push_bytes(&[shown.as_bytes()]);
+            }
+            Value::Null | Value::Number(_) => self.text.push_bytes(&[b"null"]),
+            Value::Boolean(value) => {
+                let shown: &[u8] = if value.get() { b"true" } else { b"false" };
+                self.text.push_bytes(&[shown]);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    #[inline]
     fn new_line(&mut self) {
         if !self.gap.is_empty() {
             self.text.push_unit(10);
@@ -652,13 +673,13 @@ impl Serializer {
         self.stack.push(object.clone());
         self.indent += 1;
         let is_array = is_array(value)?;
-        self.text.push_str(if is_array { "[" } else { "{" });
+        self.text.push_bytes(&[if is_array { b"[" } else { b"{" }]);
         let mut empty = true;
         if is_array {
             let list = object.as_array();
             for index in 0..length_of_array_like(object)? {
                 if !empty {
-                    self.text.push_str(",");
+                    self.text.push_bytes(&[b","]);
                 }
                 empty = false;
                 self.new_line();
@@ -672,7 +693,7 @@ impl Serializer {
                     None => object.get(&key, value)?,
                 };
                 if !self.property(object, &key, element)? {
-                    self.text.push_str("null");
+                    self.text.push_bytes(&[b"null"]);
                 }
                 check_length(self.text.len())?;
             }
@@ -704,7 +725,7 @@ impl Serializer {
         if !empty {
             self.new_line();
         }
-        self.text.push_str(if is_array { "]" } else { "}" });
+        self.text.push_bytes(&[if is_array { b"]" } else { b"}" }]);
         self.stack.pop();
         Ok(())
     }
@@ -717,14 +738,34 @@ impl Serializer {
         value: Value,
         is_first: &mut bool,
     ) -> Completion<()> {
-        let before = self.text.len();
-        if !*is_first {
-            self.text.push_str(",");
+        if value.is_undefined() && self.replacer.is_none() {
+            return Ok(());
         }
-        self.new_line();
-        quote(&key.to_js_string(), &mut self.text);
-        self.text
-            .push_str(if self.gap.is_empty() { ":" } else { ": " });
+        let before = self.text.len();
+        let name = key.to_js_string();
+        if self.gap.is_empty()
+            && let Some(name) = unescaped(&name)
+        {
+            let start: &[u8] = if *is_first { b"\"" } else { b",\"" };
+            if self.replacer.is_none()
+                && let Value::String(value) = &value
+                && let Some(value) = unescaped(value)
+            {
+                let all = [start, name, b"\":\"", value, b"\""];
+                self.text.push_bytes(&all);
+                *is_first = false;
+                return Ok(());
+            }
+            self.text.push_bytes(&[start, name, b"\":"]);
+        } else {
+            if !*is_first {
+                self.text.push_bytes(&[b","]);
+            }
+            self.new_line();
+            quote(&name, &mut self.text);
+            self.text
+                .push_str(if self.gap.is_empty() { ":" } else { ": " });
+        }
         if self.property(object, key, value)? {
             *is_first = false;
         } else {
@@ -798,20 +839,59 @@ impl Serializer {
     }
 }
 
+/// Whether JSON has an escape sequence for one of these code units.
+#[inline]
+fn has_special(units: &[u8]) -> bool {
+    /// Not 0 if one of eight is special.
+    fn special_in(units: u64) -> u64 {
+        const EACH: u64 = 0x0101_0101_0101_0101;
+        let below = |units: u64, end: u8| units.wrapping_sub(EACH * u64::from(end)) & !units;
+        let is = |unit: u8| below(units ^ (EACH * u64::from(unit)), 1);
+        (below(units, 0x20) | is(b'"') | is(b'\\')) & (EACH << 7)
+    }
+    if let (Some(first), Some(last)) = (units.first_chunk(), units.last_chunk())
+        && units.len() < 32
+    {
+        // The last ones may overlap those before.
+        let (all, _) = units.as_chunks::<8>();
+        let special = all[1..]
+            .iter()
+            .map(|it| special_in(u64::from_le_bytes(*it)));
+        let ends = special_in(u64::from_le_bytes(*first)) | special_in(u64::from_le_bytes(*last));
+        return special.fold(ends, |all, it| all | it) != 0;
+    }
+    if let (Some(first), Some(last)) = (units.first_chunk(), units.last_chunk())
+        && units.len() < 8
+    {
+        let (first, last) = (u32::from_le_bytes(*first), u32::from_le_bytes(*last));
+        return special_in((u64::from(first) << 32) | u64::from(last)) != 0;
+    }
+    // Without an early end, which the compiler makes faster code of.
+    let special = units.iter().fold(0, |special, &unit| {
+        let is_special = [unit < 0x20, unit == b'"', unit == b'\\'];
+        is_special
+            .map(u8::from)
+            .into_iter()
+            .fold(special, |all, it| all | it)
+    });
+    special != 0
+}
+
+/// The code units of a string that is the same in JSON between its quotes.
+#[inline]
+fn unescaped(text: &JsString) -> Option<&[u8]> {
+    match text.units() {
+        Units::Latin1(units) if !has_special(units) => Some(units),
+        _ => None,
+    }
+}
+
 /// `QuoteJSONString`.
 pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
+    if let Some(units) = unescaped(text) {
+        return output.push_bytes(&[b"\"", units, b"\""]);
+    }
     if let Units::Latin1(units) = text.units() {
-        // Without an early end, which the compiler makes faster code of.
-        let special = units.iter().fold(0, |special, &unit| {
-            let is_special = [unit < 0x20, unit == b'"', unit == b'\\'];
-            is_special
-                .map(u8::from)
-                .into_iter()
-                .fold(special, |all, it| all | it)
-        });
-        if special == 0 {
-            return output.push_bytes(&[b"\"", units, b"\""]);
-        }
         output.push_unit(0x22);
         let mut rest = units;
         while let Some(index) = rest
@@ -857,4 +937,28 @@ fn push_escaped(unit: u16, output: &mut StringBuilder) {
         0x5c => "\\\\",
         _ => return output.push_str(&format!("\\u{unit:04x}")),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_special;
+
+    #[test]
+    fn special_units_are_found_at_any_place() {
+        let others = [
+            b' ', b'!', b'#', b'[', b']', 0x7f, 0x80, 0xa0, 0xa2, 0xdc, 0xff,
+        ];
+        for length in 0..70 {
+            for other in others {
+                assert!(!has_special(&vec![other; length]), "{other} {length}");
+            }
+            for index in 0..length {
+                for special in [0, 0x1f, b'"', b'\\'] {
+                    let mut units = vec![0xa2; length];
+                    units[index] = special;
+                    assert!(has_special(&units), "{special} at {index} of {length}");
+                }
+            }
+        }
+    }
 }
