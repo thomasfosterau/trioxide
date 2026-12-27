@@ -427,21 +427,49 @@ impl ValueLink {
     }
 }
 
-impl ValueLink {
+/// A field that can hold any value.
+pub trait ValuePlace {
+    /// The cell with the value.
+    #[doc(hidden)]
+    fn cell(&self) -> &Cell<Value>;
+
+    /// Its value.
+    #[doc(hidden)]
+    #[inline]
+    fn held(&self) -> Value {
+        copy_of(self.cell())
+    }
+
     /// Has `change` change the String that this holds, if it holds one. It must not run code of
     /// the program.
+    #[doc(hidden)]
     #[inline]
-    pub(crate) fn update_text<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> Option<R> {
+    fn update_text<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> Option<R> {
         // SAFETY: nothing else has a reference to what is in the cell while `change` runs.
-        match unsafe { &mut *self.0.as_ptr() } {
+        match unsafe { &mut *self.cell().as_ptr() } {
             Value::String(text) => Some(change(text)),
             _ => None,
         }
     }
 
     /// Has this hold a String, which is no newer node.
-    pub(crate) fn set_text(&self, text: JsString) {
-        let _old = self.0.replace(Value::String(text));
+    #[doc(hidden)]
+    fn set_text(&self, text: JsString) {
+        let _old = self.cell().replace(Value::String(text));
+    }
+}
+
+impl ValuePlace for ValueLink {
+    #[inline]
+    fn cell(&self) -> &Cell<Value> {
+        &self.0
+    }
+}
+
+impl ValuePlace for Field<Value> {
+    #[inline]
+    fn cell(&self) -> &Cell<Value> {
+        &self.0
     }
 }
 

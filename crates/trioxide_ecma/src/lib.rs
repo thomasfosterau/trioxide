@@ -196,7 +196,7 @@ pub use self::{
     },
     instance::{
         Cyclic, Field, Instance, InstanceVariable, Link, Links, MixedLink, MixedVariable, Nested,
-        Nests, Nullable, ValueLink,
+        Nests, Nullable, ValueLink, ValuePlace,
     },
     items::Items,
     json::{

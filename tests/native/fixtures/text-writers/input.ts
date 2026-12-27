@@ -175,4 +175,3 @@ export function main(): void {
   const text = `${write(long)}`;
   console.log(text.length, text.slice(0, 80), text.slice(-40));
 }
-main();

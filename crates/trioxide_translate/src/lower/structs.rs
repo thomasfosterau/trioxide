@@ -391,12 +391,12 @@ impl FieldAccess {
         is_plain.then(|| format!("&{object}.{}", self.name))
     }
 
-    /// The `js::ValueLink` of `object` that this is, if it always has it.
+    /// The field of `object` that this is, if it holds any value and is always there.
     pub fn value_cell(&self, object: &str) -> Option<String> {
         let is_plain = self.place == Place::Struct
             && self.ty == Type::Any
-            && self.is_link
             && self.late.is_none()
+            && !(self.is_tag || self.is_fixed)
             && !(self.is_starting || self.object.is_nullable);
         is_plain.then(|| format!("&{object}.{}", self.name))
     }
