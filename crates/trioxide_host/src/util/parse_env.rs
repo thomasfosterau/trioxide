@@ -58,13 +58,3 @@ pub(super) fn parse_env(call: &Call<'_>) -> Completion {
     }
     Ok(result.into())
 }
-
-/// `internal/util/parse_env`.
-pub fn parse_envs(_: &Call<'_>) -> Completion {
-    Ok(crate::exports!({
-        let own = Object::new();
-        own.define_functions(&[("parseEnv", 1, parse_env)]);
-        own
-    })
-    .into())
-}

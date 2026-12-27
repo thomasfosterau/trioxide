@@ -1,4 +1,4 @@
-//! `native:brotli`: Brotli, for `node:zlib`.
+//! The part of `node:zlib` with Brotli.
 
 use brotli::{
     BrotliDecompressStream, BrotliResult, BrotliState, HeapAlloc, HuffmanCode,
@@ -7,20 +7,62 @@ use brotli::{
         encode::{BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct},
     },
 };
-use trioxide_ecma::{self as js, Call, Completion};
+use trioxide_ecma::{Call, Completion, Value};
 
-use crate::codec::{Codec, Problem, Progress, handle};
+use crate::{
+    codec::{AnyCodec, Codec, Problem, Progress},
+    compression::{Flushes, Format, Made, provide_formats, read_parameters},
+};
 
 const FINISH: u8 = 2;
 
+const FLUSHES: Flushes = Flushes {
+    most: 3,
+    usual: 0,
+    finish: FINISH,
+    full: 1,
+};
+
 /// The options, as pairs of a parameter's number and its value.
-fn parameters(call: &Call<'_>) -> Completion<Vec<(u32, u32)>> {
-    let numbers = js::create_list_from_array_like(&call.argument(0))?;
-    let mut parameters = Vec::new();
-    for [number, value] in numbers.as_chunks().0 {
-        parameters.push((js::to_uint32(number)?, js::to_uint32(value)?));
+type Parameters = Vec<(u32, u32)>;
+
+fn parameters(options: &Value) -> Completion<Parameters> {
+    let all = read_parameters(options, 8, "ERR_BROTLI_INVALID_PARAM", "Brotli")?;
+    let own = |(number, value): (u32, i32)| (number, value.cast_unsigned());
+    Ok(all.into_iter().map(own).collect())
+}
+
+struct Compression;
+
+impl Format for Compression {
+    const NAME: &'static str = "BrotliCompress";
+    const INDEX: usize = 7;
+    const FLUSHES: Flushes = FLUSHES;
+
+    fn create(options: &Value) -> Completion<Made> {
+        Made::new(compressor(parameters(options)?))
     }
-    Ok(parameters)
+}
+
+struct Decompression;
+
+impl Format for Decompression {
+    const NAME: &'static str = "BrotliDecompress";
+    const INDEX: usize = 8;
+    const FLUSHES: Flushes = FLUSHES;
+
+    fn create(options: &Value) -> Completion<Made> {
+        Made::new(Ok(decompressor(&parameters(options)?)))
+    }
+}
+
+/// Adds the part.
+pub fn exports(_: &Call<'_>) -> Completion {
+    provide_formats::<Compression, Decompression>(
+        "brotli",
+        ["brotliCompress", "brotliCompressSync"],
+        ["brotliDecompress", "brotliDecompressSync"],
+    )
 }
 
 struct Compressor {
@@ -28,16 +70,13 @@ struct Compressor {
     parameters: Vec<(u32, u32)>,
 }
 
-/// `compressor(parameters)`.
-pub fn compressor(call: &Call<'_>) -> Completion {
+fn compressor(parameters: Parameters) -> Result<AnyCodec, Problem> {
     let mut codec = Compressor {
         inner: BrotliEncoderStateStruct::new(StandardAlloc::default()),
-        parameters: parameters(call)?,
+        parameters,
     };
-    let result = codec.reset();
-    Ok(handle(
-        result.map(|()| Box::new(codec) as Box<dyn Codec + Send>),
-    ))
+    codec.reset()?;
+    Ok(AnyCodec::Anywhere(Box::new(codec)))
 }
 
 fn parameter(number: u32) -> Option<BrotliEncoderParameter> {
@@ -105,14 +144,13 @@ struct Decompressor {
     is_large: bool,
 }
 
-/// `decompressor(parameters)`.
-pub fn decompressor(call: &Call<'_>) -> Completion {
+fn decompressor(parameters: &Parameters) -> AnyCodec {
     const LARGE_WINDOW: u32 = 1;
-    let is_large = parameters(call)?
+    let is_large = parameters
         .iter()
         .any(|&(number, value)| number == LARGE_WINDOW && value != 0);
     let inner = Decompressor::start(is_large);
-    Ok(handle(Ok(Box::new(Decompressor { inner, is_large }))))
+    AnyCodec::Anywhere(Box::new(Decompressor { inner, is_large }))
 }
 
 impl Decompressor {

@@ -267,6 +267,32 @@ pub(crate) fn number_of_error(name: &str) -> Option<i32> {
     found.map(|(_, number)| -number)
 }
 
+#[cfg(feature = "child_process")]
+fn name_of(names: &[(&'static str, i32)], number: i32) -> Option<&'static str> {
+    let found = names.iter().find(|(_, own)| *own == number);
+    found.map(|(name, _)| *name)
+}
+
+/// The name of an error, given libuv's number.
+#[cfg(feature = "child_process")]
+pub(crate) fn name_of_error(number: i32) -> &'static str {
+    match number {
+        -4054 => "ENOSYS",
+        number => name_of(system::ERRORS, -number).unwrap_or("UNKNOWN"),
+    }
+}
+
+#[cfg(feature = "child_process")]
+pub(crate) fn name_of_signal(number: i32) -> Option<&'static str> {
+    name_of(system::SIGNALS, number)
+}
+
+#[cfg(feature = "child_process")]
+pub(crate) fn number_of_signal(name: &str) -> Option<i32> {
+    let found = system::SIGNALS.iter().find(|(own, _)| *own == name);
+    found.map(|(_, number)| *number)
+}
+
 const PRIORITIES: &[(&str, i32)] = &[
     ("PRIORITY_LOW", 19),
     ("PRIORITY_BELOW_NORMAL", 10),

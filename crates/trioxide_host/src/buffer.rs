@@ -14,7 +14,7 @@ use trioxide_ecma::{
 use crate::errors;
 #[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) use encoding::append;
-#[cfg(feature = "http1")]
+#[cfg(any(feature = "child_process", feature = "http1"))]
 pub(crate) use encoding::byte_length;
 pub(crate) use encoding::{BASE64, Encoding, decode, encode, encode_base64, latin1};
 

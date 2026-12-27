@@ -36,12 +36,9 @@ const WORKERS: &[(&str, &str)] = &[
     ("scheduler", "global:internal/workers/globals"),
 ];
 
-/// The library's own modules for what only a Worker can import, and in the place of modules of
-/// `trioxide_host` that need an operating system.
-const WORKERS_MODULES: &[(&str, &str)] = &[
-    ("cloudflare:workers", "global:internal/workers/module"),
-    ("native:process", "internal/workers/process"),
-];
+/// The library's own modules for what only a Worker can import.
+const WORKERS_MODULES: &[(&str, &str)] =
+    &[("cloudflare:workers", "global:internal/workers/module")];
 
 /// The module that every program for Workers has.
 const WORKERS_ENTRY: &str = "global:internal/workers/entry";
@@ -67,6 +64,14 @@ impl Target {
     pub(crate) fn has(self, part: &str) -> bool {
         // These are about the system's processes.
         self == Self::Native || !part.starts_with("internal/process/")
+    }
+
+    /// The module that `node:process` has for what it asks the system.
+    pub(crate) fn process(self) -> &'static str {
+        match self {
+            Self::Native => "internal/process/system",
+            Self::Workers => "internal/workers/process",
+        }
     }
 
     /// The module of the library that takes the place of what `specifier` stands for elsewhere.

@@ -1,18 +1,13 @@
-//! `native:deflate`: zlib's formats, for `node:zlib`.
+//! zlib's formats, for `node:zlib`.
 
-use trioxide_ecma::{self as js, Call, Completion};
 use zlib_rs::{
     Deflate, DeflateConfig, DeflateFlush, Inflate, InflateError, InflateFlush, Method, Status,
-    Strategy, crc32::crc32 as add_to_crc32,
+    Strategy,
 };
 
-use crate::codec::{Codec, Problem, Progress, handle};
+use crate::codec::{AnyCodec, Codec, Problem, Progress};
 
 const FINISH: u8 = 4;
-
-fn number(call: &Call<'_>, index: usize) -> Completion<i32> {
-    js::to_int32(&call.argument(index))
-}
 
 fn position(total: u64) -> usize {
     usize::try_from(total).expect("no more than there is")
@@ -23,24 +18,30 @@ struct Deflater {
     dictionary: Vec<u8>,
 }
 
-/// `deflater(windowBits, level, memLevel, strategy, dictionary)`. Negative window bits stand for
-/// raw data, and 16 more for gzip's format.
-pub fn deflater(call: &Call<'_>) -> Completion {
+/// How to compress.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// Negative ones stand for raw data, and 16 more for gzip's format.
+    pub window_bits: i32,
+    pub level: i32,
+    pub memory: i32,
+    pub strategy: i32,
+}
+
+pub fn deflater(settings: Settings, dictionary: Vec<u8>) -> Result<AnyCodec, Problem> {
     let config = DeflateConfig {
-        level: number(call, 1)?,
+        level: settings.level,
         method: Method::Deflated,
-        window_bits: number(call, 0)?,
-        mem_level: number(call, 2)?,
-        strategy: Strategy::try_from(number(call, 3)?).unwrap_or_default(),
+        window_bits: settings.window_bits,
+        mem_level: settings.memory,
+        strategy: Strategy::try_from(settings.strategy).unwrap_or_default(),
     };
     let mut codec = Deflater {
         inner: Deflate::new_with_config(config),
-        dictionary: js::with_bytes(&call.argument(4), <[u8]>::to_vec).unwrap_or_default(),
+        dictionary,
     };
-    let result = codec.set_dictionary();
-    Ok(handle(
-        result.map(|()| Box::new(codec) as Box<dyn Codec + Send>),
-    ))
+    codec.set_dictionary()?;
+    Ok(AnyCodec::Anywhere(Box::new(codec)))
 }
 
 impl Deflater {
@@ -92,8 +93,9 @@ impl Codec for Deflater {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
+/// What data can be in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
     Zlib,
     Raw,
     /// Members of gzip's, one after another.
@@ -111,28 +113,17 @@ struct Inflater {
     has_ended: bool,
 }
 
-/// `inflater(format, windowBits, dictionary)`, whose format is 0 for zlib's, 1 for raw data, 2
-/// for gzip's and 3 for zlib's or gzip's.
-pub fn inflater(call: &Call<'_>) -> Completion {
-    let format = match number(call, 0)? {
-        0 => Format::Zlib,
-        1 => Format::Raw,
-        2 => Format::Gzip,
-        _ => Format::Unknown,
-    };
-    let window_bits = u8::try_from(number(call, 1)?).unwrap_or(15);
+pub fn inflater(format: Format, window_bits: u8, dictionary: Vec<u8>) -> Result<AnyCodec, Problem> {
     let mut codec = Inflater {
         inner: Inflate::new(true, 15),
         initial: format,
         format,
         window_bits,
-        dictionary: js::with_bytes(&call.argument(2), <[u8]>::to_vec).unwrap_or_default(),
+        dictionary,
         has_ended: false,
     };
-    let result = codec.reset();
-    Ok(handle(
-        result.map(|()| Box::new(codec) as Box<dyn Codec + Send>),
-    ))
+    codec.reset()?;
+    Ok(AnyCodec::Anywhere(Box::new(codec)))
 }
 
 impl Inflater {
@@ -224,11 +215,4 @@ impl Codec for Inflater {
         }
         Ok(())
     }
-}
-
-/// `crc32(bytes, value)`: a CRC-32 that goes on from another.
-pub fn crc32(call: &Call<'_>) -> Completion {
-    let start = js::to_uint32(&call.argument(1))?;
-    let sum = js::with_bytes(&call.argument(0), |bytes| add_to_crc32(start, bytes));
-    Ok(sum.unwrap_or(start).into())
 }

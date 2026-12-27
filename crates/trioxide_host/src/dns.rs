@@ -161,7 +161,11 @@ pub fn promises(_: &Call<'_>) -> Completion {
 
 /// `node:dns`.
 pub fn exports(_: &Call<'_>) -> Completion {
-    let exports = crate::exports!({
+    Ok(exports_object()?.into())
+}
+
+pub(crate) fn exports_object() -> Completion<Object> {
+    Ok(crate::exports!({
         let exports = Object::new();
         system::define(&exports);
         exports.define_value("Resolver", resolver::class::<false>()?, Attributes::ALL);
@@ -173,6 +177,5 @@ pub fn exports(_: &Call<'_>) -> Completion {
         resolver::define_shared::<false>(&exports);
         exports.define_value("promises", promises_object()?, Attributes::ALL);
         exports
-    });
-    Ok(exports.into())
+    }))
 }
