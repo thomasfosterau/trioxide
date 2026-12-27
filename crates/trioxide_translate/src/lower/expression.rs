@@ -289,7 +289,10 @@ impl<'a> Lowerer<'_, 'a> {
                     };
                     return Ex::number(length).simple();
                 }
-                Ex::property(&object, &site, self.type_of(expression))
+                let ty = self.type_of(expression);
+                let value = Ex::property(&object, &site, ty);
+                let caught = (ty == Type::Any).then(|| self.caught_property(it, &object, &value));
+                caught.flatten().unwrap_or(value)
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -790,7 +793,8 @@ impl<'a> Lowerer<'_, 'a> {
                     return length;
                 }
                 let object = self.object_of(&it.object, it.optional);
-                Ex::member(&object, &super::site(&it.property.name))
+                let value = Ex::member(&object, &super::site(&it.property.name));
+                self.caught_property(it, &object, &value).unwrap_or(value)
             }
             MemberExpression::ComputedMemberExpression(it) => {
                 if let Some(element) = self.list_element(it) {
