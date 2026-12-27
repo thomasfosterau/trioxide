@@ -21,8 +21,8 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    complete, declared_names, function_texts, generics, groups, helpers, islands, json_types,
-    mixins, named_keys, omitted, one_or_many,
+    complete, declared_names, function_texts, function_values, generics, groups, helpers, islands,
+    iterated, json_types, mixins, named_keys, omitted, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -545,8 +545,11 @@ impl Project {
         project.replace_sources(classes);
         let functions = groups::declare(project.graph.modules());
         project.replace_sources(functions);
+        let loops = iterated::declare(project.graph.modules());
+        project.replace_sources(loops);
         let copies = omitted::declare(project.graph.modules());
         project.replace_sources(copies);
+        function_values::declare(&mut project.graph);
         project.analyse();
         let has_types = project.describe_types();
         let has_helpers = project.copy_helpers();

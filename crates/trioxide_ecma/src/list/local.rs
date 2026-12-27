@@ -167,9 +167,9 @@ mod tests {
         assert_eq!(list.push(6.0.into())?.to_bits(), 6.0_f64.to_bits());
         list.set_at(1_000_000_i64, 7.0.into());
         assert_eq!(list.length(), 1_000_001);
-        assert!(list.pop() == 7.0);
+        assert_eq!(list.pop(), OptionalNumber::from(7.0));
         assert_eq!(list.push(8.0.into())?.to_bits(), 1_000_001_f64.to_bits());
-        assert!(list.shift() == 1.0);
+        assert_eq!(list.shift(), OptionalNumber::from(1.0));
         assert!(list.at(0_i64) == 2.0 && list.at(-1_i64).is_undefined());
         Ok(())
     }

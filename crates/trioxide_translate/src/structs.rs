@@ -2482,7 +2482,10 @@ fn find_in<'a>(
             return;
         }
         let apart = walker.apart;
-        let (turned, met, grown) = (walker.turned, walker.met.into_inner(), walker.grown);
+        let (turned, mut met, grown) = (walker.turned, walker.met.into_inner(), walker.grown);
+        if met.is_empty() {
+            met = walker.met_in_unknown;
+        }
         if turned.is_empty() && met.is_empty() && grown.is_empty() {
             if literals.turn_back(&dropped[context.candidates.len()..]) {
                 // What they hold may only have been dropped because of that, in any round since.
@@ -3129,6 +3132,8 @@ struct Walker<'w, 'c, 'a> {
     apart: Vec<usize>,
     /// Pairs of candidates that can be in one place, but extend nothing in common.
     met: RefCell<Vec<(usize, usize)>>,
+    /// The same for those that are assigned to a property of the same name of unknown objects.
+    met_in_unknown: Vec<(usize, usize)>,
     /// What decides which properties of objects have several fields.
     noted: RefCell<split::Noted>,
     /// The names of properties that code gives instances of a candidate, which has none like them.
@@ -3330,6 +3335,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             turned: Vec::new(),
             apart: Vec::new(),
             met: RefCell::default(),
+            met_in_unknown: Vec::new(),
             noted: RefCell::default(),
             grown: Vec::new(),
             lacking: Vec::new(),
