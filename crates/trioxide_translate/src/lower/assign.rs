@@ -418,11 +418,12 @@ impl<'a> Lowerer<'_, 'a> {
                         element,
                         index,
                         is_record: true,
+                        view: None,
                     };
                     return Place::ListElement(format!("({object})"), access);
                 }
                 if let Some((list, element)) = self.module.analysis.list(&it.object) {
-                    let number = self.list_index(&it.expression);
+                    let (number, is_whole) = self.list_index(&it.expression);
                     let index = self.temporary("index");
                     let _ = write!(out, "let {index} = {number};");
                     let access = ElementAccess {
@@ -430,6 +431,7 @@ impl<'a> Lowerer<'_, 'a> {
                         element,
                         index,
                         is_record: false,
+                        view: self.element_view(&it.object, &it.expression, is_whole),
                     };
                     return Place::ListElement(format!("({object})"), access);
                 }
@@ -487,6 +489,9 @@ impl<'a> Lowerer<'_, 'a> {
         later: &[&Expression<'a>],
         out: &mut String,
     ) -> String {
+        if self.is_viewed(expression) {
+            return String::new();
+        }
         let mut value = self.expression(expression);
         if self.items(expression).is_some_and(|it| it.view.is_some()) {
             return value.by_ref();

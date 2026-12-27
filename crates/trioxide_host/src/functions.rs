@@ -20,3 +20,10 @@ pub(crate) fn function_of<T: Cyclic>(
 pub(crate) fn is_function(value: &Value) -> bool {
     value.as_object().is_some_and(js::Object::is_callable)
 }
+
+/// A function without a name that has `values`, which the collector can see.
+#[cfg(any(feature = "http1", feature = "tls"))]
+pub(crate) fn closure<const N: usize>(values: [&Value; N], code: js::Code) -> Value {
+    let captured = js::captured([], values, []);
+    js::function_create(FunctionKind::Method, &js::key!(""), 0, captured, code).into()
+}

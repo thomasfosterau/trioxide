@@ -16,6 +16,7 @@ use oxc_ast::{
 
 use oxc_ast_visit::Visit as _;
 use oxc_syntax::node::NodeId;
+use rustc_hash::FxHashMap;
 
 use super::{Assigned, Callback, Form, Kinds, ListMethod, Literals, Results, Slot, Ty, Walker};
 use crate::analysis::{Direct, Type};
@@ -41,19 +42,17 @@ pub(super) enum Receiver {
 }
 
 impl Literals<'_> {
-    /// Numbers the functions of the module that could be values without objects.
-    pub(super) fn add_functions<'d>(
-        &mut self,
-        functions: impl Iterator<Item = (&'d NodeId, &'d Direct)>,
-    ) {
-        let functions = functions.filter(|(_, it)| it.is_value());
-        let functions = functions.map(|(id, it)| {
-            let is_plain = !it.gives_promise() && it.forwards().is_none();
-            (*id, it.count(), it.uses_this, is_plain, it.forwards())
+    /// Numbers the functions of the module that could be values without objects, unless they are.
+    pub(super) fn add_functions(&mut self, direct: &FxHashMap<NodeId, Direct>) {
+        let functions = direct.iter().filter(|(_, it)| it.is_value());
+        let functions = functions.filter(|(id, _)| {
+            let place = (self.module, **id);
+            !self.by_node.contains_key(&place)
         });
+        let functions = functions.map(|(id, it)| (*id, it.count(), it.uses_this));
         let mut functions: Vec<_> = functions.collect();
         functions.sort_unstable();
-        for (function, count, uses_this, is_plain, forwards) in functions {
+        for (function, count, uses_this) in functions {
             self.add(function, Form::Function);
             if let Some(last) = self.counts.last_mut() {
                 *last = count;
@@ -61,11 +60,19 @@ impl Literals<'_> {
             if let Some(last) = self.uses_this.last_mut() {
                 *last = uses_this;
             }
-            if let Some(last) = self.plain.last_mut() {
-                *last = is_plain;
+        }
+    }
+
+    /// Finds out which functions of the module return promises, which can be fewer than before.
+    pub(super) fn set_passing(&mut self, direct: &FxHashMap<NodeId, Direct>) {
+        let module = self.module;
+        self.forwards.retain(|(home, _), _| *home != module);
+        for (function, it) in direct.iter().filter(|(_, it)| it.is_value()) {
+            if let Some(literal) = self.by_node.get(&(module, *function)) {
+                self.plain[*literal] = !it.gives_promise() && it.forwards().is_none();
             }
-            if let Some(call) = forwards {
-                self.forwards.insert((self.module, call), function);
+            if let Some(call) = it.forwards() {
+                self.forwards.insert((module, call), *function);
             }
         }
     }

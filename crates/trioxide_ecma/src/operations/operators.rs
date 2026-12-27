@@ -234,6 +234,28 @@ fn whole_remainder(x: f64, y: f64) -> Option<f64> {
     })
 }
 
+/// The same for whole numbers.
+#[inline]
+pub fn integer_remainder(x: i64, y: i64) -> f64 {
+    match (u32::try_from(x), u32::try_from(y)) {
+        (Ok(x), Ok(y)) if y != 0 => f64::from(x % y),
+        _ => remainder_of_others(x, y),
+    }
+}
+
+#[inline(never)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "integers of programs are exact as `f64`"
+)]
+fn remainder_of_others(x: i64, y: i64) -> f64 {
+    let Some(rest) = x.unsigned_abs().checked_rem(y.unsigned_abs()) else {
+        return f64::NAN;
+    };
+    // The sign is that of the dividend, also of 0.
+    if x < 0 { -(rest as f64) } else { rest as f64 }
+}
+
 /// `Number::exponentiate`.
 pub fn number_exponentiate(base: f64, exponent: f64) -> f64 {
     trioxide_rt::math::pow(base, exponent)
@@ -422,7 +444,7 @@ pub fn number_operand(value: &Value) -> Completion<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::number_remainder;
+    use super::{integer_remainder, number_remainder};
 
     #[test]
     fn remainders_of_whole_numbers_are_those_of_floats() {
@@ -448,6 +470,20 @@ mod tests {
         for x in numbers() {
             for y in numbers() {
                 let (fast, exact) = (number_remainder(x, y), x % y);
+                let is_same = fast.to_bits() == exact.to_bits() || fast.is_nan() && exact.is_nan();
+                assert!(is_same, "{x} % {y} is {exact}, not {fast}");
+            }
+        }
+    }
+
+    #[test]
+    #[expect(clippy::cast_precision_loss, reason = "these are exact")]
+    fn remainders_of_integers_are_those_of_floats() {
+        let sizes = [0, 1, 2, 3, 7, 100, 4_294_967_295, 4_294_967_296, 1 << 53];
+        let numbers = || sizes.into_iter().flat_map(|size| [size, -size]);
+        for x in numbers() {
+            for y in numbers() {
+                let (fast, exact) = (integer_remainder(x, y), x as f64 % y as f64);
                 let is_same = fast.to_bits() == exact.to_bits() || fast.is_nan() && exact.is_nan();
                 assert!(is_same, "{x} % {y} is {exact}, not {fast}");
             }

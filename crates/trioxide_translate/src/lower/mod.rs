@@ -5,6 +5,7 @@ mod assign;
 mod awaits;
 mod bigints;
 mod callbacks;
+mod caught;
 mod class;
 mod closures;
 mod collections;
@@ -17,6 +18,7 @@ mod globals;
 mod integers;
 mod iterables;
 mod json;
+mod list_views;
 mod records;
 mod runs;
 mod scripts;
@@ -54,6 +56,7 @@ use crate::{
         Capture, Elements, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable,
     },
     declared::untyped_name,
+    infallible,
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
     namespaces::Namespaces,
     patterns,
@@ -1041,6 +1044,10 @@ struct Lowerer<'g, 'a> {
     views: Vec<views::View>,
     /// The typed arrays whose elements the loops around here have at hand.
     array_views: Vec<array_views::ArrayView>,
+    /// The same for lists.
+    list_views: Vec<list_views::ListView>,
+    /// What is known of the lists in the loops around here.
+    rounds: Vec<list_views::Rounds>,
     /// Whether several threads could run what is lowered.
     is_shared: bool,
     /// The variables that hold a code unit for a String of at most one, and whether they are the
@@ -1310,13 +1317,15 @@ pub fn program(
             is_in_class: false,
             views: Vec::new(),
             array_views: Vec::new(),
+            list_views: Vec::new(),
+            rounds: Vec::new(),
             is_shared: false,
             units: FxHashMap::default(),
             borrowed: FxHashSet::default(),
         };
         let source = lowerer.module();
         if lowerer.errors.is_empty() {
-            files.push((format!("{}.rs", module.name), pretty(&source)));
+            files.push((module.name.clone(), source));
         }
         errors.append(&mut lowerer.errors);
     }
@@ -1327,9 +1336,10 @@ pub fn program(
         workers::entry(&entry.map_or_else(Vec::new, |entry| graph.exported_names(*entry)))
     });
     if errors.is_empty() {
+        let (main, modules) = finish(main, files);
         Ok(Program {
-            main: pretty(&main),
-            modules: files,
+            main,
+            modules,
             script,
             features: Vec::new(),
             host: crate::library::natives(graph),
@@ -1342,15 +1352,41 @@ pub fn program(
     }
 }
 
-/// Formats generated Rust.
-fn pretty(source: &str) -> String {
-    match syn::parse_file(source) {
-        Ok(file) => prettyplease::unparse(&file),
-        Err(error) => {
-            debug_assert!(false, "generated Rust doesn't parse: {error}\n{source}");
-            source.to_owned()
+/// Changes what only the Rust of the whole program shows, and formats it. `modules` are the names
+/// and sources of its modules.
+fn finish(main: String, modules: Vec<(String, String)>) -> (String, Vec<(String, String)>) {
+    let mut files = Vec::new();
+    let sources = std::iter::once((String::new(), main)).chain(modules);
+    let sources: Vec<_> = sources.collect();
+    for (name, source) in &sources {
+        match syn::parse_file(source) {
+            Ok(file) => files.push((name.clone(), file)),
+            Err(error) => {
+                debug_assert!(false, "generated Rust doesn't parse: {error}\n{source}");
+            }
         }
     }
+    let file_name = |name: String| format!("{name}.rs");
+    if files.len() < sources.len() {
+        // The Rust compiler says what is wrong with it.
+        let mut sources = sources.into_iter();
+        let main = sources.next().map(|(_, source)| source).unwrap_or_default();
+        return (
+            main,
+            sources.map(|(name, it)| (file_name(name), it)).collect(),
+        );
+    }
+    infallible::lower(&mut files);
+    let mut files = files
+        .iter()
+        .map(|(name, it)| (name, prettyplease::unparse(it)));
+    let main = files.next().map(|(_, source)| source).unwrap_or_default();
+    (
+        main,
+        files
+            .map(|(name, it)| (file_name(name.clone()), it))
+            .collect(),
+    )
 }
 
 impl<'g, 'a> Lowerer<'g, 'a> {

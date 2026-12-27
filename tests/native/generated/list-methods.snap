@@ -127,24 +127,62 @@ fn counts_direct(
     return Ok(all.clone());
 }
 fn cube_direct(size: i64) -> js::Completion<js::Instance<List_3>> {
-    let _depth = js::Depth::enter()?;
     let all = js::Instance::<List_3>::with_length((size as f64))?;
     {
-        let mut i = 0_i64;
-        while i < size {
-            {
-                {
-                    let index = i;
-                    (&all)
-                        .set_at(
-                            index,
-                            js::OptionalNumber::from(
-                                js::number_exponentiate((i as f64), 3.0),
-                            ),
-                        );
+        let mut items = js::Viewed::view(&all);
+        {
+            let mut i = 0_i64;
+            let limit: i64 = size;
+            let is_covered = items.covers(limit, 0);
+            if is_covered {
+                let is_covered = true;
+                while i < limit {
+                    {
+                        {
+                            let index = i;
+                            {
+                                let (key, item) = (
+                                    index,
+                                    js::OptionalNumber::from(
+                                        js::number_exponentiate((i as f64), 3.0),
+                                    ),
+                                );
+                                if !unsafe {
+                                    items.put_inside(key, is_covered && key < limit, item)
+                                } {
+                                    js::Viewed::put_again(&all, key, item)?;
+                                    items = js::Viewed::view_again(&all);
+                                }
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+            } else {
+                let is_covered = false;
+                while i < limit {
+                    {
+                        {
+                            let index = i;
+                            {
+                                let (key, item) = (
+                                    index,
+                                    js::OptionalNumber::from(
+                                        js::number_exponentiate((i as f64), 3.0),
+                                    ),
+                                );
+                                if !unsafe {
+                                    items.put_inside(key, is_covered && key < limit, item)
+                                } {
+                                    js::Viewed::put_again(&all, key, item)?;
+                                    items = js::Viewed::view_again(&all);
+                                }
+                            }
+                        }
+                    }
+                    i += 1;
                 }
             }
-            i += 1;
         }
     }
     return Ok(all.clone());
@@ -153,31 +191,27 @@ struct Point {
     x: ::std::cell::Cell<i64>,
     y: ::std::cell::Cell<i64>,
 }
-fn point_constructor_direct(
-    this: &js::Instance<Point>,
-    x: i64,
-    y: i64,
-) -> js::Completion {
+fn point_constructor_direct(this: &js::Instance<Point>, x: i64, y: i64) -> js::Value {
     (this).x.set(x);
     (this).y.set(y);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
-fn point_new_2(argument_0: i64, argument_1: i64) -> js::Completion<js::Instance<Point>> {
+fn point_new_2(argument_0: i64, argument_1: i64) -> js::Instance<Point> {
     let this = js::Instance::new(Point {
         x: ::std::default::Default::default(),
         y: ::std::default::Default::default(),
     });
-    self::point_constructor_direct(&this, argument_0, argument_1)?;
-    Ok(this)
+    self::point_constructor_direct(&this, argument_0, argument_1);
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
     let points = self::list_new_4([
-        js::Nullable::of(self::point_new_2(1_i64, 2_i64)?),
-        js::Nullable::of(self::point_new_2(-3_i64, 4_i64)?),
-        js::Nullable::of(self::point_new_2(5_i64, 6_i64)?),
+        js::Nullable::of(self::point_new_2(1_i64, 2_i64)),
+        js::Nullable::of(self::point_new_2(-3_i64, 4_i64)),
+        js::Nullable::of(self::point_new_2(5_i64, 6_i64)),
     ]);
     let found = self::heights_direct(&points)?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
