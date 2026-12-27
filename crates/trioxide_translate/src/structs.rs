@@ -74,7 +74,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use self::{
-    awaiting::awaited_all,
+    awaiting::{MappedAll, awaited_all, mapped_call},
     claims::{Claim, Uses},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
@@ -1026,6 +1026,8 @@ pub struct Structs {
     pub exposed: FxHashSet<NodeId>,
     /// The functions that only lists' methods call.
     pub callbacks: FxHashSet<NodeId>,
+    /// Each `await Promise.all(list.map((it) => f(it)))` whose list and function are known.
+    pub mapped: FxHashSet<NodeId>,
     /// The functions that are values without objects.
     pub functions: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
@@ -2981,6 +2983,8 @@ struct Walker<'w, 'c, 'a> {
     calls: Vec<(usize, NodeId, FunctionPlace)>,
     /// The functions that only lists' methods call.
     callbacks: Vec<FunctionPlace>,
+    /// See [`Structs::mapped`].
+    mapped: Vec<(usize, NodeId)>,
     /// The callees of calls of functions in fields.
     callees: FxHashSet<(usize, NodeId)>,
     /// Those that are values without objects.
@@ -3136,6 +3140,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             types: FxHashMap::default(),
             calls: Vec::new(),
             callbacks: Vec::new(),
+            mapped: Vec::new(),
             callees: FxHashSet::default(),
             functions: Vec::new(),
             receivers: Vec::new(),
@@ -4583,6 +4588,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 found[place.0].0.parsed.insert(place.1, parsed);
             }
         }
+        for &(module, node) in &self.mapped {
+            found[module].0.mapped.insert(node);
+        }
         for &(module, function) in &self.callbacks {
             found[module].0.callbacks.insert(function);
         }
@@ -5872,6 +5880,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     let list = self.made(all.node_id.get());
                     return list.map_or(Ty::MADE, Ty::instance);
                 }
+                if let Some(map) = self.mapped_all(it) {
+                    let list = self.made(map.node_id.get());
+                    return list.map_or(Ty::MADE, Ty::instance);
+                }
                 // Awaiting a primitive value gives that.
                 let ty = self.ty(&it.argument);
                 let is_primitive = ty.class.is_none() && !ty.others.has(Kinds::UNKNOWN);
@@ -6341,6 +6353,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::AwaitExpression(it) if let Some(all) = self.awaited_all(it) => {
                 self.walk_awaited_all(all);
+            }
+            Expression::AwaitExpression(it) if self.mapped_all(it).is_some() => {
+                self.walk_mapped_all(it);
             }
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {

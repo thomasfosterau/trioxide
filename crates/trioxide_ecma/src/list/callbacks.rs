@@ -12,6 +12,7 @@ use crate::{
     error,
     instance::Instance,
     is_array, length_of_array_like,
+    task::{Task, Tasks},
 };
 
 impl<T: ListElement> Contents<T> {
@@ -197,6 +198,23 @@ impl<L: List> Instance<L> {
         mapped.lengthen(length);
         // It is newer than its elements.
         Ok(Instance::new(M::holding(Elements::of(mapped))))
+    }
+
+    /// `list.map(callback)`, if that calls async functions whose promises nothing else sees.
+    pub fn map_to_tasks<T: 'static>(
+        &self,
+        mut callback: impl FnMut(L::Element, f64) -> Completion<Task<T>>,
+    ) -> Completion<Tasks<T>> {
+        let length = self.length();
+        let mut tasks = Vec::with_capacity(self.elements().count());
+        self.visit(|element, index| {
+            let task = callback(element, f64::from(index))?;
+            tasks.resize_with(index as usize, || None);
+            tasks.push(Some(task));
+            Ok(ControlFlow::<()>::Continue(()))
+        })?;
+        tasks.resize_with(length as usize, || None);
+        Ok(Tasks::new(tasks))
     }
 
     /// `list.map(callback)`, if that makes any other array.

@@ -1413,8 +1413,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   element can be any other value, too. If nothing handles a rejection, or a function returns
   something that can have a method `then`, the task gets a real promise, which it follows. Programs
   that use `Promise` as a value or change `Promise.prototype` get promises as before
-  (`Changes::promises`). Other calls of `Promise.all` make one promise and a record of what is
-  missing, which the collector can see through.
+  (`Changes::promises`). `await Promise.all(list.map((it) => f(it)))` is the same for a typed list:
+  the closure returns tasks (`js::Tasks`), and what they are for goes into a list of its own type.
+  Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
+  can see through.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
   a job of the microtask queue runs it, with only other async functions in between, and no other
   job waits (`would_go_on` in `trioxide_ecma/src/coroutine.rs`). Once a program calls
