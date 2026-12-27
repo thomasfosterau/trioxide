@@ -62,7 +62,9 @@ pub fn put_element(value: &Value, property: impl Operand, new: Value) -> Complet
     if value.is_nullish() {
         return super::put_element(value, property, new);
     }
-    match super::object::replace_element(value, property, new) {
+    let added = super::object::replace_element(value, property, new)
+        .or_else(|new| super::object::add_element(value, property, new));
+    match added {
         Ok(()) => Ok(()),
         Err(new) => {
             if let Value::Object(object) = value

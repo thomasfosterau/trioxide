@@ -13,7 +13,7 @@ use crate::{
     instance::Links,
     literal, object_literal,
     operations::get_method_at,
-    properties::Shape,
+    properties::{Layout, Shape},
     realm::intrinsics,
     site,
     site::symbol_site,
@@ -337,11 +337,11 @@ impl Iterator {
             && iterator.has_entries()
             && intrinsics().iterates_arrays_as_set_up()
         {
-            let Some(entry) = iterator.advance_entry() else {
+            pair = iterator.advance_entry().inspect_err(|_| self.done = true)?;
+            if pair.is_none() {
                 self.done = true;
                 return Ok(None);
-            };
-            pair = Some(entry);
+            }
         }
         if let Some((key, value)) = pair {
             let mut entry = [key, value].into_iter();
@@ -653,6 +653,8 @@ enum Keys {
     /// Those of a shape from a position on, which the object had when the loop started. The
     /// object has the same keys for as long as it has the shape.
     Shared(&'static Shape, usize),
+    /// Those of an ordinary object with this layout. While it has that, the keys are there.
+    Listed(std::vec::IntoIter<PropertyKey>, Layout),
     /// Any others.
     Own(std::vec::IntoIter<PropertyKey>),
 }
@@ -671,6 +673,12 @@ pub fn enumerate_object_properties(value: &Value) -> Completion<PropertyEnumerat
         return Ok(PropertyEnumerator {
             object: Some(object),
             keys: Keys::Shared(shape, 0),
+        });
+    }
+    if inherits_none && let Some((keys, layout)) = object.plain_enumerable() {
+        return Ok(PropertyEnumerator {
+            object: Some(object),
+            keys: Keys::Listed(keys.into_iter(), layout),
         });
     }
     let mut keys = object.own_property_keys()?;
@@ -731,6 +739,16 @@ impl PropertyEnumerator {
                         continue;
                     }
                     key.clone()
+                }
+                Keys::Listed(keys, layout) => {
+                    let Some(key) = keys.next() else {
+                        return Ok(None);
+                    };
+                    let now = self.object.as_ref().and_then(Object::plain_layout);
+                    if now == Some(*layout) {
+                        return Ok(Some(key.into_value()));
+                    }
+                    key
                 }
                 Keys::Own(keys) => match keys.next() {
                     Some(key) if key.is_symbol() => continue,
