@@ -2803,6 +2803,13 @@ fn find_in<'a>(
             *known = before;
             continue;
         }
+        if std::env::var_os("TRX_DROP").is_some() {
+            eprintln!("ROUND modules {modules:?} dropped {} turned {:?} met {:?} grown {:?} refused {:?} unserved {:?}", walker.has_dropped, walker.turned, walker.met.borrow(), walker.grown, refused, unserved);
+            let last = context.modules.len() - 1;
+            for ((module, node), literal) in &walker.literals.by_node {
+                if *module == last { walker.show_literal(*node, *literal); }
+            }
+        }
         if !walker.has_dropped && !fills_functions {
             fills_functions = true;
             continue;
@@ -5807,6 +5814,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         self.known.borrow_mut().clear();
         let count = self.context.candidates.len();
+        self.trace_drop(class);
         if class < count {
             let root = self.context.families.root(class);
             for &class in self.context.families.members(root) {
@@ -5828,7 +5836,56 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    fn module_id(&self) -> &usize { &self.module }
+    fn show_literal(&self, node: NodeId, literal: usize) {
+        let context = self.context.modules.last().unwrap();
+        struct Find(NodeId, oxc_span::Span);
+        impl<'a> Visit<'a> for Find {
+            fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
+                if kind.node_id() == self.0 { self.1 = oxc_span::GetSpan::span(&kind); }
+            }
+        }
+        let mut find = Find(node, Span::default());
+        find.visit_program(context.program);
+        let source = context.program.source_text;
+        let text: String = source[find.1.start as usize..find.1.end as usize].chars().take(60).collect();
+        let line = source[..find.1.start as usize].matches('\n').count() + 1;
+        let index = literal + self.context.candidates.len();
+        let kind = self.kind(index);
+        eprintln!("  R{line:03} {} kind {kind} {:?} open {} result {:?} {}", if self.dropped[index] {"DROPPED"} else {"ok"}, self.form(index), self.is_opened(kind), self.slot(Slot::Element(kind)), text.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+
+    fn trace_drop(&self, class: usize) {
+        let count = self.context.candidates.len();
+        if std::env::var_os("TRX_DROP").is_none() || class < count {
+            return;
+        }
+        for literal in count..self.dropped.len() {
+            if self.kind(literal) != class { continue; }
+            let Some(((module, node), _)) = self.literals.by_node.iter().find(|(_, it)| **it + count == literal) else { eprintln!("  part {literal}"); continue };
+            let context = &self.context.modules[*module];
+            struct Find(NodeId, oxc_span::Span);
+            impl<'a> Visit<'a> for Find {
+                fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
+                    if kind.node_id() == self.0 { self.1 = oxc_span::GetSpan::span(&kind); }
+                }
+            }
+            let mut find = Find(*node, Span::default());
+            find.visit_program(context.program);
+            let span = find.1;
+            let source = context.program.source_text;
+            let line = source[..span.start as usize].matches('\n').count() + 1;
+            let text: String = source[span.start as usize..span.end as usize].chars().take(60).collect();
+            eprintln!("LITERAL m{module}:{line} {:?} {}", self.form(literal), text.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        let trace = std::backtrace::Backtrace::force_capture().to_string();
+        let mut lines = trace.lines().filter(|it| it.contains("structs.rs:") || it.contains("structs/")).map(|it| it.trim().rsplit("src/").next().unwrap_or("").to_owned());
+        let from: Vec<_> = lines.by_ref().skip(1).take(14).collect();
+        eprintln!("  BY m{} {}", self.module, from.join(" < "));
+    }
+
     fn drop_literal(&mut self, kind: usize) {
+        self.trace_drop(kind);
         for literal in self.context.candidates.len()..self.dropped.len() {
             if self.kind(literal) == kind {
                 self.has_dropped |= !self.dropped[literal];
@@ -6107,6 +6164,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The type of what a slot holds, if values of a type go there. Any that isn't what the program
     /// declares throws.
     fn held(&self, slot: Slot, ty: Ty) -> Ty {
+        // The test before the variable was for this.
+        if let Slot::Variable((module, symbol)) = slot
+            && !self.literals.by_names.is_empty()
+            && let name = self.context.modules[module].scoping.symbol_name(symbol)
+            && let Some(kind) = declared_object(name).and_then(|it| self.object_named(it))
+        {
+            return Ty::instance(kind);
+        }
         if !ty.others.has(Kinds::UNKNOWN) {
             return ty;
         }
@@ -6140,10 +6205,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             _ => return ty,
         };
-        // The test before it was for this.
-        if let Some(kind) = declared_object(name).and_then(|it| self.object_named(it)) {
-            return Ty::instance(kind);
-        }
         if let Some(class) = self.declared_class(module, name) {
             return nullable(class);
         }
@@ -8111,6 +8172,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Part::Spread(from) => {
                     let ty = self.ty(from);
                     is_early |= !self.is_checking && ty.class.is_none() && !ty.has_others();
+                    if self.is_checking && std::env::var_os("DBGG").is_some() { eprintln!("SPREAD lit {literal} kind {kind} {ty:?} guessed {} unk {} only {:?} from {:?}", self.is_guessed(literal), self.spreads_unknown(literal, ty), ty.only(), if let Expression::Identifier(i) = from { i.name.as_str() } else {"-"}); } // DBG
+                    if self.is_checking && self.spreads_unknown(literal, ty) {
+                        self.visit_expression(from);
+                        self.has_dropped = true;
+                        self.dropped[self.context.candidates.len() + literal] = true;
+                        continue;
+                    }
                     self.walk_spread_object(from, kind, &mut given);
                     if let Some(from) = self.ty(from).class {
                         let names = self.names(self.kind(from)).unwrap_or_default();
@@ -8281,7 +8349,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let ty = self.ty(from);
         // Spreading those gives no properties.
         let may_be_nothing = ty.undefined || ty.null;
-        let Some(properties) = ty.only().and_then(|source| self.spread_slots(source)) else {
+        let found = ty.only().and_then(|it| Some((it, self.spread_slots(it)?)));
+        let Some((source, properties)) = found else {
             // Something this knows nothing of, or that isn't such an object.
             if self.is_checking {
                 self.visit_expression(from);
@@ -8296,7 +8365,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         };
         self.walk(from);
-        self.copied.extend(ty.class);
+        // `AddedProperties` copies what else an object of the same kind has.
+        let is_same = given.is_empty() && !may_be_nothing && self.kind(source) == self.kind(to);
+        if self.is_checking && !(is_same && self.form(source) == Form::Object) {
+            self.copied.insert(source);
+        }
         for (name, from_slot) in properties {
             let to = self.kind(to);
             self.has_property(to, name);

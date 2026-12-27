@@ -1137,6 +1137,8 @@ struct Lowerer<'g, 'a> {
     units: FxHashMap<SymbolId, bool>,
     /// The variables that hold a reference to a field that nothing changes.
     borrowed: FxHashSet<SymbolId>,
+    /// The reference that a variable gets which only exists where a value is an instance.
+    lent: FxHashMap<SymbolId, Ex>,
     kept: Kept,
 }
 
@@ -1425,6 +1427,7 @@ pub fn program(
             is_shared: false,
             units: FxHashMap::default(),
             borrowed: FxHashSet::default(),
+            lent: FxHashMap::default(),
         };
         let source = lowerer.module();
         if lowerer.errors.is_empty() {

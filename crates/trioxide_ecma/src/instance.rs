@@ -44,6 +44,18 @@ impl<T> Instance<T> {
         Self::from_rc(Rc::new(fields))
     }
 
+    /// One without a count of its own.
+    ///
+    /// # Safety
+    ///
+    /// The pointer must be from an `Rc` that outlives what this returns.
+    #[inline]
+    pub(crate) unsafe fn without_count(fields: *const T) -> ManuallyDrop<Self> {
+        // SAFETY: an `Rc` never has a null pointer.
+        let fields = unsafe { NonNull::new_unchecked(fields.cast_mut()) };
+        ManuallyDrop::new(Self(fields, PhantomData))
+    }
+
     #[inline]
     pub(crate) fn from_rc(fields: Rc<T>) -> Self {
         let fields = Rc::into_raw(fields).cast_mut();

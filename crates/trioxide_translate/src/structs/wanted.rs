@@ -84,6 +84,18 @@ impl Walker<'_, '_, '_> {
         Some(self.kind(first + one))
     }
 
+    /// Whether a literal spreads something of type `ty` that this knows nothing of, in the copy of
+    /// a function where a guess is wrong. What the other copy makes at the same place can still be
+    /// a struct, so only this literal can't.
+    pub(super) fn spreads_unknown(&self, literal: usize, ty: Ty) -> bool {
+        let first = self.context.candidates.len();
+        let kind = self.kind(first + literal);
+        let mut guessed = self.literals.guessed.iter();
+        ty.only().is_none()
+            && !self.is_guessed(literal)
+            && guessed.any(|it| !self.dropped[first + it] && self.kind(first + it) == kind)
+    }
+
     /// Whether a guess is about the objects of a literal.
     pub(super) fn is_guessed(&self, literal: usize) -> bool {
         self.literals.guessed.contains(&literal)

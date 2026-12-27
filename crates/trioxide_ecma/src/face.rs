@@ -11,8 +11,11 @@
 //! property that was added, say, or an entry of a `WeakMap`. Then the instance holds it too.
 
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     cell::{Cell, RefCell},
+    marker::PhantomData,
+    mem::ManuallyDrop,
+    ops::Deref,
     rc::Rc,
     thread::LocalKey,
 };
@@ -31,7 +34,7 @@ use crate::{
     list::{OptionalBoolean, OptionalNumber, OptionalString, wrong_type},
     mixed::Mixed,
     object::WeakObject,
-    operations::{Operand, get_element},
+    operations::{Operand, create_data_property_or_throw, get_element},
     properties::Shape,
     realm::intrinsics,
     site::Site,
@@ -518,14 +521,35 @@ impl std::fmt::Debug for dyn Behind {
 #[derive(Debug)]
 pub(crate) struct FacedInstance {
     behind: Rc<dyn Behind>,
+    /// The type of its fields.
+    ty: &'static TypeId,
     /// The address of what the class's faces have in common, which tells it from others.
     class: usize,
-    /// How many public fields it has, which are the first of the face's own properties. `None` if
+    /// How many public fields it has, which are the first of the face's own properties. [`ANY`] if
     /// it doesn't always have them all.
-    count: Option<usize>,
+    count: u32,
 }
 
+/// See [`FacedInstance::count`]. The fields of an object take less room without an `Option`.
+const ANY: u32 = u32::MAX;
+
 impl FacedInstance {
+    /// `count` is `None` if the instance doesn't always have all its fields.
+    fn new<T: Faced>(instance: &Instance<T>, count: Option<usize>) -> Self {
+        Self {
+            behind: instance.clone().into_rc(),
+            ty: const { &TypeId::of::<T>() },
+            class: std::ptr::from_ref(instance.class()).addr(),
+            count: count.and_then(|it| it.try_into().ok()).unwrap_or(ANY),
+        }
+    }
+
+    /// The number of its fields, if it always has them all.
+    #[inline]
+    fn count(&self) -> Option<usize> {
+        (self.count != ANY).then_some(self.count as usize)
+    }
+
     /// The place among the instance's public fields of the one with a name.
     pub(crate) fn position(&self, key: &PropertyKey) -> Option<usize> {
         self.behind.position(key)
@@ -536,7 +560,7 @@ impl FacedInstance {
     /// assigned.
     #[inline]
     pub(crate) fn field_at(&self, position: usize, site: &Site) -> Option<usize> {
-        match self.count {
+        match self.count() {
             Some(count) => (position < count).then_some(position),
             None => site.field_of(self.class, || self.position(&site.key)),
         }
@@ -544,7 +568,7 @@ impl FacedInstance {
 
     /// Whether the face may lack a property that stands for the field with this name.
     pub(crate) fn may_lack(&self, key: &PropertyKey) -> bool {
-        self.count.is_none() && self.position(key).is_some()
+        self.count().is_none() && self.position(key).is_some()
     }
 
     /// The names of the fields that the instance may not have yet.
@@ -554,7 +578,7 @@ impl FacedInstance {
 
     /// Whether code that knows the class could give the instance another property.
     pub(crate) fn may_grow(&self) -> bool {
-        self.count.is_none()
+        self.count().is_none()
     }
 
     pub(crate) fn read(&self, field: usize) -> Value {
@@ -783,27 +807,17 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
     if let Some(face) = known.get() {
         return face;
     }
-    let behind = instance.clone().into_rc();
     let class = instance.class();
     let mut presence = None;
     let face = class.with(|class| {
         let prototype = class.prototype.clone();
         if let Some(late) = instance.late() {
-            let count = None;
-            let slots = Slots::Instance(FacedInstance {
-                behind,
-                class: std::ptr::from_ref(instance.class()).addr(),
-                count,
-            });
+            let slots = Slots::Instance(FacedInstance::new(instance, None));
             let it = presence.insert(class.presence(late));
             return Object::face(prototype, slots, it.shape, &it.keys);
         }
         let count = Some(class.fields.len());
-        let slots = Slots::Instance(FacedInstance {
-            behind,
-            class: std::ptr::from_ref(instance.class()).addr(),
-            count,
-        });
+        let slots = Slots::Instance(FacedInstance::new(instance, count));
         Object::face(prototype, slots, class.shape, &class.fields)
     });
     let _old = known.0.replace(Known::Weak(face.downgrade()));
@@ -815,6 +829,65 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
         let _started = emitter.call(&(&face).into(), &[]);
     }
     face
+}
+
+/// What `{ ...instance }` copies besides the fields.
+#[derive(Debug, Default)]
+pub struct AddedProperties(Option<Vec<(PropertyKey, Value)>>);
+
+impl AddedProperties {
+    /// The properties that code which only sees the object of an instance added to it.
+    ///
+    /// # Errors
+    ///
+    /// If one is a getter that throws.
+    #[inline]
+    pub fn of<T: Faced>(instance: &Instance<T>) -> Completion<Self> {
+        // Without them, the instance has no reason to hold its face.
+        match &*T::face(instance).0.borrow() {
+            Known::Held(_) => {}
+            Known::None | Known::Weak(_) => return Ok(Self::default()),
+        }
+        Self::find(instance)
+    }
+
+    #[cold]
+    fn find<T: Faced>(instance: &Instance<T>) -> Completion<Self> {
+        let object = face(instance);
+        let mut added = Vec::new();
+        for key in object.own_property_keys()? {
+            let is_field = instance
+                .class()
+                .with(|class| class.position(&key).is_some());
+            if !is_field
+                && object
+                    .get_own_property(&key)?
+                    .is_some_and(|it| it.attributes.enumerable)
+            {
+                let value = object.get(&key, &(&object).into())?;
+                added.push((key, value));
+            }
+        }
+        Ok(Self((!added.is_empty()).then_some(added)))
+    }
+
+    /// Gives a new instance the same.
+    #[inline]
+    pub fn add_to<T: Faced>(self, instance: Instance<T>) -> Completion<Instance<T>> {
+        if let Some(added) = self.0 {
+            Self::add(added, &instance)?;
+        }
+        Ok(instance)
+    }
+
+    #[cold]
+    fn add<T: Faced>(added: Vec<(PropertyKey, Value)>, to: &Instance<T>) -> Completion<()> {
+        let object = face(to);
+        for (key, value) in added {
+            create_data_property_or_throw(&object, &key, value)?;
+        }
+        Ok(())
+    }
 }
 
 /// Does what the constructor of `EventEmitter`, a function, does for a new instance.
@@ -840,11 +913,34 @@ pub fn start_emitter<T: Faced>(
 /// The instance that a value stands for, if it is one of this class.
 #[must_use]
 pub fn instance_behind<T: 'static>(value: &Value) -> Option<Instance<T>> {
+    lent_instance(value).map(|it: LentInstance<'_, T>| (*it).clone())
+}
+
+/// An instance that a value stands for, without a count of its own.
+pub struct LentInstance<'a, T>(ManuallyDrop<Instance<T>>, PhantomData<&'a Value>);
+
+impl<T> Deref for LentInstance<'_, T> {
+    type Target = Instance<T>;
+
+    #[inline]
+    fn deref(&self) -> &Instance<T> {
+        &self.0
+    }
+}
+
+/// The same as [`instance_behind`] for as long as the value stays.
+#[must_use]
+#[inline]
+pub fn lent_instance<T: 'static>(value: &Value) -> Option<LentInstance<'_, T>> {
     let Slots::Instance(instance) = value.as_object()?.slots() else {
         return None;
     };
-    let instance: Rc<dyn Any> = instance.behind.clone();
-    instance.downcast().ok().map(Instance::from_rc)
+    if *instance.ty != TypeId::of::<T>() {
+        return None;
+    }
+    // SAFETY: it is a `T`, and the value keeps it as long as this can be used.
+    let instance = unsafe { Instance::without_count(Rc::as_ptr(&instance.behind).cast::<T>()) };
+    Some(LentInstance(instance, PhantomData))
 }
 
 impl<T: 'static> Nullable<T> {
@@ -907,20 +1003,14 @@ fn adopted<T: Adopting>(value: &Value) -> Completion<Instance<T>> {
         return Err(unknown());
     }
     let instance = T::adopt(&|key| object.own_plain(key))?.ok_or_else(unknown)?;
-    let behind = instance.clone().into_rc();
     let fields = instance.class().with(|class| class.fields.clone());
     let fields: Vec<_> = fields
         .into_iter()
         .filter(|key| object.own_plain(key).is_some())
         .collect();
     // Its properties can be in another order than the fields.
-    let count = None;
     object.become_face(
-        Slots::Instance(FacedInstance {
-            behind,
-            class: std::ptr::from_ref(instance.class()).addr(),
-            count,
-        }),
+        Slots::Instance(FacedInstance::new(&instance, None)),
         &fields,
     );
     // The object may have other properties, or be a key somewhere.

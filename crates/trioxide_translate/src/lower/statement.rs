@@ -230,7 +230,8 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Statement::ExpressionStatement(it) => self.discard(&it.expression, out),
             Statement::IfStatement(it) => {
-                let test = self.condition(&it.test);
+                let test = self.lent_instance(it);
+                let test = test.unwrap_or_else(|| self.condition(&it.test));
                 let _ = write!(out, "if {test} {{ ");
                 self.nested(&it.consequent, out);
                 out.push('}');
@@ -375,6 +376,19 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 continue;
             };
+            if let Some(symbol) = id
+                && let Some(instance) = self.lent.remove(&symbol)
+            {
+                if self.is_private(symbol) {
+                    self.borrowed.insert(symbol);
+                    self.kept.symbols.push(symbol);
+                    let name = self.name(Capture::Symbol(symbol));
+                    let _ = writeln!(out, "let {name} = {};", instance.code);
+                } else {
+                    self.declare(symbol, &instance, out);
+                }
+                continue;
+            }
             if let Some(symbol) = id
                 && self.is_in_text(symbol)
             {

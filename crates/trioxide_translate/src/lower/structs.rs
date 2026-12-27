@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{
     Argument, ArrayExpression, ArrayExpressionElement, AssignmentTarget, BinaryExpression,
     BindingPattern, BlockStatement, CallExpression, Class, ClassElement, ComputedMemberExpression,
-    Expression, LogicalExpression, NewExpression, ObjectExpression, PropertyKey, Statement,
-    StaticMemberExpression,
+    Expression, IfStatement, LogicalExpression, NewExpression, ObjectExpression, PropertyKey,
+    Statement, StaticMemberExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::{
@@ -2463,7 +2463,14 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// An object literal whose object is a struct.
     pub(super) fn object_literal(&mut self, it: &ObjectExpression<'a>) -> Option<Ex> {
-        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        let node = it.node_id.get();
+        let ty = match self.module.analysis.structs.types.get(&node) {
+            Some(ty) => *ty,
+            None => match self.module.analysis.structs.faced.get(&node)? {
+                Type::Instance(ty) if self.own == Some(node) => *ty,
+                _ => return None,
+            },
+        };
         if self.structure(ty.of).0.form == Form::Record {
             return Some(self.record_literal(it, ty));
         }
@@ -2511,6 +2518,8 @@ impl<'a> Lowerer<'_, 'a> {
         // The values are evaluated in the literal's order.
         let mut code = "{ ".to_owned();
         let mut given = vec![None; fields.len()];
+        // Properties that other code gave the object of the same kind that is spread first.
+        let mut added = None;
         // A literal's own property hides what is spread before it.
         let is_replaced = |field: &String, from: usize| {
             let mut later = parts[from..].iter();
@@ -2539,6 +2548,14 @@ impl<'a> Lowerer<'_, 'a> {
                     let value = self.expression(object);
                     let source = self.temporary(&format!("source_{index}"));
                     let _ = write!(code, "let {source} = {}; ", value.by_ref());
+                    if index == 0 && from == ty && self.structure(ty.of).0.is_opened {
+                        let name = self.temporary("added");
+                        let _ = write!(
+                            code,
+                            "let {name} = js::AddedProperties::of({source})?; "
+                        );
+                        added = Some(name);
+                    }
                     let own = self.field_names(from.of);
                     for (position, property) in own.iter().enumerate() {
                         let Some(field) = fields.iter().position(|it| it == property) else {
@@ -2568,7 +2585,14 @@ impl<'a> Lowerer<'_, 'a> {
                 .unwrap_or_else(|| "::std::default::Default::default()".to_owned())
         });
         let arguments: Vec<_> = held.into_iter().chain(given).collect();
-        let _ = write!(code, "{new}({}) }}", arguments.join(", "));
+        let _ = match added {
+            Some(added) => write!(
+                code,
+                "{added}.add_to({new}({}))? }}",
+                arguments.join(", ")
+            ),
+            None => write!(code, "{new}({}) }}", arguments.join(", ")),
+        };
         Some(Ex::instance(code, ty))
     }
 
@@ -3373,6 +3397,61 @@ impl<'a> Lowerer<'_, 'a> {
             "{{ let is_one = {}; {check} is_one }}",
             found.code
         )))
+    }
+
+    /// The condition of `if (x instanceof C) { const it = x; … }`, which finds the instance behind
+    /// `x` only once. The variable then holds a reference to it.
+    pub(super) fn lent_instance(&mut self, it: &IfStatement<'a>) -> Option<String> {
+        let Expression::BinaryExpression(test) = &it.test else {
+            return None;
+        };
+        let Statement::BlockStatement(block) = &it.consequent else {
+            return None;
+        };
+        let Some(Statement::VariableDeclaration(first)) = block.body.first() else {
+            return None;
+        };
+        let [declarator] = first.declarations.as_slice() else {
+            return None;
+        };
+        let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+            return None;
+        };
+        let (Expression::Identifier(left), Some(Expression::Identifier(init))) =
+            (&test.left, &declarator.init)
+        else {
+            return None;
+        };
+        let node = test.node_id.get();
+        let structs = &self.module.analysis.structs;
+        let Some(InstanceTest::Faced(of, classes)) = structs.tests.get(&node) else {
+            return None;
+        };
+        let symbol = id.symbol_id.get()?;
+        let ty = self.variable(symbol)?.ty;
+        if self.symbol(left)? != self.symbol(init)?
+            || !matches!(ty, Type::Instance(ty) if ty.of == *of && !ty.is_nullable)
+            || test.operator != BinaryOperator::Instanceof
+            || structs.early.contains_key(&node)
+        {
+            return None;
+        }
+        let filter = classes.as_ref().map_or_else(String::new, |it| {
+            format!(".filter(|it| matches!(it.class, {}))", numbers(it))
+        });
+        let name = self.type_name(*of);
+        let instance = self.temporary("instance");
+        let value = self.expression(&test.left);
+        self.lend(&value);
+        let reference = Ex {
+            ty,
+            ..Ex::reference(format!("&*{instance}"))
+        };
+        self.lent.insert(symbol, reference);
+        let value = value.by_ref();
+        Some(format!(
+            "let Some({instance}) = js::lent_instance::<{name}>({value}){filter}"
+        ))
     }
 
     /// Whether what is on the left of an `instanceof` is an instance.

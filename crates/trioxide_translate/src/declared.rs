@@ -52,6 +52,7 @@ pub fn instance_name(name: &str, class: &str) -> String {
 
 /// The same for one that holds an object of a literal whose properties have these names.
 pub fn object_name(name: &str, names: &str) -> String {
+    let name = name.split_once(TYPE).map_or(name, |(name, _)| name);
     format!("{name}{TYPE}l_{names}")
 }
 
@@ -588,8 +589,9 @@ pub fn untyped_code(code: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// A variable's name without its type.
+/// A variable's name without its type, or what marks a [guess](crate::guesses).
 pub fn untyped_name(name: &str) -> &str {
+    let name = name.strip_prefix(crate::guesses::GUESSED).unwrap_or(name);
     name.split_once(TYPE).map_or(name, |(name, _)| name)
 }
 

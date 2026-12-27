@@ -33,7 +33,7 @@ use oxc_ast::{
     ast::{
         ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, BlockStatement, Class,
         ClassElement, Expression, FormalParameters, Function, FunctionBody, IdentifierReference,
-        Statement, VariableDeclarationKind, VariableDeclarator,
+        ObjectPropertyKind, PropertyKey, Statement, VariableDeclarationKind, VariableDeclarator,
     },
     builder::AstBuilder,
 };
@@ -63,7 +63,7 @@ const LONGEST: usize = 12_000;
 const MOST: usize = 200_000;
 
 /// What the names of variables for a guess start with.
-const GUESSED: &str = ".guessed.";
+pub const GUESSED: &str = ".guessed.";
 
 /// A class that a parameter could be an instance of.
 struct Candidate {
@@ -593,6 +593,13 @@ impl<'a> Finder<'_, 'a> {
                     );
                     if is_called { &mut called } else { &mut read }.insert(it.property.name);
                 }
+                // `{ ...it, name }` makes another of the same, most likely.
+                AstKind::SpreadElement(_) => {
+                    let Some(own) = spread_with(nodes.parent_kind(member)) else {
+                        continue;
+                    };
+                    read.extend(own);
+                }
                 // It is an iterator, a dictionary or a list.
                 AstKind::ComputedMemberExpression(it) if it.object.span() == id.span => {
                     return None;
@@ -667,6 +674,24 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             walk::walk_arrow_function_expression(self, it);
         }
     }
+}
+
+/// The names that an object literal gives its object after what it spreads first.
+fn spread_with<'a>(it: AstKind<'a>) -> Option<Vec<Ident<'a>>> {
+    let AstKind::ObjectExpression(it) = it else {
+        return None;
+    };
+    let (ObjectPropertyKind::SpreadProperty(_), rest) = it.properties.split_first()? else {
+        return None;
+    };
+    let name = |it: &ObjectPropertyKind<'a>| match it {
+        ObjectPropertyKind::ObjectProperty(it) => match &it.key {
+            PropertyKey::StaticIdentifier(key) => Some(key.name),
+            _ => None,
+        },
+        _ => None,
+    };
+    rest.iter().map(name).collect()
 }
 
 /// What a function runs.

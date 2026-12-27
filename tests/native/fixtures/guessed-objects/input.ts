@@ -103,6 +103,17 @@ export function main(): void {
   copy.extra = true;
   console.log(show(copy), price(item));
 
+  // Properties that such code adds are copied too, in their order.
+  const other = createStore({ items: [], coupon: 'a' });
+  const state: any = other.get();
+  state.note = 'n';
+  state[Symbol.for('mark')] = 1;
+  Object.defineProperty(state, 'count', { enumerable: true, get: () => state.items.length });
+  Object.defineProperty(state, 'hidden', { value: 1 });
+  other.set(add(3, 2));
+  other.set((old: Cart) => ({ ...old, coupon: 'b' }));
+  console.log(show(other.get()), other.get()[Symbol.for('mark')], 'hidden' in other.get());
+
   // One that isn't there throws as before.
   for (const wrong of [undefined, null]) {
     try {
@@ -117,5 +128,16 @@ export function main(): void {
     price(null as any);
   } catch (error) {
     console.log((error as Error).constructor.name);
+  }
+  // What it says names the variables as the program does.
+  for (const change of [
+    (old: any) => ({ ...old, items: old.items.nothing(old.coupon) }),
+    (old: any) => ({ ...old, items: old.items.map((item: any) => item.id.x.y + item.price * item.quantity) }),
+  ]) {
+    try {
+      other.set(change);
+    } catch (error) {
+      console.log((error as Error).message);
+    }
   }
 }

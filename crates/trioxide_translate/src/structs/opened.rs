@@ -179,6 +179,11 @@ impl<'a> Walker<'_, '_, 'a> {
         if !can_open {
             return false;
         }
+        if std::env::var_os("TRX_DROP").is_some() && *self.module_id() + 1 == self.context.modules.len() {
+            let trace = std::backtrace::Backtrace::force_capture().to_string();
+            let from: Vec<_> = trace.lines().filter(|it| it.contains("structs.rs:") || it.contains("structs/")).map(|it| it.trim().rsplit("src/").next().unwrap_or("").to_owned()).skip(1).take(12).collect();
+            eprintln!("OPEN kind {} {}", self.kind(class), from.join(" < "));
+        }
         self.opened
             .insert(if is_literal { self.kind(class) } else { root });
         self.has_dropped = true;
