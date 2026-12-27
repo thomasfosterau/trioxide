@@ -22,6 +22,7 @@ use super::{
 use crate::{
     analysis::{Elements, FrameId, Type},
     bigints::Width,
+    structs::StructId,
 };
 
 /// What holds a typed array.
@@ -30,8 +31,8 @@ pub(super) enum Home {
     Variable(SymbolId),
     /// A field of what this variable holds, or of `this`.
     Field(Option<SymbolId>, String),
-    /// An element of the list that this holds.
-    Row(Box<Self>, Index),
+    /// An element of the list that this holds, which is one of this kind.
+    Row(Box<Self>, Index, StructId),
 }
 
 /// A variable for the elements of a typed array, or the bytes of a `DataView`.
@@ -54,8 +55,10 @@ pub(super) struct Items {
 pub(super) struct Uses<'e, 'a> {
     /// The typed arrays whose elements or length it uses, and the `DataView`s, which have none.
     arrays: Vec<(Home, &'e Expression<'a>, Option<Elements>)>,
-    /// Whether it calls functions of the program.
-    pub(super) has_calls: bool,
+    /// The numbers of the functions of the program that it calls ([`Analysis::quiet`]).
+    ///
+    /// [`Analysis::quiet`]: crate::analysis::Analysis::quiet
+    pub(super) called: Vec<usize>,
     /// The variables that it declares or assigns.
     pub(super) written: Vec<SymbolId>,
     /// The names of the fields that it assigns.
@@ -89,11 +92,12 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn view_arrays(&mut self, uses: Uses<'_, 'a>, out: &mut String) -> Option<usize> {
         let Uses {
             mut arrays,
-            has_calls,
+            called,
             written,
             fields,
             ..
         } = uses;
+        let has_calls = !called.is_empty();
         let is_kept = |home: &Home| match home {
             // A function could assign them.
             Home::Variable(symbol) if has_calls => {
@@ -344,10 +348,17 @@ impl<'a> Lowerer<'_, 'a> {
                     .is_some_and(is_primitive),
             },
             Expression::CallExpression(it)
-                if self.module.analysis.quiet.contains(&it.node_id.get()) =>
+                if let Some(called) = self.module.analysis.quiet.get(&it.node_id.get()) =>
             {
-                uses.has_calls = true;
-                matches!(it.callee, Expression::Identifier(_))
+                uses.called.extend(called);
+                let finds_callee = match &it.callee {
+                    Expression::Identifier(_) => true,
+                    Expression::StaticMemberExpression(member) => {
+                        !member.optional && self.calculates(&member.object, uses)
+                    }
+                    _ => false,
+                };
+                finds_callee
                     && !it.optional
                     && it.arguments.iter().all(|it| {
                         it.as_expression()

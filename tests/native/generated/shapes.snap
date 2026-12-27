@@ -168,10 +168,11 @@ fn main_direct(count: &js::Value) -> js::Completion<f64> {
             &{ self::object_new_3(::std::default::Default::default()) },
         )?;
     {
-        let mut iterator = results.clone().iterate();
+        let list = &results;
+        let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
-            let result = value.known();
-            sum = sum + self::read_direct(&result)?.number();
+            let result = value.known_ref();
+            sum = sum + self::read_direct(result)?.number();
         }
     }
     return Ok(sum);

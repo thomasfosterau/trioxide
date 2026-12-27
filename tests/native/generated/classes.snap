@@ -85,7 +85,7 @@ fn shape_describe_direct(
         if value.is_undefined() { js::string!("cm") } else { value }
     })?;
     let rest = js::rest_object(source, &[js::key!("unit")])?;
-    let mut iterator = js::iterate(&this.tags.get(), "")?;
+    let mut iterator = js::iterate(this.tags.peek(), "")?;
     let first = js::OptionalString::declared(iterator.next_or_undefined()?)?;
     let others = iterator.rest()?;
     return Ok(
