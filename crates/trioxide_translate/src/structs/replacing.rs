@@ -192,6 +192,6 @@ mod tests {
         assert_eq!(always("(a|(b))(c)?(?:(d))*"), [true, false, false, false]);
         assert_eq!(always("(a)|(b)"), [false; 2]);
         assert_eq!(always("(?=(a))(?<!b)(c){0,2}"), [false; 2]);
-        assert_eq!(always(r"\(([(|)[]\]])[^](a)"), [true]);
+        assert_eq!(always(r"\(([(|)[]\]])[^](a)"), [true; 2]);
     }
 }
