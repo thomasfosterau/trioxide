@@ -86,6 +86,14 @@ impl Counted for Rc<dyn BehindArray> {
     fn share(&self) -> Rc<dyn Cyclic> {
         self.clone()
     }
+
+    fn is_only(&self) -> bool {
+        Rc::strong_count(self) == 1
+    }
+
+    fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        crate::instance::trace_contents(&**self, tracer);
+    }
 }
 
 /// What an array that stands for a list keeps of it.
