@@ -315,8 +315,8 @@ impl<'a> Lowerer<'_, 'a> {
                 .contains(&Some(symbol))
     }
 
-    /// Remembers the concatenations that are the value of `returned` and start with a variable
-    /// of the function's own, which nothing uses after them.
+    /// Remembers which uses of the function's own variables in `returned` are their last: as its
+    /// value, and in front of a concatenation that is its value.
     pub(super) fn consume(&mut self, returned: &Expression<'a>) {
         let node = match returned.without_parentheses() {
             Expression::BinaryExpression(it) => it.node_id.get(),
@@ -324,6 +324,20 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::ConditionalExpression(it) => {
                 self.consume(&it.consequent);
                 return self.consume(&it.alternate);
+            }
+            Expression::LogicalExpression(it) => return self.consume(&it.right),
+            Expression::Identifier(it) => {
+                if let Some(symbol) = self.symbol(it)
+                    && let Some(variable) = self.variable(symbol)
+                    && matches!(variable.ty, Type::Any | Type::Unknown | Type::String)
+                    && variable.storage == Storage::Local
+                    && variable.frame == self.frame
+                    && !variable.is_checked
+                    && self.is_of_function(symbol, it.node_id.get())
+                {
+                    self.consumed.push((it.node_id.get(), symbol));
+                }
+                return;
             }
             _ => return,
         };
@@ -349,6 +363,19 @@ impl<'a> Lowerer<'_, 'a> {
         };
         function(scoping.symbol_scope_id(symbol))
             == function(self.module.nodes.get_node(node).scope_id())
+    }
+
+    /// What a variable holds, given away if this is its last use.
+    pub(super) fn last_use(&self, node: NodeId, value: Ex) -> Ex {
+        let is_owned = matches!(value.kind, Kind::Variable(Some(_))) && value.borrows.is_none();
+        if is_owned && self.consumed.iter().any(|(it, _)| *it == node) {
+            Ex {
+                kind: Kind::Owned,
+                ..value
+            }
+        } else {
+            value
+        }
     }
 
     /// The value of a concatenation, which grows in the memory of the variable that it starts

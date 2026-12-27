@@ -218,8 +218,12 @@ pub fn evaluate() -> js::Completion<()> {
                                     ]),
                                 ),
                             )?,
-                            js::Method::member(&vector_2, js::site!("all"))?
-                                .call(&[js::Value::number(1.0)], "vector.all")?,
+                            js::call_method(
+                                &vector_2,
+                                js::site!("all"),
+                                &[js::Value::number(1.0)],
+                                &"vector.all",
+                            )?,
                         ],
                         "console.log",
                     )?;
