@@ -63,7 +63,6 @@ use crate::{
     globals::{self, Pattern},
     integers::{Range, Source},
     intrinsics::Changes,
-    known_dates::is_new_date,
     module::{Graph, Links, Module},
     names::Names,
     slices, stack,
@@ -637,8 +636,6 @@ pub struct Analysis {
     pub patterns: FxHashMap<SymbolId, Pattern>,
     /// The constants whose array can be on the stack.
     pub arrays: FxHashSet<SymbolId>,
-    /// The variables that only ever hold a new `DataView`.
-    views: FxHashSet<SymbolId>,
     /// The rest parameters that need no array, which are references to the arguments.
     pub slices: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
@@ -3216,7 +3213,6 @@ impl<'s, 'a> Draft<'s, 'a> {
             has_ranges: false,
             patterns: FxHashMap::default(),
             arrays: stack::arrays(&collector),
-            views: data_views::find(&collector),
             slices: std::mem::take(&mut collector.slices),
             argument_counts: collector.lasting_argument_counts(),
             argument_reads: collector.lasting_argument_reads(),
@@ -5130,8 +5126,10 @@ impl Analysis {
                 },
             },
             Expression::CallExpression(it) => self.type_of_call(scoping, it),
-            Expression::NewExpression(it) if is_new_date(scoping, it) => {
-                Type::BuiltIn(BuiltInClass::Date)
+            Expression::NewExpression(it)
+                if let Some(class) = globals::new_built_in(scoping, it) =>
+            {
+                Type::BuiltIn(class)
             }
             Expression::ComputedMemberExpression(it) if !it.optional => {
                 self.type_of_item(scoping, it)
@@ -5168,7 +5166,10 @@ impl Analysis {
             {
                 Type::Number
             }
-            it if self.view_read(scoping, it).is_some() => Type::Number,
+            it if let Some((_, ty)) = self.view_method(scoping, it) => match ty {
+                Type::Unknown => Type::Unknown,
+                _ => Type::Number,
+            },
             it if self.pattern_test(scoping, it).is_some() || self.own_test(it).is_some() => {
                 Type::Boolean
             }

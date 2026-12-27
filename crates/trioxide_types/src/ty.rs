@@ -143,17 +143,20 @@ impl PartialEq for Type {
 pub enum BuiltInClass {
     /// `Date`.
     Date,
+    /// `DataView`.
+    DataView,
 }
 
 impl BuiltInClass {
     /// Every one of them.
-    pub const ALL: [Self; 1] = [Self::Date];
+    pub const ALL: [Self; 2] = [Self::Date, Self::DataView];
 
     /// The name of the class.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Date => "Date",
+            Self::DataView => "DataView",
         }
     }
 }

@@ -2,8 +2,10 @@
 
 use oxc_ast::ast::{CallExpression, NewExpression};
 
+use trioxide_types::BuiltInClass;
+
 use super::{Ex, Lowerer, quote};
-use crate::{analysis::Type, known_dates::is_new_date};
+use crate::{analysis::Type, globals::new_built_in};
 
 impl<'a> Lowerer<'_, 'a> {
     /// `date.getTime()` and the like.
@@ -27,7 +29,9 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         };
         let time = time.as_expression()?;
-        if !is_new_date(&self.module.scoping, it) || self.type_of(time) != Type::Number {
+        if new_built_in(&self.module.scoping, it) != Some(BuiltInClass::Date)
+            || self.type_of(time) != Type::Number
+        {
             return None;
         }
         let mut constructor = self.expression(&it.callee);
