@@ -1,140 +1,213 @@
 //! `native:url`: the WHATWG URL Standard, by the `url` crate.
 
+mod functions;
+mod legacy;
 mod ordinary;
+mod params;
+mod site;
 
+use std::cell::OnceCell;
+
+use functions::domain_to_ascii;
+pub use functions::exports;
 use ordinary::Places;
-use trioxide_ecma::{self as js, Call, Completion, JsString, Value};
-use url::{Url, form_urlencoded, quirks};
+use trioxide_ecma::{
+    self as js, Attributes, Call, Completion, ErrorKind, JsString, Object, Throw, Value,
+};
+use url::{Url, quirks};
 
-/// The parts of a URL in the order `node:url` keeps them.
-fn parts(url: &Url) -> Value {
-    js::create_array_from_list([
-        quirks::href(url).into(),
-        quirks::origin(url).into(),
-        quirks::protocol(url).into(),
-        quirks::username(url).into(),
-        quirks::password(url).into(),
-        quirks::host(url).into(),
-        quirks::hostname(url).into(),
-        quirks::port(url).into(),
-        quirks::pathname(url).into(),
-        quirks::search(url).into(),
-        quirks::hash(url).into(),
-    ])
-    .into()
+/// `Url`, the class of the older API, and its prototype.
+fn legacy_class() -> (Object, Object) {
+    thread_local!(static CLASS: OnceCell<(Object, Object)> = const { OnceCell::new() });
+    CLASS.with(|class| {
+        let made = || legacy::make_class().expect("a class that extends nothing");
+        class.get_or_init(made).clone()
+    })
 }
 
-/// The same of a URL whose parts are parts of its text.
-fn ordinary_parts(url: &JsString) -> Option<Value> {
-    let places = Places::of(url.as_ascii()?)?;
-    let [
-        origin,
-        protocol,
-        username,
-        password,
-        host,
-        hostname,
-        port,
-        pathname,
-        search,
-        hash,
-    ] = places.parts().map(|it| url.substring(it.start, it.end));
-    let parts = [
-        url.clone(),
-        origin,
-        protocol,
-        username,
-        password,
-        host,
-        hostname,
-        port,
-        pathname,
-        search,
-        hash,
-    ];
-    Some(js::create_array_from_list(parts.map(Value::String)).into())
-}
-
-/// The same of a path on the site of an ordinary URL.
-fn ordinary_parts_on(base: &JsString, path: &JsString) -> Option<Value> {
-    let (base, path) = (base.as_ascii()?, path.as_ascii()?);
-    if !path.starts_with('/') || path.starts_with("//") {
-        return None;
+/// `ERR_MISSING_ARGS`, unless a call has an argument for each of the names.
+#[inline]
+fn check_count(call: &Call<'_>, names: &[&str]) -> Completion<()> {
+    if call.arguments.len() < names.len() {
+        return Err(missing(names));
     }
-    let origin = &base[..Places::of(base)?.origin_end()];
-    ordinary_parts(&JsString::from([origin, path].concat()))
+    Ok(())
 }
 
-/// `parse(input, base?)`: the parts, or `undefined` if it isn't a URL.
+#[cold]
+fn missing(names: &[&str]) -> Throw {
+    let list: Vec<_> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    let noun = if names.len() == 1 {
+        "argument"
+    } else {
+        "arguments"
+    };
+    let message = format!("The {} {noun} must be specified", list.join(" and "));
+    js::coded_error(ErrorKind::Type, "ERR_MISSING_ARGS", &message)
+}
+
+/// Whether what a class shows of itself is left out, as the object is too deep in another.
+fn is_too_deep(call: &Call<'_>) -> bool {
+    matches!(call.borrowed(0), Value::Number(depth) if depth.get() < 0.0)
+}
+
+/// Makes a class of this module global. Its objects can't be cloned.
+fn define_class(name: &str, constructor: &Object, prototype: &Object) {
+    prototype.to_string_tag(name);
+    js::define_library_global(name, &constructor.into(), Attributes::HIDDEN);
+    js::set_clone_steps(prototype, Value::Null);
+}
+
+/// A URL, whose parts are numbered in this order: href, origin, protocol,
+/// username, password, host, hostname, port, pathname, search, hash.
+enum Address {
+    /// One whose parts are parts of its text.
+    Ordinary {
+        href: JsString,
+        places: Places,
+    },
+    Other(Box<Other>),
+}
+
+/// A URL that the `url` crate took apart.
+struct Other {
+    url: Url,
+    /// The parts that something read since the last change.
+    parts: [OnceCell<JsString>; PARTS],
+}
+
+impl From<Url> for Address {
+    fn from(url: Url) -> Self {
+        let parts = [const { OnceCell::new() }; PARTS];
+        Self::Other(Box::new(Other { url, parts }))
+    }
+}
+
+/// How many parts there are.
+const PARTS: usize = 11;
+/// The number of the query.
+const SEARCH: usize = 9;
+
+impl Address {
+    fn ordinary(href: JsString) -> Option<Self> {
+        let places = Places::of(href.as_ascii()?)?;
+        Some(Self::Ordinary { href, places })
+    }
+
+    /// A path on the site of an ordinary URL.
+    fn ordinary_on(base: &JsString, path: &JsString) -> Option<Self> {
+        let (base, path) = (base.as_ascii()?, path.as_ascii()?);
+        if !path.starts_with('/') || path.starts_with("//") {
+            return None;
+        }
+        let origin = &base[..Places::of(base)?.origin_end()];
+        Self::ordinary([origin, path].concat().into())
+    }
+
+    /// `None` if this isn't a URL.
+    fn parse(input: &JsString, base: Option<&JsString>) -> Option<Self> {
+        let ordinary = match base {
+            None => Self::ordinary(input.clone()),
+            Some(base) => Self::ordinary_on(base, input),
+        };
+        if ordinary.is_some() {
+            return ordinary;
+        }
+        let input = input.to_string();
+        let url = match base {
+            None => Url::parse(&input),
+            Some(base) => Url::parse(&base.to_string()).and_then(|base| base.join(&input)),
+        };
+        url.ok().map(Self::from)
+    }
+
+    fn part(&self, part: usize) -> JsString {
+        let url = match self {
+            Self::Ordinary { href, places } => {
+                let Some(part) = part.checked_sub(1) else {
+                    return href.clone();
+                };
+                let place = &places.parts()[part];
+                return href.substring(place.start, place.end);
+            }
+            Self::Other(url) => url,
+        };
+        let known = url
+            .parts
+            .get(part)
+            .map(|known| known.get_or_init(|| url.part(part)));
+        known.cloned().unwrap_or_else(JsString::empty)
+    }
+
+    /// Sets a part. A value it can't have is ignored.
+    fn set(&mut self, part: usize, value: &str) {
+        if let Self::Ordinary { href, .. } = self {
+            let Ok(url) = Url::parse(&href.to_string()) else {
+                return;
+            };
+            *self = url.into();
+        }
+        let Self::Other(other) = self else { return };
+        other.parts = [const { OnceCell::new() }; PARTS];
+        let url = &mut other.url;
+        let _ = match part {
+            2 => quirks::set_protocol(url, value),
+            3 => quirks::set_username(url, value),
+            4 => quirks::set_password(url, value),
+            5 => quirks::set_host(url, value),
+            6 => quirks::set_hostname(url, value),
+            7 => quirks::set_port(url, value),
+            8 => {
+                quirks::set_pathname(url, value);
+                Ok(())
+            }
+            SEARCH => {
+                quirks::set_search(url, value);
+                Ok(())
+            }
+            10 => {
+                quirks::set_hash(url, value);
+                Ok(())
+            }
+            _ => Err(()),
+        };
+    }
+}
+
+impl Other {
+    fn part(&self, part: usize) -> JsString {
+        let url = &self.url;
+        match part {
+            0 => quirks::href(url).into(),
+            1 => quirks::origin(url).into(),
+            2 => quirks::protocol(url).into(),
+            3 => quirks::username(url).into(),
+            4 => quirks::password(url).into(),
+            5 => quirks::host(url).into(),
+            6 => quirks::hostname(url).into(),
+            7 => quirks::port(url).into(),
+            8 => quirks::pathname(url).into(),
+            SEARCH => quirks::search(url).into(),
+            _ => quirks::hash(url).into(),
+        }
+    }
+}
+
+/// The `base` that a call has after a URL, if any.
+fn base(call: &Call<'_>) -> Completion<Option<JsString>> {
+    Ok(match call.borrowed(1) {
+        Value::Undefined => None,
+        base => Some(js::to_string(base)?),
+    })
+}
+
+/// `parse(input, base?)`: a list of the parts, or `undefined` if it isn't a URL.
 pub fn parse(call: &Call<'_>) -> Completion {
     let input = crate::text(call, 0)?;
-    let url = match call.argument(1) {
-        Value::Undefined => match ordinary_parts(&input) {
-            Some(parts) => return Ok(parts),
-            None => Url::parse(&input.to_string()),
-        },
-        base => {
-            let base = js::to_string(&base)?;
-            if let Some(parts) = ordinary_parts_on(&base, &input) {
-                return Ok(parts);
-            }
-            Url::parse(&base.to_string()).and_then(|base| base.join(&input.to_string()))
-        }
-    };
-    Ok(url.as_ref().map_or(Value::Undefined, parts))
-}
-
-/// `update(href, part, value)`: the parts after one is set. A value it can't have is ignored.
-pub fn update(call: &Call<'_>) -> Completion {
-    let href = crate::text(call, 0)?.to_string();
-    let Ok(mut url) = Url::parse(&href) else {
-        return Ok(Value::Undefined);
-    };
-    let value = crate::text(call, 2)?.to_string();
-    let _ = match crate::text(call, 1)?.to_string().as_str() {
-        "protocol" => quirks::set_protocol(&mut url, &value),
-        "username" => quirks::set_username(&mut url, &value),
-        "password" => quirks::set_password(&mut url, &value),
-        "host" => quirks::set_host(&mut url, &value),
-        "hostname" => quirks::set_hostname(&mut url, &value),
-        "port" => quirks::set_port(&mut url, &value),
-        "pathname" => {
-            quirks::set_pathname(&mut url, &value);
-            Ok(())
-        }
-        "search" => {
-            quirks::set_search(&mut url, &value);
-            Ok(())
-        }
-        "hash" => {
-            quirks::set_hash(&mut url, &value);
-            Ok(())
-        }
-        _ => Err(()),
-    };
-    Ok(parts(&url))
-}
-
-/// `parse_query(text)`: names and values in turn.
-pub fn parse_query(call: &Call<'_>) -> Completion {
-    let query = crate::text(call, 0)?.to_string();
-    let pairs = form_urlencoded::parse(query.as_bytes());
-    Ok(js::create_array_from_list(
-        pairs.flat_map(|(name, value)| [Value::from(name.into_owned()), value.into_owned().into()]),
-    )
-    .into())
-}
-
-/// `serialize_query(names and values in turn)`.
-pub fn serialize_query(call: &Call<'_>) -> Completion {
-    let list = js::create_list_from_array_like(&call.argument(0))?;
-    let mut out = form_urlencoded::Serializer::new(String::new());
-    for pair in list.chunks(2) {
-        let [name, value] = pair else { break };
-        out.append_pair(
-            &js::to_string(name)?.to_string(),
-            &js::to_string(value)?.to_string(),
-        );
-    }
-    Ok(out.finish().into())
+    let base = base(call)?;
+    let address = Address::parse(&input, base.as_ref());
+    Ok(address.map_or(Value::Undefined, |address| {
+        let parts = (0..PARTS).map(|part| Value::String(address.part(part)));
+        js::create_array_from_list(parts).into()
+    }))
 }

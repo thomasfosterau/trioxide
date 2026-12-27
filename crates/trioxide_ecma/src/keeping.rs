@@ -134,7 +134,7 @@ impl<F: Future, R: Fn(&mut Links<'_, '_>)> Future for Keeping<'_, F, R> {
 #[macro_export]
 macro_rules! variables {
     [$($name:ident),*] => {
-        |links| {
+        |links: &mut $crate::Links<'_, '_>| {
             #[allow(unused_imports)]
             use $crate::{Report as _, ReportNothing as _};
             $((&$crate::Variable(&$name)).report(links);)*

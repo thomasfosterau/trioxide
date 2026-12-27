@@ -30,6 +30,7 @@ mod called_fields;
 mod claims;
 mod class_values;
 mod dictionaries;
+mod dictionary_writes;
 mod emitters;
 mod errors;
 mod families;
@@ -66,6 +67,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping};
+use oxc_span::Span;
 use oxc_syntax::{
     node::NodeId,
     operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
@@ -73,6 +75,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_types::Written;
 
 pub use self::{
     awaiting::{Maker, MappedAll, awaited_all, held},
@@ -93,6 +96,7 @@ pub use self::{
 use self::{
     boxing::Boxes,
     dictionaries::Turn,
+    dictionary_writes::Dictionaries,
     errors::can_give_error,
     families::{Target, super_call},
     narrowing::Allowed,
@@ -1123,6 +1127,8 @@ pub struct Context<'c, 'a> {
 /// What is known of the rest of a module.
 pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
+    /// See [`crate::module::Parsed::written`].
+    pub written: &'c FxHashMap<Span, Written>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
     /// Whether it is one of those that declares variables to be of a class. Then code that assigns
@@ -3138,8 +3144,8 @@ struct Walker<'w, 'c, 'a> {
     replacing_names: FxHashSet<&'a str>,
     /// The names that Node's modules assign, which may be of a program's objects.
     library_names: FxHashSet<&'a str>,
-    /// Whether such code may assign any property.
-    writes_any: bool,
+    /// The objects of which such code may assign any property.
+    writes_any: Dictionaries,
     /// Whether it assigns one that no candidate and no literal has, or one named by a number.
     writes_others: bool,
     /// The kinds of objects and instances whose properties code copies by their known names.
@@ -3150,8 +3156,11 @@ struct Walker<'w, 'c, 'a> {
     frozen: BTreeSet<usize>,
     /// The names of properties that such code deletes.
     deleted: FxHashSet<String>,
-    /// Whether it deletes some whose names it calculates.
-    deletes_any: bool,
+    /// Those of which it deletes some whose names it calculates.
+    deletes_any: Dictionaries,
+    /// The callee of the call that this is in, if that is a function of `Object` or `Reflect` whose
+    /// call has the names of all properties that it assigns.
+    named_function: Option<NodeId>,
     /// Which properties of kinds of objects something assigns, and the literal that makes the
     /// object, if that is known.
     assigned: BTreeSet<(usize, usize, Option<LiteralPlace>)>,
@@ -3344,11 +3353,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             written_names: FxHashMap::default(),
             replacing_names: FxHashSet::default(),
             library_names: FxHashSet::default(),
-            writes_any: false,
+            writes_any: Dictionaries::default(),
             writes_others: false,
             copied: BTreeSet::new(),
             deleted: FxHashSet::default(),
-            deletes_any: false,
+            deletes_any: Dictionaries::default(),
+            named_function: None,
             assigned: BTreeSet::new(),
             literal_in: FxHashMap::default(),
             known_uses: FxHashMap::default(),
@@ -6679,8 +6689,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.hand_out(result);
                 }
                 self.note_frozen(it);
-                self.note_given(it);
+                let outer = self.note_given(it);
                 self.walk_call(it);
+                self.named_function = outer;
             }
             Expression::AwaitExpression(it) if let Some((call, result)) = self.awaited(it) => {
                 self.walk_awaited(call, result);
@@ -9400,10 +9411,9 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let target = |field: &Field| match field.ty {
         _ if field.place == Place::Called => None,
         Type::Instance(InstanceType { of, .. }) | Type::Mixed(of) => Some(of.0),
-        Type::Any | Type::Numbers(_) | Type::BuiltIn(_) | Type::Unknown | Type::Undefined => {
-            Some(values)
-        }
+        Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => Some(values),
         Type::Number
+        | Type::BuiltIn(_)
         | Type::OptionalNumber
         | Type::Boolean
         | Type::OptionalBoolean

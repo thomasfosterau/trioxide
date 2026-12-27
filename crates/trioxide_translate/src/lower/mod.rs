@@ -44,6 +44,7 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
+use trioxide_types::BuiltInClass;
 
 use array_views::Items;
 
@@ -577,8 +578,17 @@ impl Ex {
             }
             (Type::String, _) => format!("js::Value::String({})", self.string_owned()),
             (Type::OptionalString, _) => format!("{}.value()", self.string_owned()),
+            (Type::BuiltIn(_), _) => format!("js::JsValue::to_value({})", self.own_ref()),
             (_, Kind::Owned) => self.code.clone(),
             (_, Kind::Variable(_) | Kind::Reference) => format!("{}.clone()", self.code),
+        }
+    }
+
+    /// As a reference to what is in the type of its own that a class has.
+    fn own_ref(&self) -> String {
+        match self.kind {
+            Kind::Reference => self.code.clone(),
+            _ => format!("&{}", self.operand()),
         }
     }
 
@@ -636,6 +646,7 @@ impl Ex {
                 Kind::Reference => self.code.clone(),
                 _ => format!("&{}", self.operand()),
             },
+            Type::BuiltIn(_) => self.own_ref(),
             _ => self.passing(),
         }
     }
@@ -741,6 +752,13 @@ impl Ex {
             },
             (Type::Instance(ty), _) => self.as_instance(ty),
             (Type::Mixed(_), _) => self.as_mixed(),
+            (Type::BuiltIn(from), Type::BuiltIn(to)) if from == to => match self.kind {
+                Kind::Owned => self.code.clone(),
+                _ => format!("{}.clone()", self.operand()),
+            },
+            (Type::BuiltIn(BuiltInClass::Date), _) => {
+                format!("js::OwnDate::from({})", self.owned())
+            }
             (Type::OptionalNumber, Type::OptionalNumber)
             | (Type::OptionalBoolean, Type::OptionalBoolean) => self.code.clone(),
             (ty, _) if ty.is_optional() && self.code == "js::Value::Undefined" => {
@@ -802,6 +820,7 @@ fn blank(ty: Type) -> &'static str {
 /// `undefined` in the representation of an optional type.
 fn undefined(ty: Type) -> &'static str {
     match ty {
+        Type::BuiltIn(BuiltInClass::Date) => "js::OwnDate::UNDEFINED",
         Type::OptionalNumber => "js::OptionalNumber::UNDEFINED",
         Type::OptionalInteger => "js::OptionalInteger::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
@@ -879,6 +898,19 @@ struct Body {
     is_joined: bool,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
     receiver: Option<Type>,
+    /// Whether it is a constructor that [makes](Lowerer::makes) the object.
+    /// `None` once the code for that is there.
+    makes: Option<Maker>,
+    /// Whether that isn't all of its code, so that it has to return the object at the end.
+    has_made: bool,
+}
+
+/// A constructor that makes the object itself, all at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    /// A `function`, which can be called without `new` too.
+    Function,
+    Class,
 }
 
 impl Body {
@@ -895,6 +927,8 @@ impl Body {
         results: crate::structs::Results::Value,
         is_joined: false,
         receiver: None,
+        makes: None,
+        has_made: false,
     };
 
     fn suspends(self) -> bool {
@@ -977,6 +1011,8 @@ struct Lowerer<'g, 'a> {
     names: &'g ProgramNames,
     /// Those that make an instance and call its constructor, by the constructor.
     new_names: FxHashMap<NodeId, String>,
+    /// The constructors that make the object.
+    makers: FxHashMap<NodeId, Maker>,
     /// The frames whose `this` is an instance of a struct.
     struct_frames: FxHashMap<FrameId, crate::structs::StructId>,
     /// The private names of the classes without objects, with their values.
@@ -1255,6 +1291,7 @@ pub fn program(
             item_names,
             names: &names,
             new_names,
+            makers: FxHashMap::default(),
             struct_frames: FxHashMap::default(),
             unused_private_names: Vec::new(),
             used_private_names: RefCell::default(),
@@ -1736,16 +1773,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .filter(|capture| self.captured_instance(**capture).is_none())
             .map(|capture| {
                 let name = self.captured_name(*capture);
-                if let Capture::Symbol(symbol) = capture
-                    && let Some(variable) = self.variable(*symbol)
-                    && variable.ty != Type::Any
-                {
-                    let value = Ex {
-                        ty: variable.ty,
-                        ..Ex::reference(name)
-                    };
-                    return format!("&{}", value.owned());
-                }
                 let is_reference = match capture {
                     Capture::Symbol(symbol) => {
                         self.module.analysis.by_reference.contains(symbol)
@@ -1756,6 +1783,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     }
                     _ => true,
                 };
+                if let Capture::Symbol(symbol) = capture
+                    && let Some(variable) = self.variable(*symbol)
+                    && variable.ty != Type::Any
+                {
+                    let value = Ex {
+                        ty: variable.ty,
+                        kind: match variable.ty {
+                            Type::BuiltIn(_) if !is_reference => Kind::Variable(Some(*symbol)),
+                            _ => Kind::Reference,
+                        },
+                        ..Ex::reference(name)
+                    };
+                    return format!("&{}", value.owned());
+                }
                 if is_reference {
                     name
                 } else {

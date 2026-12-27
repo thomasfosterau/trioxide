@@ -52,4 +52,19 @@ export function main(): void {
   console.log(decoder.write('text' as unknown as Buffer));
   tryIt('write 5', () => decoder.write(5 as unknown as Buffer));
   tryIt('encoding', () => new StringDecoder('utf-7' as BufferEncoding));
+
+  // Text and broken text, cut everywhere.
+  const all = Buffer.from('61e282ac62f0909480c3f09dc328e282f09d9240edb080ff7a80', 'hex');
+  const seen: Record<string, string[]> = {};
+  for (const encoding of ['utf8', 'utf16le', 'base64', 'base64url', 'latin1', 'ascii', 'hex'] as const) {
+    for (const size of [1, 2, 3, 4, 5, 7]) {
+      const parts = new StringDecoder(encoding);
+      let text = '';
+      for (let at = 0; at < all.length; at += size) {
+        text += `${parts.write(all.subarray(at, at + size))}|`;
+      }
+      (seen[encoding] ??= []).push(`${text}${parts.end()}`);
+    }
+  }
+  console.log(JSON.stringify(seen));
 }

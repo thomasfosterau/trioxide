@@ -71,17 +71,83 @@ impl Fields {
 }
 
 /// `YearFromTime`, `MonthFromTime` and the rest, for a finite time value.
+#[inline]
+pub(super) fn fields(t: f64) -> Fields {
+    split(t, find_day)
+}
+
+/// The same for one part of a date, of which the program most often needs others next.
+#[inline]
+pub(super) fn fields_again(t: f64) -> Fields {
+    split(t, calendar)
+}
+
 #[expect(
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
     clippy::cast_precision_loss,
     reason = "time values are integers under 2^53"
 )]
 #[inline]
-pub(super) fn fields(t: f64) -> Fields {
+fn split(t: f64, calendar: impl Fn(i64) -> Day) -> Fields {
     let t = t as i64;
     let days = t.div_euclid(86_400_000);
     let ms = t.rem_euclid(86_400_000);
+    let Day {
+        year,
+        month,
+        of_month: day,
+    } = calendar(days);
+    Fields {
+        year,
+        month,
+        day,
+        hour: (ms / 3_600_000) as f64,
+        minute: (ms / 60_000 % 60) as f64,
+        second: (ms / 1000 % 60) as f64,
+        millisecond: (ms % 1000) as f64,
+        weekday: (days + 4).rem_euclid(7) as usize,
+    }
+}
+
+/// A day of the calendar.
+#[derive(Clone, Copy)]
+struct Day {
+    year: f64,
+    month: usize,
+    of_month: f64,
+}
+
+thread_local! {
+    /// The day that was needed last, and its number. A program that reads a date's year most often
+    /// reads its month next.
+    static LAST_DAY: Cell<(i64, Day)> = const {
+        Cell::new((0, Day { year: 1970.0, month: 0, of_month: 1.0 }))
+    };
+}
+
+/// The day that is this many days after 1 January 1970.
+#[inline]
+fn calendar(days: i64) -> Day {
+    let (last, day) = LAST_DAY.get();
+    if days == last { day } else { other_day(days) }
+}
+
+#[inline(never)]
+fn other_day(days: i64) -> Day {
+    let day = find_day(days);
+    LAST_DAY.set((days, day));
+    day
+}
+
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "years are under 2^20, and a call takes as long as the rest"
+)]
+fn find_day(days: i64) -> Day {
     // Days to a civil date: eras of 400 years from 1 March of year 0.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -96,15 +162,10 @@ pub(super) fn fields(t: f64) -> Fields {
         shifted_month - 10
     };
     let year = year_of_era + era * 400 + i64::from(month < 2);
-    Fields {
+    Day {
         year: year as f64,
         month: month as usize,
-        day: (day_of_year - (153 * shifted_month + 2) / 5 + 1) as f64,
-        hour: (ms / 3_600_000) as f64,
-        minute: (ms / 60_000 % 60) as f64,
-        second: (ms / 1000 % 60) as f64,
-        millisecond: (ms % 1000) as f64,
-        weekday: (days + 4).rem_euclid(7) as usize,
+        of_month: (day_of_year - (153 * shifted_month + 2) / 5 + 1) as f64,
     }
 }
 

@@ -7,7 +7,8 @@ use trioxide_ecma::{
 };
 
 use super::{
-    Writable, emit, fail, failure, is_nullish, length_of, not_a_stream, note_error, readable_of,
+    Writable, emit, fail, failure, is_function, is_nullish, length_of, not_a_stream, note_error,
+    readable_of,
     state::{AfterWrite, Outstanding, Pending, WritableState},
     to_buffer, writable_of,
 };
@@ -21,7 +22,7 @@ pub fn writable_state(call: &Call<'_>) -> Completion {
 
 /// Text in an encoding, as a `Buffer`.
 pub(super) fn bytes_of(text: &Value, encoding: &Value) -> Completion {
-    let (Value::String(text), Some(known)) = (text, Encoding::named(encoding)) else {
+    let (Value::String(text), Some(known)) = (text, Encoding::of_name(encoding)) else {
         return Err(failure!("unknownEncoding", encoding.clone())?);
     };
     Ok(buffer::create(buffer::encode(text, known)))
@@ -32,10 +33,6 @@ enum Written {
     /// Whether there is room for more.
     Taken(bool),
     Failed(Value),
-}
-
-fn is_function(value: &Value) -> bool {
-    value.as_object().is_some_and(js::Object::is_callable)
 }
 
 /// `write(chunk, encoding, callback)`.
@@ -60,7 +57,7 @@ fn write_chunk(
     };
     let mut encoding = if !js::to_boolean(encoding) {
         state.default_encoding.get()
-    } else if !js::is_text(encoding, "buffer") && Encoding::named(encoding).is_none() {
+    } else if !js::is_text(encoding, "buffer") && Encoding::of_name(encoding).is_none() {
         return Err(failure!("unknownEncoding", encoding.clone())?);
     } else {
         encoding.clone()

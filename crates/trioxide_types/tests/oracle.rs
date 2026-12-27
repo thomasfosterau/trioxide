@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use trioxide_common::{ModuleId, NodeId, NodeRef, Severity, Span};
 use trioxide_types::{
     BuiltInClass, Declaration, DeclaredPart, DeclaredType, Interval, NumberType, OracleInput,
-    RebuildPolicy, Shape, Signature, SourceText, TsrsOracle, Type, TypeOracle, TypedArrayKind,
+    RebuildPolicy, Shape, Signature, Sorts, SourceText, TsrsOracle, Type, TypeOracle,
+    TypedArrayKind, Written,
 };
 
 const ROOT: &str = "/__trioxide_tests__/project";
@@ -538,4 +539,58 @@ fn declarations_without_an_end() {
     )]);
     let span = fixture.span(0, "Deep<number>", 0);
     assert_eq!(fixture.oracle.declaration_at(module(0), span), None);
+}
+
+#[test]
+fn what_an_assignment_with_a_calculated_name_can_reach() {
+    let mut f = Fixture::new(&[(
+        "main.ts",
+        "interface Info { id: number; tags: string[] }\n\
+         interface State { count: number; info: Info; open?: boolean }\n\
+         type Paths<T> = keyof T & string;\n\
+         class Form<T> {\n\
+         \x20 infos = {} as Record<Paths<T>, Info>;\n\
+         \x20 maybe: Partial<Record<Paths<T>, Info | null>> = {};\n\
+         \x20 set(field: Paths<T>, info: Info) { this.infos[field] = info; this.maybe[field] = info; }\n\
+         }\n\
+         declare const text: string, state: State, any: any, list: Info[], at: number;\n\
+         declare const texts: { [name: string]: string | undefined };\n\
+         declare const mixed: Record<string, number | (() => void)>;\n\
+         declare const unknown: Record<string, unknown>, both: { [name: string]: number; a: 1 };\n\
+         declare const key: 'count' | 'open', path: keyof State;\n\
+         declare const lost: Partial<Record<Paths<Info>, boolean>>, gone: Record<string, number>;\n\
+         lost[text as never] = true; delete gone[text as never];\n\
+         declare const branded: Record<string, { id: 1 } & string>;\n\
+         texts[text] = 'a'; mixed[text] = 1; unknown[text] = 1; any[text] = 1; both[text] = 1;\n\
+         state[key] = undefined as never; state[path] = undefined as never; list[at] = state.info;\n\
+         branded[text] = undefined as never;\n\
+         function put<K extends keyof State>(name: K, value: State[K]) { state[name] = value; }\n",
+    )]);
+    let mut written = |text: &str| {
+        let span = f.span(0, text, 0);
+        f.oracle.written_at(module(0), span)
+    };
+    let named = |names: &[&str]| {
+        Some(Written::Named(
+            names.iter().map(|it| (*it).to_owned()).collect(),
+        ))
+    };
+    let of = |sorts| Some(Written::Dictionary(sorts));
+    assert_eq!(written("this.infos[field]"), of(Sorts::OBJECTS));
+    assert_eq!(written("this.maybe[field]"), of(Sorts::OBJECTS));
+    assert_eq!(written("texts[text]"), of(Sorts::STRINGS));
+    assert_eq!(
+        written("mixed[text]"),
+        of(Sorts::NUMBERS.join(Sorts::OBJECTS))
+    );
+    assert_eq!(written("gone[text as never]"), of(Sorts::NUMBERS));
+    assert_eq!(written("lost[text as never]"), None);
+    assert_eq!(written("branded[text]"), of(Sorts::STRINGS));
+    assert_eq!(written("unknown[text]"), None);
+    assert_eq!(written("any[text]"), None);
+    assert_eq!(written("both[text]"), None);
+    assert_eq!(written("state[key]"), named(&["count", "open"]));
+    assert_eq!(written("state[path]"), named(&["count", "info", "open"]));
+    assert_eq!(written("state[name]"), named(&["count", "info", "open"]));
+    assert_eq!(written("list[at]"), Some(Written::Numbered));
 }

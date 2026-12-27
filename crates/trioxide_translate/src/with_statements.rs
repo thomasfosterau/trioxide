@@ -46,7 +46,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     block_functions,
-    direct_evals::{self, EVAL, HasEval, SCOPE, Scopes},
+    direct_evals::{self, EVAL, SCOPE, Scopes},
     parameter_scopes, scripts,
 };
 
@@ -152,9 +152,7 @@ impl<'a> Visit<'a> for HasWith {
 pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
     let mut has_with = HasWith(false);
     has_with.visit_program(program);
-    let mut has_eval = HasEval::default();
-    has_eval.visit_program(program);
-    if !has_with.0 && !has_eval.0 {
+    if !has_with.0 && !direct_evals::is_in(program) {
         return;
     }
     let built = SemanticBuilder::new().with_build_nodes(true).build(program);

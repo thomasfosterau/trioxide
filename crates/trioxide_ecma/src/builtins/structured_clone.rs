@@ -76,7 +76,10 @@ pub fn is_marked(object: &Object, is_uncloneable: bool) -> bool {
 
 /// The clone steps for an object, if its class has any.
 pub(crate) fn steps_of(object: &Object) -> Option<Value> {
-    let has_steps = matches!(object.slots(), Slots::Event(_) | Slots::EventTarget(_));
+    let has_steps = matches!(
+        object.slots(),
+        Slots::Event(_) | Slots::EventTarget(_) | Slots::Host(_)
+    );
     if !has_steps && !object.is_ordinary() {
         return None;
     }

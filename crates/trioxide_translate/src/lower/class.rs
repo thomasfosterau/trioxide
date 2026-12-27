@@ -9,7 +9,7 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan as _;
 use oxc_syntax::node::NodeId;
 
-use super::{Ex, Lowerer, expression::accessor_name, function::length, quote};
+use super::{Ex, Lowerer, Maker, expression::accessor_name, function::length, quote};
 use crate::{
     analysis::{Capture, Storage, Type},
     declared::untyped_name,
@@ -208,6 +208,12 @@ impl<'a> Lowerer<'_, 'a> {
             }
             _ => None,
         });
+        let maker = constructor.filter(|function| {
+            it.heritage.is_none() && !is_decorated && self.makes(function, Some(&it.body.body))
+        });
+        if let Some(function) = maker {
+            self.makers.insert(function.node_id.get(), Maker::Class);
+        }
         let code = match constructor {
             Some(function)
                 if let Some(direct) = self.module.analysis.direct.get(&function.node_id.get()) =>
@@ -227,9 +233,14 @@ impl<'a> Lowerer<'_, 'a> {
             None if it.heritage.is_some() => "0, [], js::default_derived_constructor".to_owned(),
             None => "0, [], js::default_constructor".to_owned(),
         };
+        let create = if maker.is_some() {
+            format!("maker_class_create(&{key}, {code})")
+        } else {
+            format!("class_create(&{key}, {superclass}, {code})?")
+        };
         let _ = writeln!(
             out,
-            "let ({}, {}) = js::class_create(&{key}, {superclass}, {code})?;",
+            "let ({}, {}) = js::{create};",
             parts.constructor, parts.prototype
         );
         if self.module.keeps_source {

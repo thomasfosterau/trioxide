@@ -24,6 +24,7 @@ use crate::{
     promise::{reject_promise, resolve_promise, turn, use_turn},
     realm::{self, Entered, Intrinsics, Place, intrinsics},
     site,
+    site::Run,
     trace::{Trace, Tracer},
 };
 
@@ -108,6 +109,15 @@ impl Call<'_> {
     #[must_use]
     pub fn with_this<'c>(&'c self, this: &'c Value) -> Call<'c> {
         Call { this, ..*self }
+    }
+
+    /// What a constructor returns that [made](make_or_assign) the object, now its `this`.
+    #[inline]
+    pub fn made(&self) -> Value {
+        match self.new_target {
+            Some(_) => self.this.clone(),
+            None => Value::Undefined,
+        }
     }
 
     /// A copy that outlives the call, for a body that can suspend.
@@ -285,6 +295,7 @@ pub type Code = fn(&Call<'_>) -> Completion;
 /// The kinds of ECMAScript function objects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunctionKind {
+    // Calls tell the classes, the last ones, apart with one comparison.
     /// A `function`, which is also a constructor.
     Normal,
     /// A `function` in sloppy code.
@@ -297,10 +308,26 @@ pub enum FunctionKind {
     Generator,
     /// An async generator function or method.
     AsyncGenerator,
+    /// A [`Normal`](Self::Normal) one that starts by assigning properties of `this`. `new` gives
+    /// it `new.target` as `this`, and it returns the object, which it [makes](make_instance).
+    Maker,
+    /// The same for a class without `extends`.
+    MakerClass,
     /// A class without `extends`.
     Class,
     /// A class with `extends`.
     DerivedClass,
+}
+
+impl FunctionKind {
+    /// The kind that the program can tell apart.
+    fn visible(self) -> Self {
+        match self {
+            Self::Maker => Self::Normal,
+            Self::MakerClass => Self::Class,
+            kind => kind,
+        }
+    }
 }
 
 enum Behaviour {
@@ -638,7 +665,7 @@ impl Function<Captured<0, 0, 0>> {
 impl Function {
     pub(crate) fn kind(&self) -> Option<FunctionKind> {
         match self.behaviour.own() {
-            Behaviour::Compiled(kind, _) => Some(*kind),
+            Behaviour::Compiled(kind, _) => Some(kind.visible()),
             Behaviour::Faced(behind) => Some(behind.kind),
             _ => None,
         }
@@ -661,6 +688,8 @@ impl Function {
                     | FunctionKind::Sloppy
                     | FunctionKind::Class
                     | FunctionKind::DerivedClass
+                    | FunctionKind::Maker
+                    | FunctionKind::MakerClass
             ),
             Behaviour::Faced(behind) => behind.kind == FunctionKind::Normal,
             Behaviour::Builtin { constructor, .. } => *constructor,
@@ -740,7 +769,10 @@ impl Function {
         let _activation = Activation::enter(call);
         match behaviour {
             Behaviour::Compiled(kind, code)
-                if !matches!(kind, FunctionKind::Class | FunctionKind::DerivedClass) =>
+                if !matches!(
+                    kind,
+                    FunctionKind::Class | FunctionKind::DerivedClass | FunctionKind::MakerClass
+                ) =>
             {
                 code(call)
             }
@@ -753,12 +785,13 @@ impl Function {
     #[inline(never)]
     fn run_other(&self, behaviour: &Behaviour, call: &Call<'_>) -> Completion {
         match behaviour {
-            Behaviour::Compiled(FunctionKind::Class | FunctionKind::DerivedClass, _) => {
-                Err(error::type_error(&format!(
-                    "Class constructor {} cannot be invoked without 'new'",
-                    function_name(call.function)
-                )))
-            }
+            Behaviour::Compiled(
+                FunctionKind::Class | FunctionKind::DerivedClass | FunctionKind::MakerClass,
+                _,
+            ) => Err(error::type_error(&format!(
+                "Class constructor {} cannot be invoked without 'new'",
+                function_name(call.function)
+            ))),
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => code(call),
             Behaviour::Closure(code) => code(call),
             Behaviour::Shared(code) => (code.0)(call),
@@ -842,6 +875,9 @@ impl Function {
                 };
                 (Value::Object(object), code)
             }
+            Behaviour::Compiled(FunctionKind::Maker | FunctionKind::MakerClass, code) => {
+                (Value::Object(new_target.clone()), code)
+            }
             // The compiled constructor binds `this` when `super(…)` returns, and returns it.
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => {
                 (Value::Undefined, code)
@@ -870,6 +906,35 @@ impl Function {
             (other, _) => Err(other),
         })
     }
+}
+
+/// `new` of a function that makes the object itself, which needs nothing before or after.
+#[inline]
+pub(crate) fn make(constructor: &Value, arguments: &[Value]) -> Option<Completion> {
+    let Value::Object(function) = constructor else {
+        return None;
+    };
+    let Slots::Function(slots) = function.slots() else {
+        return None;
+    };
+    let Behaviour::Compiled(FunctionKind::Maker | FunctionKind::MakerClass, code) =
+        &slots.behaviour
+    else {
+        return None;
+    };
+    if heap::is_stack_full() {
+        return None;
+    }
+    let call = Call {
+        function,
+        this: constructor,
+        arguments,
+        new_target: Some(function),
+        visitor: None,
+    };
+    #[cfg(feature = "callers")]
+    let _activation = Activation::enter(&call);
+    Some(code(&call))
 }
 
 /// The error for a derived class's constructor that returned this and has no `this`.
@@ -1137,8 +1202,10 @@ pub(crate) fn get_prototype_from_constructor(
     default: &Object,
 ) -> Completion<Object> {
     if let Slots::Function(function) = constructor.slots()
-        && let Behaviour::Compiled(FunctionKind::Class | FunctionKind::DerivedClass, _) =
-            function.behaviour
+        && let Behaviour::Compiled(
+            FunctionKind::Class | FunctionKind::DerivedClass | FunctionKind::MakerClass,
+            _,
+        ) = function.behaviour
         && let Some(prototype) = &*function.home_object.borrow()
     {
         // A class's `prototype` can't be changed.
@@ -1148,6 +1215,49 @@ pub(crate) fn get_prototype_from_constructor(
         Value::Object(prototype) => prototype,
         _ => default_prototype(constructor, default)?,
     })
+}
+
+/// What `new` of a class of [`FunctionKind::MakerClass`] gives: an object with the properties that
+/// the assignments of `run` give it. `new_target` is what the constructor gets as `this`.
+#[inline]
+pub fn make_instance<const N: usize>(
+    new_target: &Value,
+    run: &'static Run<N>,
+    values: [Value; N],
+) -> Completion {
+    let Value::Object(new_target) = new_target else {
+        unreachable!("`new` gives a constructor its target");
+    };
+    let prototype = get_prototype_from_constructor(new_target, &intrinsics().object_prototype)?;
+    Object::made(prototype, run, values).map(Value::Object)
+}
+
+/// The same for a `function` of [`FunctionKind::Maker`], which can also be called without `new`.
+#[inline]
+pub fn make_or_assign<const N: usize>(
+    call: &Call<'_>,
+    run: &'static Run<N>,
+    values: [Value; N],
+) -> Completion {
+    if call.new_target.is_some() {
+        return make_instance(call.this, run, values);
+    }
+    crate::put_values_at(call.this, run, values)?;
+    Ok(Value::Undefined)
+}
+
+/// The same for one that goes on with the object, or with the `this` it was called with.
+#[inline]
+pub fn make_or_start<const N: usize>(
+    call: &Call<'_>,
+    run: &'static Run<N>,
+    values: [Value; N],
+) -> Completion {
+    if call.new_target.is_some() {
+        return make_instance(call.this, run, values);
+    }
+    crate::put_values_at(call.this, run, values)?;
+    Ok(call.this.clone())
 }
 
 /// The prototype that `constructor`'s own realm has in the place of `default`.

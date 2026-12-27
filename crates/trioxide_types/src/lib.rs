@@ -17,6 +17,7 @@ mod oracle;
 #[cfg(feature = "tsrs")]
 mod tsrs_adapter;
 mod ty;
+mod written;
 
 #[cfg(feature = "tsrs")]
 pub use tsrs_adapter::{ProgramStats, RebuildPolicy, SpanStats, TsrsOracle};
@@ -29,6 +30,7 @@ pub use ty::{
     BuiltInClass, ClassId, Declaration, DeclaredPart, DeclaredType, FunctionId, Interval,
     NumberType, Shape, Signature, Type, TypedArrayKind, is_primitive_property,
 };
+pub use written::{Sorts, Written};
 
 /// Whether this build embeds the tsrs checker (the `tsrs` Cargo feature).
 pub const HAS_TSRS: bool = cfg!(feature = "tsrs");
