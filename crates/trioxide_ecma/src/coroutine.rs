@@ -22,7 +22,7 @@ use crate::{
     function::too_deep,
     function_result, get_v_at, heap, hooks,
     instance::Links,
-    keeping::{Report, Variable},
+    keeping::{Report, Variable, keeping},
     operations::{AsyncIterable, get_async_iterable},
     promise::{self, Capability, Handler, Reaction},
     realm::{Entered, Intrinsics, intrinsics},
@@ -407,6 +407,7 @@ impl Coroutine {
             return Err(crate::not_iterable(&iterable, "").into());
         }
         let iterator = crate::get_iterator_from_method(&iterable, &method)?;
+        drop((iterable, method));
         self.delegate(&iterator, false).await
     }
 
@@ -544,16 +545,29 @@ impl Coroutine {
 
     /// `yield* iterable` in an async generator.
     pub async fn async_yield_delegate(&self, iterable: Value) -> StatementCompletion<Value> {
-        let iterator = match get_async_iterable(&iterable)? {
-            AsyncIterable::Iterator(iterator) => iterator,
-            AsyncIterable::Array(mut array) => {
-                return self.async_yield_each(|| array.step_value()).await;
+        let found = get_async_iterable(&iterable)?;
+        drop(iterable);
+        match found {
+            AsyncIterable::Iterator(iterator) => self.delegate(&iterator, true).await,
+            AsyncIterable::Array(array) => {
+                let array = RefCell::new(array);
+                let next = || array.borrow_mut().step_value();
+                let report = |links: &mut Links<'_, '_>| array.borrow().report(links);
+                keeping(self, self.async_yield_each(next), report).await
             }
-        };
-        self.delegate(&iterator, true).await
+        }
     }
 
-    async fn delegate(
+    fn delegate(
+        &self,
+        iterator: &crate::Iterator,
+        is_async: bool,
+    ) -> impl Future<Output = StatementCompletion<Value>> {
+        let report = |links: &mut Links<'_, '_>| iterator.report(links);
+        keeping(self, self.delegate_steps(iterator, is_async), report)
+    }
+
+    async fn delegate_steps(
         &self,
         iterator: &crate::Iterator,
         is_async: bool,
