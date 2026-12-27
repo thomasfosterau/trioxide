@@ -41,6 +41,7 @@ mod islands;
 mod iterated;
 mod iterator_methods;
 mod json_types;
+mod list_getters;
 mod mixins;
 mod named_keys;
 mod omitted;

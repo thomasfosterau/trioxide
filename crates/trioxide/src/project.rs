@@ -546,6 +546,7 @@ impl Project {
         project.replace_sources(loops);
         let copies = omitted::declare(project.graph.modules());
         project.replace_sources(copies);
+        named_keys::split(&mut project.graph, named_keys::For::Lists);
         function_values::declare(&mut project.graph);
         project.analyse();
         let has_types = project.describe_types();
@@ -609,7 +610,7 @@ impl Project {
 
     /// Copies functions for the names of properties that they get. Returns whether there are any.
     fn name_keys(&mut self) -> bool {
-        named_keys::split(&mut self.graph)
+        named_keys::split(&mut self.graph, named_keys::For::Keys)
     }
 
     /// Copies small functions into the modules that call them. Returns whether there are any.

@@ -12,6 +12,9 @@
 //! that calls stay as they are. This comes before the JS passes, which then see which property it is.
 //!
 //! What a copy passes on is a literal too, so further rounds copy the functions that get it.
+//!
+//! The same makes a copy for how long the lists are that a function returns which another one gets;
+//! see `list_getters`.
 
 use std::{collections::BTreeMap, fmt::Write as _};
 
@@ -33,10 +36,29 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::{ImportTarget, Module, ModuleGraph};
 
-use crate::text_edits::{Edit, apply};
+use crate::{
+    list_getters::{self, Change},
+    text_edits::{Edit, apply},
+};
 
-/// What separates the name of a function from the names that its copy is for.
-const COPY: &str = "$key_";
+/// What functions are copied for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum For {
+    /// The names of properties that they get.
+    Keys,
+    /// How long the lists are that functions return which they get.
+    Lists,
+}
+
+impl For {
+    /// What separates the name of a function from what its copy is for.
+    fn separator(self) -> &'static str {
+        match self {
+            Self::Keys => "$key_",
+            Self::Lists => "$list_",
+        }
+    }
+}
 
 /// How many copies a function can have. One that gets more names, such as one that looks up
 /// messages, probably reads a dictionary.
@@ -52,14 +74,17 @@ const MOST_TEXT: usize = 200_000;
 const ROUNDS: usize = 4;
 
 /// Changes the sources of the modules. Returns whether any did change.
-pub(crate) fn split(graph: &mut ModuleGraph) -> bool {
+pub(crate) fn split(graph: &mut ModuleGraph, of: For) -> bool {
+    if of == For::Lists && !list_getters::has_any(graph.modules()) {
+        return false;
+    }
     let mut size = 0;
     for round in 0..ROUNDS {
         let modules = graph.modules();
-        if round == 0 && modules.iter().any(|it| it.source.contains(COPY)) {
+        if round == 0 && modules.iter().any(|it| it.source.contains(of.separator())) {
             return false;
         }
-        let changed = Program::of(modules).plan(modules, &mut size);
+        let changed = Program::of(modules, of).plan(modules, of, &mut size);
         if changed.is_empty() {
             return round > 0;
         }
@@ -99,6 +124,8 @@ struct Parameter {
     uses: Vec<Use>,
     /// Whether it is the name of a property here, or in what gets it from here.
     is_key: bool,
+    /// What changes where it returns lists, once it is known how long they are.
+    lists: Vec<Change>,
 }
 
 #[derive(Debug)]
@@ -137,6 +164,8 @@ struct Literal {
     text: String,
     /// What the name of a copy says for it.
     name: String,
+    /// How long the lists are that it returns, if it is a function.
+    count: Option<usize>,
 }
 
 #[derive(Default)]
@@ -154,7 +183,7 @@ struct Program {
 }
 
 impl Program {
-    fn of(modules: &[Module]) -> Self {
+    fn of(modules: &[Module], of: For) -> Self {
         let mut program = Self::default();
         for (place, module) in modules.iter().enumerate() {
             let allocator = Allocator::default();
@@ -165,6 +194,7 @@ impl Program {
             program.names.push(names.map(str::to_owned).collect());
             let mut reader = Reader {
                 place,
+                of,
                 module,
                 semantic: &semantic,
                 calls: Vec::new(),
@@ -277,7 +307,7 @@ impl Program {
         given.collect()
     }
 
-    fn plan(&self, modules: &[Module], size: &mut usize) -> Vec<(usize, String)> {
+    fn plan(&self, modules: &[Module], of: For, size: &mut usize) -> Vec<(usize, String)> {
         // Each copy that a call needs, with the calls that need it.
         let mut copies: BTreeMap<(usize, u32), BTreeMap<String, Copy<'_>>> = BTreeMap::new();
         for (place, calls) in self.calls.iter().enumerate() {
@@ -290,7 +320,7 @@ impl Program {
                 if given.is_empty() {
                     continue;
                 }
-                let mut suffix = COPY.to_owned();
+                let mut suffix = of.separator().to_owned();
                 for (index, _) in function.parameters.iter().enumerate() {
                     if let Some((_, literal)) = given.iter().find(|(at, _)| *at == index) {
                         let _ = write!(suffix, "{index}{}", literal.name);
@@ -394,6 +424,11 @@ impl Copy<'_> {
         let mut edits = vec![Edit::insert(function.at.end, suffix.to_owned())];
         for (index, literal) in &self.given {
             let parameter = function.parameters[*index].as_ref();
+            if let Some(count) = literal.count {
+                let changes = parameter.into_iter().flat_map(|it| &it.lists);
+                edits.extend(changes.map(|it| it.edit(count)));
+                continue;
+            }
             for it in parameter.into_iter().flat_map(|it| &it.uses) {
                 let text = &literal.text;
                 edits.push(match it.form {
@@ -416,6 +451,7 @@ impl Copy<'_> {
 /// Collects what a module declares and calls.
 struct Reader<'s, 'a, 'p> {
     place: usize,
+    of: For,
     module: &'s Module,
     semantic: &'s Semantic<'a>,
     calls: Vec<Call>,
@@ -479,7 +515,7 @@ impl Reader<'_, '_, '_> {
                 let BindingPattern::BindingIdentifier(id) = &it.pattern else {
                     return None;
                 };
-                self.parameter(id.symbol_id.get()?, body)
+                self.parameter(id.symbol_id.get()?, body, whole)
             })
             .collect();
         if parameters.iter().all(Option::is_none) {
@@ -508,10 +544,19 @@ impl Reader<'_, '_, '_> {
     }
 
     /// What a parameter is used for, if a literal can be there instead.
-    fn parameter(&self, symbol: SymbolId, body: Span) -> Option<Parameter> {
+    fn parameter(&self, symbol: SymbolId, body: Span, whole: Span) -> Option<Parameter> {
         let scoping = self.semantic.scoping();
         if scoping.symbol_is_mutated(symbol) {
             return None;
+        }
+        if self.of == For::Lists {
+            let source = &self.module.source;
+            return Some(Parameter {
+                symbol,
+                uses: Vec::new(),
+                is_key: true,
+                lists: list_getters::changes(self.semantic, source, symbol, whole)?,
+            });
         }
         let mut is_key = false;
         let mut uses = Vec::new();
@@ -545,11 +590,21 @@ impl Reader<'_, '_, '_> {
             symbol,
             uses,
             is_key,
+            lists: Vec::new(),
         })
     }
 
     /// Only texts: what a number is for is probably a list, whose elements are alike.
-    fn literal(it: &Argument<'_>, source: &str) -> Option<Literal> {
+    fn literal(&self, it: &Argument<'_>) -> Option<Literal> {
+        if self.of == For::Lists {
+            let count = list_getters::returned_count(it)?;
+            return Some(Literal {
+                text: String::new(),
+                name: format!("n{count}"),
+                count: Some(count),
+            });
+        }
+        let source = &self.module.source;
         match it {
             Argument::StringLiteral(it) => {
                 let value = it.value.as_str()?;
@@ -567,6 +622,7 @@ impl Reader<'_, '_, '_> {
                 Some(Literal {
                     text: it.span.source_text(source).to_owned(),
                     name,
+                    count: None,
                 })
             }
             _ => None,
@@ -619,7 +675,6 @@ impl<'a> Visit<'a> for Reader<'_, 'a, '_> {
             && !it.optional
             && let Some(symbol) = self.symbol_of(callee)
         {
-            let source = &self.module.source;
             let mut arguments = Vec::new();
             for it in &it.arguments {
                 arguments.push(match it {
@@ -627,7 +682,7 @@ impl<'a> Visit<'a> for Reader<'_, 'a, '_> {
                     Argument::Identifier(id) => {
                         self.symbol_of(id).map_or(Passed::Other, Passed::Variable)
                     }
-                    it => Self::literal(it, source).map_or(Passed::Other, Passed::Literal),
+                    it => self.literal(it).map_or(Passed::Other, Passed::Literal),
                 });
             }
             self.calls.push(Call {

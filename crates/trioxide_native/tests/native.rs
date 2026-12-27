@@ -527,6 +527,16 @@ fn bundles_with_source_maps() {
     }
 }
 
+/// Lists that functions get from others have as many fields as they have elements.
+#[test]
+fn lists_from_getters() {
+    let dir = repo().join("tests/native/fixtures/lists-from-getters");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let mut modules = program.modules.iter();
+    let (_, source) = modules.find(|it| it.0.contains("memo")).unwrap();
+    snapshot(&dir, "generated", source);
+}
+
 #[test]
 fn unsupported_programs() {
     let dir = repo().join("tests/native/unsupported-language");
