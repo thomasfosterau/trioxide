@@ -89,7 +89,7 @@ fn shape_move_direct(this: &js::Instance<Shape>, by: i64) -> js::Completion<i64>
     return Ok(this.x.get());
 }
 fn shape_init(this: &js::Instance<Shape>, argument_0: i64) -> js::Completion<()> {
-    this.link(|it| &it.next, js::Nullable::NULL);
+    this.start_link(|it| &it.next, js::Nullable::NULL);
     self::shape_constructor_direct(this, argument_0)?;
     Ok(())
 }

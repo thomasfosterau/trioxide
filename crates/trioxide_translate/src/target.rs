@@ -40,7 +40,6 @@ const WORKERS: &[(&str, &str)] = &[
 /// `trioxide_host` that need an operating system.
 const WORKERS_MODULES: &[(&str, &str)] = &[
     ("cloudflare:workers", "global:internal/workers/module"),
-    ("native:os", "internal/workers/os"),
     ("native:process", "internal/workers/process"),
 ];
 

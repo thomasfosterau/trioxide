@@ -52,7 +52,7 @@ impl<T> Instance<T> {
     }
 
     /// How many references to it there are.
-    #[cfg(test)]
+    #[inline]
     pub(crate) fn strong_count(&self) -> usize {
         // SAFETY: it is from `Rc::into_raw`, and the count stays with `self`.
         Rc::strong_count(&ManuallyDrop::new(unsafe { Rc::from_raw(self.0.as_ptr()) }))
@@ -804,6 +804,55 @@ impl<T: Cyclic> Instance<T> {
     }
 }
 
+/// The same while the instance's constructor runs, on the reference to it that this has.
+impl<T: Cyclic> Instance<T> {
+    /// Notes that the instance now refers to a newer node. While only its constructor refers to it, it
+    /// becomes the newest instead of a candidate.
+    #[inline]
+    fn now_holds_newer(&self) {
+        if self.strong_count() > 1 {
+            heap::add_candidate(Reference::instance(self));
+        } else {
+            self.header().renew();
+        }
+    }
+
+    /// [`link`](Self::link) in the constructor.
+    #[inline]
+    pub fn start_link<U: Cyclic>(&self, field: impl FnOnce(&T) -> &Link<U>, value: Nullable<U>) {
+        let is_newer = matches!(value.object(), Some(other)
+            if self.header().is_older_than_node(other.header()));
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            self.now_holds_newer();
+        }
+    }
+
+    /// [`link_mixed`](Self::link_mixed) in the constructor.
+    #[inline]
+    pub fn start_link_mixed<U: Cyclic>(
+        &self,
+        field: impl FnOnce(&T) -> &MixedLink<U>,
+        value: Mixed<U>,
+    ) {
+        let is_newer = is_newer_mixed(&**self, &value);
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            self.now_holds_newer();
+        }
+    }
+
+    /// [`link_value`](Self::link_value) in the constructor.
+    #[inline]
+    pub fn start_link_value(&self, field: impl FnOnce(&T) -> &ValueLink, value: Value) {
+        let is_newer = self.header().is_older_than(&value);
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            self.now_holds_newer();
+        }
+    }
+}
+
 impl<T: Cyclic> Instance<T> {
     /// Tells the collector that the instance now holds a value elsewhere than in a [`ValueLink`].
     #[inline]
@@ -896,6 +945,39 @@ mod tests {
         assert!(first.next.get().known().next.get().known().next.get() == Nullable::of(first));
         collect(true);
         assert!(weak.upgrade().is_none());
+    }
+
+    /// What a constructor does that gives its instance a new one, after `register`.
+    fn start(register: impl FnOnce(&Instance<Node>)) -> Instance<Node> {
+        let this = Instance::new(Node {
+            header: Header::new(),
+            next: Link::default(),
+        });
+        register(&this);
+        this.start_link(|it| &it.next, Nullable::of(node(Nullable::NULL)));
+        this
+    }
+
+    /// Whether the collector knows the instance, and frees it once the next one refers to it.
+    fn check(this: Instance<Node>, is_known: bool) {
+        assert_eq!(this.header.is_noted(), is_known);
+        let next = this.next.get().known();
+        next.link(|it| &it.next, Nullable::of(this.clone()));
+        let weak = std::rc::Rc::downgrade(&this.into_rc());
+        drop(next);
+        assert!(weak.upgrade().is_some(), "a cycle");
+        collect(true);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_constructor_makes_no_candidate_until_something_refers_to_its_instance() {
+        crate::heap::start();
+        check(start(|_| ()), false);
+        let known = node(Nullable::NULL);
+        let this = start(|this| known.link(|it| &it.next, Nullable::of(this.clone())));
+        known.link(|it| &it.next, Nullable::NULL);
+        check(this, true);
     }
 
     #[test]

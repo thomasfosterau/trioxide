@@ -139,6 +139,7 @@ fn untyped_servers() {
             "streams",
             "string_decoder",
             "tcp",
+            "timers",
             "url",
             "util"
         ]
