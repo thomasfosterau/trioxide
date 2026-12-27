@@ -82,14 +82,59 @@ thread_local! {
     /// Whether the body that runs was resumed by a job that does nothing else, and has nothing but
     /// other bodies between it and the job.
     static IS_ALL_OF_JOB: Cell<bool> = const { Cell::new(false) };
+    /// How often a body went on at once instead of suspending.
+    static SKIPPED: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Whether a body that suspended now for something that is ready would be the next to run. Then it
-/// makes no difference if it goes on at once. Hooks hear of the promises, and the context at the
-/// time matters if code can change it for what comes after.
+/// makes no difference if it goes on at once, except to hooks, which hear of the promises. Once code
+/// changed the async context for what comes after, which one it suspends in matters too.
 #[inline]
 fn would_go_on() -> bool {
     IS_ALL_OF_JOB.get() && promise::is_idle() && context::is_scoped() && !hooks::hears_promises()
+}
+
+/// Goes on at once instead of suspending.
+#[inline]
+fn skip() {
+    SKIPPED.set(SKIPPED.get().wrapping_add(1));
+}
+
+/// The async context in which the caller of a body goes on: the one at the end of what the body ran
+/// at once.
+struct CallerContext {
+    /// The one in which the body started, and what [`SKIPPED`] was.
+    start: Option<(Value, u32)>,
+    known: Option<Value>,
+}
+
+impl CallerContext {
+    /// For a body that starts now.
+    fn new() -> Self {
+        Self {
+            start: Some((context::async_context(), SKIPPED.get())),
+            known: None,
+        }
+    }
+
+    /// Finds it out, when the body suspended or ended.
+    #[inline]
+    fn find(&mut self) {
+        if let Some((context, skipped)) = self.start.take() {
+            // Nothing had ever changed the context when the body should have suspended first.
+            self.known = Some(if skipped == SKIPPED.get() {
+                context::async_context()
+            } else {
+                context
+            });
+        }
+    }
+
+    fn enter(&mut self) {
+        if let Some(context) = self.known.take() {
+            context::restore(context);
+        }
+    }
 }
 
 /// Suspends once.
@@ -147,6 +192,7 @@ impl Coroutine {
         if would_go_on()
             && let Some(value) = promise::ready_value(&value)
         {
+            skip();
             return Ok(value);
         }
         function_result(self.suspend(Suspension::Await(value)).await)
@@ -155,6 +201,7 @@ impl Coroutine {
     /// Lets the jobs run that are waiting, as awaiting a value does that isn't a promise.
     pub async fn turn(&self) {
         if would_go_on() {
+            skip();
             return;
         }
         let _ = self.suspend(Suspension::Turn).await;
@@ -366,20 +413,22 @@ impl Drop for Nested {
 /// the space of the innermost, all of which is copied when it starts.
 struct Running<F> {
     body: F,
-    /// The async context in which the caller goes on: the one at the end of what the body ran at
-    /// once.
-    context: Option<Value>,
+    context: CallerContext,
 }
 
 impl<F> Running<F> {
     fn new(body: F) -> Self {
         Self {
             body,
-            context: None,
+            context: CallerContext::new(),
         }
     }
 
-    fn poll<T>(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<(Completion<T>, Value)>
+    /// What the body gives, once it ended, and the caller's context.
+    fn poll<T>(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<(Completion<T>, &mut CallerContext)>
     where
         F: Future<Output = Completion<T>>,
     {
@@ -392,8 +441,8 @@ impl<F> Running<F> {
             Ok(_depth) => body.poll(cx),
             Err(throw) => Poll::Ready(Err(throw)),
         };
-        let context = context.get_or_insert_with(context::async_context);
-        polled.map(|result| (result, std::mem::take(context)))
+        context.find();
+        polled.map(|result| (result, context))
     }
 }
 
@@ -620,8 +669,9 @@ impl<T, F: Future<Output = Completion<T>>> Future for Calling<'_, T, F> {
             return Poll::Ready(result);
         }
         let (ended, context) = task::ready!(body.poll(cx));
-        context::restore(context);
+        context.enter();
         if would_go_on() {
+            skip();
             return Poll::Ready(ended);
         }
         *result = Some(ended);
@@ -729,18 +779,20 @@ impl<F: Future<Output = Completion>> Future for CalledAny<'_, F> {
             // It could be a promise, or something else with a method `then`.
             let promise = promise::new_promise();
             promise::resolve_promise(&promise, value);
-            context::restore(context);
+            context.enter();
             let promise = promise.into();
             if would_go_on()
                 && let Some(value) = promise::ready_value(&promise)
             {
+                skip();
                 return Poll::Ready(Ok(value));
             }
             *then = Some(Then::ReturnAwaited);
             caller.will_suspend(Suspension::Await(promise));
         } else {
-            context::restore(context);
+            context.enter();
             if would_go_on() {
+                skip();
                 return Poll::Ready(ended);
             }
             *then = Some(Then::Return(ended));
@@ -815,14 +867,14 @@ struct Calls {
 /// The body of an async function that runs in place of its caller, which awaits it.
 struct Frame {
     body: Body,
-    /// The async context in which the caller goes on, as in [`Running`].
-    context: Option<Value>,
+    context: CallerContext,
 }
 
 impl Frame {
     /// Goes back to the caller after the body ended. Returns what to wait for before that, and how
     /// the body ended unless that says it.
-    fn end(self, ended: Completion) -> (Suspension, Option<Completion>) {
+    fn end(mut self, ended: Completion) -> (Suspension, Option<Completion>) {
+        self.context.find();
         let promise = match ended {
             // It could be a promise, or something else with a method `then`.
             Ok(value @ Value::Object(_)) => {
@@ -832,9 +884,7 @@ impl Frame {
             }
             ended => Err(ended),
         };
-        if let Some(context) = self.context {
-            context::restore(context);
-        }
+        self.context.enter();
         match promise {
             Ok(promise) => (Suspension::Await(promise.into()), None),
             Err(ended) => (Suspension::Turn, Some(ended)),
@@ -886,8 +936,8 @@ impl Suspended {
         let step = Self::run(channel, own, &mut calls, with);
         if let Some(calls) = &mut calls {
             let new = calls.frames.iter_mut().rev();
-            for frame in new.take_while(|it| it.context.is_none()) {
-                frame.context = Some(context::async_context());
+            for frame in new.take_while(|it| it.context.start.is_some()) {
+                frame.context.find();
             }
         }
         channel.calls.set(calls);
@@ -931,6 +981,7 @@ impl Suspended {
                         _ => None,
                     });
                     if let Some(ended) = ended {
+                        skip();
                         channel.resume_with(ended.map_err(Into::into));
                         continue;
                     }
@@ -959,7 +1010,7 @@ impl Suspended {
         }
         calls.frames.push(Frame {
             body,
-            context: None,
+            context: CallerContext::new(),
         });
         None
     }

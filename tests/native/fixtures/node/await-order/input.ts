@@ -164,17 +164,27 @@ async function enters(): Promise<string> {
   await null;
   return storage.getStore() ?? 'none';
 }
-export async function main(): Promise<void> {
-  // Before anything enters a context for good, and after.
-  for (const entered of [false, true]) {
-    for (let at = 0; at < 300; at++) {
-      await round(entered);
-      if (at < 3) console.log(log.join('\n'));
-      console.log(at, summary());
-    }
+const callees: (() => Promise<unknown>)[] = [enters, async () => ({ in: await enters() }), async () => 'nothing'];
+
+async function rounds(entered: boolean): Promise<void> {
+  for (let at = 0; at < 300; at++) {
+    await round(entered);
+    if (at < 3) console.log(log.join('\n'));
+    console.log(at, summary());
   }
+}
+
+export async function main(): Promise<void> {
+  await rounds(false);
+  setImmediate(async () => {
+    await null;
+    // The first time that anything enters one, the `await`s before it are over.
+    console.log(await callees[0]?.(), storage.getStore() ?? 'none');
+    console.log(await callees[1]?.(), storage.getStore() ?? 'none');
+    console.log(await enters(), storage.getStore() ?? 'none');
+  });
   await settled();
-  console.log(await enters(), storage.getStore() ?? 'none');
+  await rounds(true);
   // Long chains use no more of the stack than when each job starts anew.
   let total = 0;
   for (let at = 0; at < 200_000; at++) total += (await text('')).length + 1;
