@@ -20,23 +20,25 @@ const hash = (all: string): number => {
   return sum;
 };
 
-// With a character above U+00FF, all of the text takes two bytes per unit.
-for (const last of ['', '\u{1F600}']) {
-  const typed: Row[] = JSON.parse(text(last));
-  const any: any = JSON.parse(text(last));
-  console.log(hash(JSON.stringify(typed)), hash(JSON.stringify(any)), JSON.stringify(typed) === text(last));
-  // What is added to one doesn't reach the others.
-  for (let index = 0; index < 18; index++) {
-    typed[index].status += '!';
-    any[index].status += '?';
-    any[index].place = any[index].place.toUpperCase();
+export function main(): void {
+  // With a character above U+00FF, all of the text takes two bytes per unit.
+  for (const last of ['', '\u{1F600}']) {
+    const typed: Row[] = JSON.parse(text(last));
+    const any: any = JSON.parse(text(last));
+    console.log(hash(JSON.stringify(typed)), hash(JSON.stringify(any)), JSON.stringify(typed) === text(last));
+    // What is added to one doesn't reach the others.
+    for (let index = 0; index < 18; index++) {
+      typed[index].status += '!';
+      any[index].status += '?';
+      any[index].place = any[index].place.toUpperCase();
+    }
+    console.log(typed[0].status, typed[9].status, typed[18].status, typed[27].status, hash(JSON.stringify(typed)));
+    console.log(any[0].status, any[9].status, any[18].status, any[27].status, hash(JSON.stringify(any)));
+    const counts = new Map<string, number>();
+    for (const row of typed) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
+    console.log([...counts].map(([name, count]) => `${name}=${count}`).join(' '));
+    const kinds: Record<string, number> = {};
+    for (const row of any) kinds[row.place] = (kinds[row.place] ?? 0) + 1;
+    console.log(kinds);
   }
-  console.log(typed[0].status, typed[9].status, typed[18].status, typed[27].status, hash(JSON.stringify(typed)));
-  console.log(any[0].status, any[9].status, any[18].status, any[27].status, hash(JSON.stringify(any)));
-  const counts = new Map<string, number>();
-  for (const row of typed) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
-  console.log([...counts].map(([name, count]) => `${name}=${count}`).join(' '));
-  const kinds: Record<string, number> = {};
-  for (const row of any) kinds[row.place] = (kinds[row.place] ?? 0) + 1;
-  console.log(kinds);
 }
