@@ -92,6 +92,11 @@ impl Buffer {
         self.change().take()
     }
 
+    /// The most bytes it can have, if its length can change.
+    pub(crate) fn max_length(&self) -> Option<usize> {
+        self.max_length
+    }
+
     /// Whether it is a `SharedArrayBuffer`.
     pub(crate) fn is_shared(&self) -> bool {
         self.shared.is_some()
@@ -308,7 +313,7 @@ pub(crate) enum Element {
 }
 
 impl Element {
-    const ALL: [Self; 12] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Int8,
         Self::Uint8,
         Self::Uint8Clamped,

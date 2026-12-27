@@ -2,7 +2,7 @@
 
 import { Buffer } from 'buffer';
 import { EventEmitter, addAbortListener } from 'events';
-import { lookup as systemLookup } from 'internal/dns/lookup';
+import { lookup as systemLookup } from 'dns';
 import {
   checkFunction,
   checkInteger,

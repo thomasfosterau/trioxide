@@ -1703,7 +1703,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   flags (`--test-only`, `--test-reporter`, `--test-name-pattern`, …) from `NODE_OPTIONS`, as the
   command line is the program's own. It has no `run()`, coverage or mocks of modules, and reports no
   source positions.
-- `node:sqlite` (`lib/sqlite.js`, `sqlite.rs`) is on Turso, a rewrite of SQLite in Rust, whose
+- `node:sqlite` (`sqlite.rs`) is on Turso, a rewrite of SQLite in Rust, whose
   files and SQL are SQLite's. SQL calls functions of the program through one function of C
   (`sqlite/functions.rs`), as that is what Turso takes. Turso always has a write-ahead log, so
   opening a file changes its journal mode, and only one process can have a file open. It lacks
@@ -1795,7 +1795,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   freed after a worker has ended. Missing are `eval`, `SHARE_ENV`, `stdin`, enforcing `resourceLimits`,
   heap snapshots and profiles.
 - `performance` is the runtime's own and only has `now`, unless something uses more of it: then it is
-  the one of `node:perf_hooks` (`lib/internal/performance.js`), with marks, measures, observers and
+  the one of `node:perf_hooks` (`performance.rs`), with marks, measures, observers and
   resource timing. `http`, `net` and `fetch` only make entries when that module is there and, but
   for resources, something observes them. Histograms count as HdrHistogram does (`histogram.rs`),
   and the event loop keeps the few numbers that `eventLoopUtilization` needs. There are no entries of
@@ -1835,7 +1835,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
-  (`internal/async_hooks.js`). The runtime (`trioxide_ecma`'s `hooks.rs`) then tells of timers, promises, jobs
+  (`async_hooks.rs`). The runtime (`trioxide_ecma`'s `hooks.rs`) then tells of timers, promises, jobs
   and the event loop's operations. The types and classes of Node's own resources are not all the same.
   Otherwise nothing is told, and only the context goes along. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
   jobs, timers and callbacks from the event loop are bound to it when they are registered, and cost

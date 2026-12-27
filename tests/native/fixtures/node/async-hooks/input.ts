@@ -143,7 +143,62 @@ async function resources() {
   await new Promise<void>((resolve) => setImmediate(() => (console.log('next', storage.getStore()), resolve())));
 }
 
+/** The classes themselves, what they refuse, and what they are to `util.inspect`. */
+function classes() {
+  const attempt = (run: () => unknown) => {
+    try {
+      console.log(run());
+    } catch (error) {
+      const { name, code, message } = error as Error & { code?: string };
+      console.log(name, code, message);
+    }
+  };
+  const resource = new AsyncResource('T', 7);
+  const symbols = Object.getOwnPropertySymbols(resource).map(({ description }) => description);
+  console.log(resource.constructor.name, symbols, Object.keys(resource), resource.triggerAsyncId());
+  const bound = resource.bind(function own(this: unknown, a: number, b: number) {
+    return [this, a, b];
+  });
+  console.log(bound, bound.length, bound.call(3, 1, 2), resource.bind(() => 1, 5));
+  console.log((bound as unknown as { asyncResource: unknown }).asyncResource === resource);
+  console.log(AsyncResource.name, AsyncResource.length, Reflect.ownKeys(AsyncResource.prototype));
+  console.log(AsyncLocalStorage.name, AsyncLocalStorage.length, Reflect.ownKeys(AsyncLocalStorage));
+
+  attempt(() => new AsyncResource(1 as never));
+  attempt(() => new AsyncResource('a', { triggerAsyncId: 'x' as never }));
+  attempt(() => new AsyncResource('a', { triggerAsyncId: null as never }));
+  attempt(() => new AsyncResource('a', { triggerAsyncId: 1.5 }));
+  attempt(() => (AsyncResource.bind as () => void)());
+  attempt(() => AsyncResource.bind(5 as never));
+  attempt(() => resource.bind(5 as never));
+  attempt(() => (AsyncResource as unknown as () => void)());
+  attempt(() => (storage.run as (store: string) => void)('x'));
+  attempt(() => storage.exit(5 as never));
+  attempt(() => AsyncLocalStorage.snapshot()(5 as never));
+  attempt(() => resource.runInAsyncScope({} as never));
+  attempt(() => AsyncResource.bind(function (this: unknown) { return this; }, 'x', 3)());
+
+  // Programs extend and patch both.
+  class Tenant extends AsyncLocalStorage<string> {
+    override getStore() {
+      return super.getStore()?.toUpperCase();
+    }
+  }
+  const tenant = new Tenant();
+  console.log(tenant.run('a', () => [tenant.getStore(), tenant.exit(() => tenant.getStore())]), tenant instanceof AsyncLocalStorage);
+  class Job extends AsyncResource {
+    constructor(readonly label: string) {
+      super('JOB');
+    }
+    override runInAsyncScope(...given: any[]): any {
+      return [this.label, (super.runInAsyncScope as (...given: any[]) => any)(...given)];
+    }
+  }
+  console.log(new Job('one').bind((value: number) => value + 1)(1));
+}
+
 export async function main() {
+  classes();
   nesting();
   await promises();
   await callbacks();
