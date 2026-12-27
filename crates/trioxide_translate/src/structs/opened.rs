@@ -102,6 +102,9 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some(literal) = self.literals.by_node.get(&place).filter(|_| is_new) else {
             return false;
         };
+        if self.is_guessed(*literal) {
+            return false;
+        }
         let literal = literal + self.context.candidates.len();
         if self.is_idle(expression) {
             self.idle.new.push(literal);

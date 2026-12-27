@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use oxc_allocator::{Allocator, CloneIn as _, TakeIn as _};
 use oxc_ast::{
     ast::{
-        Argument, AssignmentTarget, BindingIdentifier, CallExpression, Class, ClassElement,
+        Argument, AssignmentTarget, BinaryExpression, BindingIdentifier, CallExpression, Class, ClassElement,
         ComputedMemberExpression, Directive, Expression, IdentifierName, IdentifierReference,
         MethodDefinition, Program, Statement,
     },
@@ -48,6 +48,52 @@ pub fn typed_name(name: &str, letter: char) -> String {
 /// The same for one that is declared to hold instances of a class, `null` or `undefined`.
 pub fn instance_name(name: &str, class: &str) -> String {
     format!("{name}{TYPE}k_{class}")
+}
+
+/// The same for one that holds an object of a literal whose properties have these names.
+pub fn object_name(name: &str, names: &str) -> String {
+    format!("{name}{TYPE}l_{names}")
+}
+
+/// The names of the properties of the objects that a variable holds, if a guess says so.
+pub fn declared_object(name: &str) -> Option<&str> {
+    name.split_once(TYPE)?.1.strip_prefix("l_")
+}
+
+/// The names of an object's properties as one text, which has them in the order of the alphabet.
+/// `None` if there are none, or too many, or some that can't be part of that.
+pub fn object_names(mut names: Vec<&str>) -> Option<String> {
+    let is_plain = |it: char| it.is_ascii_alphanumeric() || matches!(it, '_' | '$');
+    names.sort_unstable();
+    names.dedup();
+    let mut all = names.iter();
+    let are_plain = all.all(|it| {
+        it.chars().all(is_plain) && !it.is_empty() && !it.starts_with(|it: char| it.is_ascii_digit())
+    });
+    (are_plain && !names.is_empty() && names.len() <= MOST_NAMES).then(|| names.join("."))
+}
+
+/// How many names that can be.
+const MOST_NAMES: usize = 32;
+
+/// What the text on the right of an `instanceof` starts with that asks whether something is an
+/// object of a literal with certain names. The program can't have it, as names have no such
+/// character.
+const OBJECT: &str = ".object.";
+
+/// That text.
+pub fn object_test(names: &str) -> String {
+    format!("{OBJECT}{names}")
+}
+
+/// The names that such a test is about.
+pub fn tested_object<'e>(it: &'e BinaryExpression<'_>) -> Option<&'e str> {
+    match &it.right {
+        Expression::StringLiteral(text) if it.operator == BinaryOperator::Instanceof => {
+            text.value.as_str()?.strip_prefix(OBJECT)
+        }
+        _ => None,
+    }
 }
 
 /// The name of the function that calls of a constant run, if the constant's own is passed around.

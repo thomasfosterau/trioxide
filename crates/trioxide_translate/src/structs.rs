@@ -49,6 +49,7 @@ mod settlers;
 mod small;
 mod split;
 mod units;
+mod wanted;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -86,6 +87,7 @@ use trioxide_types::Written;
 pub use self::{
     awaiting::{Maker, MappedAll, all_of, awaited_all, awaited_call, given_to_all, held},
     claims::{Claim, Uses},
+    wanted::{Wanted, names_of},
     deriving::{Derived, Derives, Deriving, Handler, returns_promise},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, from_entries, is_bare_object, match_call,
@@ -121,7 +123,8 @@ use crate::{
     class_variables::had_no_dead_zone,
     copies::is_copy,
     declared::{
-        Declared, DeclaredPrimitive, DeclaredResult, DeclaredShape, declared_class,
+        Declared, DeclaredPrimitive, DeclaredResult, DeclaredShape, declared_class, declared_object,
+        tested_object,
         declared_fields, declared_primitive, has_any_receiver, holds_objects, json_parse,
         untyped_name,
     },
@@ -1283,6 +1286,8 @@ pub struct Context<'c, 'a> {
     pub named_writes: NamedWrites<'a>,
     /// What [`find`] finds out about the uses of private names.
     pub claims: Uses,
+    /// The same for the objects that guesses are about.
+    pub wanted: Wanted,
 }
 
 /// What is known of the rest of a module.
@@ -2535,6 +2540,7 @@ pub fn find<'a>(
     }
     context.named_writes = NamedWrites::find(&context.modules, &context.candidates);
     context.claims = Uses::find(&context.modules, &context.candidates);
+    context.wanted = Wanted::find(&context.modules);
     context.has_plain_classes =
         class_values::stay_as_declared(&context.modules, &context.named_writes.targets);
     let mut all = Vec::new();
@@ -2599,6 +2605,7 @@ fn linked_modules(context: &Context<'_, '_>) -> Vec<Vec<usize>> {
             linked[other].push(place);
         }
     }
+    wanted::link(&context.modules, &context.wanted, &mut linked);
     let mut seen = vec![false; count];
     let mut groups = Vec::new();
     for start in 0..count {
@@ -2657,6 +2664,7 @@ impl<'a> State<'a> {
     fn new(context: &Context<'_, 'a>, modules: &[usize]) -> Self {
         let mut literals = Literals {
             are_collections_changed: context.changes.collections,
+            wanted: context.wanted.clone(),
             ..Literals::default()
         };
         if !context.changes.arrays {
@@ -2766,6 +2774,7 @@ fn find_in<'a>(
         walker.opened = std::mem::take(&mut known.opened);
         walker.add_writes(&elsewhere);
         walker.boxable = walker.find_boxable();
+        walker.join_wanted();
         walker.solve();
         let plain = walker.found_plain();
         if plain != walker.literals.plain {
@@ -2954,6 +2963,12 @@ struct Literals<'a> {
     /// this goes through one.
     guesses: usize,
     in_guess: bool,
+    /// The number of the guess that this is in.
+    guess: usize,
+    /// The objects that guesses are about, and the literals that make them, by their names too.
+    wanted: Wanted,
+    guessed: FxHashSet<usize>,
+    by_names: BTreeMap<String, Vec<usize>>,
     /// The object literals of those functions by where they are, which are the same in both copies.
     copied: FxHashMap<(usize, Span), Vec<usize>>,
     /// The literals that are taken for something else, with the form and names that each had.
@@ -3265,21 +3280,22 @@ impl<'a> Visit<'a> for Literals<'a> {
                 *turn = Some(Turn::Record);
             }
             if self.in_guess {
-                let copies = self.copied.entry((self.guesses, it.span)).or_default();
+                let copies = self.copied.entry((self.guess, it.span)).or_default();
                 copies.push(literal);
             }
+            self.note_wanted(it);
         }
         walk::walk_object_expression(self, it);
     }
 
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
-        let is_guess = matches!(&it.consequent, Statement::BlockStatement(it) if is_guess(it));
-        if is_guess {
+        let outer = (self.in_guess, self.guess);
+        if matches!(&it.consequent, Statement::BlockStatement(it) if is_guess(it)) {
             self.guesses += 1;
-            self.in_guess = true;
+            (self.in_guess, self.guess) = (true, self.guesses);
         }
         walk::walk_if_statement(self, it);
-        self.in_guess &= !is_guess;
+        (self.in_guess, self.guess) = outer;
     }
 }
 
@@ -3678,6 +3694,9 @@ struct Walker<'w, 'c, 'a> {
     names_in: Vec<(usize, NodeId, Vec<usize>)>,
     /// What [`InstanceTypes::claim`] has, with the module.
     claims: Vec<(usize, NodeId, claims::Use)>,
+    /// The tests that guesses made in each module, with the type of what they ask about and the
+    /// kind of object that it could be, if those are structs.
+    object_tests: Vec<(usize, NodeId, Ty, Option<usize>)>,
     /// Those whose values go where any value can be.
     unneeded: FxHashSet<(usize, NodeId)>,
     /// An expression that isn't taken for what the private name used on it says.
@@ -3852,6 +3871,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             names_in: Vec::new(),
             claims: Vec::new(),
             unneeded: FxHashSet::default(),
+            object_tests: Vec::new(),
             unclaimed: None,
             valueless: FxHashSet::default(),
             settled: FxHashSet::default(),
@@ -5201,6 +5221,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             found[module].0.tests.insert(node, test);
         }
+        for &(module, node, left, kind) in &self.object_tests {
+            let left = self.canonical(left);
+            let test = match (kind, kind.and_then(|it| ids.get(&it))) {
+                (Some(kind), Some(of)) => match self.kept(left) {
+                    Some(left) if left == kind => InstanceTest::Always,
+                    None if self.is_opened(kind) => InstanceTest::Faced(*of, None),
+                    _ => InstanceTest::Never,
+                },
+                _ => InstanceTest::Never,
+            };
+            found[module].0.tests.insert(node, test);
+        }
         for &(module, node, it) in &self.claims {
             if self.unneeded.contains(&(module, node)) {
                 continue;
@@ -6108,6 +6140,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             _ => return ty,
         };
+        // The test before it was for this.
+        if let Some(kind) = declared_object(name).and_then(|it| self.object_named(it)) {
+            return Ty::instance(kind);
+        }
         if let Some(class) = self.declared_class(module, name) {
             return nullable(class);
         }
@@ -7280,6 +7316,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if self.is_checking {
                     self.kept_tests
                         .push((self.module, it.node_id.get(), is_one));
+                }
+            }
+            Expression::BinaryExpression(it) if let Some(names) = tested_object(it) => {
+                self.walk(&it.left);
+                if self.is_checking {
+                    let left = self.ty(&it.left);
+                    let test = (self.module, it.node_id.get(), left, self.object_named(names));
+                    self.object_tests.push(test);
                 }
             }
             Expression::BinaryExpression(it) if let Some((left, right)) = self.test(it) => {

@@ -20,7 +20,8 @@
 //! ```
 //!
 //! and the first copy calls the methods directly. Both do the same, so that a wrong guess only
-//! costs the test. Engines find such classes when the program runs, and then need the same test.
+//! costs the test. The same goes for the objects of literals, `{ id, price }`, whose properties have
+//! the names that the function reads. Engines find such classes when the program runs, and then need the same test.
 //! Only classes whose instances are structs that unknown code sees count, as the test is a
 //! comparison for those, and nothing unknown can be an instance of another struct.
 
@@ -37,8 +38,8 @@ use oxc_ast::{
     builder::AstBuilder,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
-use oxc_span::{GetSpan as _, SPAN};
-use oxc_str::Ident;
+use oxc_span::{GetSpan as _, SPAN, Span};
+use oxc_str::{Ident, Str};
 use oxc_syntax::{
     node::NodeId,
     operator::{BinaryOperator, LogicalOperator},
@@ -51,10 +52,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     analysis::{Analysis, Type},
     copies::{Analyse, Changed, Parse, install},
-    declared::instance_name,
+    declared::{instance_name, object_name, object_names, object_test},
     module::{Graph, Module},
     statics::{hidden_export, import, original_name, specifier},
-    structs::Form,
+    structs::{Form, names_of},
 };
 
 /// How long the source of a function may be that is copied, and that of all.
@@ -74,12 +75,32 @@ struct Candidate {
     fields: FxHashSet<String>,
 }
 
-/// A parameter whose class is guessed.
+/// What a parameter could be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Of {
+    /// An instance of the class with this number.
+    Class(usize),
+    /// An object of the literals with this number.
+    Object(usize),
+}
+
+/// A parameter with a guess.
 struct Guess {
     symbol: SymbolId,
     name: String,
-    class: usize,
+    of: Of,
 }
+
+/// The object literals whose properties have the same names.
+struct Objects {
+    /// Those names as one text.
+    text: String,
+    names: FxHashSet<String>,
+}
+
+/// How long the source of a function may be that is copied for objects, and that of all.
+const LONGEST_FOR_OBJECTS: usize = 4_000;
+const MOST_FOR_OBJECTS: usize = 100_000;
 
 /// Whether objects of the language, or of any program, have methods with this name. They say
 /// nothing about a class.
@@ -226,6 +247,50 @@ fn candidates(graph: &Graph<'_>, analyses: &[Analysis]) -> Vec<Candidate> {
     found
 }
 
+/// The objects of a program that such parameters can be, except those with the names in `failed`.
+///
+/// Those that typed code uses already, and that no other code gets, stay as they are.
+fn objects(
+    graph: &Graph<'_>,
+    analyses: &[Analysis],
+    failed: &BTreeSet<String>,
+) -> Vec<Objects> {
+    let mut found: BTreeMap<String, bool> = BTreeMap::new();
+    for (module, analysis) in graph.0.iter().zip(analyses) {
+        if module.is_library {
+            continue;
+        }
+        let structs = &analysis.structs;
+        for node in module.nodes.iter() {
+            let AstKind::ObjectExpression(it) = node.kind() else {
+                continue;
+            };
+            let Some(text) = names_of(it) else { continue };
+            let is_closed = structs
+                .types
+                .of_instance(node.id())
+                .is_some_and(|it| !structs.all[it.of.0].is_opened);
+            *found.entry(text).or_default() |= is_closed;
+        }
+    }
+    let open = found.into_iter().filter(|(_, is_closed)| !is_closed);
+    open.filter(|(text, _)| !failed.contains(text))
+        .map(|(text, _)| Objects {
+            names: text.split('.').map(str::to_owned).collect(),
+            text,
+        })
+        .collect()
+}
+
+/// Whether so many objects have a property with this name that it says nothing about them.
+fn is_common_property(name: &str) -> bool {
+    matches!(
+        name,
+        "code" | "constructor" | "default" | "length" | "message" | "name" | "prototype" | "size"
+            | "stack" | "type" | "value"
+    ) || is_common(name)
+}
+
 /// Whether the variable of a module with this name always holds the class at `node`, once it has a
 /// value.
 fn is_variable_of(module: &Module<'_>, name: &str, node: NodeId) -> bool {
@@ -254,10 +319,33 @@ pub fn guess<'a>(
     analyse: &Analyse<'_>,
     parse: &Parse<'_, 'a>,
 ) -> Option<Vec<Analysis>> {
+    let mut failed = BTreeSet::new();
+    match guess_without(allocator, graph, analyses, analyse, parse, &mut failed) {
+        // The rest may be right.
+        None if !failed.is_empty() => {
+            guess_without(allocator, graph, analyses, analyse, parse, &mut failed)
+        }
+        guessed => guessed,
+    }
+}
+
+/// The same without the objects in `failed`, to which this adds those that are no structs.
+fn guess_without<'a>(
+    allocator: &'a Allocator,
+    graph: &mut Graph<'a>,
+    analyses: &[Analysis],
+    analyse: &Analyse<'_>,
+    parse: &Parse<'_, 'a>,
+    failed: &mut BTreeSet<String>,
+) -> Option<Vec<Analysis>> {
     let classes = candidates(graph, analyses);
-    if classes.is_empty() {
+    let objects = objects(graph, analyses, failed);
+    if classes.is_empty() && objects.is_empty() {
         return None;
     }
+    let mut guessed_objects = BTreeSet::new();
+    if std::env::var_os("DBGG").is_some() { eprintln!("candidates {:?}", objects.iter().map(|it| &it.text).collect::<Vec<_>>()); } // DBG
+    let mut left_for_objects = MOST_FOR_OBJECTS;
     let mut changed = Vec::new();
     let mut exported: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     let mut guessed = BTreeSet::new();
@@ -271,7 +359,9 @@ pub fn guess<'a>(
             module,
             analysis,
             classes: &classes,
+            objects: &objects,
             left: &mut left,
+            left_for_objects: &mut left_for_objects,
             found: FxHashMap::default(),
         };
         finder.visit_program(module.program);
@@ -283,14 +373,18 @@ pub fn guess<'a>(
         let ast = AstBuilder::from_program(allocator, program);
         let mut used = BTreeSet::new();
         for it in found.values().flatten() {
-            let class = &classes[it.class];
-            guessed.insert((class.place, class.name.as_str()));
-            if classes[it.class].place != place {
-                used.insert(it.class);
-                exported
-                    .entry(classes[it.class].place)
-                    .or_default()
-                    .insert(it.class);
+            let class = match it.of {
+                Of::Class(class) => class,
+                Of::Object(it) => {
+                    guessed_objects.insert(objects[it].text.as_str());
+                    continue;
+                }
+            };
+            let it = &classes[class];
+            guessed.insert((it.place, it.name.as_str()));
+            if it.place != place {
+                used.insert(class);
+                exported.entry(it.place).or_default().insert(class);
             }
         }
         let mut copier = Copier {
@@ -299,7 +393,9 @@ pub fn guess<'a>(
             module,
             place,
             classes: &classes,
+            objects: &objects,
             found,
+            depth: 0,
         };
         copier.visit_program(program);
         let ast = AstBuilder::from_program(allocator, program);
@@ -345,7 +441,15 @@ pub fn guess<'a>(
     let analyses = analyse(graph, &places);
     // The other copy of a function still counts as code that doesn't know the instances it uses, so
     // a class that few use can stop being a struct.
-    if guessed.is_subset(&structs(&analyses)) {
+    let known = structs(&analyses);
+    let known_objects = opened_objects(&analyses);
+    let before = failed.len();
+    let lost = guessed_objects
+        .iter()
+        .filter(|it| !known_objects.contains(**it));
+    failed.extend(lost.map(|it| (*it).to_owned()));
+    if std::env::var_os("DBGG").is_some() { eprintln!("classes {guessed:?} objects {guessed_objects:?} failed {failed:?} known {known_objects:?}"); } // DBG
+    if guessed.is_subset(&known) && failed.len() == before {
         return Some(analyses);
     }
     for (place, original) in originals {
@@ -353,6 +457,15 @@ pub fn guess<'a>(
     }
     graph.resolve_required();
     None
+}
+
+/// The names of the properties of the objects of literals that are structs which any code can get.
+fn opened_objects(analyses: &[Analysis]) -> BTreeSet<String> {
+    let all = analyses.first().into_iter();
+    all.flat_map(|it| it.structs.all.iter())
+        .filter(|it| it.is_opened && it.form == Form::Object)
+        .filter_map(|it| object_names(it.fields.iter().map(|it| it.name.as_str()).collect()))
+        .collect()
 }
 
 /// Whether a block is the copy of a function's code for the classes that were guessed.
@@ -387,8 +500,10 @@ struct Finder<'s, 'a> {
     module: &'s Module<'a>,
     analysis: &'s Analysis,
     classes: &'s [Candidate],
-    /// How much more can be copied.
+    objects: &'s [Objects],
+    /// How much more can be copied, and how much for objects.
     left: &'s mut usize,
+    left_for_objects: &'s mut usize,
     found: FxHashMap<NodeId, Vec<Guess>>,
 }
 
@@ -399,9 +514,9 @@ impl<'a> Finder<'_, 'a> {
         node: NodeId,
         scope: ScopeId,
         parameters: &FormalParameters<'a>,
-        body: &FunctionBody<'a>,
+        body: Body<'_, 'a>,
     ) {
-        let length = body.span.size() as usize;
+        let length = body.span().size() as usize;
         let scoping = &self.module.scoping;
         // In sloppy code, `arguments` can change parameters, and a function in a block is a
         // variable of the function around it too.
@@ -417,7 +532,7 @@ impl<'a> Finder<'_, 'a> {
                     Some(Guess {
                         symbol,
                         name: id.name.to_string(),
-                        class: self.class(symbol)?,
+                        of: self.of(symbol, length)?,
                     })
                 }
                 _ => None,
@@ -425,25 +540,35 @@ impl<'a> Finder<'_, 'a> {
             .collect();
         let has_classes = || {
             let mut classes = Classes(false);
-            classes.visit_function_body(body);
+            match body {
+                Body::Statements(it) => classes.visit_function_body(it),
+                Body::Expression(it) => classes.visit_expression(it),
+            }
             classes.0
         };
         let is_shadowed = |it: &Guess| {
-            let class = &self.classes[it.class];
+            let Of::Class(class) = it.of else {
+                return false;
+            };
+            let class = &self.classes[class];
             class.place == self.place && {
                 let name = Ident::from(class.name.as_str());
                 scoping.find_binding(scope, name) != scoping.get_root_binding(name)
             }
         };
         if !guesses.is_empty() && !guesses.iter().any(is_shadowed) && !has_classes() {
-            *self.left -= length;
+            if guesses.iter().any(|it| matches!(it.of, Of::Class(_))) {
+                *self.left -= length;
+            } else {
+                *self.left_for_objects -= length;
+            }
             self.found.insert(node, guesses);
         }
     }
 
-    /// The only class whose instances have all members that the program uses of a parameter, if
-    /// nothing is known of that.
-    fn class(&self, symbol: SymbolId) -> Option<usize> {
+    /// The only class whose instances, or literals whose objects, have all members that the program
+    /// uses of a parameter, if nothing is known of that.
+    fn of(&self, symbol: SymbolId, length: usize) -> Option<Of> {
         let scoping = &self.module.scoping;
         let nodes = &self.module.nodes;
         if scoping.symbol_is_mutated(symbol) || !scoping.symbol_redeclarations(symbol).is_empty() {
@@ -475,17 +600,35 @@ impl<'a> Finder<'_, 'a> {
                 _ => {}
             }
         }
-        if called.iter().all(|it| is_common(it)) {
-            return None;
-        }
         let mut fitting = self.classes.iter().enumerate().filter(|(_, class)| {
             called.iter().all(|it| class.methods.contains(it.as_str()))
                 && read.iter().all(|it| {
                     class.fields.contains(it.as_str()) || class.methods.contains(it.as_str())
                 })
         });
-        let (class, _) = fitting.next()?;
-        fitting.next().is_none().then_some(class)
+        if let Some((class, _)) = fitting.next() {
+            let is_only = fitting.next().is_none();
+            let is_telling = !called.iter().all(|it| is_common(it));
+            return (is_only && is_telling).then_some(Of::Class(class));
+        }
+        let names = called.iter().chain(&read);
+        if length > LONGEST_FOR_OBJECTS.min(*self.left_for_objects)
+            || names.clone().all(|it| is_common_property(it))
+        {
+            return None;
+        }
+        let mut fitting = self.objects.iter().enumerate();
+        let mut fitting =
+            fitting.by_ref().filter(|(_, of)| names.clone().all(|it| of.names.contains(it.as_str())));
+        let (object, _) = fitting.next()?;
+        fitting.next().is_none().then_some(Of::Object(object))
+    }
+
+    /// Whether functions in one can have guesses of their own. What is known of their parameters
+    /// changes with an instance, whose methods get them.
+    fn is_open(&self, node: NodeId) -> bool {
+        let guesses = self.found.get(&node).into_iter().flatten();
+        guesses.into_iter().all(|it| matches!(it.of, Of::Object(_)))
     }
 
     fn is_unknown(&self, id: &IdentifierReference<'a>) -> bool {
@@ -504,20 +647,41 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
         if let Some(body) = &it.body
             && !flags.is_constructor()
         {
+            let body = Body::Statements(body);
             self.note(it.node_id.get(), it.scope_id(), &it.params, body);
         }
-        // What is known of the parameters of the functions in it changes with the guess.
-        if !self.found.contains_key(&it.node_id.get()) {
+        if self.is_open(it.node_id.get()) {
             walk::walk_function(self, it, flags);
         }
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        if let ArrowFunctionBody::FunctionBody(body) = &it.body {
+        let body = match &it.body {
+            ArrowFunctionBody::FunctionBody(body) => Some(Body::Statements(body)),
+            body => body.as_expression().map(Body::Expression),
+        };
+        if let Some(body) = body {
             self.note(it.node_id.get(), it.scope_id(), &it.params, body);
         }
-        if !self.found.contains_key(&it.node_id.get()) {
+        if self.is_open(it.node_id.get()) {
             walk::walk_arrow_function_expression(self, it);
+        }
+    }
+}
+
+/// What a function runs.
+#[derive(Clone, Copy)]
+enum Body<'e, 'a> {
+    Statements(&'e FunctionBody<'a>),
+    /// Of an arrow function that returns this.
+    Expression(&'e Expression<'a>),
+}
+
+impl Body<'_, '_> {
+    fn span(self) -> Span {
+        match self {
+            Self::Statements(it) => it.span,
+            Self::Expression(it) => it.span(),
         }
     }
 }
@@ -537,11 +701,20 @@ struct Copier<'s, 'a> {
     module: &'s Module<'a>,
     place: usize,
     classes: &'s [Candidate],
+    objects: &'s [Objects],
     found: FxHashMap<NodeId, Vec<Guess>>,
+    /// How many copied functions this is in.
+    depth: usize,
 }
 
 impl<'a> Copier<'_, 'a> {
-    fn copy(&self, node: NodeId, body: &mut FunctionBody<'a>) {
+    /// Has `body` run `copy` if the guesses for the function are right.
+    fn copy(
+        &self,
+        node: NodeId,
+        mut copy: ArenaVec<'a, Statement<'a>>,
+        body: &mut ArenaVec<'a, Statement<'a>>,
+    ) {
         let Some(guesses) = self.found.get(&node) else {
             return;
         };
@@ -551,25 +724,31 @@ impl<'a> Copier<'_, 'a> {
         let mut statements = Vec::new();
         let mut test: Option<Expression<'a>> = None;
         for it in guesses {
-            let class = &self.classes[it.class];
-            let variable = name(&instance_name(
-                &format!("{GUESSED}{}", it.name),
-                &class.name,
-            ));
+            let guessed = format!("{GUESSED}{}", it.name);
+            let (variable, right) = match it.of {
+                Of::Class(class) => {
+                    let class = &self.classes[class];
+                    let imported = imported(class);
+                    let is_here = class.place == self.place;
+                    let right = if is_here { &class.name } else { &imported };
+                    let right = Expression::new_identifier(SPAN, name(right), ast);
+                    (name(&instance_name(&guessed, &class.name)), right)
+                }
+                Of::Object(object) => {
+                    let names = &self.objects[object].text;
+                    let text = Str::from_str_in(&object_test(names), ast);
+                    let right = Expression::new_string_literal(SPAN, text, None, ast);
+                    (name(&object_name(&guessed, names)), right)
+                }
+            };
             let references = self.module.scoping.get_resolved_reference_ids(it.symbol);
             names.extend(references.iter().map(|it| (*it, variable)));
             let value = || Expression::new_identifier(SPAN, name(&it.name), ast);
-            let class = if class.place == self.place {
-                name(&class.name)
-            } else {
-                name(&imported(class))
-            };
-            let class = Expression::new_identifier(SPAN, class, ast);
             let is_one = Expression::new_binary_expression(
                 SPAN,
                 value(),
                 BinaryOperator::Instanceof,
-                class,
+                right,
                 ast,
             );
             test = Some(match test.take() {
@@ -590,35 +769,69 @@ impl<'a> Copier<'_, 'a> {
             ));
         }
         let Some(test) = test else { return };
-        let mut copy = body.statements.clone_in_with_semantic_ids(self.allocator);
         let mut renamer = Renamer { names };
         for it in &mut copy {
             renamer.visit_statement(it);
         }
-        // Without the ids of the original's nodes.
-        statements.extend(copy.iter().map(|it| it.clone_in(self.allocator)));
-        let original = body.statements.take_in(ast);
+        if self.depth == 0 {
+            // Without the ids of the original's nodes. Around this, others still have to be renamed.
+            statements.extend(copy.iter().map(|it| it.clone_in(self.allocator)));
+        } else {
+            statements.extend(copy);
+        }
+        let original = body.take_in(ast);
         let block = |it: ArenaVec<'a, Statement<'a>>| Statement::new_block_statement(SPAN, it, ast);
         let copied = block(ArenaVec::from_iter_in(statements, &ast.allocator()));
         let both = Statement::new_if_statement(SPAN, test, copied, Some(block(original)), ast);
-        body.statements = ArenaVec::from_iter_in([both], &ast.allocator());
+        *body = ArenaVec::from_iter_in([both], &ast.allocator());
+    }
+
+    /// Goes through the code of a function. If that is copied, only the copy has others in it.
+    fn go_through(
+        &mut self,
+        node: NodeId,
+        body: &mut ArenaVec<'a, Statement<'a>>,
+        walk: impl FnOnce(&mut Self, &mut ArenaVec<'a, Statement<'a>>),
+    ) {
+        if !self.found.contains_key(&node) {
+            walk(self, body);
+            return;
+        }
+        let mut copy = body.clone_in_with_semantic_ids(self.allocator);
+        self.depth += 1;
+        walk(self, &mut copy);
+        self.depth -= 1;
+        self.copy(node, copy, body);
     }
 }
 
 impl<'a> VisitMut<'a> for Copier<'_, 'a> {
-    fn visit_function(&mut self, it: &mut Function<'a>, flags: ScopeFlags) {
-        walk_mut::walk_function(self, it, flags);
+    fn visit_function(&mut self, it: &mut Function<'a>, _: ScopeFlags) {
+        self.visit_formal_parameters(&mut it.params);
         let node = it.node_id.get();
         if let Some(body) = &mut it.body {
-            self.copy(node, body);
+            self.go_through(node, &mut body.statements, Self::visit_statements);
         }
     }
 
     fn visit_arrow_function_expression(&mut self, it: &mut ArrowFunctionExpression<'a>) {
-        walk_mut::walk_arrow_function_expression(self, it);
+        self.visit_formal_parameters(&mut it.params);
         let node = it.node_id.get();
-        if let ArrowFunctionBody::FunctionBody(body) = &mut it.body {
-            self.copy(node, body);
+        if self.found.contains_key(&node)
+            && let Some(value) = it.body.as_expression_mut()
+        {
+            let ast = &self.ast;
+            let span = value.span();
+            let returned = Statement::new_return_statement(span, Some(value.take_in(ast)), ast);
+            let statements = ArenaVec::from_iter_in([returned], &ast.allocator());
+            let directives = ArenaVec::new_in(&ast.allocator());
+            it.body = ArrowFunctionBody::new_function_body(span, directives, statements, ast);
+        }
+        match &mut it.body {
+            ArrowFunctionBody::FunctionBody(body) => {
+                self.go_through(node, &mut body.statements, Self::visit_statements);
+            }
+            body => walk_mut::walk_arrow_function_body(self, body),
         }
     }
 }

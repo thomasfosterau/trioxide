@@ -4011,6 +4011,7 @@ fn find_structs<'a>(
         has_mocks,
         named_writes: NamedWrites::default(),
         claims: structs::Uses::default(),
+        wanted: structs::Wanted::default(),
     };
     structs::find(context, before)
 }
