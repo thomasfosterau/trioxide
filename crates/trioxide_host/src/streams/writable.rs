@@ -7,7 +7,8 @@ use trioxide_ecma::{
 };
 
 use super::{
-    Writable, emit, fail, failure, is_nullish, length_of, not_a_stream, note_error, readable_of,
+    Writable, emit, fail, failure, is_function, is_nullish, length_of, not_a_stream, note_error,
+    readable_of,
     state::{AfterWrite, Outstanding, Pending, WritableState},
     to_buffer, writable_of,
 };
@@ -32,10 +33,6 @@ enum Written {
     /// Whether there is room for more.
     Taken(bool),
     Failed(Value),
-}
-
-fn is_function(value: &Value) -> bool {
-    value.as_object().is_some_and(js::Object::is_callable)
 }
 
 /// `write(chunk, encoding, callback)`.

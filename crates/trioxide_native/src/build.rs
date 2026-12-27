@@ -795,6 +795,26 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/streams.rs"),
     ),
     (
+        "streams/finished.rs",
+        include_str!("../../trioxide_host/src/streams/finished.rs"),
+    ),
+    (
+        "streams/iterate.rs",
+        include_str!("../../trioxide_host/src/streams/iterate.rs"),
+    ),
+    (
+        "streams/operators.rs",
+        include_str!("../../trioxide_host/src/streams/operators.rs"),
+    ),
+    (
+        "streams/pipe.rs",
+        include_str!("../../trioxide_host/src/streams/pipe.rs"),
+    ),
+    (
+        "streams/pipeline.rs",
+        include_str!("../../trioxide_host/src/streams/pipeline.rs"),
+    ),
+    (
         "streams/readable.rs",
         include_str!("../../trioxide_host/src/streams/readable.rs"),
     ),
