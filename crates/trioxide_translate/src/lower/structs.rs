@@ -815,12 +815,18 @@ impl<'a> Lowerer<'_, 'a> {
         let Type::Instance(ty) = ty else {
             return None;
         };
-        if !self.module.analysis.arrays.contains(&variable) {
+        let analysis = &self.module.analysis;
+        let is_constant = analysis.arrays.contains(&variable);
+        if !is_constant && !analysis.local_lists.contains(&variable) {
             return None;
         }
         let element = self.representation(stored_element(self.structure(ty.of).0.element()?));
         let elements = literal.strip_prefix(&self.maker(ty.of))?;
-        Some(format!("js::Items::<{element}, _>::new{elements}"))
+        Some(if is_constant {
+            format!("js::Items::<{element}, _>::new{elements}")
+        } else {
+            format!("js::Local::<{element}>::new{elements}")
+        })
     }
 
     /// Values for a list, in the representation that stores them.

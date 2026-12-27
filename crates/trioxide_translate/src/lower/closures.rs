@@ -525,7 +525,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 Passed::Instance => {
                     let this = self.receiver_of(self.own_frame())?;
-                    format!("this: &{}<{}>,", this.of.instance(), self.type_name(this.of))
+                    format!(
+                        "this: &{}<{}>,",
+                        this.of.instance(),
+                        self.type_name(this.of)
+                    )
                 }
             };
             let returns = self.representation(fields[0]);

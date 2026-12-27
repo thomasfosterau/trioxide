@@ -8,11 +8,7 @@
 //! [`Small`] has the methods of [`Instance`](crate::Instance), and [`NullableSmall`] those of [`Nullable`], so
 //! that code which uses them looks the same.
 
-use std::{
-    cell::Cell,
-    mem::ManuallyDrop,
-    ops::Deref,
-};
+use std::{cell::Cell, mem::ManuallyDrop, ops::Deref};
 
 use crate::{
     Completion, Nullable, Throw, Value,

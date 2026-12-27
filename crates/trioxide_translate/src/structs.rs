@@ -63,9 +63,9 @@ use oxc_ast::ast::{
     LogicalExpression, MethodDefinition, NewExpression, NewTarget, ObjectExpression,
     ObjectPropertyKind, PrivateFieldExpression, PrivateInExpression, Program, PropertyKey,
     ReturnStatement, SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression,
-    Super, SwitchStatement, TaggedTemplateExpression, TemplateLiteral, ThisExpression, ThrowStatement, TryStatement,
-    UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement,
-    YieldExpression,
+    Super, SwitchStatement, TaggedTemplateExpression, TemplateLiteral, ThisExpression,
+    ThrowStatement, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
+    VariableDeclarator, WhileStatement, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping};

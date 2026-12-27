@@ -204,7 +204,7 @@ pub use self::{
         native_method, prototype_for, set_error_code, shared_symbol,
     },
     list::{
-        Elements, JoinedText, List, ListIteration, ListKey, ListPart, OptionalBigInt,
+        Elements, JoinedText, List, ListIteration, ListKey, ListPart, Local, OptionalBigInt,
         OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, added, array_length,
         is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
     },
