@@ -12,9 +12,12 @@ use oxc_span::{SourceType, Span};
 use rustc_hash::FxHashMap;
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
-use trioxide_types::{OracleInput, SourceText, Type, TypeOracle, default_oracle};
+use trioxide_types::{OracleInput, SourceText, Type, TypeOracle, Written, default_oracle};
 
-use crate::declared_names::trusted_names;
+use crate::{
+    calculated_names::Target,
+    declared_names::{trusted_names, trusted_targets},
+};
 
 /// TypeScript's errors that say that a value isn't of the type that something is declared to have,
 /// or can be `null` where the types say it can't.
@@ -35,10 +38,16 @@ struct Original {
     lines: Lines,
     /// Where the names are of the variables and functions whose types can be trusted.
     names: FxHashMap<u32, Span>,
+    /// The assignments to properties whose names are calculated, by where they start.
+    targets: FxHashMap<u32, Vec<Target>>,
 }
 
 /// Where the names in a module that a bundler made come from.
-struct Bundle(FxHashMap<u32, (usize, Span)>);
+struct Bundle {
+    names: FxHashMap<u32, (usize, Span)>,
+    /// The same for what is assigned properties whose names are calculated.
+    targets: FxHashMap<u32, (usize, Vec<Target>)>,
+}
 
 impl Originals {
     /// Finds the files of the modules that have source maps, if there are any.
@@ -85,7 +94,8 @@ impl Originals {
             })
             .collect();
         for bundle in bundles.values_mut() {
-            bundle.0.retain(|_, (file, _)| !is_wrong[*file]);
+            bundle.names.retain(|_, (file, _)| !is_wrong[*file]);
+            bundle.targets.retain(|_, (file, _)| !is_wrong[*file]);
         }
         Some(Self { oracle, bundles })
     }
@@ -93,8 +103,18 @@ impl Originals {
     /// The type that the variable or function whose name is at `span` in a bundled module is
     /// declared to have.
     pub fn symbol_type_at(&mut self, module: ModuleId, span: Span) -> Option<Type> {
-        let (file, original) = *self.bundles.get(&module)?.0.get(&span.start)?;
+        let (file, original) = *self.bundles.get(&module)?.names.get(&span.start)?;
         self.oracle.symbol_type_at(id(file), original)
+    }
+
+    /// What an assignment in a bundled module can reach by the types of the original.
+    pub fn written_at(&mut self, module: ModuleId, target: &Target) -> Option<Written> {
+        let bundle = self.bundles.get(&module)?;
+        let (file, originals) = bundle.targets.get(&target.span.start)?;
+        // Several can start in one place: `a[b][c] = d[e] = f`.
+        let mut same = originals.iter().filter(|it| it.path == target.path);
+        let original = same.next()?;
+        self.oracle.written_at(id(*file), original.span)
     }
 
     /// Whether the module has original files.
@@ -136,12 +156,17 @@ impl Original {
         }
         let names = trusted_names(program);
         let names = names.into_iter().map(|it| (it.start, it)).collect();
+        let mut targets: FxHashMap<u32, Vec<Target>> = FxHashMap::default();
+        for target in trusted_targets(program) {
+            targets.entry(target.span.start).or_default().push(target);
+        }
         let lines = Lines::of(&source);
         Some(Self {
             path,
             source,
             lines,
             names,
+            targets,
         })
     }
 }
@@ -172,22 +197,41 @@ impl Bundle {
             })
             .collect();
         let lines = Lines::of(&module.source);
-        let places = map.get_tokens().filter_map(|token| {
-            let index = (*known.get(token.get_source_id()? as usize)?)?;
+        let mut names = FxHashMap::default();
+        let mut targets = FxHashMap::default();
+        for token in map.get_tokens() {
+            let Some((from, index, to)) = (|| {
+                let index = (*known.get(token.get_source_id()? as usize)?)?;
+                let file = &files[index];
+                let from =
+                    lines.offset(&module.source, token.get_dst_line(), token.get_dst_col())?;
+                let to =
+                    file.lines
+                        .offset(&file.source, token.get_src_line(), token.get_src_col())?;
+                Some((from, index, to))
+            })() else {
+                continue;
+            };
             let file = &files[index];
-            let from = lines.offset(&module.source, token.get_dst_line(), token.get_dst_col())?;
-            let to = file
-                .lines
-                .offset(&file.source, token.get_src_line(), token.get_src_col())?;
-            let original = *file.names.get(&to)?;
-            let name = original.source_text(&file.source);
-            let is_same = token
-                .get_name_id()
-                .is_some_and(|id| map.get_name(id) == Some(name))
-                || is_renamed(name, &module.source[from as usize..]);
-            is_same.then_some((from, (index, original)))
-        });
-        Some(Self(places.collect()))
+            if let Some(found) = file.targets.get(&to) {
+                // Some start a statement before the spaces of its line.
+                let rest = &module.source[from as usize..];
+                let spaces = rest.len() - rest.trim_start().len();
+                let start = from + u32::try_from(spaces).unwrap_or_default();
+                targets.insert(start, (index, found.clone()));
+            }
+            if let Some(&original) = file.names.get(&to) {
+                let name = original.source_text(&file.source);
+                let is_same = token
+                    .get_name_id()
+                    .is_some_and(|id| map.get_name(id) == Some(name))
+                    || is_renamed(name, &module.source[from as usize..]);
+                if is_same {
+                    names.insert(from, (index, original));
+                }
+            }
+        }
+        Some(Self { names, targets })
     }
 }
 

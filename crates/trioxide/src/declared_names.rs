@@ -4,7 +4,7 @@
 //! its variables before them, which the passes keep: `amount: number` becomes `amount$trioxide_n`.
 //! `trioxide_translate::declared` reads these names. For results, there are directives.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::RefCell};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -30,11 +30,15 @@ use trioxide_common::ModuleId;
 use trioxide_project::Module;
 use trioxide_translate::{
     OBJECTS, any_receiver, instance_name, instance_result, letter_of, letter_of_class,
-    primitive_result, typed_fields, typed_name, typed_property,
+    primitive_result, typed_fields, typed_name, typed_property, written_key,
 };
-use trioxide_types::{ClassId, Type, TypeOracle, is_primitive_property};
+use trioxide_types::{ClassId, Type, TypeOracle, Written, is_primitive_property};
 
-use crate::{declared_properties::Doubts, originals::Originals};
+use crate::{
+    calculated_names::{self, Target},
+    declared_properties::Doubts,
+    originals::Originals,
+};
 
 /// The classes whose instances nothing else can stand in for, by their names: those with private
 /// members. None if the program makes proxies that could.
@@ -217,10 +221,17 @@ pub(crate) fn describe_variables(
     if !source_type.is_typescript() {
         return None;
     }
-    describe(source, source_type, Some(classes), &mut |at| match at {
-        At::Name(span) => oracle.symbol_type_at(module, span),
-        At::Value(span) => oracle.type_at(module, span),
-    })
+    let oracle = RefCell::new(oracle);
+    describe(
+        source,
+        source_type,
+        Some(classes),
+        &mut |at| match at {
+            At::Name(span) => oracle.borrow_mut().symbol_type_at(module, span),
+            At::Value(span) => oracle.borrow_mut().type_at(module, span),
+        },
+        &|target| oracle.borrow_mut().written_at(module, target.span),
+    )
 }
 
 /// The same for a module that a bundler made.
@@ -233,10 +244,17 @@ pub(crate) fn describe_bundled(
     if !originals.has(module) {
         return None;
     }
-    describe(source, source_type, None, &mut |at| match at {
-        At::Name(span) => originals.symbol_type_at(module, span),
-        At::Value(_) => None,
-    })
+    let originals = RefCell::new(originals);
+    describe(
+        source,
+        source_type,
+        None,
+        &mut |at| match at {
+            At::Name(span) => originals.borrow_mut().symbol_type_at(module, span),
+            At::Value(_) => None,
+        },
+        &|target| originals.borrow_mut().written_at(module, target),
+    )
 }
 
 /// What has a type.
@@ -253,6 +271,7 @@ fn describe(
     source_type: SourceType,
     classes: Option<&Classes>,
     type_at: &mut dyn FnMut(At) -> Option<Type>,
+    written_at: &dyn Fn(&Target) -> Option<Written>,
 ) -> Option<String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
@@ -389,6 +408,16 @@ fn describe(
             }
         }
     }
+    // In a bundle, the original file says which types can be trusted.
+    let is_trusted = |it: &Expression<'_>, has_path: bool| {
+        classes.is_none() || finder.is_trusted(it, has_path, source)
+    };
+    for target in calculated_names::find(&parsed.program, &is_trusted) {
+        if let Some(call) = written_at(&target).as_ref().and_then(written_key) {
+            places.push((target.key.start, String::new(), call));
+            places.push((target.key.end, String::new(), ")".to_owned()));
+        }
+    }
     let marks = finder.any_receivers.iter();
     places.extend(marks.map(|start| (*start, String::new(), any_receiver())));
     places.sort_unstable();
@@ -429,6 +458,16 @@ pub(crate) fn trusted_names(program: &Program<'_>) -> Vec<Span> {
         })
         .map(|it| scoping.symbol_span(it));
     variables.chain(results.map(|it| it.name)).collect()
+}
+
+/// The assignments of a program to properties whose names it calculates, of objects whose declared
+/// types can be trusted.
+pub(crate) fn trusted_targets(program: &Program<'_>) -> Vec<Target> {
+    let semantic = SemanticBuilder::new().build(program).semantic;
+    let finder = Finder::of(program, semantic.scoping());
+    let is_trusted =
+        |it: &Expression<'_>, has_path: bool| finder.is_trusted(it, has_path, program.source_text);
+    calculated_names::find(program, &is_trusted)
 }
 
 /// Whether only objects, `null` and `undefined` are of a type.
@@ -663,6 +702,24 @@ impl Finder<'_> {
     /// Whether a function returns primitive values of the type that it is declared to return.
     fn is_known(&self, result: &ResultOf) -> bool {
         result.guesses.are_none() && !self.doubted_results.contains(&result.name)
+    }
+
+    /// Whether this is a variable that holds what it is declared to hold. `{} as Errors` is a new
+    /// object, whatever its type says. And while `state as Record<string, string>` is a way to assign
+    /// any property of `state`, nobody declares another type for the sake of `other.errors[key]`.
+    fn is_trusted(&self, it: &Expression<'_>, has_path: bool, source: &str) -> bool {
+        let Expression::Identifier(id) = it else {
+            return false;
+        };
+        self.symbol(id).is_some_and(|symbol| {
+            let guesses = self.guesses.get(&symbol);
+            !self.doubted.contains(&symbol)
+                && (has_path
+                    || guesses.is_none_or(|it| {
+                        let mut casts = it.casts.iter();
+                        !it.has_others && casts.all(|it| it.source_text(source) == "{}")
+                    }))
+        })
     }
 
     fn doubt(&mut self, it: &Expression<'_>) {
