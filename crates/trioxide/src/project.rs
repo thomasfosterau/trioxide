@@ -27,6 +27,7 @@ use crate::{
     originals::Originals,
     own_iterators,
     pipeline::{ModuleCompiler, ModuleSource},
+    plainer,
     report::ModuleReport,
 };
 
@@ -544,8 +545,11 @@ impl Project {
         project.replace_sources(functions);
         let loops = iterated::declare(project.graph.modules());
         project.replace_sources(loops);
+        let parts = plainer::declare_parts(project.graph.modules());
+        project.replace_sources(parts);
         let copies = omitted::declare(project.graph.modules());
         project.replace_sources(copies);
+        named_keys::split(&mut project.graph, named_keys::For::Lists);
         function_values::declare(&mut project.graph);
         project.analyse();
         let has_types = project.describe_types();
@@ -609,7 +613,7 @@ impl Project {
 
     /// Copies functions for the names of properties that they get. Returns whether there are any.
     fn name_keys(&mut self) -> bool {
-        named_keys::split(&mut self.graph)
+        named_keys::split(&mut self.graph, named_keys::For::Keys)
     }
 
     /// Copies small functions into the modules that call them. Returns whether there are any.
@@ -631,6 +635,10 @@ impl Project {
         }
         let generators = own_iterators::declare(&mut *self.oracle, self.graph.modules());
         if self.replace_sources(generators) {
+            self.analyse();
+        }
+        let same = plainer::declare_comparisons(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(same) {
             self.analyse();
         }
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());

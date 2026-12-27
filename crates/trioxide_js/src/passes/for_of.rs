@@ -42,7 +42,7 @@ use trioxide_types::Type;
 
 use super::{
     Decisions, Position,
-    arrays::{Kept, NamesIn, prove_array},
+    arrays::{Kept, NamesIn, ObjectNames, prove_array},
     track_position,
     util::{Query, never_nullish},
 };
@@ -51,7 +51,8 @@ use crate::{Pass, PassContext};
 /// PLAN §4 pass 7 (`"for-of"`).
 pub struct ForOf {
     /// Whether the output is for `trioxide native`, which goes through the parts of
-    /// `text.split(separator)` and the names of `Object.keys(object)` without a list.
+    /// `text.split(separator)` and the names of `Object.keys(object)` without a list, or once for
+    /// each property that the object is known to have.
     pub is_native: bool,
 }
 
@@ -67,6 +68,7 @@ impl Pass for ForOf {
         };
         let mut visitor = Visitor {
             query,
+            object_names: ObjectNames::new(program, self.is_native),
             kept: Kept::new(program, ctx.keep, query),
             position: Position::default(),
             decisions: Decisions::new(self.name()),
@@ -85,6 +87,7 @@ impl Pass for ForOf {
 
 struct Visitor<'f> {
     query: Query<'f>,
+    object_names: ObjectNames,
     kept: Kept,
     position: Position,
     decisions: Decisions,
@@ -173,6 +176,10 @@ impl<'a> Visitor<'_> {
             return;
         }
         let span = for_of.span;
+        if self.object_names.has(&for_of.right, ctx.scoping()) {
+            self.decisions.skipped(span, ObjectNames::REASON);
+            return;
+        }
         if self.is_native && gives_texts(&for_of.right) {
             self.decisions
                 .skipped(span, "native code goes through the texts without a list");

@@ -127,14 +127,10 @@ impl<'a> Walker<'_, '_, 'a> {
             parameter_field(0),
             Assigned::Known(Type::Any),
         );
-        let given = Slot::Field(self.kind(settler.resolve), parameter_field(0));
-        let given = Self::awaited_result(self.slot(given));
-        if self.is_checking && given.class.is_some_and(|it| self.has_then(it)) {
-            self.drop_class(given.class);
-        }
-        let result = Slot::Field(self.kind(settler.promise), RESULT);
-        self.join(result, given);
-        self.check_fits(given, result, true);
+        self.pass_field(
+            (settler.resolve, parameter_field(0)),
+            (settler.promise, RESULT),
+        );
         if self.is_checking {
             let settler = settler.map(|it| self.kind(it));
             self.evaluated.extend(settler.all());
@@ -152,10 +148,7 @@ impl<'a> Walker<'_, '_, 'a> {
     ) {
         for ((module, node), settler) in &self.settlers {
             let settler = settler.map(|it| ids[&self.kind(it)]);
-            let (structs, values) = &mut found[*module];
-            structs.settlers.insert(*node, settler);
-            let given = Assigned::Field(settler.resolve, parameter_field(0));
-            values.push((settler.promise, RESULT, given));
+            found[*module].0.settlers.insert(*node, settler);
         }
     }
 }

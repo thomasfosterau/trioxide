@@ -334,6 +334,25 @@ impl<'a> Walker<'_, '_, 'a> {
         self.turn_literals(self.literals_of(kind))
     }
 
+    /// The names of what the literals of a dictionary give it, if all of those had the same before
+    /// they turned out to be one.
+    pub(super) fn turned_names(&self, kind: usize) -> Vec<String> {
+        let mut all = self.literals_of(kind).into_iter().map(|literal| {
+            let mut turned = self.literals.turned.iter();
+            let (_, form, names) = turned.find(|it| it.0 == literal)?;
+            names.as_ref().filter(|_| *form == Form::Object)
+        });
+        let first = all
+            .next()
+            .flatten()
+            .filter(|_| self.form(kind) == Form::Record);
+        let Some(first) = first.filter(|first| all.all(|it| it == Some(first))) else {
+            return Vec::new();
+        };
+        let names = first.iter().map(|name| self.literals.field_name(*name));
+        names.collect()
+    }
+
     /// The literals of a kind.
     pub(super) fn literals_of(&self, kind: usize) -> Vec<usize> {
         let first = self.context.candidates.len();

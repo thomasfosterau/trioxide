@@ -146,6 +146,13 @@ impl<'a> Lowerer<'_, 'a> {
             .map(super::expression::argument_expression)
             .collect();
         let operands = self.operands(&arguments);
+        if function.rust == "object_is"
+            && let [left, right] = &operands[..]
+            && [left, right].iter().all(|it| it.ty == Type::Number)
+        {
+            let (left, right) = (&left.code, &right.code);
+            return Some(Ex::boolean(format!("js::same_number({left}, {right})")).simple());
+        }
         let is_generic = matches!(function.rust, "object_has_own" | "has_own_property");
         let as_argument = |(index, it): (usize, &Ex)| {
             if is_generic && index == 1 {
