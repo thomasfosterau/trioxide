@@ -15,7 +15,10 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Ex, Lowerer, holder_of};
+use super::{
+    Ex, Lowerer, holder_of,
+    list_views::{Index, ListUse},
+};
 use crate::{
     analysis::{Elements, FrameId, Type},
     bigints::Width,
@@ -23,10 +26,12 @@ use crate::{
 
 /// What holds a typed array.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Home {
+pub(super) enum Home {
     Variable(SymbolId),
     /// A field of what this variable holds, or of `this`.
     Field(Option<SymbolId>, String),
+    /// An element of the list that this holds.
+    Row(Box<Self>, Index),
 }
 
 /// A variable for the elements of a typed array, or the bytes of a `DataView`.
@@ -46,15 +51,17 @@ pub(super) struct Items {
 
 /// What a loop does, if it runs no code but its own.
 #[derive(Default)]
-struct Uses<'e, 'a> {
+pub(super) struct Uses<'e, 'a> {
     /// The typed arrays whose elements or length it uses, and the `DataView`s, which have none.
     arrays: Vec<(Home, &'e Expression<'a>, Option<Elements>)>,
     /// Whether it calls functions of the program.
-    has_calls: bool,
+    pub(super) has_calls: bool,
     /// The variables that it declares or assigns.
-    written: Vec<SymbolId>,
+    pub(super) written: Vec<SymbolId>,
     /// The names of the fields that it assigns.
-    fields: Vec<String>,
+    pub(super) fields: Vec<String>,
+    /// The elements of lists that it uses.
+    pub(super) lists: Vec<ListUse<'e, 'a>>,
 }
 
 impl<'a> Lowerer<'_, 'a> {
@@ -77,30 +84,15 @@ impl<'a> Lowerer<'_, 'a> {
         Some(&view.name)
     }
 
-    /// If this is a loop that uses typed arrays and runs no code but its own, opens a block that
-    /// has their elements at hand, and returns how many arrays there are.
-    pub(super) fn view_arrays(
-        &mut self,
-        statement: &Statement<'a>,
-        out: &mut String,
-    ) -> Option<usize> {
-        if !matches!(
-            statement,
-            Statement::ForStatement(_)
-                | Statement::WhileStatement(_)
-                | Statement::DoWhileStatement(_)
-        ) {
-            return None;
-        }
-        let mut uses = Uses::default();
-        if !self.runs_alone(statement, &mut uses) {
-            return None;
-        }
+    /// Opens a block that has the elements of the typed arrays at hand which a loop uses that runs
+    /// no code but its own, and returns how many arrays there are.
+    pub(super) fn view_arrays(&mut self, uses: Uses<'_, 'a>, out: &mut String) -> Option<usize> {
         let Uses {
             mut arrays,
             has_calls,
             written,
             fields,
+            ..
         } = uses;
         let is_kept = |home: &Home| match home {
             // A function could assign them.
@@ -114,6 +106,7 @@ impl<'a> Lowerer<'_, 'a> {
             Home::Field(object, name) => {
                 object.is_none_or(|object| !written.contains(&object)) && !fields.contains(name)
             }
+            Home::Row(..) => false,
         };
         if !arrays.iter().all(|(home, ..)| is_kept(home)) {
             return None;
@@ -195,7 +188,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// What holds the typed array that an expression evaluates to.
-    fn home(&self, array: &Expression<'a>) -> Option<Home> {
+    pub(super) fn home(&self, array: &Expression<'a>) -> Option<Home> {
         let (object, name) = match array.get_inner_expression() {
             Expression::Identifier(id) => return self.settled(id).map(Home::Variable),
             Expression::StaticMemberExpression(it) if !it.optional => {
@@ -217,7 +210,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The variable that this reads, if it surely has a value by then.
-    fn settled(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
+    pub(super) fn settled(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
         let symbol = self.symbol(id)?;
         let variable = self.variable(symbol)?;
         (!variable.is_checked).then_some(symbol)
@@ -230,7 +223,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Whether a statement runs no code but its own, or only as the last thing in the loop. Notes
     /// what it uses.
-    fn runs_alone<'e>(&self, it: &'e Statement<'a>, uses: &mut Uses<'e, 'a>) -> bool {
+    pub(super) fn runs_alone<'e>(&self, it: &'e Statement<'a>, uses: &mut Uses<'e, 'a>) -> bool {
         let expression = |it: &'e Expression<'a>, uses: &mut _| self.calculates(it, uses);
         match it {
             Statement::EmptyStatement(_)
@@ -297,7 +290,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether an expression runs no code of the program and changes no typed array's length.
-    fn calculates<'e>(&self, it: &'e Expression<'a>, uses: &mut Uses<'e, 'a>) -> bool {
+    pub(super) fn calculates<'e>(&self, it: &'e Expression<'a>, uses: &mut Uses<'e, 'a>) -> bool {
         let expression = it.get_inner_expression();
         match expression {
             Expression::NumericLiteral(_)
@@ -470,7 +463,10 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let item = match self.type_of(object) {
                     Type::String if !is_assigned => Type::OptionalString,
-                    _ => self.module.analysis.list(object)?.1,
+                    _ => {
+                        self.uses_list(object, &it.expression, uses, is_assigned)?;
+                        self.module.analysis.list(object)?.1
+                    }
                 };
                 return self.calculates(object, uses).then_some(item);
             }

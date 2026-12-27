@@ -88,21 +88,36 @@ fn sieve_direct(limit: i64) -> js::Completion<js::Instance<List_3>> {
                 }
                 primes.push(js::OptionalNumber::from((i as f64)))?;
                 {
-                    let mut j = (i as f64) * (i as f64);
-                    while j <= (limit as f64) {
-                        {
+                    let mut items = js::Viewed::view(&composite);
+                    {
+                        let mut j = (i as f64) * (i as f64);
+                        while j <= (limit as f64) {
                             {
-                                let index = j;
-                                (&composite)
-                                    .set_at(
-                                        index,
-                                        js::OptionalNumber::from(
-                                            (&composite).at(index).number() + 1.0,
-                                        ),
-                                    );
-                            };
+                                {
+                                    let index = j;
+                                    {
+                                        let (key, item) = (
+                                            index,
+                                            js::OptionalNumber::from(
+                                                ({
+                                                    let key = index;
+                                                    match items.at(key) {
+                                                        Some(item) => item,
+                                                        None => js::Viewed::at_again(&composite, key)?,
+                                                    }
+                                                })
+                                                    .number() + 1.0,
+                                            ),
+                                        );
+                                        if !items.put(key, item) {
+                                            js::Viewed::put_again(&composite, key, item)?;
+                                            items = js::Viewed::view_again(&composite);
+                                        }
+                                    }
+                                };
+                            }
+                            j += (i as f64);
                         }
-                        j += (i as f64);
                     }
                 }
             }

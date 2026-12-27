@@ -16,6 +16,7 @@ use super::{
     Destructured, Ex, Exits, Jump, Kind, Lender, Lowerer,
     collections::Iteration,
     expression::returned,
+    list_views::Opened,
     quote,
     shared_rounds::SharedRounds,
     strings::unit_as,
@@ -109,11 +110,15 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn labelled(&mut self, statement: &Statement<'a>, mut labels: Vec<String>, out: &mut String) {
         let strings = self.view_strings(statement, out);
-        let arrays = self.view_arrays(statement, out);
-        if strings.is_some() || arrays.is_some() {
+        let Opened { arrays, lists } = self.view_elements(statement, out);
+        if strings.is_some() || arrays.is_some() || lists.is_some() {
             self.unviewed(statement, labels, out);
             if let Some(count) = arrays {
                 self.array_views.truncate(self.array_views.len() - count);
+                out.push_str("}\n");
+            }
+            if let Some(count) = lists {
+                self.list_views.truncate(self.list_views.len() - count);
                 out.push_str("}\n");
             }
             if let Some(count) = strings {
@@ -136,15 +141,27 @@ impl<'a> Lowerer<'_, 'a> {
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
             Statement::WhileStatement(it) => {
                 let id = self.id();
-                let test = self.condition(&it.test);
+                let mut covers = String::new();
+                let covered = self.cover_rounds(&it.test, None, &it.body, &mut covers);
+                let test = match &covered {
+                    Some(covered) => covered.test.clone(),
+                    None => self.condition(&it.test),
+                };
                 let (body, is_labelled) = self.loop_body(id, labels, None, |this, out| {
                     this.statement(&it.body, out);
                 });
                 let label = label(id, is_labelled);
-                let _ = if test == "true" {
-                    writeln!(out, "{label}loop {{ {body} }}")
+                let code = if test == "true" {
+                    format!("{label}loop {{ {body} }}\n")
                 } else {
-                    writeln!(out, "{label}while {test} {{ {body} }}")
+                    format!("{label}while {test} {{ {body} }}\n")
+                };
+                let is_covered = covered.is_some();
+                let code = self.covered_loop(covered.as_ref(), code);
+                let _ = if is_covered {
+                    writeln!(out, "{{ {covers} {code} }}")
+                } else {
+                    write!(out, "{code}")
                 };
             }
             Statement::DoWhileStatement(it) => {
@@ -520,7 +537,14 @@ impl<'a> Lowerer<'_, 'a> {
         let is_shared = self.is_shared;
         self.is_shared |= rounds.is_some();
         let id = self.id();
-        let test = it.test.as_ref().map(|test| self.condition(test));
+        let covered = it
+            .test
+            .as_ref()
+            .and_then(|test| self.cover_rounds(test, it.update.as_ref(), &it.body, out));
+        let test = match &covered {
+            Some(covered) => Some(covered.test.clone()),
+            None => it.test.as_ref().map(|test| self.condition(test)),
+        };
         let mut update = String::new();
         for name in shared {
             let _ = writeln!(update, "{name} = {name}.copy();");
@@ -546,6 +570,7 @@ impl<'a> Lowerer<'_, 'a> {
             None => writeln!(on_one_thread, "{label}loop {{ {body} {update} }}"),
         };
         self.is_shared = is_shared;
+        let on_one_thread = self.covered_loop(covered.as_ref(), on_one_thread);
         match rounds {
             Some(SharedRounds {
                 open,

@@ -7,7 +7,7 @@ use std::{
     ptr,
 };
 
-use super::{Contents, ListElement, ListKey};
+use super::{Contents, ListElement, ListKey, held::ListView};
 
 /// The elements of a list.
 ///
@@ -95,6 +95,20 @@ impl<T: ListElement> Elements<T> {
     #[inline]
     pub(super) fn count(&self) -> usize {
         self.count.get()
+    }
+
+    /// Where they are now, for a loop. Even with holes, those at the start stay where `first` says.
+    #[inline]
+    pub(super) fn view(&self) -> ListView<T>
+    where
+        T: Copy,
+    {
+        let count = self.count.get();
+        ListView {
+            first: self.first.get(),
+            count,
+            is_whole: count > 0 || self.borrow().sparse.is_none(),
+        }
     }
 
     /// The contents, for reading them.

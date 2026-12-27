@@ -17,6 +17,7 @@ mod globals;
 mod integers;
 mod iterables;
 mod json;
+mod list_views;
 mod records;
 mod runs;
 mod scripts;
@@ -1039,6 +1040,10 @@ struct Lowerer<'g, 'a> {
     views: Vec<views::View>,
     /// The typed arrays whose elements the loops around here have at hand.
     array_views: Vec<array_views::ArrayView>,
+    /// The same for lists.
+    list_views: Vec<list_views::ListView>,
+    /// What is known of the lists in the loops around here.
+    rounds: Vec<list_views::Rounds>,
     /// Whether several threads could run what is lowered.
     is_shared: bool,
     /// The variables that hold a code unit for a String of at most one, and whether they are the
@@ -1308,6 +1313,8 @@ pub fn program(
             is_in_class: false,
             views: Vec::new(),
             array_views: Vec::new(),
+            list_views: Vec::new(),
+            rounds: Vec::new(),
             is_shared: false,
             units: FxHashMap::default(),
             borrowed: FxHashSet::default(),

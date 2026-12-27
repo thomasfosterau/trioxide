@@ -17,7 +17,7 @@ use oxc_syntax::{
 
 use super::{
     Body, Ex, Integer, Kind, Lasts, Lender, Lowerer, Stored, argument_expressions,
-    expression::returned, quote, tag_of, undefined,
+    expression::returned, list_views::ElementView, quote, tag_of, undefined,
 };
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
@@ -519,6 +519,8 @@ pub(super) struct ElementAccess {
     /// The index, as an `f64` or `js::OptionalNumber`, or the name, as a `&js::JsString`.
     pub index: String,
     pub is_record: bool,
+    /// Where the elements are, if a loop has them at hand.
+    pub view: Option<ElementView>,
 }
 
 impl ElementAccess {
@@ -530,6 +532,9 @@ impl ElementAccess {
     /// The code for that, in the representation that the list stores.
     fn read(&self, list: &str) -> String {
         let index = &self.index;
+        if let Some(view) = &self.view {
+            return view.get(index);
+        }
         if self.is_record {
             return format!("{list}.property({index})?");
         }
@@ -555,6 +560,9 @@ impl ElementAccess {
 
     /// Reads the element of a list where that is stored.
     pub(super) fn read_from(&self, list: &Ex) -> Ex {
+        if self.view.is_some() {
+            return self.get("");
+        }
         let around = list.place();
         let element = stored_element(self.element);
         let look = if self.is_record {
@@ -574,6 +582,9 @@ impl ElementAccess {
         let index = &self.index;
         let check = if self.list.is_nullable { "?" } else { "" };
         let value = value.represented_as(stored_element(self.element));
+        if let Some(view) = &self.view {
+            return view.set(index, &value);
+        }
         if self.is_record {
             return format!("{list}.set_property({index}, {value})?;");
         }
@@ -777,13 +788,14 @@ impl<'a> Lowerer<'_, 'a> {
             || !self.is_quiet(&one.object)
             || !self.is_plain(&one.expression)
             || !self.is_plain(&other.expression)
+            || self.is_viewed(&one.object)
         {
             return None;
         }
         let list = self.expression(&one.object);
         let (i, j) = (
-            self.list_index(&one.expression),
-            self.list_index(&other.expression),
+            self.list_index(&one.expression).0,
+            self.list_index(&other.expression).0,
         );
         let around = list.place();
         let swap = around.wrap(&format!("{}.swap({i}, {j})", around.place));
@@ -1037,26 +1049,32 @@ impl<'a> Lowerer<'_, 'a> {
         list.is_nullable &= !it.optional;
         let mut object = self.object_of(&it.object, it.optional);
         self.keep(&mut object, &[&it.expression]);
-        let index = if is_record {
-            self.record_key(list, &it.expression)
+        let (index, is_whole) = if is_record {
+            (self.record_key(list, &it.expression), false)
         } else {
             self.list_index(&it.expression)
+        };
+        let view = if is_record || it.optional {
+            None
+        } else {
+            self.element_view(&it.object, &it.expression, is_whole)
         };
         let access = ElementAccess {
             list,
             element,
             index,
             is_record,
+            view,
         };
         Some((object, access))
     }
 
-    /// The index of an element.
-    pub(super) fn list_index(&mut self, index: &Expression<'a>) -> String {
+    /// The index of an element, and whether that is an `i64`.
+    pub(super) fn list_index(&mut self, index: &Expression<'a>) -> (String, bool) {
         let index = self.expression(index);
         match index.ty {
-            Type::Number => index.index(),
-            _ => index.optional_index(),
+            Type::Number => (index.index(), index.is_counted()),
+            _ => (index.optional_index(), false),
         }
     }
 
@@ -1109,7 +1127,7 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         }
         let (list, _) = self.module.analysis.list(&it.right)?;
-        let index = self.list_index(&it.left);
+        let (index, _) = self.list_index(&it.left);
         let right = self.expression(&it.right);
         let check = if list.is_nullable { "?" } else { "" };
         let code = format!(
@@ -1146,6 +1164,12 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(count);
         }
         self.module.analysis.list(&it.object)?;
+        if it.property.name == "length"
+            && !it.optional
+            && let Some(length) = self.viewed_length(&it.object)
+        {
+            return Some(Ex::integer(Integer::Unsigned(length)));
+        }
         let object = self.object_of(&it.object, it.optional);
         let around = object.place();
         let list = Ex {
