@@ -122,7 +122,10 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn note_read(&mut self, it: &StaticMemberExpression<'a>) {
         if self.is_checking && self.can_be_boxed(self.ty(&it.object)) {
             self.boxes.read.insert(it.property.name.as_str());
-            if self.is_unknown_object(&it.object) {
+            // Copies of a function don't make more code that doesn't know what it uses.
+            if self.is_unknown_object(&it.object)
+                && self.counted_uses.insert((self.module, it.span))
+            {
                 *self
                     .unknown_uses
                     .entry(it.property.name.as_str())

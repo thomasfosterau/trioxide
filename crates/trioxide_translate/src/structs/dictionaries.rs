@@ -368,7 +368,17 @@ impl<'a> Walker<'_, '_, 'a> {
             return false;
         }
         self.has_dropped = true;
-        self.turned.extend(own);
+        // Nothing may be known yet of what calls the other copy of a function, so nothing would say
+        // that the same literal there is one too.
+        let first = self.context.candidates.len();
+        let copies = self.literals.copied.values();
+        let copies: Vec<usize> = copies
+            .filter(|all| all.iter().any(|it| own.contains(it)))
+            .flatten()
+            .copied()
+            .filter(|it| !own.contains(it) && !self.dropped[first + it])
+            .collect();
+        self.turned.extend(own.into_iter().chain(copies));
         true
     }
 
