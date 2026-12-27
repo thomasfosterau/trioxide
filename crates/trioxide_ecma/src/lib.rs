@@ -138,7 +138,7 @@ pub use self::{
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, enter_async_context, set_async_context},
-    copy::{Copied, Copies, CopyStruct},
+    copy::{Copied, Copies, CopyStruct, copy_elements},
     coroutine::{
         Called, Coroutine, Generation, Yields, async_function_run, async_function_start,
         async_generator, async_generator_start, generated, generated_as, generator,
@@ -182,7 +182,7 @@ pub use self::{
     items::Items,
     json::{
         JsonKind, JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
-        json_stringify,
+        json_stringify, write_elements,
     },
     keeping::{Report, ReportNothing, Variable, keeping},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},

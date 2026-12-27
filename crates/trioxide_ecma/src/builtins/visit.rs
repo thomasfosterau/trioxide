@@ -194,7 +194,8 @@ impl VisitedArray<'_> {
     }
 
     /// The element at `index`, if there is one.
-    #[inline]
+    #[expect(clippy::inline_always, reason = "otherwise every element takes a call")]
+    #[inline(always)]
     fn present(&self, index: usize) -> Completion<Option<Value>> {
         match u32::try_from(index).ok().and_then(|it| self.array.peek(it)) {
             Some(value) => Ok(Some(value.clone())),

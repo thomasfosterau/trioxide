@@ -6208,8 +6208,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(list) = self.names_list(it) {
             return Ty::instance(list);
         }
-        if let Some((list, _)) = self.split_list(it) {
-            return Ty::instance(list);
+        if let Some((ty, _)) = self.split_list(it) {
+            return ty;
         }
         if let Some(matched) = self.matched(it) {
             return matched.ty;
@@ -7361,8 +7361,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if self.is_checking {
                 self.check_items(self.kind(list));
             }
-        } else if let Some((list, has_groups)) = self.split_list(it) {
+        } else if let Some((ty, has_groups)) = self.split_list(it) {
             walk::walk_call_expression(self, it);
+            let Some(list) = ty.class else {
+                return;
+            };
             self.join(Slot::Element(list), Ty::STRING);
             if has_groups {
                 self.join(Slot::Element(list), Ty::UNDEFINED);
