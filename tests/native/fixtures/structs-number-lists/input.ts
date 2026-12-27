@@ -251,6 +251,91 @@ function remainders(from: number, to: number, by: number): string {
   return all;
 }
 
+// Loops that call functions, some of which change what the loop uses.
+
+let width = 3;
+
+function halve(x: number): number {
+  return x > 4 ? x / 2 : x + 1;
+}
+
+function halveAll(from: readonly number[], to: number[]): void {
+  for (let i = 0; i < from.length; i++) to[i] = halve(from[i]!) + halve(i);
+}
+
+function append(list: number[], value: number): number {
+  if (list.length < 9) list.push(value);
+  return value;
+}
+
+function drop(list: number[]): number {
+  return list.length > 2 ? (list.pop() ?? 0) : 0;
+}
+
+function appended(list: number[]): number {
+  let sum = 0;
+  for (let i = 0; i < list.length; i++) sum += list[i]! + append(list, i);
+  return sum;
+}
+
+function dropped(list: number[]): number {
+  let sum = 0;
+  for (let i = 0; i < 8; i++) sum += (list[i] ?? 0.5) + drop(list);
+  return sum;
+}
+
+function widen(): number {
+  width++;
+  return width;
+}
+
+function untilWidth(list: readonly number[]): number {
+  let sum = 0;
+  for (let i = 0; i < width; i++) {
+    sum += list[i] ?? 100;
+    if (i < 2) sum += widen();
+  }
+  return sum;
+}
+
+function swapRow(rows: number[][], other: number[]): number {
+  rows[1] = other;
+  return 1;
+}
+
+function rowsSwapped(rows: number[][], other: number[]): number {
+  let sum = 0;
+  for (let x = 0; x < 3; x++) sum += rows[1]![x]! + (x === 1 ? swapRow(rows, other) : 0);
+  return sum;
+}
+
+class Board {
+  cells: number[] = count(9);
+  #turns = 0;
+
+  at(x: number, y: number): number {
+    return this.cells[wrap(y, 3) * 3 + wrap(x, 3)]!;
+  }
+
+  around(): number {
+    let sum = 0;
+    for (let i = 0; i < this.cells.length; i++) sum += this.cells[i]! * this.at(i, i + 1);
+    return sum;
+  }
+
+  turn(): number {
+    this.#turns++;
+    if (this.#turns === 2) this.cells = [10, 20, 30, 40];
+    return this.#turns;
+  }
+
+  turning(): number {
+    let sum = 0;
+    for (let i = 0; i < 4; i++) sum += this.cells[i]! + this.turn();
+    return sum;
+  }
+}
+
 export function main(): string {
   const a = count(20, 0.5);
   axpy(a, count(20, 3), 2);
@@ -336,5 +421,15 @@ export function main(): string {
   print("do", doWhile(once), once.join(), doWhile(count(3)));
   print("around", neighbours([1, 0, 0, 1, 0, 1, 0, 0, 1], 3).join(), neighbours([1, 0, 1, 1], 2).join());
   print("remainders", remainders(-4, 4, 2), remainders(-1, 1, 0), remainders(-3, 3, -2), remainders(-3, 3, 1.5));
+
+  const halved = count(4);
+  halveAll(count(8), halved);
+  print("through a function", halved.join());
+  halveAll(halved, halved);
+  print("into itself", halved.join());
+  print("appended", appended([1, 2]), "dropped", dropped(count(7)), dropped([]));
+  print("until", untilWidth(count(4)), width, "rows", rowsSwapped([count(3), count(3)], count(3, 10)));
+  const board = new Board();
+  print("board", board.around(), board.turning(), board.cells.join());
   return lines.join("\n");
 }

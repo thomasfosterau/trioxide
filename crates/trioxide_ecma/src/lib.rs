@@ -109,9 +109,9 @@ pub use self::{
         common::CommonMethod,
         direct::{
             call_has_own_property, count_object_names, has_own_property, is_object_of,
-            object_create, object_entries, object_has_own, object_keys, object_names,
-            object_own_names, object_own_symbols, object_prototype, object_prototype_of,
-            object_tag, object_to_string, object_values,
+            object_create, object_entries, object_from_pairs, object_has_own, object_is,
+            object_keys, object_names, object_own_names, object_own_symbols, object_pairs,
+            object_prototype, object_prototype_of, object_tag, object_to_string, object_values,
         },
         events::{self, abort_signal, is_abort_signal, new_abort_signal},
         global::{decode_uri_component, encode_uri_component, parse_float, parse_int},
@@ -133,7 +133,9 @@ pub use self::{
             is_uint8_array, transfer_buffer, uint8_array, uint8_array_constructor, uint8_part,
             uint8_view, view_bytes, view_number, viewed_part, with_bytes, with_bytes_mut,
         },
-        typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
+        typed_element::{
+            Clamped, Holder, TypedView, get_typed_element, get_typed_word, put_typed_element,
+        },
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
         wire::{WireHooks, WireReader, WireSource, WireWriter},
     },

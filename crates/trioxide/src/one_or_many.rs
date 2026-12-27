@@ -1,4 +1,5 @@
-//! A copy of functions that take one value or an array of them for each of both.
+//! A copy of functions that take one value or an array of them for each of both, and of methods that
+//! take the name of a property for each name.
 //!
 //! ```ts
 //! add(items: Item | Item[]) {
@@ -12,6 +13,16 @@
 //! `add$array_o` instead, two copies in which the test is `true` or `false`. This comes before the
 //! JS passes, which remove the types and then the branches that never run.
 //!
+//! ```ts
+//! emit<K extends keyof Events>(name: K, event: Events[K]) {
+//!     for (const listener of this.listeners[name] ?? []) listener(event);
+//! }
+//! ```
+//!
+//! Likewise `emitter.emit("move", { x, y })` calls `emit$array_n4move`, which reads
+//! `this.listeners["move"]`. So the listeners of each event keep the type of theirs. That is only
+//! done if all calls say a name.
+//!
 //! A function that only passes a parameter on to such a function is copied too.
 //!
 //! A method is only copied if no other object can stand in for one of its class.
@@ -23,10 +34,11 @@ use oxc_ast::{
     AstKind,
     ast::{
         Argument, ArrowFunctionExpression, AssignmentTarget, BindingPattern, CallExpression, Class,
-        ClassElement, Declaration, ExportAllDeclaration, Expression, FormalParameters, Function,
-        ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, MethodDefinition,
-        MethodDefinitionKind, ModuleExportName, ObjectProperty, PropertyKey, Statement,
-        TSAccessibility, VariableDeclaration, VariableDeclarationKind,
+        ClassElement, ComputedMemberExpression, Declaration, ExportAllDeclaration, Expression,
+        FormalParameters, Function, IdentifierReference, ImportDeclaration,
+        ImportDeclarationSpecifier, ImportExpression, MethodDefinition, MethodDefinitionKind,
+        ModuleExportName, ObjectProperty, PropertyKey, Statement, TSAccessibility,
+        VariableDeclaration, VariableDeclarationKind,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -42,22 +54,22 @@ use trioxide_types::{ClassId, Type, TypeOracle};
 use crate::text_edits::{Edit, apply};
 
 /// What separates the name of a function from what its copy is for: `l` for an array and `o` for
-/// anything else, for each parameter that is tested, or `_` if that isn't known.
+/// anything else, for each parameter that is tested, `n` and its length before a name, or `_` if
+/// that isn't known.
 const COPY: &str = "$array_";
+
+/// How many names a method can be copied for. More are probably no events.
+const MOST_NAMES: usize = 24;
 
 /// How large all copies can be together.
 const MOST_TEXT: usize = 200_000;
 
-/// The names of the copies that a function can have, as far as one parameter goes.
-pub(crate) fn copy_names(name: &str) -> [String; 2] {
-    ["l", "o"].map(|it| format!("{name}{COPY}{it}"))
-}
-
 /// The sources of the modules that change, by their places.
 pub(crate) fn split(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usize, String)> {
-    let is_known = modules
-        .iter()
-        .any(|it| it.source_type.is_typescript() && it.source.contains("isArray"));
+    let is_known = modules.iter().any(|it| {
+        it.source_type.is_typescript()
+            && (it.source.contains("isArray") || it.source.contains("keyof"))
+    });
     if !is_known || modules.iter().any(|it| it.source.contains(COPY)) {
         return Vec::new();
     }
@@ -94,8 +106,12 @@ struct Parameter {
     /// Its type, if that can be narrowed.
     ty: Option<Span>,
     tests: Vec<Span>,
-    /// Whether it is tested here, or by what gets it from here.
+    /// Where it is the name of a property of what a field of `this` holds.
+    names: Vec<Span>,
+    /// Whether it is tested here, or by what gets it from here. If it isn't, it may be the name of
+    /// a property.
     is_tested: bool,
+    is_name: bool,
 }
 
 /// A call of something with a name.
@@ -108,9 +124,46 @@ struct Call {
     arguments: Vec<Passed>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// What a call passes for a parameter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Kind {
+    Array,
+    Other,
+    Name(String),
+    Unknown,
+}
+
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Array => f.write_str("l"),
+            Self::Other => f.write_str("o"),
+            Self::Name(name) => write!(f, "n{}{name}", name.len()),
+            Self::Unknown => f.write_str("_"),
+        }
+    }
+}
+
+/// What a copy of a function is for, for each parameter that matters.
+type Kinds = Vec<Kind>;
+
+/// What the name of a copy ends in.
+fn suffix(kinds: &[Kind]) -> String {
+    let kinds: String = kinds.iter().map(ToString::to_string).collect();
+    format!("{COPY}{kinds}")
+}
+
+impl Parameter {
+    fn matters(&self) -> bool {
+        self.is_tested || self.is_name
+    }
+}
+
+#[derive(Debug, Clone)]
 enum Passed {
     Array,
+    /// A String that could be the name of a variable.
+    Name(String),
     /// It is or comes after `...values`.
     Unknown,
     /// An expression, and the variable that it is.
@@ -282,7 +335,7 @@ impl Program {
         loop {
             let count = names.len();
             let tested = self.tested.iter();
-            let tested = tested.filter(|it| it.parameters.iter().any(|it| it.is_tested));
+            let tested = tested.filter(|it| it.parameters.iter().any(Parameter::matters));
             names.extend(tested.map(|it| it.name.clone()));
             if names.len() == count {
                 return found;
@@ -306,23 +359,28 @@ impl Program {
                 }
             }
             loop {
-                let mut passed: FxHashSet<(usize, SymbolId)> = FxHashSet::default();
+                let mut passed: FxHashMap<(usize, SymbolId), bool> = FxHashMap::default();
                 for (call, callee) in &found {
                     let call = &self.calls[*call];
                     let parameters = self.tested[*callee].parameters.iter();
-                    for it in parameters.filter(|it| it.is_tested) {
+                    for it in parameters.filter(|it| it.matters()) {
                         if let Some(Passed::At(_, Some(symbol))) = call.arguments.get(it.index) {
-                            passed.insert((call.place, *symbol));
+                            *passed.entry((call.place, *symbol)).or_default() |= it.is_tested;
                         }
                     }
                 }
                 let mut has_more = false;
                 for tested in &mut self.tested {
                     for it in &mut tested.parameters {
-                        if !it.is_tested && passed.contains(&(tested.place, it.symbol)) {
-                            it.is_tested = true;
-                            has_more = true;
+                        match passed.get(&(tested.place, it.symbol)) {
+                            Some(true) if !it.is_tested => {
+                                it.is_tested = true;
+                                it.is_name = false;
+                            }
+                            Some(false) if !it.matters() => it.is_name = true,
+                            _ => continue,
                         }
+                        has_more = true;
                     }
                 }
                 if !has_more {
@@ -332,25 +390,74 @@ impl Program {
         }
     }
 
-    /// What a call passes for each tested parameter, where `known` says it for variables.
+    /// Leaves out the names of properties in modules whose methods also get some that aren't known.
+    fn leave_out_names(&mut self, calls: &[(usize, usize)]) {
+        let mut names: FxHashSet<(usize, SymbolId)> = FxHashSet::default();
+        for tested in &self.tested {
+            let parameters = tested.parameters.iter().filter(|it| it.is_name);
+            names.extend(parameters.map(|it| (tested.place, it.symbol)));
+        }
+        let mut unknown: FxHashSet<usize> = FxHashSet::default();
+        let mut found: FxHashMap<usize, FxHashSet<&str>> = FxHashMap::default();
+        for (call, callee) in calls {
+            let call = &self.calls[*call];
+            let tested = &self.tested[*callee];
+            for it in tested.parameters.iter().filter(|it| it.is_name) {
+                match call.arguments.get(it.index) {
+                    Some(Passed::Name(name)) => {
+                        let found = found.entry(tested.place).or_default();
+                        found.insert(name);
+                    }
+                    Some(Passed::At(_, Some(symbol))) if names.contains(&(call.place, *symbol)) => {
+                    }
+                    _ => {
+                        unknown.insert(tested.place);
+                    }
+                }
+            }
+        }
+        let many = found.iter().filter(|(_, it)| it.len() > MOST_NAMES);
+        unknown.extend(many.map(|(place, _)| *place));
+        for tested in &mut self.tested {
+            if unknown.contains(&tested.place) {
+                for it in &mut tested.parameters {
+                    it.is_name = false;
+                }
+            }
+        }
+    }
+
+    /// What a call passes for each parameter that matters, where `known` says it for variables.
     fn kind(
         &self,
         oracle: &mut dyn TypeOracle,
         module: ModuleId,
         call: &Call,
         callee: usize,
-        known: &FxHashMap<SymbolId, char>,
-    ) -> Option<String> {
-        let mut kind = String::new();
-        let mut parameters = self.tested[callee].parameters.iter();
-        for it in parameters.by_ref().filter(|it| it.is_tested) {
-            let is_array = match call.arguments.get(it.index) {
+        known: &FxHashMap<SymbolId, Kind>,
+    ) -> Option<Kinds> {
+        let mut kinds = Kinds::new();
+        let parameters = self.tested[callee].parameters.iter();
+        for it in parameters.filter(|it| it.matters()) {
+            let passed = call.arguments.get(it.index);
+            if it.is_name {
+                kinds.push(match passed {
+                    Some(Passed::Name(name)) => Kind::Name(name.clone()),
+                    Some(Passed::At(_, Some(symbol))) => {
+                        known.get(symbol).cloned().unwrap_or(Kind::Unknown)
+                    }
+                    _ => Kind::Unknown,
+                });
+                continue;
+            }
+            let is_array = match passed {
                 Some(Passed::Array) => Some(true),
+                Some(Passed::Name(_)) => Some(false),
                 Some(Passed::At(span, symbol)) => {
                     let ty = oracle.type_at(module, *span);
                     let is_array = ty.and_then(|it| self.is_array(oracle, &it));
                     let known = symbol.and_then(|it| known.get(&it));
-                    is_array.or(known.map(|it| *it == 'l'))
+                    is_array.or(known.map(|it| *it == Kind::Array))
                 }
                 None if call
                     .arguments
@@ -361,13 +468,13 @@ impl Program {
                 }
                 _ => None,
             };
-            kind.push(match is_array {
-                Some(true) => 'l',
-                Some(false) => 'o',
-                None => '_',
+            kinds.push(match is_array {
+                Some(true) => Kind::Array,
+                Some(false) => Kind::Other,
+                None => Kind::Unknown,
             });
         }
-        kind.bytes().any(|it| it != b'_').then_some(kind)
+        kinds.iter().any(|it| *it != Kind::Unknown).then_some(kinds)
     }
 
     /// The specifier that a call in another module imports the function with, if a copy can be
@@ -402,6 +509,7 @@ impl Program {
 
     fn plan(&mut self, oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usize, String)> {
         let calls = self.resolve(oracle, modules);
+        self.leave_out_names(&calls);
         let mut plan = Plan::default();
         // What the calls become, in the program and in the copies that say nothing else of them.
         let mut plain: Vec<(usize, Edit)> = Vec::new();
@@ -432,14 +540,14 @@ impl Program {
                 |it: &Call| it.place == tested.place && tested.whole.contains_inclusive(it.callee);
             let inside = plain.iter().filter(|it| is_inside(&self.calls[it.0]));
             let mut own: FxHashMap<usize, Edit> = inside.cloned().collect();
-            let parameters = tested.parameters.iter().filter(|it| it.is_tested);
-            let parameters: Vec<(&Parameter, char)> = parameters
-                .zip(kind.chars())
-                .filter(|(_, kind)| *kind != '_')
+            let parameters = tested.parameters.iter().filter(|it| it.matters());
+            let parameters: Vec<(&Parameter, &Kind)> = parameters
+                .zip(&kind)
+                .filter(|(_, kind)| **kind != Kind::Unknown)
                 .collect();
             let known = parameters
                 .iter()
-                .map(|(it, kind)| (it.symbol, *kind))
+                .map(|(it, kind)| (it.symbol, (*kind).clone()))
                 .collect();
             for &(index, callee) in &calls {
                 let call = &self.calls[index];
@@ -452,9 +560,16 @@ impl Program {
                 }
             }
             let mut own: Vec<Edit> = own.into_values().collect();
-            own.push(Edit::insert(tested.at.1.end, format!("{COPY}{kind}")));
+            own.push(Edit::insert(tested.at.1.end, suffix(&kind)));
             for (it, kind) in parameters {
-                let (utility, test) = if kind == 'l' {
+                if let Kind::Name(name) = kind {
+                    own.extend(it.names.iter().map(|it| Edit {
+                        span: *it,
+                        text: format!("\"{name}\""),
+                    }));
+                    continue;
+                }
+                let (utility, test) = if *kind == Kind::Array {
                     ("Extract", "true")
                 } else {
                     ("Exclude", "false")
@@ -496,9 +611,9 @@ impl Program {
 #[derive(Default)]
 struct Plan {
     /// Which function each is of, and for what.
-    copies: Vec<(usize, String)>,
+    copies: Vec<(usize, Kinds)>,
     /// Those that other modules import.
-    exported: FxHashSet<(usize, String)>,
+    exported: FxHashSet<(usize, Kinds)>,
     imported: FxHashSet<(usize, Span, String)>,
     /// What imports the copies, by the modules that do.
     imports: Vec<(usize, Edit)>,
@@ -512,19 +627,20 @@ impl Plan {
         modules: &[Module],
         call: &Call,
         callee: usize,
-        kind: &str,
+        kinds: &[Kind],
     ) -> Option<Edit> {
-        let copy = (callee, kind.to_owned());
+        let copy = (callee, kinds.to_vec());
+        let suffix = suffix(kinds);
         if program.tested[callee].place != call.place && !call.is_method {
             let specifier = program.import(modules, call, callee)?;
             self.exported.insert(copy.clone());
             if self
                 .imported
-                .insert((call.place, specifier, kind.to_owned()))
+                .insert((call.place, specifier, suffix.clone()))
             {
                 let local = call.callee.source_text(&modules[call.place].source);
                 let name = &program.tested[callee].name;
-                let text = format!(", {name}{COPY}{kind} as {local}{COPY}{kind}");
+                let text = format!(", {name}{suffix} as {local}{suffix}");
                 let edit = Edit::insert(specifier.end, text);
                 self.imports.push((call.place, edit));
             }
@@ -532,7 +648,7 @@ impl Plan {
         if !self.copies.contains(&copy) {
             self.copies.push(copy);
         }
-        Some(Edit::insert(call.callee.end, format!("{COPY}{kind}")))
+        Some(Edit::insert(call.callee.end, suffix))
     }
 }
 
@@ -609,9 +725,39 @@ struct Tests<'s> {
     scoping: &'s Scoping,
     symbols: Vec<SymbolId>,
     found: Vec<Vec<Span>>,
+    /// Where they are names of properties, in methods.
+    names: Vec<Vec<Span>>,
+}
+
+impl Tests<'_> {
+    /// Which of the parameters an identifier is.
+    fn index(&self, it: &IdentifierReference<'_>) -> Option<usize> {
+        let reference = it.reference_id.get()?;
+        let symbol = self.scoping.get_reference(reference).symbol_id()?;
+        self.symbols.iter().position(|own| *own == symbol)
+    }
 }
 
 impl<'a> Visit<'a> for Tests<'_> {
+    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
+        let is_field = match &it.object {
+            Expression::StaticMemberExpression(it) => {
+                matches!(it.object, Expression::ThisExpression(_))
+            }
+            Expression::PrivateFieldExpression(it) => {
+                matches!(it.object, Expression::ThisExpression(_))
+            }
+            _ => false,
+        };
+        if let Expression::Identifier(id) = &it.expression
+            && is_field
+            && let Some(index) = self.index(id)
+        {
+            self.names[index].push(id.span);
+        }
+        walk::walk_computed_member_expression(self, it);
+    }
+
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         if let Expression::StaticMemberExpression(member) = &it.callee
             && member.property.name == "isArray"
@@ -621,21 +767,21 @@ impl<'a> Visit<'a> for Tests<'_> {
             && object.name == "Array"
             && let [Argument::Identifier(argument)] = &it.arguments[..]
             && is_global(self.scoping, object)
+            && let Some(index) = self.index(argument)
         {
-            let symbol = argument
-                .reference_id
-                .get()
-                .and_then(|it| self.scoping.get_reference(it).symbol_id());
-            let index = symbol.and_then(|it| self.symbols.iter().position(|own| *own == it));
-            if let Some(index) = index {
-                self.found[index].push(it.span);
-            }
+            self.found[index].push(it.span);
         }
         walk::walk_call_expression(self, it);
     }
 }
 
-fn is_global(scoping: &Scoping, it: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+/// Whether the name of a copy can have a String in it.
+fn can_be_name(it: &str) -> bool {
+    let is_part = |it: u8| it.is_ascii_alphanumeric() || matches!(it, b'_' | b'$');
+    !it.is_empty() && it.len() <= 40 && it.bytes().all(is_part)
+}
+
+fn is_global(scoping: &Scoping, it: &IdentifierReference<'_>) -> bool {
     let reference = it.reference_id.get();
     reference.is_some_and(|it| scoping.get_reference(it).symbol_id().is_none())
 }
@@ -671,22 +817,27 @@ impl Reader<'_, '_> {
                     symbol,
                     ty: ty.map(|it| it.type_annotation.span()),
                     tests: Vec::new(),
+                    names: Vec::new(),
                     is_tested: false,
+                    is_name: false,
                 });
             }
         }
         let mut tests = Tests {
             scoping: self.scoping,
             found: symbols.iter().map(|_| Vec::new()).collect(),
+            names: symbols.iter().map(|_| Vec::new()).collect(),
             symbols,
         };
         visit(&mut tests);
         let parameters: Vec<Parameter> = places
             .into_iter()
-            .zip(tests.found)
-            .map(|(it, tests)| Parameter {
+            .zip(tests.found.into_iter().zip(tests.names))
+            .map(|(it, (tests, names))| Parameter {
                 is_tested: !tests.is_empty(),
+                is_name: tests.is_empty() && !names.is_empty() && method.is_some(),
                 tests,
+                names,
                 ..it
             })
             .collect();
@@ -916,6 +1067,10 @@ impl<'a> Visit<'a> for Reader<'_, '_> {
                 match it {
                     _ if is_spread => Passed::Unknown,
                     Argument::ArrayExpression(_) => Passed::Array,
+                    Argument::StringLiteral(it) => match it.value.as_str() {
+                        Some(name) if can_be_name(name) => Passed::Name(name.to_owned()),
+                        _ => Passed::At(it.span, None),
+                    },
                     Argument::Identifier(id) => {
                         let symbol = id
                             .reference_id
