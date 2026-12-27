@@ -43,7 +43,7 @@ mod narrowing;
 mod opened;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::BTreeSet,
     rc::Rc,
 };
@@ -101,6 +101,7 @@ use crate::{
     bigints::Width,
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
+    copies::is_copy,
     declared::{
         Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_fields,
         declared_primitive, has_any_receiver, json_parse, untyped_name,
@@ -110,6 +111,7 @@ use crate::{
     intrinsics::{Changes, native_error},
     module::Variable,
     named_callbacks,
+    statics::original_name,
 };
 
 /// A class whose instances are Rust structs: an index into [`Structs::all`].
@@ -138,8 +140,7 @@ pub struct Struct {
     /// Those of the classes, or one for all elements of a list, for all keys and for all values of
     /// a `Map` or dictionary, or for all elements of a `Set`.
     pub fields: Vec<Field>,
-    /// What each literal gives its objects, until that is in `variants`. Empty if something else
-    /// makes such objects too.
+    /// What each literal gives its objects. Empty if something else makes such objects too.
     pub shapes: Vec<Shape>,
     /// Those of the enum that has some of the fields, if there is one.
     pub variants: Vec<Variant>,
@@ -1094,6 +1095,8 @@ pub struct Context<'c, 'a> {
     pub families: Families<'a>,
     /// Whether the program may change what arrays and other objects inherit.
     pub changes: Changes,
+    /// The public names of the members of candidates.
+    pub names: FxHashSet<&'a str>,
     /// Whether classes stay as they are where the program has them as values, which [`find`] finds
     /// out.
     pub has_plain_classes: bool,
@@ -1147,6 +1150,8 @@ pub struct ModuleContext<'c, 'a> {
     pub is_math_spread: Box<dyn Fn(&CallExpression<'a>) -> bool + 'c>,
     /// The constants that a regular expression literal makes.
     pub regexps: FxHashMap<SymbolId, Pattern>,
+    /// Whether the program only compares what a node evaluates to, or reads its properties.
+    pub only_reads: Box<dyn Fn(NodeId) -> bool + 'c>,
     /// What the program finds out about its variables.
     pub narrowing: Narrowing<'a>,
 }
@@ -2005,7 +2010,7 @@ impl<'a> Candidate<'a> {
 
     fn name(&self) -> String {
         let id = self.class.and_then(|class| class.id.as_ref());
-        id.map_or_else(String::new, |id| id.name.to_string())
+        id.map_or_else(String::new, |id| original_name(&id.name).to_owned())
     }
 
     fn field(&self, key: Key<'_>) -> Option<usize> {
@@ -2267,6 +2272,15 @@ fn static_key<'a>(
 pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
     let candidates = std::mem::take(&mut context.candidates);
     (context.candidates, context.families) = families::find(candidates, &context.modules);
+    let members = context.candidates.iter().flat_map(|it| {
+        let methods = it.methods.iter().map(|(key, _)| key.property());
+        methods.chain(it.fields.iter().map(|field| field.key))
+    });
+    let names = members.filter_map(|key| match key {
+        Key::Public(name) => Some(name),
+        _ => None,
+    });
+    context.names = names.collect();
     context.named_writes = NamedWrites::find(&context.modules, &context.candidates);
     context.claims = Uses::find(&context.modules, &context.candidates);
     context.has_plain_classes =
@@ -2417,6 +2431,7 @@ fn find_in<'a>(
         }
         for (class, name) in grown {
             literals.number(name);
+            context.names.insert(name);
             context.families.grow(&mut context.candidates, class, name);
         }
     }
@@ -2971,6 +2986,8 @@ struct Walker<'w, 'c, 'a> {
     class_names: Vec<(usize, NodeId, usize)>,
     /// What [`Structs::early`] has, with the module and the class.
     early: Vec<(usize, NodeId, usize)>,
+    /// The classes that the program gets from their instances.
+    handed_out: BTreeSet<usize>,
     /// What [`Structs::class_values`] has, with the module and the class.
     class_values: Vec<(usize, NodeId, usize)>,
     /// What [`Structs::kept`] has, with the module.
@@ -3113,6 +3130,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             tests: Vec::new(),
             class_names: Vec::new(),
             early: Vec::new(),
+            handed_out: BTreeSet::new(),
             class_values: Vec::new(),
             kept: Vec::new(),
             species: Vec::new(),
@@ -4350,6 +4368,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             let values = &mut found[module].0.class_values;
             values.insert(node, (*of, number(class)));
+        }
+        let values = self.class_values.iter().map(|(_, _, class)| *class);
+        for class in values.chain(self.handed_out.iter().copied()) {
             let constructor = families.constructor(&self.context.candidates, class);
             if let Some((owner, function)) = constructor {
                 let (home, function) = self.place(owner, function);
@@ -4620,7 +4641,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_kept: candidate.keeps.is_some(),
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
-                is_value: self.class_values.iter().any(|(_, _, it)| *it == class),
+                is_value: self.handed_out.contains(&class)
+                    || self.class_values.iter().any(|(_, _, it)| *it == class),
                 properties: self.properties(class),
                 shown: if self.is_opened(class) {
                     self.shown(class).unwrap_or_default()
@@ -5000,9 +5022,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ListMethod::Join => {
                 let is_text = |it: &Expression<'a>| matches!(it, Expression::StringLiteral(it) if it.value.as_str().is_some());
                 let element = self.slot(Slot::Element(list));
-                (element == Ty::default() || element.is_value())
+                (element == Ty::default()
+                    || element.is_value()
+                    || self.element_texts(list).is_some())
                     && arguments.len() <= 1
-                    && arguments.iter().all(|it| is_text(it))
+                    && arguments
+                        .iter()
+                        .all(|it| is_text(it) || self.ty(it) == Ty::STRING)
             }
             _ => false,
         };
@@ -5193,7 +5219,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let is_near = is_library(it.module) == is_library(module);
             (it.module == module, is_near)
         })?;
-        let is_struct = !self.dropped[class] && !self.is_boxable(class);
+        // An instance can be of any copy.
+        let home = self.context.candidates[class].module;
+        let own = self
+            .context
+            .candidates
+            .iter()
+            .filter(|it| it.module == home);
+        let mut ids = own.filter_map(|it| it.class?.id.as_ref());
+        let has_copies = ids.any(|it| is_copy(&it.name) && original_name(&it.name) == name);
+        let is_struct = !has_copies && !self.dropped[class] && !self.is_boxable(class);
         is_struct.then_some(class)
     }
 
@@ -5457,20 +5492,30 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .can_pass(owner, function, arguments)
                 .then(|| vec![target]);
         }
-        let class = self.ty(property.object).only()?;
+        self.targets_in(self.ty(property.object).only()?, property.key, arguments)
+    }
+
+    /// The same for a method `key` of instances of `class`.
+    fn targets_in(
+        &self,
+        class: usize,
+        key: Key<'_>,
+        arguments: &[Argument<'a>],
+    ) -> Option<Vec<Target<'a>>> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
         candidates.get(class)?;
-        if self.may_replace(class, property.key) {
+        if self.may_replace(class, key) {
             return None;
         }
         let mut targets: Vec<Target<'a>> = Vec::new();
         let mut is_method = false;
         let count = arguments.len();
         for member in families.below(class) {
-            let Some((owner, function)) = families.method(candidates, member, property.key) else {
+            let Some((owner, function)) = families.method(candidates, member, key) else {
                 // A field could be called too, and lacking a private method is another error.
-                let is_called = property.key.property() == property.key;
-                let is_field = is_called && candidates[member].field(property.key).is_some();
-                if is_field || matches!(property.key.property(), Key::Private(_)) {
+                let is_called = key.property() == key;
+                let is_field = is_called && candidates[member].field(key).is_some();
+                if is_field || matches!(key.property(), Key::Private(_)) {
                     return None;
                 }
                 continue;
@@ -6582,6 +6627,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// it is one. `node` is the member expression.
     fn walk_read(&mut self, node: NodeId, it: Property<'_, 'a>) -> bool {
         let Some(getters) = self.getters(it) else {
+            if matches!(it.key, Key::Public("constructor")) {
+                self.hand_out_class(node, it.object);
+            }
             return self.walk_member(it);
         };
         let getter = it.getter().unwrap_or(it);
@@ -7247,6 +7295,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Some((callback, kind)) = self.given_function(it) {
                 self.walk_given(it.node_id.get(), list, callback, kind);
                 return;
+            }
+            if method == ListMethod::Join
+                && let Some(targets) = self.element_texts(list)
+            {
+                self.walk_texts(it.node_id.get(), list, &targets);
             }
             if method.is_sort() && self.is_checking {
                 // Instances have no text to sort by.
@@ -8942,18 +8995,20 @@ pub fn find_cycles(structs: &mut [Struct]) {
         })
         .chain([captured])
         .collect();
+    let mut found = Vec::new();
+    found.resize_with(targets.len(), OnceCell::new);
     let reaches = |from: usize, to: usize| {
-        let mut seen = vec![false; targets.len()];
-        let mut open = vec![from];
-        while let Some(next) = open.pop() {
-            if next == to {
-                return true;
+        let reached: &Vec<bool> = found[from].get_or_init(|| {
+            let mut seen = vec![false; targets.len()];
+            let mut open = vec![from];
+            while let Some(next) = open.pop() {
+                if !std::mem::replace(&mut seen[next], true) {
+                    open.extend(&targets[next]);
+                }
             }
-            if !std::mem::replace(&mut seen[next], true) {
-                open.extend(&targets[next]);
-            }
-        }
-        false
+            seen
+        });
+        reached[to]
     };
     // From where to where something leads that can change, if that is part of a cycle of kinds.
     let mut changing = Vec::new();

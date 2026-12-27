@@ -16,7 +16,12 @@ mod tags;
 mod variants;
 
 pub use data_views::ViewRead;
-use std::{cell::Cell, collections::hash_map::Entry, path::Path, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::hash_map::Entry,
+    path::Path,
+    rc::Rc,
+};
 
 use oxc_ast::{
     AstKind,
@@ -45,6 +50,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_types::TypedArrayKind;
 
+use crate::reads::Reads;
 use crate::{
     bigints::Width,
     bounds,
@@ -3483,6 +3489,15 @@ fn find_structs<'a>(
                     Storage::Shared | Storage::Cell | Storage::Fixed
                 )
             }),
+            only_reads: Box::new(move |node| {
+                let reads = Reads {
+                    nodes: collector.nodes,
+                    scoping: collector.scoping,
+                    can_read_members: true,
+                    can_read_name: true,
+                };
+                reads.only_reads(node)
+            }),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
             captures: Box::new(move |node| capturing.contains(&collector.frame_of[&node])),
             itselves,
@@ -3527,6 +3542,7 @@ fn find_structs<'a>(
         candidates,
         families: structs::Families::default(),
         changes,
+        names: FxHashSet::default(),
         has_plain_classes: false,
         named_writes: NamedWrites::default(),
         claims: structs::Uses::default(),
@@ -3572,7 +3588,7 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
         .values()
         .flat_map(|direct| direct.parameters.iter().copied())
         .collect();
-    move |symbol| {
+    let is_tracked = move |symbol| {
         let is_parameter = parameters.contains(&symbol);
         let Some(assignments) = assigned.get(&symbol) else {
             return false;
@@ -3599,6 +3615,16 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
             && !early.contains(&symbol)
             && !rest.iter().any(|how| matches!(how, Assigned::Anything))
             && (is_parameter || is_always_initialised(symbol, scoping, nodes, assignments))
+    };
+    // The solver asks for the same ones very often.
+    let known = RefCell::new(FxHashMap::default());
+    move |symbol| {
+        let found = known.borrow().get(&symbol).copied();
+        found.unwrap_or_else(|| {
+            let found = is_tracked(symbol);
+            known.borrow_mut().insert(symbol, found);
+            found
+        })
     }
 }
 
