@@ -1133,6 +1133,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   are seen by untyped code. Then the analysis runs again. If a class would stop being a struct,
   its modules get no copies. What the program uses in any other way, such as a class as a value,
   isn't copied, and neither is what is used in more than 24 places.
+- `if (!count.ok) return count;` passes a `Result<number>` on as a `Result<Item>`. That would make
+  both one struct, with a `value` that is a number or an item. `trioxide_translate::narrowed`
+  returns `{ ok: false, error: count.error }` instead, as Rust code has to. It finds the tests that
+  hold where a variable is returned, assigned or yielded, and which object literals of the program
+  pass them. If those have different properties, it asks for their tag. It leaves objects alone that
+  the program changes, compares with `===`, uses as keys or shows to untyped code, for which a new
+  object would be another one, and undoes everything if that makes no more structs.
 - `new this.constructor(…)` makes structs. The classes that the object can be of are then
   constructed with any arguments, which are checked (`structs/class_values.rs`).
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
@@ -1263,6 +1270,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   function returned (`sort(by('name'))`), a field or an element of a dictionary. The closure calls
   that then, and what the list passes counts like what calls pass (`walk_given` in
   `structs/functions.rs`). `reduce` keeps what it has so far in the type of the first parameter.
+- `join` of a list of instances calls their `toString()` directly, so
+  the list and its elements can be structs (`element_texts` in `structs/iterables.rs`).
 - What only ever holds a few literals (`'asc' | 'desc'`), or tells the kinds of a union apart
   (`{ kind: 'num', … } | { kind: 'op', … }`), is a small number (`js::Tag`): fields, variables,
   parameters, results, elements of lists, and the keys and values of `Map`s, `Set`s and

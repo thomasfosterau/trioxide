@@ -140,7 +140,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     fn function_span(&self, id: NodeId, span: Span) -> Span {
         let source = self.module.source;
         let between = |start: u32, end: u32| source.get(start as usize..end as usize);
-        match self.module.nodes.parent_kind(id) {
+        let parent = self.module.nodes.parent_kind(id);
+        let key = match parent {
+            AstKind::ObjectMethodProperty(it) => Some(&it.key),
+            AstKind::MethodDefinition(it) => Some(&it.key),
+            AstKind::ObjectProperty(it) => Some(&it.key),
+            _ => None,
+        };
+        // The function of `{ [() => {}]() {} }` that gives the name.
+        if key.is_some_and(|it| it.span().contains_inclusive(span)) {
+            return span;
+        }
+        match parent {
             AstKind::ObjectMethodProperty(method) => method.span,
             AstKind::MethodDefinition(method) => {
                 let decorators = method.decorators.last();

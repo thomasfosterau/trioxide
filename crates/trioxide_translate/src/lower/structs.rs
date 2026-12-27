@@ -28,7 +28,8 @@ use crate::{
     patterns,
     structs::{
         ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place,
-        Struct, StructClass, StructId, Taken, element_name, object_assign, parts, taken_apart,
+        Struct, StructClass, StructId, Taken, element_name, implied_call_at, object_assign, parts,
+        taken_apart,
     },
 };
 
@@ -1254,10 +1255,26 @@ impl<'a> Lowerer<'_, 'a> {
             }
             ListMethod::Join => {
                 let separator = match arguments.first() {
-                    Some(Expression::StringLiteral(it)) => it.value.as_str().map(quote),
-                    _ => None,
+                    Some(Expression::StringLiteral(it)) if it.value.as_str().is_some() => {
+                        it.value.as_str().map(quote)
+                    }
+                    Some(it) => {
+                        let text = self.expression(it).represented_as(Type::String);
+                        Some(format!("&{text}"))
+                    }
+                    None => None,
                 };
                 let separator = separator.unwrap_or_else(|| "\",\"".to_owned());
+                if matches!(element, Type::Instance(_)) {
+                    let item = self.temporary("item");
+                    let object = Ex {
+                        ty: element,
+                        ..Ex::reference(item.clone())
+                    };
+                    let text = self.text_at(implied_call_at(it.node_id.get()), &object)?;
+                    let code = format!("{list}.join_with({separator}, |{item}| {text})?");
+                    return Some(Ex::string(code));
+                }
                 Ex::string(format!("{list}.join({separator})?"))
             }
             ListMethod::Push => {

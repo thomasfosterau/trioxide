@@ -143,7 +143,16 @@ impl<'a> Walker<'_, '_, 'a> {
         it: &'e Expression<'a>,
         is_text: bool,
     ) -> Option<(Property<'e, 'a>, Vec<Target<'a>>)> {
-        let class = self.ty(it).only()?;
+        let (key, targets) = self.primitive_methods_in(self.ty(it).only()?, is_text)?;
+        Some((Property { object: it, key }, targets))
+    }
+
+    /// The same for instances of `class`.
+    fn primitive_methods_in(
+        &self,
+        class: usize,
+        is_text: bool,
+    ) -> Option<(Key<'static>, Vec<Target<'a>>)> {
         let (candidates, families) = (&self.context.candidates, &self.context.families);
         candidates.get(class)?;
         let has = |name| {
@@ -166,17 +175,55 @@ impl<'a> Walker<'_, '_, 'a> {
         } else {
             "toString"
         };
-        let property = Property {
-            object: it,
-            key: Key::Public(name),
-        };
-        let targets = self.targets(property, &[])?;
-        let is_known = self.lacking(property, false).is_none()
+        let key = Key::Public(name);
+        let targets = self.targets_in(class, key, &[])?;
+        // Each class that has instances has one.
+        let has_all = families.below(class).all(|it| {
+            !self.constructed.contains(&it) || families.method(candidates, it, key).is_some()
+        });
+        let is_known = has_all
             && targets.iter().all(|target| {
                 let direct = self.direct(self.place(target.owner, target.function));
                 direct.map_or(0, Direct::count) == 0
             });
-        is_known.then_some((property, targets))
+        is_known.then_some((key, targets))
+    }
+
+    /// The methods that `list.join()` calls for the text of its elements, if those are instances.
+    pub(super) fn element_texts(&self, list: usize) -> Option<Vec<Target<'a>>> {
+        let class = self.slot(Slot::Element(list)).only()?;
+        let (_, targets) = self.primitive_methods_in(class, true)?;
+        Some(targets)
+    }
+
+    /// Goes through these calls. `join` is the node of the call of that.
+    pub(super) fn walk_texts(&mut self, join: NodeId, list: usize, targets: &[Target<'a>]) {
+        let call = implied_call_at(join);
+        for target in targets {
+            let place = self.place(target.owner, target.function);
+            self.note_called(target);
+            self.note_generator(call, place);
+            self.note_call(call, place);
+        }
+        if self.is_checking {
+            if targets.len() != 1 {
+                self.note_dispatch(call, targets);
+            }
+            self.check_primitive(self.slot(Slot::Element(list)), targets);
+        }
+    }
+
+    /// Checks that methods for the primitive value of something of type `ty` give one.
+    fn check_primitive(&mut self, ty: Ty, targets: &[Target<'a>]) {
+        for target in targets {
+            let result = self.slot(Slot::Result(self.place(target.owner, target.function)));
+            // Nothing if it always throws.
+            if result != Ty::default() && result.primitive().is_none() {
+                // If it is an object, that isn't what the conversion gives.
+                self.drop_class(ty.class);
+                self.drop_class(result.class);
+            }
+        }
     }
 
     /// Goes through an expression whose value something converts to a primitive one, and nothing
@@ -188,15 +235,7 @@ impl<'a> Walker<'_, '_, 'a> {
         };
         self.walk_method_call((implied_call(it), false), property, &[], &targets);
         if self.is_checking {
-            for target in &targets {
-                let result = self.slot(Slot::Result(self.place(target.owner, target.function)));
-                // Nothing if it always throws.
-                if result != Ty::default() && result.primitive().is_none() {
-                    // If it is an object, that isn't what the conversion gives.
-                    self.drop_class(self.ty(it).class);
-                    self.drop_class(result.class);
-                }
-            }
+            self.check_primitive(self.ty(it), &targets);
         }
     }
 

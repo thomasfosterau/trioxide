@@ -140,8 +140,7 @@ pub struct Struct {
     /// Those of the classes, or one for all elements of a list, for all keys and for all values of
     /// a `Map` or dictionary, or for all elements of a `Set`.
     pub fields: Vec<Field>,
-    /// What each literal gives its objects, until that is in `variants`. Empty if something else
-    /// makes such objects too.
+    /// What each literal gives its objects. Empty if something else makes such objects too.
     pub shapes: Vec<Shape>,
     /// Those of the enum that has some of the fields, if there is one.
     pub variants: Vec<Variant>,
@@ -4980,9 +4979,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ListMethod::Join => {
                 let is_text = |it: &Expression<'a>| matches!(it, Expression::StringLiteral(it) if it.value.as_str().is_some());
                 let element = self.slot(Slot::Element(list));
-                (element == Ty::default() || element.is_value())
+                (element == Ty::default()
+                    || element.is_value()
+                    || self.element_texts(list).is_some())
                     && arguments.len() <= 1
-                    && arguments.iter().all(|it| is_text(it))
+                    && arguments
+                        .iter()
+                        .all(|it| is_text(it) || self.ty(it) == Ty::STRING)
             }
             _ => false,
         };
@@ -5446,20 +5449,30 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .can_pass(owner, function, arguments)
                 .then(|| vec![target]);
         }
-        let class = self.ty(property.object).only()?;
+        self.targets_in(self.ty(property.object).only()?, property.key, arguments)
+    }
+
+    /// The same for a method `key` of instances of `class`.
+    fn targets_in(
+        &self,
+        class: usize,
+        key: Key<'_>,
+        arguments: &[Argument<'a>],
+    ) -> Option<Vec<Target<'a>>> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
         candidates.get(class)?;
-        if self.may_replace(class, property.key) {
+        if self.may_replace(class, key) {
             return None;
         }
         let mut targets: Vec<Target<'a>> = Vec::new();
         let mut is_method = false;
         let count = arguments.len();
         for member in families.below(class) {
-            let Some((owner, function)) = families.method(candidates, member, property.key) else {
+            let Some((owner, function)) = families.method(candidates, member, key) else {
                 // A field could be called too, and lacking a private method is another error.
-                let is_called = property.key.property() == property.key;
-                let is_field = is_called && candidates[member].field(property.key).is_some();
-                if is_field || matches!(property.key.property(), Key::Private(_)) {
+                let is_called = key.property() == key;
+                let is_field = is_called && candidates[member].field(key).is_some();
+                if is_field || matches!(key.property(), Key::Private(_)) {
                     return None;
                 }
                 continue;
@@ -7239,6 +7252,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Some((callback, kind)) = self.given_function(it) {
                 self.walk_given(it.node_id.get(), list, callback, kind);
                 return;
+            }
+            if method == ListMethod::Join
+                && let Some(targets) = self.element_texts(list)
+            {
+                self.walk_texts(it.node_id.get(), list, &targets);
             }
             if method.is_sort() && self.is_checking {
                 // Instances have no text to sort by.

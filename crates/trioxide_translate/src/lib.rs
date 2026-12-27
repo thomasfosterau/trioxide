@@ -44,6 +44,7 @@ mod module;
 mod named_callbacks;
 mod names;
 mod namespaces;
+mod narrowed;
 mod older_fields;
 mod parameter_scopes;
 mod patterns;
@@ -366,40 +367,56 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         graph.resolve_required();
         links = graph.links(&cyclic);
     }
-    let copies = Copies::find(&graph, &links, input.generics);
-    let kept = copies.as_ref().map(|_| known.clone());
-    let mut analyses = analysis::analyse(&graph, &links, known, changes);
-    if let (Some(copies), Some(known)) = (copies, kept) {
-        let reanalyse = |graph: &Graph<'_>, changed: &[usize]| {
-            let mut known = known.clone();
-            for &place in changed {
-                if let Some(facts) = input.facts {
-                    let module = &graph.0[place];
-                    known[place] = Known::new(facts, &sources[place].0, &module.nodes);
-                }
+    let renew = |known: &mut Vec<Known>, graph: &Graph<'_>, changed: &[usize]| {
+        for &place in changed {
+            if let Some(facts) = input.facts {
+                known[place] = Known::new(facts, &sources[place].0, &graph.0[place].nodes);
             }
-            analysis::analyse(graph, &graph.links(&cyclic), known, changes)
+        }
+    };
+    let reanalyse = |known: &Vec<Known>, graph: &Graph<'_>, changed: &[usize]| {
+        let mut known = known.clone();
+        renew(&mut known, graph, changed);
+        analysis::analyse(graph, &graph.links(&cyclic), known, changes)
+    };
+    let parse = |place: usize, program| {
+        let (source, syntax) = &sources[place];
+        let syntax = module::Syntax {
+            program,
+            required: syntax.0.clone(),
+            has_export_assignment: syntax.1,
+            has_swaps: false,
+            is_moved: true,
         };
-        let specialised = copies.specialise(
-            &allocator,
-            &mut graph,
-            &links,
-            &analyses,
-            &reanalyse,
-            &|place, program| {
-                let (source, syntax) = &sources[place];
-                let syntax = module::Syntax {
-                    program,
-                    required: syntax.0.clone(),
-                    has_export_assignment: syntax.1,
-                    has_swaps: false,
-                    is_moved: true,
-                };
-                module::analyse(*source, syntax, &mut Vec::new())
-            },
-        );
-        analyses = specialised.unwrap_or(analyses);
+        module::analyse(*source, syntax, &mut Vec::new())
+    };
+    let original = analysis::analyse(&graph, &links, known.clone(), changes);
+    let mut apart = None;
+    if input.facts.is_some() {
+        let analyse = |graph: &Graph<'_>, changed: &[usize]| reanalyse(&known, graph, changed);
+        apart = narrowed::set_apart(&allocator, &mut graph, &original, &analyse, &parse);
     }
+    if let Some(it) = &apart {
+        renew(&mut known, &graph, &it.places);
+        links = graph.links(&cyclic);
+    }
+    let specialised = Copies::find(&graph, &links, input.generics).and_then(|copies| {
+        let analyses = apart.as_ref().map_or(&original, |it| &it.analyses);
+        let analyse = |graph: &Graph<'_>, changed: &[usize]| reanalyse(&known, graph, changed);
+        copies.specialise(&allocator, &mut graph, &links, analyses, &analyse, &parse)
+    });
+    let structs = |all: &[Analysis]| all.first().map_or(0, |it| it.structs.all.len());
+    let analyses = match (specialised, apart) {
+        (Some(it), _) => it,
+        (None, Some(it)) if structs(&it.analyses) > structs(&original) => it.analyses,
+        (None, apart) => {
+            // New objects cost more than the same ones, so they have to make more structs.
+            if let Some(it) = apart {
+                it.undo(&mut graph);
+            }
+            original
+        }
+    };
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());
         module.analysis = analysis;

@@ -97,7 +97,7 @@ pub struct Copies {
 type Names = FxHashMap<ReferenceId, String>;
 
 /// Analyses the program with other modules at some places.
-type Analyse<'f> = dyn Fn(&Graph<'_>, &[usize]) -> Vec<Analysis> + 'f;
+pub type Analyse<'f> = dyn Fn(&Graph<'_>, &[usize]) -> Vec<Analysis> + 'f;
 
 /// Which copies the program gets.
 struct Plan {
@@ -110,11 +110,49 @@ struct Plan {
 
 /// A changed module: its program, what else it imports from by its specifiers, and the names of the
 /// copies that others import, by their exports.
-struct Changed<'a> {
-    place: usize,
-    program: &'a Program<'a>,
-    requests: Vec<(String, usize)>,
-    exports: Vec<(String, String)>,
+pub struct Changed<'a> {
+    pub place: usize,
+    pub program: &'a Program<'a>,
+    pub requests: Vec<(String, usize)>,
+    pub exports: Vec<(String, String)>,
+}
+
+/// Finds the parts of another program for the module at a place.
+pub type Parse<'f, 'a> = dyn Fn(usize, &'a Program<'a>) -> Option<Parsed<'a>> + 'f;
+
+/// Gives modules other programs, and returns what they had.
+pub fn install<'a>(
+    graph: &mut Graph<'a>,
+    changed: Vec<Changed<'a>>,
+    parse: &Parse<'_, 'a>,
+) -> Option<Vec<(usize, Syntaxes<'a>)>> {
+    let ids: Vec<ModuleId> = graph.0.iter().map(|it| it.id).collect();
+    let mut parsed = Vec::new();
+    for it in changed {
+        let requests = it.requests.into_iter();
+        let requests = requests.map(|(name, from)| (name, ids[from])).collect();
+        // What it exports to the program alone isn't in its source.
+        let module = &graph.0[it.place];
+        let had = module
+            .exports
+            .iter()
+            .filter_map(|(export, entry)| match entry {
+                ExportEntry::Local(symbol) if is_hidden_export(export) => Some((
+                    export.clone(),
+                    module.scoping.symbol_name(*symbol).to_owned(),
+                )),
+                _ => None,
+            });
+        let exports = it.exports.into_iter().chain(had).collect();
+        parsed.push((it.place, parse(it.place, it.program)?, requests, exports));
+    }
+    let mut originals = Vec::new();
+    for (place, parsed, requests, exports) in parsed {
+        let original = graph.0[place].replace(Syntaxes::new(parsed, requests, exports));
+        originals.push((place, original));
+    }
+    graph.resolve_required();
+    Some(originals)
 }
 
 /// The variable that a statement declares, if that is a class or function that could be copied.
@@ -371,39 +409,14 @@ impl Copies {
         links: &[Links],
         analyses: &[Analysis],
         analyse: &Analyse<'_>,
-        parse: &dyn Fn(usize, &'a Program<'a>) -> Option<Parsed<'a>>,
+        parse: &Parse<'_, 'a>,
     ) -> Option<Vec<Analysis>> {
         let mut plan = self.plan(graph, analyses)?;
         let before = structs(graph, analyses);
         for round in 0..MOST_ROUNDS {
             let changed = self.lower(allocator, graph, &plan);
             let places: Vec<usize> = changed.iter().map(|it| it.place).collect();
-            let ids: Vec<ModuleId> = graph.0.iter().map(|it| it.id).collect();
-            let mut parsed = Vec::new();
-            for it in changed {
-                let requests = it.requests.into_iter();
-                let requests = requests.map(|(name, from)| (name, ids[from])).collect();
-                // What it exports to the program alone isn't in its source.
-                let module = &graph.0[it.place];
-                let had = module
-                    .exports
-                    .iter()
-                    .filter_map(|(export, entry)| match entry {
-                        ExportEntry::Local(symbol) if is_hidden_export(export) => Some((
-                            export.clone(),
-                            module.scoping.symbol_name(*symbol).to_owned(),
-                        )),
-                        _ => None,
-                    });
-                let exports = it.exports.into_iter().chain(had).collect();
-                parsed.push((it.place, parse(it.place, it.program)?, requests, exports));
-            }
-            let mut originals = Vec::new();
-            for (place, parsed, requests, exports) in parsed {
-                let original = graph.0[place].replace(Syntaxes::new(parsed, requests, exports));
-                originals.push((place, original));
-            }
-            graph.resolve_required();
+            let originals = install(graph, changed, parse)?;
             let found = analyse(graph, &places);
             let has_joined = self.join(&mut plan, graph, &found, round == 0);
             // What copies are made of what is one again can still change much.
@@ -647,7 +660,7 @@ fn linked(links: &[Links]) -> Vec<usize> {
 }
 
 /// The classes whose instances are structs that no other code sees, by module and name.
-fn structs(graph: &Graph<'_>, analyses: &[Analysis]) -> FxHashSet<(usize, String)> {
+pub fn structs(graph: &Graph<'_>, analyses: &[Analysis]) -> FxHashSet<(usize, String)> {
     let mut found = FxHashSet::default();
     for structure in analyses
         .first()
