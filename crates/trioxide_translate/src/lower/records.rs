@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     BinaryExpression, CallExpression, ComputedMemberExpression, Expression, ForInStatement,
-    ObjectExpression, StaticMemberExpression,
+    IdentifierReference, ObjectExpression, StaticMemberExpression,
 };
 use oxc_syntax::operator::BinaryOperator;
 
@@ -52,17 +52,7 @@ impl<'a> Lowerer<'_, 'a> {
         of.is_nullable &= !it.optional;
         let mut object = self.object_of(&it.object, it.optional);
         self.keep(&mut object, &[&it.expression]);
-        let name = self.expression(&it.expression);
-        let is_tag = name.tag.is_some();
-        let key = if is_tag {
-            let tag = name.represented_as(Type::Tag);
-            match name.ty {
-                Type::String => tag,
-                _ => format!("{tag}.or_name(js::Tag::of(&crate::TAGS, \"undefined\"))"),
-            }
-        } else {
-            text_key(&name)
-        };
+        let (key, is_tag) = self.chosen_name(&it.expression);
         let reader = self.reader_by_name(of.of, is_tag, ty);
         let object = object.by_ref();
         if !of.is_nullable {
@@ -84,6 +74,137 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
+    /// `a[name] < b[name]` and so on for two such structs, which compares the fields as what they
+    /// are.
+    pub(super) fn compare_by_name(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        let is_order = it.operator.is_compare();
+        let is_strict = matches!(
+            it.operator,
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+        );
+        let both = [&it.left, &it.right].map(|side| match side.get_inner_expression() {
+            Expression::ComputedMemberExpression(it) if !it.optional => Some(&**it),
+            _ => None,
+        });
+        let [Some(left), Some(right)] = both else {
+            return None;
+        };
+        let (Expression::Identifier(name), Expression::Identifier(other)) =
+            (&left.expression, &right.expression)
+        else {
+            return None;
+        };
+        let scoping = &self.module.scoping;
+        let symbol = |id: &IdentifierReference<'_>| {
+            let reference = scoping.get_reference(id.reference_id.get()?);
+            reference.symbol_id()
+        };
+        let is_same = symbol(name).is_some() && symbol(name) == symbol(other);
+        let analysis = &self.module.analysis;
+        let (of, _) = analysis.looked_up(left)?;
+        let is_known = is_same && analysis.looked_up(right)?.0 == of && !of.is_nullable;
+        let is_plain = matches!(
+            (&left.object, &right.object),
+            (Expression::Identifier(_), Expression::Identifier(_))
+        );
+        if !is_known || !is_plain || !is_order && !is_strict {
+            return None;
+        }
+        // Objects are compared by what they are, not by what they hold.
+        let mut fields = self.structure(of.of).0.fields.iter();
+        let holds_objects = |ty| matches!(ty, Type::Instance(_) | Type::Mixed(_));
+        if is_strict && fields.any(|field| holds_objects(field.ty)) {
+            return None;
+        }
+        let objects = [left, right].map(|it| self.expression(&it.object).by_ref());
+        let (key, is_tag) = self.chosen_name(&left.expression);
+        let compare = self.comparison_by_name(of.of, is_tag, it.operator);
+        let [left, right] = objects;
+        Some(Ex::boolean(format!("{compare}({left}, {right}, {key})?")))
+    }
+
+    /// The path of the function that does that.
+    fn comparison_by_name(&mut self, of: StructId, is_tag: bool, by: BinaryOperator) -> String {
+        if let Some(name) = self.by_name.get(&(of, is_tag, Some(by))) {
+            return name.clone();
+        }
+        let ty = Type::Instance(InstanceType {
+            of,
+            is_nullable: false,
+        });
+        let mut code = String::new();
+        let fields = self.structure(of).0.fields.iter();
+        let fields: Vec<String> = fields.map(|it| it.name.clone()).collect();
+        for (index, field) in fields.iter().enumerate() {
+            let [left, right] = ["left", "right"].map(|name| {
+                let object = Ex {
+                    ty,
+                    ..Ex::reference(name.to_owned())
+                };
+                self.field_access(of, index).read(&object)
+            });
+            let test = name_test(field, is_tag);
+            let result = self.binary_operator(by, &left, &right).condition();
+            let _ = write!(code, "if {test} {{ return Ok({result}); }} ");
+        }
+        let kind = self.representation(ty);
+        // Neither has the property.
+        let result = by == BinaryOperator::StrictEquality;
+        let parameters = format!("left: &{kind}, right: &{kind}");
+        self.add_by_name(
+            (of, is_tag, Some(by)),
+            &parameters,
+            "bool",
+            &code,
+            &result.to_string(),
+        )
+    }
+
+    /// Declares a function that does something with the fields that a name chooses, and returns its
+    /// path.
+    fn add_by_name(
+        &mut self,
+        key: (StructId, bool, Option<BinaryOperator>),
+        parameters: &str,
+        result: &str,
+        code: &str,
+        otherwise: &str,
+    ) -> String {
+        let (given, text) = if key.1 {
+            ("js::Tag", "&name.text(&crate::TAGS).name()")
+        } else {
+            ("&js::JsString", "name")
+        };
+        let start = if key.2.is_some() {
+            "compare_by_name"
+        } else {
+            "property_by_name"
+        };
+        let name = self.item_names.unique(start.to_owned());
+        let _ = writeln!(
+            self.items,
+            "\n#[inline]\nfn {name}({parameters}, name: {given}) -> js::Completion<{result}> {{ \
+             {code} js::missing({text})?; Ok({otherwise}) }}",
+        );
+        let name = format!("self::{name}");
+        self.by_name.insert(key, name.clone());
+        name
+    }
+
+    /// The code for such a name, and whether that is a tag or a reference to a String.
+    fn chosen_name(&mut self, name: &Expression<'a>) -> (String, bool) {
+        let name = self.expression(name);
+        if name.tag.is_none() {
+            return (text_key(&name), false);
+        }
+        let tag = name.represented_as(Type::Tag);
+        let key = match name.ty {
+            Type::String => tag,
+            _ => format!("{tag}.or_name({})", super::tag_of("\"undefined\"")),
+        };
+        (key, true)
+    }
+
     /// What a field that such a name chooses evaluates to.
     fn type_by_name(&self, of: StructId) -> Option<Type> {
         Some(super::structs::stored(
@@ -93,7 +214,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The path of the function that reads it, given a tag or a reference to a String.
     fn reader_by_name(&mut self, of: StructId, is_tag: bool, ty: Type) -> String {
-        if let Some(name) = self.by_name.get(&(of, is_tag)) {
+        if let Some(name) = self.by_name.get(&(of, is_tag, None)) {
             return name.clone();
         }
         let object = Type::Instance(InstanceType {
@@ -106,32 +227,15 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let mut code = String::new();
         for (index, field) in self.structure(of).0.fields.iter().enumerate() {
-            let text = quote(&field.name);
-            let test = if is_tag {
-                format!("name == {}", super::tag_of(&text))
-            } else {
-                format!("name.is({text})")
-            };
+            let test = name_test(&field.name, is_tag);
             let value = self.field_access(of, index).read(&object);
             let value = value.represented_as(ty);
             let _ = write!(code, "if {test} {{ return Ok({value}); }} ");
         }
-        let (given, text) = if is_tag {
-            ("js::Tag", "&name.text(&crate::TAGS).name()")
-        } else {
-            ("&js::JsString", "name")
-        };
-        let name = self.item_names.unique("property_by_name".to_owned());
         let (kind, result) = (self.representation(object.ty), self.representation(ty));
-        let _ = writeln!(
-            self.items,
-            "\n#[inline]\nfn {name}(object: &{kind}, name: {given}) -> js::Completion<{result}> {{ \
-             {code} js::missing({text})?; Ok({}) }}",
-            super::undefined(ty)
-        );
-        let name = format!("self::{name}");
-        self.by_name.insert((of, is_tag), name.clone());
-        name
+        let parameters = format!("object: &{kind}");
+        let key = (of, is_tag, None);
+        self.add_by_name(key, &parameters, &result, &code, super::undefined(ty))
     }
 
     /// The same for a name that is in the program.
@@ -717,5 +821,15 @@ fn text_key(name: &Ex) -> String {
         Type::Number => Ex::number_text(&name.code).looked_ref(),
         Type::OptionalString => format!("&{}.name()", name.operand()),
         _ => format!("&{}", name.converted("to_string")),
+    }
+}
+
+/// Whether `name`, a tag or a reference to a String, is that of a field.
+fn name_test(field: &str, is_tag: bool) -> String {
+    let text = quote(field);
+    if is_tag {
+        format!("name == {}", super::tag_of(&text))
+    } else {
+        format!("name.is({text})")
     }
 }

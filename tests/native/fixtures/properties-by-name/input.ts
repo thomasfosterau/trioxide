@@ -34,6 +34,16 @@ interface Field { name: string; tags: string[]; at: { line: number }; show(): st
 function parts(field: Field, names: (keyof Field)[]): string {
   return names.map((name) => { const it = field[name]; return typeof it === 'function' ? it() : JSON.stringify(it); }).join(' ');
 }
+// Two objects compared by a property.
+interface Size { width: number; label?: string; wide: boolean }
+function compared(a: Size, b: Size, by: keyof Size): string {
+  const isLess = a[by]! < b[by]!, isMore = a[by]! >= b[by]!;
+  return [isLess, isMore, a[by] === b[by], a[by] !== b[by]].map(Number).join('');
+}
+interface Span { start: number; name: string; tags: string[]; at: { line: number } }
+function spans(a: Span, b: Span, by: keyof Span): string {
+  return [a[by] < b[by], a[by] > b[by], a[by] === b[by]].map(Number).join('');
+}
 // Sets of which some are missing.
 class Index {
   private readonly keys = new Map<string, Set<string>>();
@@ -66,4 +76,10 @@ export function main() {
   const index = new Index();
   for (const key of ['a', 'b', 'a']) index.add('x', key);
   console.log(index.of('x'), index.of('y'), index.counted('x'), index.counted('y'));
+  const sizes: Size[] = [{ width: 2, wide: false }, { width: 10, label: 'b', wide: true }, { width: 10, label: 'a', wide: true }, { width: NaN, wide: false }];
+  const names: (keyof Size)[] = ['width', 'label', 'wide', missing as keyof Size];
+  for (const a of sizes) console.log(sizes.map((b) => names.map((name) => compared(a, b, name)).join(' ')).join(' | '));
+  const tags = ['b'], first: Span = { start: 1, name: 'x', tags, at: { line: 1 } };
+  const second: Span = { start: 1, name: 'y', tags: ['c'], at: first.at }, third: Span = { ...first, tags: ['b'] };
+  for (const by of ['start', 'name', 'tags', 'at'] as (keyof Span)[]) console.log(by, spans(first, second, by), spans(first, third, by), spans(first, first, by));
 }
