@@ -36,6 +36,7 @@ mod globals;
 mod integers;
 mod intrinsics;
 mod keys;
+mod known_dates;
 mod library;
 mod lower;
 mod members;
@@ -89,8 +90,8 @@ use crate::{
 };
 pub use crate::{
     declared::{
-        any_receiver, instance_name, instance_result, letter_of, primitive_result, typed_fields,
-        typed_name, typed_property,
+        OBJECTS, any_receiver, instance_name, instance_result, letter_of, letter_of_class,
+        primitive_result, typed_fields, typed_name, typed_property,
     },
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     target::Target,

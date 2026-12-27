@@ -165,15 +165,8 @@ pub struct SymbolInfo {
     pub tainted: bool,
     /// Some other unit reads it.
     pub nested_reads: bool,
-    /// Function-scoped (`var`, a function declaration or a parameter): readable as
-    /// `undefined` before its first write.
-    #[expect(
-        dead_code,
-        reason = "descriptive world data, not read by the interpreter yet"
-    )]
+    /// A `var` or a parameter that may be read as `undefined` before its first write.
     pub hoisted: bool,
-    /// Whether this is a `var` that nothing uses before it has a value.
-    pub is_block_variable: bool,
     /// An import binding.
     pub import: bool,
     /// Exported from its module.
@@ -958,11 +951,14 @@ impl<'a> World<'a> {
                         && !in_class_init,
                     tainted,
                     nested_reads,
-                    hoisted: flags
-                        .intersects(SymbolFlags::FunctionScopedVariable | SymbolFlags::Function),
-                    is_block_variable: !exported.contains(&symbol)
-                        && block_variables::declarators(scoping, module.semantic.nodes(), symbol)
-                            .is_some(),
+                    hoisted: flags.contains(SymbolFlags::FunctionScopedVariable)
+                        && (exported.contains(&symbol)
+                            || block_variables::declarators(
+                                scoping,
+                                module.semantic.nodes(),
+                                symbol,
+                            )
+                            .is_none()),
                     import,
                     exported: exported.contains(&symbol),
                     lexical,

@@ -22,6 +22,7 @@ pub mod global;
 pub(crate) mod intl;
 pub(crate) mod iterator;
 pub(crate) mod json;
+pub(crate) mod known_date;
 mod math;
 pub(crate) mod message;
 pub mod number;

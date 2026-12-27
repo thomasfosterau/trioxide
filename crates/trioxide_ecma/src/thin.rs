@@ -151,10 +151,10 @@ impl<T: fmt::Debug> fmt::Debug for ThinVec<T> {
     }
 }
 
-/// Either a reference that is valid for as long as the program runs or a box, and a flag, in the
-/// space of one address.
+/// Either a reference that is valid for as long as the program runs or a box, and two flags, in
+/// the space of one address.
 pub(crate) struct SharedOrOwn<S: 'static, O> {
-    /// An address with [`OWN`](Self::OWN) and [`FLAG`](Self::FLAG).
+    /// An address with [`OWN`](Self::OWN), [`FLAG`](Self::FLAG) and [`APART`](Self::APART).
     tagged: NonNull<u8>,
     is: PhantomData<(&'static S, Box<O>)>,
 }
@@ -168,9 +168,10 @@ pub(crate) enum Either<S, O> {
 impl<S: 'static, O> SharedOrOwn<S, O> {
     const FLAG: usize = 1;
     const OWN: usize = 2;
+    const APART: usize = 4;
     const TAGS: usize = {
-        assert!(align_of::<S>() > 3 && align_of::<O>() > 3, "room for tags");
-        Self::FLAG | Self::OWN
+        assert!(align_of::<S>() > 7 && align_of::<O>() > 7, "room for tags");
+        Self::FLAG | Self::OWN | Self::APART
     };
 
     #[inline]
@@ -209,8 +210,8 @@ impl<S: 'static, O> SharedOrOwn<S, O> {
         self.tags() & Self::FLAG != 0
     }
 
-    /// The address if it is shared, whatever the flag. Of a box this isn't the address of anything
-    /// shared.
+    /// The address if it is shared, whatever [`flag`](Self::flag) says. If it is a box, or
+    /// [set apart](Self::set_apart), this isn't the address of anything shared.
     #[inline]
     pub(crate) fn shared_address(&self) -> usize {
         self.tagged.addr().get() & !Self::FLAG
@@ -221,8 +222,26 @@ impl<S: 'static, O> SharedOrOwn<S, O> {
         self.tagged = self.tagged.map_addr(|address| address | Self::FLAG);
     }
 
+    /// Makes [`shared_address`](Self::shared_address) another one than that of what is shared, or
+    /// undoes that.
+    pub(crate) fn set_apart(&mut self, is_apart: bool) {
+        let apart = if is_apart { Self::APART } else { 0 };
+        self.set_tags(self.tags() & !Self::APART | apart);
+    }
+
+    /// Replaces it with `new`, which is as much apart as this was.
+    #[inline]
+    pub(crate) fn replace(&mut self, new: Self) {
+        let apart = self.tags() & Self::APART;
+        *self = new;
+        self.tagged = self.tagged.map_addr(|address| address | apart);
+    }
+
     pub(crate) fn clear_flag(&mut self) {
-        let tags = self.tags() & Self::OWN;
+        self.set_tags(self.tags() & !Self::FLAG);
+    }
+
+    fn set_tags(&mut self, tags: usize) {
         // SAFETY: without its tags it is still an address, and not null.
         let address = unsafe { NonNull::new_unchecked(self.untagged()) };
         self.tagged = address.map_addr(|address| address | tags);
@@ -312,8 +331,15 @@ mod tests {
         assert!(matches!(either.get(), Either::Shared(7)));
         either = SharedOrOwn::own(Box::new(Rc::clone(&counted)), true);
         assert!(either.flag());
+        either.set_apart(true);
         either.clear_flag();
         assert!(!either.flag() && either.own_mut().is_some());
+        either.replace(SharedOrOwn::shared(&SHARED, true));
+        assert_ne!(either.shared_address(), (&raw const SHARED).addr());
+        either.set_apart(false);
+        assert_eq!(either.shared_address(), (&raw const SHARED).addr());
+        assert!(either.flag());
+        either = SharedOrOwn::own(Box::new(Rc::clone(&counted)), true);
         assert_eq!(Rc::strong_count(&counted), 2);
         drop(either);
         assert_eq!(Rc::strong_count(&counted), 1);

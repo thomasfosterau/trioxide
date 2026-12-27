@@ -898,6 +898,10 @@ impl<'a> Lowerer<'_, 'a> {
             let is_same = variable.is_some_and(|it| it.stored() == value.ty);
             let code = if is_same && !value.ty.is_copied() {
                 value.code.clone()
+            } else if let (Type::Mixed(_), Some(Type::Instance(ty))) =
+                (value.ty, variable.map(|it| it.ty))
+            {
+                value.declared_part(ty)
             } else {
                 let ty = variable.map_or(Type::Any, |it| it.ty);
                 format!("&{}", self.as_function(value, ty).represented_as(ty))

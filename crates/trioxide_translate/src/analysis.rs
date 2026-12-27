@@ -48,20 +48,22 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_types::TypedArrayKind;
+use trioxide_types::{BuiltInClass, TypedArrayKind};
 
 use crate::reads::Reads;
 use crate::{
     bigints::Width,
     bounds,
     declared::{
-        DeclaredResult, declared_class, declared_elements, declared_primitive, declared_result,
+        DeclaredResult, declared_built_in, declared_class, declared_elements, declared_primitive,
+        declared_result,
     },
     direct_evals,
     facts::Known,
     globals::{self, Pattern},
     integers::{Range, Source},
     intrinsics::Changes,
+    known_dates::is_new_date,
     module::{Graph, Links, Module},
     names::Names,
     slices, stack,
@@ -278,6 +280,9 @@ pub enum Type {
     BigInt(Width),
     /// A typed array whose elements are Numbers. What holds one keeps it as any value.
     Numbers(Elements),
+    /// An instance of one of the language's classes, `null` or `undefined`. What holds one keeps it
+    /// as any value, and the runtime looks at what it is.
+    BuiltIn(BuiltInClass),
     /// An instance of this struct, `null`, `undefined`, a Boolean, a Number or a String.
     Mixed(StructId),
     /// Any ECMAScript language value.
@@ -386,6 +391,7 @@ impl Type {
                 Self::OptionalString
             }
             Self::BigInt(width) | Self::OptionalBigInt(width) => Self::OptionalBigInt(width),
+            Self::BuiltIn(class) => Self::BuiltIn(class),
             Self::Instance(_) | Self::Mixed(_) | Self::Numbers(_) | Self::Any | Self::Integer => {
                 Self::Any
             }
@@ -448,8 +454,8 @@ pub struct Variable {
     pub is_early: bool,
     /// What it can be if it is an `i64`.
     pub range: Option<Range>,
-    /// The elements of what it holds, if that is always a typed array of Numbers.
-    numbers: Option<Elements>,
+    /// What it holds, if that is always one of what is kept as any value but has a type.
+    kept: Option<Type>,
     /// Whether it only ever holds texts that are literals in the program, or `undefined`.
     pub is_tag: bool,
     /// Whether only code of other modules in a cycle of imports could use it uninitialised.
@@ -465,7 +471,7 @@ pub struct Variable {
 impl Variable {
     /// The type of its values.
     fn known(self) -> Type {
-        self.numbers.map_or(self.ty, Type::Numbers)
+        self.kept.unwrap_or(self.ty)
     }
 
     /// Whether it is a Rust variable that holds the value itself.
@@ -2849,7 +2855,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     ty: Type::Any,
                     is_checked: false,
                     range: None,
-                    numbers: None,
+                    kept: None,
                     is_tag: false,
                     is_only_early_in_cycle: false,
                     is_read_early: false,
@@ -4197,10 +4203,14 @@ impl Direct {
     }
 }
 
-/// The type of a variable that the program declares to be a primitive value or `undefined`.
+/// The type of a variable that the program declares to be a primitive value or `undefined`, a typed
+/// array, or an instance of one of the language's classes.
 fn declared_type(scoping: &Scoping, symbol: SymbolId) -> Option<Type> {
     if let Some(elements) = declared_elements(scoping.symbol_name(symbol)) {
         return Some(Type::Numbers(elements));
+    }
+    if let Some(class) = declared_built_in(scoping.symbol_name(symbol)) {
+        return Some(Type::BuiltIn(class));
     }
     declared_primitive(scoping.symbol_name(symbol)).map(optional)
 }
@@ -4214,13 +4224,10 @@ fn optional(it: Primitive) -> Type {
     }
 }
 
-/// Makes the type of a typed array that of any value, and returns its elements.
-fn take_numbers(ty: &mut Type) -> Option<Elements> {
-    let Type::Numbers(elements) = *ty else {
-        return None;
-    };
-    *ty = Type::Any;
-    Some(elements)
+/// Makes the type of what is kept as any value that of any value, and returns it.
+fn take_kept(ty: &mut Type) -> Option<Type> {
+    let is_kept = matches!(ty, Type::Numbers(_) | Type::BuiltIn(_));
+    is_kept.then(|| std::mem::replace(ty, Type::Any))
 }
 
 /// Finds the variables, results and fields that only ever hold Numbers, or only Booleans.
@@ -4263,17 +4270,17 @@ fn infer_types(analyses: &mut [Analysis], structs: Vec<Struct>, parts: &[Parts<'
     }
     let all = Rc::make_mut(&mut structs);
     for field in all.iter_mut().flat_map(|it| &mut it.fields) {
-        field.numbers = take_numbers(&mut field.ty);
+        field.kept = take_kept(&mut field.ty);
         settle(&mut field.ty);
     }
     structs::find_cycles(all);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
         for function in analysis.direct.values_mut() {
-            take_numbers(&mut function.returns);
+            take_kept(&mut function.returns);
             settle(&mut function.returns);
         }
         for variable in analysis.variables.values_mut() {
-            variable.numbers = take_numbers(&mut variable.ty);
+            variable.kept = take_kept(&mut variable.ty);
         }
         for symbol in &parts.candidates {
             if let Some(variable) = analysis.variables.get_mut(symbol) {
@@ -4640,7 +4647,8 @@ impl Analysis {
                     Type::Any if self.known.symbol(*symbol) != Type::Any => {
                         self.known.symbol(*symbol)
                     }
-                    Type::Any => declared_type(scoping, *symbol).unwrap_or(ty),
+                    // Any other part of a union throws.
+                    Type::Any | Type::Mixed(_) => declared_type(scoping, *symbol).unwrap_or(ty),
                     // Of others, Rust has no value to start with.
                     ty if is_set_first && !ty.has_blank() => ty.join(Type::Undefined),
                     ty => ty,
@@ -5122,6 +5130,9 @@ impl Analysis {
                 },
             },
             Expression::CallExpression(it) => self.type_of_call(scoping, it),
+            Expression::NewExpression(it) if is_new_date(scoping, it) => {
+                Type::BuiltIn(BuiltInClass::Date)
+            }
             Expression::ComputedMemberExpression(it) if !it.optional => {
                 self.type_of_item(scoping, it)
             }
@@ -5161,6 +5172,7 @@ impl Analysis {
             it if self.pattern_test(scoping, it).is_some() || self.own_test(it).is_some() => {
                 Type::Boolean
             }
+            it if let Some(call) = self.date_call(scoping, it) => call.returns,
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
             it if self.bigint_call(scoping, it).is_some() => Type::BigInt(Width::Unknown),
             it if let Some(function) = self.built_in(scoping, it) => function.returns,

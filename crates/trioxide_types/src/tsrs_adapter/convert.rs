@@ -12,7 +12,8 @@ use tsrs_compiler::Checker;
 use tsrs_core::P;
 
 use crate::ty::{
-    Declaration, DeclaredPart, DeclaredType, NumberType, Shape, Signature, Type, TypedArrayKind,
+    BuiltInClass, Declaration, DeclaredPart, DeclaredType, NumberType, Shape, Signature, Type,
+    TypedArrayKind,
 };
 
 /// How deep object, array and function types are converted before the rest is `Unknown`.
@@ -26,6 +27,7 @@ const MAX_PARTS: usize = 256;
 /// Global symbols the conversion compares against, looked up once per checker.
 pub struct Globals {
     typed_arrays: Vec<(P<Symbol>, TypedArrayKind)>,
+    built_ins: Vec<(P<Symbol>, BuiltInClass)>,
 }
 
 impl Globals {
@@ -38,7 +40,18 @@ impl Globals {
                     .map(|symbol| (symbol, kind))
             })
             .collect();
-        Self { typed_arrays }
+        let built_ins = BuiltInClass::ALL
+            .into_iter()
+            .filter_map(|class| {
+                checker
+                    .get_global_symbol_exported(class.name(), SymbolFlags::Type, None)
+                    .map(|symbol| (symbol, class))
+            })
+            .collect();
+        Self {
+            typed_arrays,
+            built_ins,
+        }
     }
 }
 
@@ -229,6 +242,11 @@ impl Converter<'_> {
                 .find(|(global, _)| *global == symbol)
         {
             return Type::TypedArray(kind);
+        }
+        if let Some(symbol) = symbol
+            && let Some((_, class)) = self.globals.built_ins.iter().find(|(it, _)| *it == symbol)
+        {
+            return Type::BuiltIn(*class);
         }
         let object_flags = ty.object_flags();
         let class_instance = object_flags.intersects(ObjectFlags::Class)

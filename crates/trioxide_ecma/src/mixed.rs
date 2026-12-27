@@ -1,11 +1,13 @@
 //! Unions such as `string | Element`: a primitive value or an instance.
 
 use crate::{
-    Completion, Value,
+    Completion, Throw, Value,
     copy::{Copied, Copies, CopyStruct},
     instance::{Cyclic, Instance, Nests, Nullable},
     json::{JsonWriter, ToJson, ToJsonStruct},
-    list::{ListElement, OptionalBoolean, OptionalNumber, OptionalString},
+    list::{
+        ListElement, OptionalBoolean, OptionalNumber, OptionalString, found_instead, wrong_type,
+    },
     operations::{disproved, is_strictly_equal, to_boolean, to_string},
     string::JsString,
     value::{Boolean, Number},
@@ -127,6 +129,66 @@ impl<T> Mixed<T> {
             Self::Undefined => const { &Nullable::UNDEFINED },
             Self::Null => const { &Nullable::NULL },
             _ => disproved(),
+        }
+    }
+
+    /// The instance that the program declares it to be.
+    ///
+    /// # Errors
+    ///
+    /// If it is anything else, as for the methods below.
+    #[inline]
+    pub fn declared(&self) -> Completion<&Instance<T>> {
+        match self {
+            Self::Object(instance) => Ok(instance),
+            _ => Err(self.undeclared("object")),
+        }
+    }
+
+    /// The instance, `null` or `undefined`, as the program declares.
+    #[inline]
+    pub fn declared_nullable(&self) -> Completion<&Nullable<T>> {
+        match self {
+            Self::Object(_) | Self::Undefined | Self::Null => Ok(self.nullable()),
+            _ => Err(self.undeclared("object")),
+        }
+    }
+
+    /// The Number or `undefined`, as the program declares.
+    #[inline]
+    pub fn declared_number(&self) -> Completion<OptionalNumber> {
+        match self {
+            Self::Undefined => Ok(OptionalNumber::UNDEFINED),
+            Self::Number(number) => Ok(number.get().into()),
+            _ => Err(self.undeclared("number")),
+        }
+    }
+
+    /// The Boolean or `undefined`, as the program declares.
+    #[inline]
+    pub fn declared_boolean(&self) -> Completion<OptionalBoolean> {
+        match self {
+            Self::Undefined => Ok(OptionalBoolean::Undefined),
+            Self::Boolean(value) => Ok(value.get().into()),
+            _ => Err(self.undeclared("boolean")),
+        }
+    }
+
+    /// The String or `undefined`, as the program declares.
+    #[inline]
+    pub fn declared_text(&self) -> Completion<OptionalString> {
+        match self {
+            Self::Undefined => Ok(OptionalString::UNDEFINED),
+            Self::Text(text) => Ok(text.clone().into()),
+            _ => Err(self.undeclared("string")),
+        }
+    }
+
+    #[cold]
+    fn undeclared(&self, ty: &str) -> Throw {
+        match self {
+            Self::Object(_) => found_instead("an object", ty),
+            _ => wrong_type(&self.value(), ty),
         }
     }
 

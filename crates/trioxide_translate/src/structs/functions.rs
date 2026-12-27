@@ -248,6 +248,7 @@ impl<'a> Walker<'_, '_, 'a> {
             let variable = (self.module, *parameter);
             let slot = Slot::Variable(variable);
             let given = self.slot(Slot::Field(self.kind(kind), parameter_field(index)));
+            let given = self.declared_part(variable, given);
             if self.is_tracked(variable) {
                 self.join(slot, given);
             }

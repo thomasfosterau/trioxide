@@ -1636,7 +1636,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Type::Mixed(of) => format!("js::Mixed<{}>", self.type_name(of)),
             Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
-            Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => {
+            Type::Any | Type::Numbers(_) | Type::BuiltIn(_) | Type::Unknown | Type::Undefined => {
                 "js::Value".to_owned()
             }
         }
@@ -3524,6 +3524,16 @@ impl Ex {
         }
     }
 
+    /// A reference to the instance in a union that the program declares to be one.
+    pub(super) fn declared_part(&self, ty: InstanceType) -> String {
+        let method = if ty.is_nullable {
+            "declared_nullable"
+        } else {
+            "declared"
+        };
+        format!("{}.{method}()?", self.operand())
+    }
+
     /// The value of a variable, in which the program found one of type `ty`.
     pub(super) fn found(self, ty: Type) -> Self {
         let place = self.operand();
@@ -3595,6 +3605,7 @@ impl Ex {
                 format!("js::Nullable::of({})", self.owned())
             }
             Type::Instance(_) => format!("{}.known()", self.owned()),
+            Type::Mixed(_) => format!("{}.clone()", self.declared_part(ty)),
             // Only for a part that never runs, like the argument for a parameter that every call
             // leaves to its default value, or a function that nothing calls.
             Type::Any if !ty.is_nullable => {

@@ -772,11 +772,13 @@ macro_rules! regexp_split {
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
                 $crate::regexp_literal($source, $flags, $matcher)
         );
-        let text: &$crate::JsString = $text;
-        PATTERN.with(|pattern| match pattern {
-            Ok(pattern) => Ok(pattern.split(text, $is_remembered)),
-            Err(error) => Err(error.clone()),
-        })
+        // Unlike `let`, this keeps a text that `$text` makes.
+        match $text {
+            text => PATTERN.with(|pattern| match pattern {
+                Ok(pattern) => Ok(pattern.split(text, $is_remembered)),
+                Err(error) => Err(error.clone()),
+            }),
+        }
     }};
 }
 

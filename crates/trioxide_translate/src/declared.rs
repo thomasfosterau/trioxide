@@ -6,7 +6,8 @@
 //! `(ns{…})` for a Number, String or this object, `(f{…})` for `false` or this object, `(t{…})` for
 //! `true` or this object, `*` for anything, then `~` if it can be `null` and `?` if a property can be
 //! left out. The names of variables end in one of the first three after [`TYPE`], or in one of
-//! [`TYPED_ARRAYS`], or in `k_` and the name of a class. Those of private fields can end in the last.
+//! [`TYPED_ARRAYS`] or [`BUILT_INS`], in `o` for a parameter that gets only objects, or in `k_` and
+//! the name of a class. Those of private fields can end in the last.
 //! Directives say it for other fields, see [`typed_fields`], and for what a function returns, see
 //! [`instance_result`] and [`primitive_result`].
 
@@ -26,7 +27,7 @@ use oxc_str::Ident;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
-use trioxide_types::TypedArrayKind;
+use trioxide_types::{BuiltInClass, TypedArrayKind};
 
 use crate::{
     analysis::Elements,
@@ -224,6 +225,15 @@ pub fn untyped_name(name: &str) -> &str {
     name.split_once(TYPE).map_or(name, |(name, _)| name)
 }
 
+/// The field that a variable holds, if a pass made it for one of a parameter that is declared to be
+/// an object.
+pub fn field_of_object(name: &str) -> Option<&str> {
+    let (_, letter) = name.split_once(TYPE)?;
+    let field = letter.strip_prefix(OBJECTS)?.strip_prefix('_')?;
+    let is_copy = field.bytes().all(|it| it.is_ascii_digit());
+    (!is_copy).then_some(field)
+}
+
 /// What a variable is declared to be, if it isn't `undefined`. Passes number the names of
 /// variables that they copy, and derive names for others from them in different ways.
 pub fn declared_primitive(name: &str) -> Option<Primitive> {
@@ -237,6 +247,14 @@ fn primitive_of(letter: char) -> Option<Primitive> {
         'b' => Some(Primitive::Boolean),
         _ => None,
     }
+}
+
+/// The letter for a parameter that is declared to hold only objects, `null` or `undefined`.
+pub const OBJECTS: char = 'o';
+
+/// Whether a parameter is declared so.
+pub fn holds_objects(name: &str) -> bool {
+    declared_letter(name) == Some(OBJECTS)
 }
 
 /// The letters that stand for typed arrays.
@@ -269,6 +287,26 @@ pub fn declared_elements(name: &str) -> Option<Elements> {
     letters
         .find(|(it, _)| *it == letter)
         .map(|(_, kind)| Elements::One(*kind))
+}
+
+/// The letters that stand for the language's classes.
+const BUILT_INS: [(char, BuiltInClass); 1] = [('t', BuiltInClass::Date)];
+
+/// The letter for one of the language's classes.
+pub fn letter_of_class(class: BuiltInClass) -> Option<char> {
+    let mut letters = BUILT_INS.iter();
+    letters
+        .find(|(_, it)| *it == class)
+        .map(|(letter, _)| *letter)
+}
+
+/// The class of the language whose instances a variable is declared to hold.
+pub fn declared_built_in(name: &str) -> Option<BuiltInClass> {
+    let letter = declared_letter(name)?;
+    let mut letters = BUILT_INS.iter();
+    letters
+        .find(|(it, _)| *it == letter)
+        .map(|(_, class)| *class)
 }
 
 fn declared_letter(name: &str) -> Option<char> {

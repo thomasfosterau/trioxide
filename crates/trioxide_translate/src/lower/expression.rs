@@ -1154,6 +1154,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.bigint_call(it) {
             return call;
         }
+        if let Some(call) = self.date_call(it) {
+            return call;
+        }
         if let Some(call) = self.global_call(it) {
             return call;
         }
@@ -1843,6 +1846,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(new) = self.direct_new(it) {
             return new;
+        }
+        if let Some(date) = self.new_date(it) {
+            return date;
         }
         let source = quote(&self.describe(&it.callee));
         let mut constructor = self.expression(&it.callee);

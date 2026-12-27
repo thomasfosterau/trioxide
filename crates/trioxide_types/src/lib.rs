@@ -26,8 +26,8 @@ pub use oracle::{
     TypeOracle,
 };
 pub use ty::{
-    ClassId, Declaration, DeclaredPart, DeclaredType, FunctionId, Interval, NumberType, Shape,
-    Signature, Type, TypedArrayKind,
+    BuiltInClass, ClassId, Declaration, DeclaredPart, DeclaredType, FunctionId, Interval,
+    NumberType, Shape, Signature, Type, TypedArrayKind, is_primitive_property,
 };
 
 /// Whether this build embeds the tsrs checker (the `tsrs` Cargo feature).
