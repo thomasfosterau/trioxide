@@ -1,35 +1,23 @@
-//! `native:sqlite`: databases in `SQLite`'s format, for `node:sqlite`.
+//! `node:sqlite`: databases in `SQLite`'s format.
 //!
-//! They are Turso's, which is a rewrite of `SQLite` in Rust. A database and a statement are
-//! functions of an operation and its arguments. What they return if something is wrong is a
-//! string: the number that `SQLite` has for the error, a space and what it says.
+//! They are Turso's, which is a rewrite of `SQLite` in Rust. Turso words some errors in its own
+//! way, so [`Problem`] has them as `SQLite` does.
 
+mod backup;
+mod database;
 mod functions;
+mod statement;
 
-use std::{
-    cell::RefCell,
-    fmt::Write as _,
-    fs::{self, File},
-    io::{Seek as _, SeekFrom, Write as _},
-    num::NonZero,
-    path::Path,
-    rc::{Rc, Weak},
-    sync::Arc,
-    time::Duration,
+use std::{cell::RefCell, sync::Arc};
+
+use trioxide_ecma::{
+    self as js, Attributes, BigInt, Call, Completion, ErrorKind, Object, Throw, Value,
 };
+use turso_core::{Connection, LimboError, Numeric, Value as Datum};
 
-use trioxide_ecma::{self as js, BigInt, Call, Completion, Value};
-use turso_core::{
-    Connection, Database, DatabaseOpts, IO, LimboError, MemoryIO, Numeric, OpenFlags, OpenOptions,
-    PlatformIO, SqliteDialect, Statement, Value as Datum,
-};
-use turso_parser::ast::Expr;
-
-pub use functions::set_caller;
+use crate::common::object;
 
 type Outcome<T> = Result<T, LimboError>;
-/// A statement, until its database closes.
-type Slot = RefCell<Option<Statement>>;
 
 /// `SQLite`'s numbers for errors.
 mod code {
@@ -44,6 +32,7 @@ mod code {
     pub const CANTOPEN: u32 = 14;
     pub const TOOBIG: u32 = 18;
     pub const CONSTRAINT: u32 = 19;
+    pub const RANGE: u32 = 25;
     pub const NOTADB: u32 = 26;
     pub const CONSTRAINT_CHECK: u32 = 275;
     pub const CONSTRAINT_FOREIGNKEY: u32 = 787;
@@ -56,8 +45,25 @@ mod code {
 
 const CANNOT_OPEN: &str = "unable to open database file";
 
-fn failure(code: u32, message: &str) -> Value {
-    format!("{code} {message}").into()
+/// What `SQLite` says of a code. An extended code has the plain one in its lowest byte.
+fn describe(code: u32) -> &'static str {
+    match code & 0xff {
+        code::ERROR => "SQL logic error",
+        4 => "query aborted",
+        code::BUSY => "database is locked",
+        code::LOCKED => "database table is locked",
+        code::READONLY => "attempt to write a readonly database",
+        code::INTERRUPT => "interrupted",
+        code::IOERR => "disk I/O error",
+        code::CORRUPT => "database disk image is malformed",
+        code::FULL => "database or disk is full",
+        code::CANTOPEN => CANNOT_OPEN,
+        code::TOOBIG => "string or blob too big",
+        code::CONSTRAINT => "constraint failed",
+        code::RANGE => "column index out of range",
+        code::NOTADB => "file is not a database",
+        _ => "unknown error",
+    }
 }
 
 /// What `SQLite` says of a constraint. Turso adds the error's number to some, and has `t.(a, b)`
@@ -123,355 +129,228 @@ fn constraint(connection: &Arc<Connection>, message: &str) -> u32 {
         .map_or(code::CONSTRAINT, |(_, code)| *code)
 }
 
-/// What a function returns for an error.
-fn problem(connection: &Arc<Connection>, error: &LimboError) -> Value {
-    let message = error.to_string();
-    match error {
-        // Turso says this of a connection that only reads.
-        _ if message.ends_with("in query_only mode") => {
-            failure(code::READONLY, "attempt to write a readonly database")
+/// What is wrong, as `SQLite` says it.
+#[derive(Debug)]
+struct Problem {
+    code: u32,
+    message: String,
+}
+
+impl Problem {
+    fn new(code: u32, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self { code, message }
+    }
+
+    /// For a mistake of the program.
+    fn error(message: impl Into<String>) -> Self {
+        Self::new(code::ERROR, message)
+    }
+
+    fn of(connection: &Arc<Connection>, error: &LimboError) -> Self {
+        let message = error.to_string();
+        match error {
+            // Turso says this of a connection that only reads.
+            _ if message.ends_with("in query_only mode") => {
+                Self::new(code::READONLY, describe(code::READONLY))
+            }
+            LimboError::Constraint(own) => {
+                let own = plain(own);
+                Self::new(constraint(connection, &own), own)
+            }
+            LimboError::ForeignKeyConstraint(own) => Self::new(code::CONSTRAINT_FOREIGNKEY, own),
+            LimboError::Raise(_, own) => Self::new(code::CONSTRAINT_TRIGGER, own),
+            LimboError::Busy | LimboError::BusySnapshot => {
+                Self::new(code::BUSY, describe(code::BUSY))
+            }
+            LimboError::StatementsInProgress(_) => Self::new(code::BUSY, message),
+            LimboError::TableLocked => Self::new(code::LOCKED, message),
+            LimboError::ReadOnly => Self::new(code::READONLY, message),
+            LimboError::Interrupt => Self::new(code::INTERRUPT, describe(code::INTERRUPT)),
+            LimboError::CompletionError(_) => Self::new(code::IOERR, describe(code::IOERR)),
+            LimboError::Corrupt(_) => Self::new(code::CORRUPT, describe(code::CORRUPT)),
+            LimboError::DatabaseFull => Self::new(code::FULL, message),
+            LimboError::TooBig => Self::new(code::TOOBIG, message),
+            LimboError::NotADB => Self::new(code::NOTADB, describe(code::NOTADB)),
+            LimboError::ParseError(own) | LimboError::TxError(own) => {
+                const START: &str =
+                    "is an extension aggregate and cannot be used as a window function";
+                Self::error(match own.strip_suffix(START) {
+                    Some(name) => format!("{name}may not be used as a window function"),
+                    None => own.clone(),
+                })
+            }
+            _ => Self::error(message),
         }
-        LimboError::Constraint(own) => {
-            let own = plain(own);
-            failure(constraint(connection, &own), &own)
+    }
+
+    #[cold]
+    fn throw(self) -> Throw {
+        let error = js::coded_error(ErrorKind::Error, "ERR_SQLITE_ERROR", &self.message);
+        if let Value::Object(error) = error.value() {
+            error.define_value("errcode", f64::from(self.code), Attributes::ALL);
+            error.define_value("errstr", describe(self.code), Attributes::ALL);
         }
-        LimboError::ForeignKeyConstraint(own) => failure(code::CONSTRAINT_FOREIGNKEY, own),
-        LimboError::Raise(_, own) => failure(code::CONSTRAINT_TRIGGER, own),
-        LimboError::Busy | LimboError::BusySnapshot => failure(code::BUSY, "database is locked"),
-        LimboError::StatementsInProgress(_) => failure(code::BUSY, &message),
-        LimboError::TableLocked => failure(code::LOCKED, &message),
-        LimboError::ReadOnly => failure(code::READONLY, &message),
-        LimboError::Interrupt => failure(code::INTERRUPT, "interrupted"),
-        LimboError::CompletionError(_) => failure(code::IOERR, "disk I/O error"),
-        LimboError::Corrupt(_) => failure(code::CORRUPT, "database disk image is malformed"),
-        LimboError::DatabaseFull => failure(code::FULL, &message),
-        LimboError::TooBig => failure(code::TOOBIG, &message),
-        LimboError::NotADB => failure(code::NOTADB, "file is not a database"),
-        LimboError::ParseError(own) | LimboError::TxError(own) => failure(code::ERROR, own),
-        _ => failure(code::ERROR, &message),
+        error
     }
 }
 
-/// An integer as a Number if one can hold it and the program doesn't ask for a `BigInt`.
+/// What an operation gave, or what a function of the program threw while it ran.
+fn settle<T>(result: Result<T, Problem>) -> Completion<T> {
+    match functions::thrown() {
+        Some(error) => Err(error),
+        None => result.map_err(Problem::throw),
+    }
+}
+
+#[cold]
+fn invalid_state(message: &str) -> Throw {
+    js::coded_error(ErrorKind::Error, "ERR_INVALID_STATE", message)
+}
+
+fn check(is_right: bool, name: &str, expected: &str) -> Completion<()> {
+    if is_right {
+        return Ok(());
+    }
+    let message = format!("The \"{name}\" argument must be {expected}.");
+    Err(js::coded_error(
+        ErrorKind::Type,
+        "ERR_INVALID_ARG_TYPE",
+        &message,
+    ))
+}
+
+fn check_text<'v>(value: &'v Value, name: &str) -> Completion<&'v js::JsString> {
+    match value {
+        Value::String(text) => Ok(text),
+        _ => check(false, name, "a string").map(|()| unreachable!("it isn't right")),
+    }
+}
+
+fn check_flag(value: &Value, name: &str) -> Completion<bool> {
+    check(matches!(value, Value::Boolean(_)), name, "a boolean")?;
+    Ok(js::to_boolean(value))
+}
+
+/// An option that is a boolean, or what it is when it's left out.
+fn flag(options: &Value, name: &str, otherwise: bool) -> Completion<bool> {
+    match option(options, name)? {
+        Value::Undefined => Ok(otherwise),
+        value => check_flag(&value, &format!("options.{name}")),
+    }
+}
+
+/// An option, where there may be no options.
+fn option(options: &Value, name: &str) -> Completion {
+    if options.is_undefined() {
+        return Ok(Value::Undefined);
+    }
+    js::get_v(options, &name.into())
+}
+
+/// Whether a value is an integer of 32 bits.
+fn is_integer(value: &Value) -> bool {
+    let own = match value {
+        Value::Number(own) => own.get(),
+        _ => return false,
+    };
+    own.trunc().total_cmp(&own).is_eq()
+        && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&own)
+}
+
+fn is_view(value: &Value) -> bool {
+    js::viewed_part(value).is_some()
+}
+
+/// An integer of a database, which has to fit a Number unless the program asks for `BigInt`s.
 #[expect(clippy::cast_precision_loss, reason = "only what fits is a Number")]
-fn integer(value: i64, is_big: bool) -> Value {
+fn integer(value: i64, is_big: bool) -> Completion {
     const MOST: u64 = (1 << 53) - 1;
-    if is_big || value.unsigned_abs() > MOST {
-        BigInt::from(value).into()
-    } else {
-        (value as f64).into()
+    if is_big {
+        return Ok(BigInt::from(value).into());
     }
+    if value.unsigned_abs() > MOST {
+        let message =
+            format!("Value is too large to be represented as a JavaScript number: {value}");
+        return Err(js::coded_error(
+            ErrorKind::Range,
+            "ERR_OUT_OF_RANGE",
+            &message,
+        ));
+    }
+    Ok((value as f64).into())
 }
 
-fn to_js(datum: &Datum, is_big: bool) -> Value {
-    match datum {
+fn to_js(datum: &Datum, is_big: bool) -> Completion {
+    Ok(match datum {
         Datum::Null => Value::Null,
-        Datum::Numeric(Numeric::Integer(value)) => integer(*value, is_big),
+        Datum::Numeric(Numeric::Integer(value)) => integer(*value, is_big)?,
         Datum::Numeric(Numeric::Float(value)) => f64::from(*value).into(),
         Datum::Text(text) => text.as_str().into(),
         Datum::Blob(bytes) => js::create_uint8_array(bytes.clone()).into(),
-    }
+    })
 }
 
-/// What a value of the program is in a database. As in Node, a Number is never an integer.
-fn from_js(value: &Value) -> Datum {
-    match value {
-        Value::Number(number) => Datum::from_f64(number.get()),
-        Value::BigInt(own) => Datum::from_i64(own.to_i64().unwrap_or(0)),
-        Value::String(text) => Datum::from_text(text.to_string()),
-        value => js::with_bytes(value, |bytes| Datum::from_slice(bytes).ok())
-            .flatten()
-            .unwrap_or(Datum::Null),
-    }
+/// The class `name`, whose objects no program can make.
+fn closed_class(name: &str, functions: &[(&str, u32, js::Code)]) -> (Object, Object) {
+    let made = js::native_class(name, 0, None, |_| {
+        let code = "ERR_ILLEGAL_CONSTRUCTOR";
+        Err(js::coded_error(
+            ErrorKind::Error,
+            code,
+            "Illegal constructor",
+        ))
+    });
+    let (class, prototype) = made.expect("it extends nothing");
+    prototype.define_functions(functions);
+    (class, prototype)
 }
 
-/// The next row, or `undefined` after the last.
-fn step(statement: &mut Statement, is_big: bool) -> Outcome<Option<Value>> {
-    let row = statement.run_one_step_blocking(|| Ok(()), || Ok(()))?;
-    Ok(row.map(|row| {
-        let values = row.get_values().map(|value| to_js(value, is_big));
-        js::create_array_from_list(values).into()
-    }))
+fn this<'c, T: 'static>(call: &'c Call<'_>) -> Completion<&'c T> {
+    js::host_data(call.this).ok_or_else(|| js::type_error("Illegal invocation"))
 }
 
-/// For each column: its name, and the name, the table, the type and the database of the column of
-/// a table that it is, if it is one.
-fn columns(connection: &Arc<Connection>, statement: &Statement) -> Value {
-    let program = statement.get_program();
-    let databases = connection.list_all_databases();
-    let describe = |index: usize| {
-        let own = program.result_columns.get(index);
-        let origin = own.and_then(|column| match &column.expr {
-            Expr::Column { table, column, .. } => {
-                let tables = &program.table_references;
-                let (_, own) = tables.find_table_by_internal_id(*table)?;
-                let database = tables.find_joined_table_by_internal_id(*table);
-                let database = database.map_or(0, |table| table.database_id);
-                let name = own.get_column_at(*column)?.name.clone()?;
-                Some((name, own.get_name().to_owned(), database))
-            }
-            _ => None,
+/// The classes for a thread.
+struct Classes {
+    database: (Object, Object),
+    statement: (Object, Object),
+    iterator: (Object, Object),
+}
+
+fn with_classes<T>(read: impl FnOnce(&Classes) -> T) -> T {
+    thread_local!(static CLASSES: RefCell<Option<Classes>> = const { RefCell::new(None) });
+    CLASSES.with_borrow_mut(|own| {
+        read(own.get_or_insert_with(|| Classes {
+            database: database::make_class(),
+            statement: statement::make_class(),
+            iterator: statement::make_iterator_class(),
+        }))
+    })
+}
+
+/// The exports of `node:sqlite`.
+pub fn exports(_: &Call<'_>) -> Completion {
+    let made = crate::exports! {{
+        let constants = object([
+            ("SQLITE_CHANGESET_OMIT", 0.into()),
+            ("SQLITE_CHANGESET_REPLACE", 1.into()),
+            ("SQLITE_CHANGESET_ABORT", 2.into()),
+            ("SQLITE_CHANGESET_DATA", 1.into()),
+            ("SQLITE_CHANGESET_NOTFOUND", 2.into()),
+            ("SQLITE_CHANGESET_CONFLICT", 3.into()),
+            ("SQLITE_CHANGESET_CONSTRAINT", 4.into()),
+            ("SQLITE_CHANGESET_FOREIGN_KEY", 5.into()),
+        ]);
+        let (database, statement) = with_classes(|classes| {
+            (Value::from(&classes.database.0), Value::from(&classes.statement.0))
         });
-        let (column, table, database) = match origin {
-            Some((column, table, id)) => {
-                let name = databases.iter().find(|(own, ..)| *own == id);
-                let name = name.map_or("main", |(_, name, _)| name);
-                (column.into(), table.into(), name.into())
-            }
-            None => (Value::Null, Value::Null, Value::Null),
-        };
-        let kind = statement.get_column_decltype(index);
-        [
-            statement.get_column_name(index).as_ref().into(),
-            column,
-            table,
-            kind.map_or(Value::Null, Value::from),
-            database,
-        ]
-    };
-    js::create_array_from_list((0..statement.num_columns()).flat_map(describe)).into()
-}
-
-/// The name of each parameter, or `null` for one without.
-fn parameters(statement: &Statement) -> Value {
-    let all = statement.parameters();
-    let name = |index| {
-        let name = NonZero::new(index).and_then(|index| all.name(index));
-        name.map_or(Value::Null, Value::from)
-    };
-    js::create_array_from_list((1..=all.count()).map(name)).into()
-}
-
-/// `statement(operation, …)`: 0 begins again, 1 `(index, value)` binds a value, 2 forgets all
-/// values, 3 `(isBig)` gives the next row, 4 `(isBig)` gives all rows, 5 runs it to its end, 6
-/// gives the parameters, 7 the columns, 8 the text with the values in it and 9 the
-/// names of the columns.
-fn statement(connection: Arc<Connection>, slot: Rc<Slot>) -> Value {
-    js::native_closure("statement", move |call| {
-        let operation = crate::size(call, 0, 0)?;
-        let is_big = js::to_boolean(&call.argument(1));
-        // A function of the program that runs inside of a statement can't use that statement.
-        let Ok(mut slot) = slot.try_borrow_mut() else {
-            return Ok(failure(code::LOCKED, "statement is running"));
-        };
-        let Some(own) = slot.as_mut() else {
-            return Ok(failure(code::ERROR, "statement has been finalized"));
-        };
-        let result = match operation {
-            0 => own.reset().map(|()| Value::Undefined),
-            1 => {
-                let index = NonZero::new(crate::size(call, 1, 0)?).unwrap_or(NonZero::<usize>::MIN);
-                own.bind_at(index, from_js(&call.argument(2)))
-                    .map(|()| Value::Undefined)
-            }
-            2 => {
-                own.clear_bindings();
-                Ok(Value::Undefined)
-            }
-            3 => step(own, is_big).map(Option::unwrap_or_default),
-            4 => std::iter::from_fn(|| step(own, is_big).transpose())
-                .collect::<Outcome<Vec<_>>>()
-                .map(|rows| js::create_array_from_list(rows).into()),
-            5 => own.run_ignore_rows().map(|()| Value::Undefined),
-            6 => Ok(parameters(own)),
-            7 => Ok(columns(&connection, own)),
-            8 => Ok(own.expanded_sql().into()),
-            _ => {
-                let name = |index| own.get_column_name(index).as_ref().into();
-                Ok(js::create_array_from_list((0..own.num_columns()).map(name)).into())
-            }
-        };
-        Ok(result.unwrap_or_else(|error| problem(&connection, &error)))
-    })
-}
-
-/// Copies pages to a file, which begins anew with the first.
-fn copy_pages(
-    connection: &Arc<Connection>,
-    path: &str,
-    first: u32,
-    count: u32,
-) -> Outcome<std::io::Result<()>> {
-    let size = connection.get_page_size().get() as usize;
-    let mut bytes = Vec::with_capacity(size * count as usize);
-    for number in first..first + count {
-        let start = bytes.len();
-        bytes.resize(start + size, 0);
-        connection.try_wal_watermark_read_page(number, &mut bytes[start..], None)?;
-    }
-    let mut write = || {
-        let mut file = if first == 1 {
-            // What is left of the database that the copy replaces doesn't belong to the copy.
-            for suffix in ["-wal", "-journal", "-shm"] {
-                let _ = fs::remove_file(format!("{path}{suffix}"));
-            }
-            // The copy has all its data in the one file, and no log beside it.
-            if let Some(versions) = bytes.get_mut(18..20) {
-                versions.fill(1);
-            }
-            File::create(path)?
-        } else {
-            File::options().write(true).open(path)?
-        };
-        file.seek(SeekFrom::Start(u64::from(first - 1) * size as u64))?;
-        file.write_all(&bytes)
-    };
-    Ok(write())
-}
-
-/// `database(operation, …)`: 0 `(sql)` prepares a statement, or gives `undefined` for a text
-/// without one, 1 `(sql)` runs all in a text, 2
-/// closes, 3 gives whether a transaction is open, 4 `(name)` the path of a database, 5 `(isBig)`
-/// how many rows the last statement changed and the id of the last that one inserted, 6 `(name,
-/// arity, isDeterministic, id)` and 7 `(name, arity, id)` add a function and an aggregate of the
-/// program, 8 gives the state that a copy has to stay the same for, and 9 `(path, first, count)`
-/// copies pages.
-fn database(connection: Arc<Connection>) -> Value {
-    let statements: RefCell<Vec<Weak<Slot>>> = RefCell::default();
-    js::native_closure("database", move |call| {
-        let operation = crate::size(call, 0, 0)?;
-        let result = match operation {
-            0 => {
-                let sql = crate::text(call, 1)?.to_string();
-                let prepared = connection.prepare(sql);
-                if let Err(LimboError::InvalidArgument(own)) = &prepared
-                    && own.ends_with("contains no statements")
-                {
-                    return Ok(Value::Undefined);
-                }
-                prepared.map(|own| {
-                    let slot = Rc::new(RefCell::new(Some(own)));
-                    let mut statements = statements.borrow_mut();
-                    if statements.len() == statements.capacity() {
-                        statements.retain(|other| other.strong_count() > 0);
-                    }
-                    statements.push(Rc::downgrade(&slot));
-                    statement(connection.clone(), slot)
-                })
-            }
-            1 => connection
-                .prepare_execute_batch(crate::text(call, 1)?.to_string())
-                .map(|()| Value::Undefined),
-            2 => {
-                for own in statements.take().iter().filter_map(Weak::upgrade) {
-                    if let Ok(mut own) = own.try_borrow_mut() {
-                        *own = None;
-                    }
-                }
-                connection.close().map(|()| Value::Undefined)
-            }
-            3 => Ok((!connection.get_auto_commit()).into()),
-            4 => {
-                let name = crate::text(call, 1)?.to_string();
-                let all = connection.list_all_databases();
-                let own = all.into_iter().find(|(_, own, _)| *own == name);
-                Ok(own.map_or(Value::Undefined, |(_, _, path)| path.into()))
-            }
-            5 => {
-                let is_big = js::to_boolean(&call.argument(1));
-                let numbers = [connection.changes(), connection.last_insert_rowid()];
-                let numbers = numbers.map(|number| integer(number, is_big));
-                Ok(js::create_array_from_list(numbers).into())
-            }
-            6 | 7 => {
-                let name = crate::text(call, 1)?.to_string();
-                let arity = i32::try_from(crate::size(call, 2, 0)?).unwrap_or(i32::MAX);
-                // One more than how many arguments it takes, or zero for any number.
-                let arity = arity - 1;
-                let is_deterministic = js::to_boolean(&call.argument(3));
-                let id = crate::size(call, 4, 0)?;
-                let is_aggregate = operation == 7;
-                functions::add(
-                    &connection,
-                    &name,
-                    arity,
-                    is_deterministic,
-                    id,
-                    is_aggregate,
-                );
-                Ok(Value::Undefined)
-            }
-            8 => connection.wal_state().map(|state| {
-                let mut token = String::new();
-                let _ = write!(token, "{}/{}", state.checkpoint_seq_no, state.max_frame);
-                token.into()
-            }),
-            _ => {
-                let path = crate::text(call, 1)?.to_string();
-                let first = u32::try_from(crate::size(call, 2, 1)?).unwrap_or(1);
-                let count = u32::try_from(crate::size(call, 3, 0)?).unwrap_or(0);
-                copy_pages(&connection, &path, first, count).map(|written| match written {
-                    Ok(()) => Value::Undefined,
-                    Err(_) => failure(code::CANTOPEN, CANNOT_OPEN),
-                })
-            }
-        };
-        Ok(result.unwrap_or_else(|error| problem(&connection, &error)))
-    })
-}
-
-struct Settings {
-    is_read_only: bool,
-    creates: bool,
-    timeout: Duration,
-    has_foreign_keys: bool,
-    has_double_quoted_strings: bool,
-}
-
-fn connect(path: &str, settings: &Settings) -> Outcome<Arc<Connection>> {
-    let is_memory = path.is_empty() || path == ":memory:";
-    let io: Arc<dyn IO> = if is_memory {
-        Arc::new(MemoryIO::new())
-    } else {
-        Arc::new(PlatformIO::new()?)
-    };
-    let flags = if settings.is_read_only && !is_memory {
-        OpenFlags::ReadOnly
-    } else {
-        OpenFlags::Create
-    };
-    let features = DatabaseOpts::new()
-        .with_attach(true)
-        .with_autovacuum(true)
-        .with_generated_columns(true)
-        .with_vacuum(true)
-        .with_views(true)
-        .with_without_rowid(true);
-    let options = OpenOptions::new(Arc::new(SqliteDialect))
-        .flags(flags)
-        .db_opts(features);
-    let path = if is_memory { ":memory:" } else { path };
-    let connection = Database::open(io, path, options)?.connect()?;
-    // The process has each file open once, maybe for writing.
-    connection.set_query_only(settings.is_read_only);
-    connection.set_busy_timeout(settings.timeout);
-    connection.set_foreign_keys_enabled(settings.has_foreign_keys);
-    connection.set_dqs_dml(settings.has_double_quoted_strings);
-    Ok(connection)
-}
-
-/// `open(path, isReadOnly, creates, timeout, hasForeignKeys, hasDoubleQuotedStrings)`: a
-/// database, in memory if the path is empty or `:memory:`.
-pub fn open(call: &Call<'_>) -> Completion {
-    let path = crate::text(call, 0)?.to_string();
-    let flag = |index| js::to_boolean(&call.argument(index));
-    let settings = Settings {
-        is_read_only: flag(1),
-        creates: flag(2),
-        timeout: Duration::from_millis(crate::size(call, 3, 0)? as u64),
-        has_foreign_keys: flag(4),
-        has_double_quoted_strings: flag(5),
-    };
-    let is_memory = path.is_empty() || path == ":memory:";
-    let own = Path::new(&path);
-    if !is_memory && (own.is_dir() || (!settings.creates && !own.exists())) {
-        return Ok(failure(code::CANTOPEN, CANNOT_OPEN));
-    }
-    Ok(match connect(&path, &settings) {
-        Ok(connection) => database(connection),
-        Err(LimboError::NotADB) => failure(code::NOTADB, "file is not a database"),
-        Err(LimboError::LockingError(_)) => failure(code::BUSY, "database is locked"),
-        Err(LimboError::Corrupt(_)) => failure(code::CORRUPT, "database disk image is malformed"),
-        Err(_) => failure(code::CANTOPEN, CANNOT_OPEN),
-    })
+        let exports = object([
+            ("DatabaseSync", database),
+            ("StatementSync", statement),
+            ("constants", constants.into()),
+        ]);
+        exports.define_functions(&[("backup", 2, backup::backup)]);
+        exports
+    }};
+    Ok(made.into())
 }
