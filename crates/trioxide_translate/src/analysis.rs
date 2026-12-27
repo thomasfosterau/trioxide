@@ -400,6 +400,15 @@ impl Type {
         }
     }
 
+    /// The type of what isn't among the instances and unions that finding the structs found, so
+    /// that it can be anything, though one of the values that go there is of such a type.
+    fn unless_found(self) -> Self {
+        match self {
+            Self::Mixed(_) => Self::Any,
+            ty => ty,
+        }
+    }
+
     /// The struct of the instances that it has.
     pub fn structure(self) -> Option<StructId> {
         match self {
@@ -5146,7 +5155,7 @@ impl Analysis {
                         Some(DeclaredResult::Primitive(declared)) if ty == Type::Any => {
                             optional(declared)
                         }
-                        _ => ty,
+                        _ => ty.unless_found(),
                     };
                     (*id, ty)
                 })
@@ -5193,6 +5202,7 @@ impl Analysis {
                         .map_or(Type::Any, |it| it.returns),
                     structs::Assigned::Undefined => Type::Undefined,
                 });
+                let ty = ty.unless_found();
                 let declared = self.structs.all[of.0].fields[field].declared;
                 let ty = match declared {
                     Some(declared) if ty == Type::Any => optional(declared),

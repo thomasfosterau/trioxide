@@ -24,6 +24,14 @@ impl Ex {
             _ => self,
         }
     }
+
+    /// The same for a union, where something else already is as any value if it has to be.
+    pub(super) fn mixed_handed(self) -> Self {
+        match self.ty {
+            Type::Mixed(_) if self.boxed.is_none() => self.handed(),
+            _ => self,
+        }
+    }
 }
 
 impl<'a> Lowerer<'_, 'a> {

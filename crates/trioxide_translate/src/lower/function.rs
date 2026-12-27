@@ -1242,8 +1242,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 ) => {
                     format!("&{}", argument.represented_as(ty))
                 }
-                (Type::String, _) => format!("js::known_string({})", argument.by_ref()),
-                _ => argument.by_ref(),
+                (Type::String, _) => {
+                    format!(
+                        "js::known_string({})",
+                        argument.clone().mixed_handed().by_ref()
+                    )
+                }
+                _ => argument.clone().mixed_handed().by_ref(),
             }
         } else {
             argument.represented_as(ty)

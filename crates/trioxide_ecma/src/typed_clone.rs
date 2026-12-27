@@ -12,6 +12,7 @@ use crate::{
     Value,
     instance::{Instance, Nullable},
     list::{List, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString},
+    mixed::{Mixed, Primitives},
     small::{NullableSmall, Small},
     string::JsString,
     table::Collection,
@@ -129,6 +130,7 @@ primitives!(
     OptionalBoolean,
     OptionalString,
     Tag,
+    Mixed<Primitives>,
     // Only primitives, in properties that have several types.
     Value
 );

@@ -220,7 +220,7 @@ pub use self::{
     },
     literal::{Literal, extend_literal, object_literal},
     loop_body::{Iterations, LoopBody, delegated, run_all, run_values},
-    mixed::{Mixed, is_newer_mixed},
+    mixed::{Mixed, Primitives, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,
         has_process_module, import_call, import_deferred_module, import_meta, import_module,
