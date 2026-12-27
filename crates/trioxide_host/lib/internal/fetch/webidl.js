@@ -120,16 +120,11 @@ export function toDictionary(members) {
 const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
 
 /** Gives a class the members of an iterable interface. `entriesOf` returns the pairs of an
- * object, or throws if it isn't one of the class. A class whose pairs aren't in a list has a `step`,
- * which returns what an iterator does at an index: a name (0), a value (1) or both (2). */
-export function defineIterable(Class, entriesOf, step = undefined) {
+ * object, or throws if it isn't one of the class. A class whose pairs aren't in a list has a
+ * `prepare`, which gives the prototype of its iterators a `next`, and returns the function that makes
+ * one of an object: over its names (0), its values (1) or both (2). */
+export function defineIterable(Class, entriesOf, prepare = undefined) {
   const { name } = Class;
-  const stepOf = step ?? ((target, index, part) => {
-    const entries = entriesOf(target);
-    if (index >= entries.length) return { value: undefined, done: true };
-    const entry = entries[index];
-    return { value: part < 2 ? entry[part] : [entry[0], entry[1]], done: false };
-  });
 
   class PairIterator {
     #target;
@@ -145,19 +140,22 @@ export function defineIterable(Class, entriesOf, step = undefined) {
       if (typeof this !== 'object' || this === null || !(#target in this)) {
         throw new TypeError(`'next' called on an object that does not implement interface ${name} Iterator.`);
       }
-      const result = stepOf(this.#target, this.#index, this.#part);
-      if (!result.done) this.#index++;
-      return result;
+      const entries = entriesOf(this.#target);
+      if (this.#index >= entries.length) return { value: undefined, done: true };
+      const entry = entries[this.#index++];
+      return { value: this.#part < 2 ? entry[this.#part] : [entry[0], entry[1]], done: false };
     }
   }
   delete PairIterator.prototype.constructor;
-  Object.setPrototypeOf(PairIterator.prototype, IteratorPrototype);
   Object.defineProperty(PairIterator.prototype, 'next', { enumerable: true });
-  Object.defineProperty(PairIterator.prototype, Symbol.toStringTag, { value: `${name} Iterator`, configurable: true });
+  const prototype = prepare === undefined ? PairIterator.prototype : {};
+  const begin = prepare?.(prototype) ?? ((target, part) => new PairIterator(target, part));
+  Object.setPrototypeOf(prototype, IteratorPrototype);
+  Object.defineProperty(prototype, Symbol.toStringTag, { value: `${name} Iterator`, configurable: true });
 
   const start = (target, part) => {
     entriesOf(target);
-    return new PairIterator(target, part);
+    return begin(target, part);
   };
   const methods = {
     keys() {

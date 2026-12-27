@@ -110,6 +110,7 @@ pub use self::{
         },
         events,
         global::{parse_float, parse_int},
+        iterator::PairIterators,
         json::constants,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
