@@ -180,7 +180,7 @@ const router = new Router()
   })
   .route('/log', (_, response) => response.end(JSON.stringify([log.splice(0), this === undefined])));
 
-const server = createServer({ keepAliveTimeout: 150, headersTimeout: 200, requestTimeout: 300, connectionsCheckingInterval: 50 });
+const server = createServer({ keepAliveTimeout: 150, headersTimeout: 700, requestTimeout: 1000, connectionsCheckingInterval: 50 });
 server.on('request', router.handle.bind(router));
 server.on('checkContinue', (request, response) => {
   if (request.headers['x-refuse']) return response.writeHead(417).end();

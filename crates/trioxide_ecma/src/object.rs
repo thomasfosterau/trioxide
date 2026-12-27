@@ -1277,6 +1277,26 @@ impl Object {
         self.insert(key, property);
     }
 
+    /// Gives a function that has no properties yet its first two.
+    pub(crate) fn define_length_and_name(&self, length: impl Into<Value>, name: JsString) {
+        thread_local!(static SHAPE: Cell<Option<&'static Shape>> = const { Cell::new(None) });
+        let (length, name) = (length.into(), Value::from(name));
+        let is_empty = self.shape_with(0).is_some();
+        if is_empty && let Some(shape) = SHAPE.get() {
+            *self.0.properties.borrow_mut() = Properties::with_shape(shape, [length, name]);
+            self.changed();
+            return;
+        }
+        let define = |key, value| {
+            self.define_on_map(&key, Property::data(value, Attributes::CONFIGURABLE));
+        };
+        define(key!("length"), length);
+        define(key!("name"), name);
+        if is_empty {
+            SHAPE.set(self.shape_with(2));
+        }
+    }
+
     pub(crate) fn weak_entry(&self, map: u64) -> Option<Value> {
         self.0.rare.get()?.borrow().weak.get(&map).cloned()
     }

@@ -246,7 +246,14 @@ const methods = {
   },
 };
 // The common cases of what a server does several times for each request are in Rust.
-[methods.emit, methods.addListener, methods.prependListener, methods.removeListener] = nativeMethods(
+[
+  methods.emit,
+  methods.addListener,
+  methods.prependListener,
+  methods.removeListener,
+  methods.once,
+  methods.prependOnceListener,
+] = nativeMethods(
   methods,
   kCapture,
   () => defaultMaxListeners,
