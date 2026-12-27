@@ -4,8 +4,8 @@ use std::ptr;
 
 use super::{Slots, typed_array::Element};
 use crate::{
-    BigInt, Completion, ListKey, Object, OptionalBigInt, OptionalInteger, OptionalNumber, Value,
-    get_element, get_number_element, get_numbers_length, number_to_uint32, put_element,
+    BigInt, Completion, Depth, ListKey, Object, OptionalBigInt, OptionalInteger, OptionalNumber,
+    Value, get_element, get_number_element, get_numbers_length, number_to_uint32, put_element,
     put_number_element, site::Site, value::length_to_number,
 };
 
@@ -34,6 +34,26 @@ pub trait NumberTypedElement: TypedElement {
 
     /// The same of an integer.
     fn of_integer(integer: i64) -> Self;
+}
+
+/// One that is an integer of 32 bits.
+pub trait Word: TypedElement<Read = OptionalNumber> {
+    /// `ToInt32` of it.
+    fn word(self) -> i32;
+}
+
+impl Word for i32 {
+    #[inline]
+    fn word(self) -> i32 {
+        self
+    }
+}
+
+impl Word for u32 {
+    #[inline]
+    fn word(self) -> i32 {
+        self.cast_signed()
+    }
 }
 
 /// What an element of type `T` can be set to: for a Number an `f64`, or an `i64` that one holds
@@ -339,9 +359,27 @@ pub fn get_typed_element<T: TypedElement>(
     }
 }
 
+/// `ToInt32` of [`get_typed_element`] for elements of 32 bits, without making a Number.
+#[inline]
+pub fn get_typed_word<T: Word>(holder: impl Holder, index: impl ListKey) -> Completion<i32> {
+    match holder.look(|value| place::<T>(value, index)) {
+        // SAFETY: the element is there, and any bytes are one.
+        Some(place) => Ok(unsafe { place.read_unaligned() }.word()),
+        None => word_of(get_other::<T>(&holder.held(), index.number())),
+    }
+}
+
+#[cold]
+fn word_of(read: Completion<OptionalNumber>) -> Completion<i32> {
+    read.map(|it| number_to_uint32(it.number()).cast_signed())
+}
+
+// These can run code of the program, which may call the function that this is in. That doesn't
+// count its calls, as it usually runs no other code.
 #[cold]
 #[inline(never)]
 fn get_other<T: TypedElement>(value: &Value, index: f64) -> Completion<T::Read> {
+    let _depth = Depth::enter()?;
     T::read_other(value, index)
 }
 
@@ -369,6 +407,7 @@ fn put_other<T: TypedElement>(
     index: f64,
     new: impl TypedValue<T>,
 ) -> Completion<()> {
+    let _depth = Depth::enter()?;
     new.put_other(value, index)
 }
 
@@ -461,6 +500,20 @@ impl<T: TypedElement> TypedView<T> {
             Some(place) => Ok(unsafe { place.read_unaligned() }.read()),
             None if self.is_known => Ok(T::missing()),
             None => get_again::<T>(&holder.held(), index.number()),
+        }
+    }
+
+    /// [`get_typed_word`] of the array, which `holder` holds.
+    #[inline(always)]
+    pub fn word(&self, holder: impl Holder, index: impl ListKey) -> Completion<i32>
+    where
+        T: Word,
+    {
+        match self.place(index) {
+            // SAFETY: the element is there, and any bytes are one.
+            Some(place) => Ok(unsafe { place.read_unaligned() }.word()),
+            None if self.is_known => Ok(0),
+            None => word_of(get_again::<T>(&holder.held(), index.number())),
         }
     }
 

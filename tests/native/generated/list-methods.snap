@@ -91,7 +91,8 @@ fn heights_direct(points: &js::Instance<List_4>) -> js::Completion<js::Instance<
     let _depth = js::Depth::enter()?;
     let all = self::list_new([]);
     {
-        let mut iterator = points.clone().iterate();
+        let list = points;
+        let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
             let point = value;
             if point.reading("x")?.x.get() > 0_i64 {

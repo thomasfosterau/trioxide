@@ -6,9 +6,9 @@ use oxc_ast::{
     AstKind,
     ast::{
         ArrayAssignmentTargetElement, ArrayPatternElement, AssignmentExpression, AssignmentTarget,
-        AssignmentTargetMaybeDefault, AssignmentTargetProperty, BindingPattern, Expression,
-        IdentifierReference, PropertyKey as AstPropertyKey, SimpleAssignmentTarget,
-        UpdateExpression,
+        AssignmentTargetMaybeDefault, AssignmentTargetProperty, BindingPattern,
+        ComputedMemberExpression, Expression, IdentifierReference, PropertyKey as AstPropertyKey,
+        SimpleAssignmentTarget, UpdateExpression,
     },
 };
 use oxc_semantic::SymbolFlags;
@@ -20,7 +20,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Destructured, Ex, Kind, Lender, Lowerer, Unit,
+    Destructured, Ex, Integer, Kind, Lender, Lowerer, Unit,
     array_views::Items,
     quote,
     structs::{self, Accessor, ElementAccess, FieldAccess},
@@ -437,13 +437,17 @@ impl<'a> Lowerer<'_, 'a> {
                     };
                     return Place::ListElement(format!("({object})"), access);
                 }
-                if self.type_of(&it.expression) == Type::Number {
+                if self.is_index(it) {
                     let mut index = self.expression(&it.expression);
                     self.keep(&mut index, later);
                     if !index.is_pure {
                         let name = self.temporary("index");
-                        let _ = write!(out, "let {name} = {};", index.index());
-                        index = if index.is_counted() {
+                        let _ = write!(out, "let {name} = {};", index.any_index());
+                        index = if matches!(index.integer, Some(Integer::Optional(_))) {
+                            Ex::optional_integer(name).pure()
+                        } else if index.ty != Type::Number {
+                            Ex::optional(Type::OptionalNumber, name).pure()
+                        } else if index.is_counted() {
                             Ex::wide(name).pure()
                         } else {
                             Ex::number(name).simple().pure()
@@ -452,7 +456,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return Place::Element(object, index, self.items(&it.object));
                 }
                 let mut property = self.part("property", &it.expression, later, out);
-                if is_read && self.type_of(&it.expression) != Type::Number {
+                if is_read {
                     let name = self.temporary("property");
                     let _ = write!(
                         out,
@@ -498,10 +502,17 @@ impl<'a> Lowerer<'_, 'a> {
         if self.items(expression).is_some_and(|it| it.view.is_some()) {
             return value.by_ref();
         }
+        if self.is_kept_array(expression) && later.iter().all(|it| self.keeps_arrays(it)) {
+            return value.by_ref();
+        }
         self.keep(&mut value, later);
         // Element accesses only look at an array where it is, if it stays there.
         let stays = matches!(expression, Expression::Identifier(id)
             if self.symbol(id).is_some_and(|it| !self.module.scoping.symbol_is_mutated(it)));
+        let stays = stays
+            || matches!(expression, Expression::StaticMemberExpression(_))
+                && self.is_quiet(expression)
+                && later.iter().all(|it| self.is_quiet(it));
         if stays && self.elements(expression).is_some()
             || matches!(value.ty, Type::Any | Type::Instance(_) | Type::Mixed(_))
                 && value.kind != Kind::Owned
@@ -512,6 +523,51 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.temporary(name);
         let _ = write!(out, "let {name} = {};", value.owned());
         format!("&{name}")
+    }
+
+    /// Whether an expression reads a typed array from a field, where it can be looked at.
+    fn is_kept_array(&self, it: &Expression<'a>) -> bool {
+        matches!(
+            it,
+            Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_)
+        ) && self.elements(it).is_some()
+            && self.keeps_arrays(it)
+    }
+
+    /// Whether evaluating an expression can't change a field that holds a typed array, as it only
+    /// reads and calculates.
+    fn keeps_arrays(&self, whole: &Expression<'a>) -> bool {
+        let is_number = |it: &Expression<'a>| self.type_of(it).defined() == Type::Number;
+        match whole.without_parentheses() {
+            Expression::Identifier(_)
+            | Expression::NumericLiteral(_)
+            | Expression::ThisExpression(_) => true,
+            Expression::BinaryExpression(it) => [&it.left, &it.right]
+                .into_iter()
+                .all(|it| is_number(it) && self.keeps_arrays(it)),
+            Expression::UnaryExpression(it) => {
+                is_number(&it.argument) && self.keeps_arrays(&it.argument)
+            }
+            Expression::ComputedMemberExpression(it) => {
+                self.elements(&it.object).is_some()
+                    && is_number(&it.expression)
+                    && self.keeps_arrays(&it.object)
+                    && self.keeps_arrays(&it.expression)
+            }
+            Expression::StaticMemberExpression(it) => {
+                let analysis = &self.module.analysis;
+                analysis
+                    .struct_field(&it.object, &it.property.name)
+                    .is_some()
+                    && self.keeps_arrays(&it.object)
+            }
+            Expression::PrivateFieldExpression(it) => {
+                let analysis = &self.module.analysis;
+                let name = analysis.private_field(&it.field);
+                analysis.struct_field(&it.object, &name).is_some() && self.keeps_arrays(&it.object)
+            }
+            _ => false,
+        }
     }
 
     /// `GetValue` of a target that holds a value of type `ty`.
@@ -598,7 +654,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(element) = items.elements.representation()
                     && let Some(value) = item_value(items.elements, value) =>
             {
-                let index = index.index();
+                let index = index.any_index();
                 let holder = super::holder_of(object);
                 match &items.view {
                     Some(view) => format!("{view}.put({holder}, {index}, {value})?;"),
@@ -608,10 +664,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             Place::Element(object, index, _)
-                if (index.ty, value.ty) == (Type::Number, Type::Number)
+                if index.ty.defined() == Type::Number
+                    && value.ty == Type::Number
                     && value.boxed.is_none() =>
             {
-                let (index, value) = (&index.code, &value.code);
+                let (index, value) = (&index.to_number(), &value.code);
                 format!("{js}::put_number_element({object}, {index}, {value})?;")
             }
             Place::Element(object, property, _) => {
@@ -796,9 +853,34 @@ impl<'a> Lowerer<'_, 'a> {
         self.binary_operator(operator, &left, &right)
     }
 
+    /// Whether the index of an element is a Number. One of a typed array may be `undefined`, as
+    /// one that is an element itself (`counts[bytes[i]]`), which finds nothing.
+    fn is_index(&self, it: &ComputedMemberExpression<'a>) -> bool {
+        match self.type_of(&it.expression) {
+            Type::Number => true,
+            Type::OptionalNumber => self
+                .elements(&it.object)
+                .is_some_and(|it| !it.are_bigints()),
+            _ => false,
+        }
+    }
+
     /// The type of what a compound assignment or an update reads from its target.
     fn before(&self, target: &SimpleAssignmentTarget<'a>) -> Type {
-        self.module.analysis.known.node(target.node_id())
+        let known = self.module.analysis.known.node(target.node_id());
+        match target {
+            SimpleAssignmentTarget::ComputedMemberExpression(it)
+                if known == Type::Any
+                    && !it.optional
+                    && self.is_index(it)
+                    && self
+                        .elements(&it.object)
+                        .is_some_and(|it| !it.are_bigints()) =>
+            {
+                Type::OptionalNumber
+            }
+            _ => known,
+        }
     }
 
     pub(super) fn assignment(&mut self, it: &AssignmentExpression<'a>) -> Ex {

@@ -247,39 +247,15 @@ async fn write_all(
     Ok(())
 }
 
-/// What the parts of a pipeline need to know of web streams.
-struct Web(Value);
-
-impl Web {
-    fn is(&self, method: &js::PropertyKey, value: &Value) -> Completion<bool> {
-        if self.0.is_undefined() {
-            return Ok(false);
-        }
-        flag(js::call(
-            &js::get_v(&self.0, method)?,
-            &self.0,
-            std::slice::from_ref(value),
-        ))
+/// What to read of a part.
+fn readable_part(source: &Value) -> Completion {
+    if is_stream(source)? {
+        return iterate(source.clone(), true);
     }
-
-    /// What to read of a part.
-    fn readable_part(&self, source: &Value) -> Completion {
-        if is_stream(source)? {
-            return iterate(source.clone(), true);
-        }
-        self.readable_side(source)
-    }
-
-    fn readable_side(&self, source: &Value) -> Completion {
-        if self.is(&js::key!("isTransformStream"), source)? {
-            js::get_v_at(source, js::site!("readable"))
-        } else {
-            Ok(source.clone())
-        }
-    }
+    web::readable_side(source)
 }
 
-fn has_iterator(value: &Value) -> Completion<bool> {
+pub(crate) fn has_iterator(value: &Value) -> Completion<bool> {
     Ok(!is_nullish(value)
         && (flag(js::get_v(value, &js::Symbol::async_iterator().into()))?
             || flag(js::get_v(value, &js::Symbol::iterator().into()))?))
@@ -340,7 +316,7 @@ fn output_of(pipeline: &Instance<Pipeline>, result: &Value) -> Completion {
 }
 
 /// Connects the parts, and calls back once all are finished. Returns the last one.
-fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Completion {
+pub(crate) fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Completion {
     if parts.len() < 2 {
         return Err(failures::missing_streams());
     }
@@ -351,7 +327,6 @@ fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Comp
     });
     // Held until everything is connected.
     pipeline.start_one();
-    let web = Web(web());
     let mut source = Value::Undefined;
     for (i, part) in parts.iter().enumerate() {
         let is_last = i + 1 == parts.len();
@@ -361,12 +336,10 @@ fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Comp
                 Pipeline::watch(pipeline, part, !is_last, i > 0)?;
             }
             if i > 0 {
-                pass_on(pipeline, &web, &source, part, does_end)?;
+                pass_on(pipeline, &source, part, does_end)?;
             }
             source = part.clone();
-        } else if web.is(&js::key!("isWebStream"), part)?
-            && (i > 0 || web.is(&js::key!("isTransformStream"), part)?)
-        {
+        } else if web::is_any(part)? && (i > 0 || web::is_transform(part)?) {
             if i > 0 {
                 pipeline.start_one();
                 let finish = function_of(&js::key!("finish"), 1, pipeline, |call| {
@@ -374,9 +347,7 @@ fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Comp
                     Pipeline::finish_one(pipeline.instance(), call.borrowed(0))?;
                     Ok(Value::Undefined)
                 });
-                let from = web.readable_part(&source)?;
-                js::Method::member(&web.0, js::site!("pumpToWeb"))?
-                    .call(&[from, part.clone(), does_end.into(), finish], "pumpToWeb")?;
+                web::pump(readable_part(&source)?, part, does_end, finish)?;
             }
             source = part.clone();
         } else if is_function(part) {
@@ -385,11 +356,7 @@ fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Comp
             let result = if i == 0 {
                 js::call(part, &Value::Undefined, &[options])?
             } else {
-                js::call(
-                    part,
-                    &Value::Undefined,
-                    &[web.readable_part(&source)?, options],
-                )?
+                js::call(part, &Value::Undefined, &[readable_part(&source)?, options])?
             };
             source = if is_last {
                 output_of(pipeline, &result)?
@@ -422,13 +389,12 @@ fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Comp
 /// Lets a stream get what the part before it has.
 fn pass_on(
     pipeline: &Instance<Pipeline>,
-    web: &Web,
     source: &Value,
     target: &Value,
     ends: bool,
 ) -> Completion<()> {
     if !is_stream(source)? || !is_function(&js::get_v_at(source, js::site!("pipe"))?) {
-        return Pipeline::pump(pipeline, web.readable_side(source)?, target.clone(), ends);
+        return Pipeline::pump(pipeline, web::readable_side(source)?, target.clone(), ends);
     }
     let options = js::object_literal(js::literal![js::key!("end")], [false.into()]);
     js::Method::member(source, js::site!("pipe"))?
@@ -555,13 +521,12 @@ pub(super) fn finished_promise(call: &Call<'_>) -> Completion {
 
 /// `pipeline(…streams, options)` of `stream/promises`.
 pub(super) fn pipeline_promise(call: &Call<'_>) -> Completion {
-    let web = Web(web());
     let (mut parts, mut signal, mut ends) = (call.arguments, Value::Undefined, true);
     if let Some((options, others)) = parts.split_last()
         && options.as_object().is_some_and(|it| !it.is_callable())
         && !is_stream(options)?
         && !has_iterator(options)?
-        && !web.is(&js::key!("isWebStream"), options)?
+        && !web::is_any(options)?
     {
         parts = others;
         signal = js::get_v_at(options, js::site!("signal"))?;
@@ -577,7 +542,7 @@ pub(super) fn pipeline_promise(call: &Call<'_>) -> Completion {
 pub(super) fn add_abort_signal(call: &Call<'_>) -> Completion {
     let (signal, stream) = (call.borrowed(0), call.borrowed(1));
     check_signal(signal, "signal")?;
-    if !is_stream(stream)? && !Web(web()).is(&js::key!("isWebStream"), stream)? {
+    if !is_stream(stream)? && !web::is_any(stream)? {
         return Err(failures::not_a_stream(stream));
     }
     abort_with(signal, stream)
