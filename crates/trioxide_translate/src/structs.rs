@@ -2814,7 +2814,7 @@ fn find_in<'a>(
             if literals.turn_back(&known.kinds[context.candidates.len()..]) {
                 // What they hold may only have been dropped because of that, in any round since.
                 *known = unturned.clone().unwrap_or(before);
-                for literal in literals.no_dictionaries() {
+                for literal in literals.turned_in_vain() {
                     known.kinds[context.candidates.len() + literal] = true;
                 }
             } else if !refused.is_empty() {
@@ -3566,6 +3566,9 @@ struct Walker<'w, 'c, 'a> {
     /// The lists that something puts a tuple in the place of, and the objects with a dictionary,
     /// with that.
     clashes: RefCell<Vec<(usize, usize)>>,
+    /// The kinds of lists whose elements are too different to be of one type, and whether they can be
+    /// tuples.
+    diverse: Vec<(usize, bool)>,
     by_symbol: FxHashMap<Variable, usize>,
     narrowed: Narrowed,
     /// What [`Narrowed::inexact`] lacks.
@@ -3792,6 +3795,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             grown: Vec::new(),
             lacking: Vec::new(),
             clashes: RefCell::default(),
+            diverse: Vec::new(),
             by_symbol,
             narrowed: Narrowed::default(),
             inexact: FxHashSet::default(),
@@ -3894,6 +3898,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.turn(kind);
             }
         }
+        self.part_diverse();
         if self.has_dropped {
             return;
         }
@@ -7785,6 +7790,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             self.finish_tuple(self.kind(list), it.elements.len());
+            return;
+        }
+        if let Some(can_be_tuple) = self.holds_different(it, self.kind(list)) {
+            self.diverse.push((list, can_be_tuple));
+            walk::walk_array_expression(self, it);
             return;
         }
         for element in &it.elements {

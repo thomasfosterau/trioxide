@@ -7,8 +7,9 @@
 //! element. Then the analysis starts over.
 
 use oxc_ast::ast::{
-    Argument, BindingPattern, CallExpression, ComputedMemberExpression, Expression, ForInStatement,
-    ForStatementLeft, ObjectExpression, StaticMemberExpression,
+    Argument, ArrayExpression, ArrayExpressionElement, BindingPattern, CallExpression,
+    ComputedMemberExpression, Expression, ForInStatement, ForStatementLeft, ObjectExpression,
+    StaticMemberExpression,
 };
 use oxc_ast_visit::{Visit as _, walk};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
@@ -16,7 +17,7 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use trioxide_types::Sorts;
 
 use super::{
-    Form, Given, Items, Key, Literals, Part, Primitive, Property, Slot, Ty, Walker,
+    Form, Given, Items, Key, Kinds, Literals, Part, Primitive, Property, Slot, Ty, Walker,
     dictionary_writes::{Dictionaries, sorts_of},
     is_inherited, parts,
 };
@@ -304,11 +305,12 @@ impl Literals<'_> {
         self.turned.len() < count
     }
 
-    /// The literals that are dictionaries by the program's types, but that can't be translated as
-    /// ones. They would be of one kind with other objects again, and those would be lost with them.
-    pub(super) fn no_dictionaries(&self) -> impl Iterator<Item = usize> {
+    /// The literals that are dictionaries by the program's types, or tuples by what they hold, but
+    /// that can't be translated as ones. They would be of one kind with other objects again, or
+    /// make their elements be, and those would be lost with them.
+    pub(super) fn turned_in_vain(&self) -> impl Iterator<Item = usize> {
         let apart = self.apart.iter().copied();
-        apart.filter(|literal| self.forms[*literal] != Form::Record)
+        apart.filter(|literal| !self.turned.iter().any(|it| it.0 == *literal))
     }
 }
 
@@ -341,6 +343,79 @@ impl<'a> Walker<'_, '_, 'a> {
     /// can.
     pub(super) fn turn(&mut self, kind: usize) -> bool {
         self.turn_literals(self.literals_of(kind))
+    }
+
+    /// If the elements of an array literal are of kinds that can't be one, such as a dictionary and
+    /// another object, or that have little in common, whether it can be a tuple instead of a list.
+    /// It can't if what else is a list of its kind holds such things.
+    pub(super) fn holds_different(&self, it: &ArrayExpression<'a>, list: usize) -> Option<bool> {
+        let class = |element: &ArrayExpressionElement<'a>| {
+            let class = self.ty(element.as_expression()?).class?;
+            Some(self.kind(class))
+        };
+        let mut classes = it.elements.iter().filter_map(class);
+        let first = classes.next()?;
+        if let Some(held) = self.slot(Slot::Element(list)).class {
+            let held = self.kind(held);
+            if classes
+                .clone()
+                .chain([first])
+                .any(|it| self.is_unlike(held, it))
+            {
+                return Some(false);
+            }
+        }
+        let is_diverse = classes.any(|it| self.is_unlike(first, it));
+        is_diverse.then(|| self.can_be_tuple(list))
+    }
+
+    /// Whether two kinds shouldn't become one because a list holds both.
+    fn is_unlike(&self, one: usize, other: usize) -> bool {
+        match (self.form(one), self.form(other)) {
+            (Form::Object, Form::Object) if one != other => {
+                let (Some(names), Some(others)) = (self.names(one), self.names(other)) else {
+                    return false;
+                };
+                let shared = names.iter().filter(|name| others.contains(name));
+                let shared: Vec<_> = shared.copied().collect();
+                // One that tells the variants of a union apart.
+                let can_be_tag = |of: usize, name| {
+                    let ty = self.slot(Slot::Field(of, name));
+                    let is_known = matches!(ty.others, Kinds::TEXT | Kinds::TRUE | Kinds::FALSE);
+                    is_known || ty == Ty::default()
+                };
+                let has_tag = shared
+                    .iter()
+                    .any(|name| can_be_tag(one, *name) && can_be_tag(other, *name));
+                !has_tag && 2 * shared.len() < names.len().min(others.len())
+            }
+            (Form::List, Form::Tuple) | (Form::Tuple, Form::List) => false,
+            (one, other) => one != other,
+        }
+    }
+
+    /// Whether all literals of a kind of list have the same few elements.
+    fn can_be_tuple(&self, list: usize) -> bool {
+        let count = |literal: usize| match self.literals.turns[literal] {
+            Some(Turn::Tuple(count)) => Some(count),
+            _ => None,
+        };
+        let mut counts = self.literals_of(list).into_iter().map(count);
+        let first = counts.next().flatten();
+        first.is_some() && counts.all(|it| it == first)
+    }
+
+    /// Has lists of different things be tuples, or else arrays.
+    pub(super) fn part_diverse(&mut self) {
+        for (list, can_be_tuple) in std::mem::take(&mut self.diverse) {
+            let list = self.kind(list);
+            if can_be_tuple && self.can_be_tuple(list) {
+                self.apart.extend(self.literals_of(list));
+                self.turn(list);
+            } else {
+                self.drop_class(Some(list));
+            }
+        }
     }
 
     /// The names of what the literals of a dictionary give it, if all of those had the same before

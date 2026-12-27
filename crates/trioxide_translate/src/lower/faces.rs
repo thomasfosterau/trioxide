@@ -195,8 +195,8 @@ impl<'a> Lowerer<'_, 'a> {
         let field = &structure.fields[0];
         let (name, stored) = (self.type_name(id), stored_element(field.ty));
         let shown = super::expression::returned(stored, "element.clone()".to_owned());
-        let fit = if field.is_fixed {
-            // The analysis found no code that could.
+        let fit = if field.is_fixed || matches!(field.ty, Type::Tag | Type::OptionalTag) {
+            // The analysis found no code that could. Such code would have made it any String.
             "Err(js::unwritable(\"element\"))".to_owned()
         } else {
             let fitting = format!(
