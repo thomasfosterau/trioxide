@@ -759,6 +759,8 @@ pub(crate) struct Collector<'s, 'a> {
     awaited: FxHashMap<NodeId, FrameId>,
     /// See [`Analysis::together`].
     together: FxHashSet<NodeId>,
+    /// Each `await Promise.all(list.map((it) => f(it)))` there, with its two inner calls.
+    mapped: Vec<[NodeId; 3]>,
     generating: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
     hoisted_in_same_frame: Vec<SymbolId>,
@@ -1897,6 +1899,17 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 });
             self.together.extend(calls);
         }
+        if let Some(all) = structs::MappedAll::of(it)
+            && self.symbol(all.promise).is_none()
+        {
+            let nodes = [
+                it.node_id.get(),
+                all.map.node_id.get(),
+                all.call.node_id.get(),
+            ];
+            self.together.extend(nodes);
+            self.mapped.push(nodes);
+        }
         walk::walk_await_expression(self, it);
     }
 
@@ -2179,6 +2192,20 @@ impl<'a> Collector<'_, 'a> {
         }
     }
 
+    /// Has the calls in those that aren't in `known` make promises. Returns whether there were any.
+    fn drop_mapped(&mut self, known: &FxHashSet<NodeId>) -> bool {
+        let count = self.mapped.len();
+        let together = &mut self.together;
+        self.mapped.retain(|nodes| {
+            let is_kept = known.contains(&nodes[0]);
+            if !is_kept {
+                together.retain(|it| !nodes.contains(it));
+            }
+            is_kept
+        });
+        self.mapped.len() != count
+    }
+
     /// Notes a function that could be a closure, if it is passed to a method of a list.
     fn may_be_callback(&mut self, call: NodeId, callback: Callback<'_, 'a>) {
         let Callback {
@@ -2323,6 +2350,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         suspending: FxHashSet::default(),
         awaited: FxHashMap::default(),
         together: FxHashSet::default(),
+        mapped: Vec::new(),
         generating: FxHashMap::default(),
         nodes_open: Vec::new(),
         hoisted_in_same_frame: Vec::new(),
@@ -2373,6 +2401,7 @@ pub fn analyse(
             let mut collector = collect(module, slices);
             if changes.promises {
                 collector.together.clear();
+                collector.mapped.clear();
             }
             Draft::new(collector, links, known)
         })
@@ -2407,6 +2436,7 @@ pub fn analyse(
         let mut is_done = true;
         for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
             is_done &= !draft.drop_callbacks(&structs.callbacks);
+            is_done &= !draft.collector.drop_mapped(&structs.mapped);
         }
         if is_done {
             break (structs, found);
@@ -4919,6 +4949,23 @@ impl Analysis {
         let is_known = self.together.contains(&it.node_id.get());
         let all = structs::awaited_all(it).filter(|_| is_known)?;
         Some(all.1)
+    }
+
+    /// The call of `map` in an `await Promise.all(list.map((it) => f(it)))`, which stands for what
+    /// that gives.
+    pub fn mapped_all<'e, 'a>(
+        &self,
+        it: &'e AwaitExpression<'a>,
+    ) -> Option<&'e CallExpression<'a>> {
+        let is_known = self.together.contains(&it.node_id.get());
+        structs::MappedAll::of(it)
+            .filter(|_| is_known)
+            .map(|it| it.map)
+    }
+
+    /// Whether this is the function given to `map` in such an `await`.
+    pub fn gives_tasks(&self, function: &Expression<'_>) -> bool {
+        structs::mapped_call(function).is_some_and(|it| self.is_joined(it.node_id.get()))
     }
 
     /// Whether this is a call of an async function whose promise only such an `await` sees.

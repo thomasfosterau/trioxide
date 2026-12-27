@@ -119,7 +119,16 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(code, "let {name} = {value};");
             name
         });
+        let joins = method == ListMethod::Map && self.module.analysis.gives_tasks(function);
         let closure = match called {
+            _ if joins => {
+                let (closure, ty) = self.task_closure(function, &given, &is_lent_at, &whole);
+                let _ = write!(code, "{list}.map_to_tasks({closure})? }}");
+                return Some(Ex {
+                    ty,
+                    ..Ex::value(code)
+                });
+            }
             Some((kind, name)) => {
                 let results = method.callback()?.1;
                 let returns = (results, returns);
@@ -195,6 +204,39 @@ impl<'a> Lowerer<'_, 'a> {
         whole: Option<&Ex>,
         returns: Type,
     ) -> String {
+        let mut out = String::new();
+        let (signature, _) =
+            self.closure_parts(function, given, (is_lent, whole), returns, &mut out);
+        let returns = self.representation(returns);
+        format!("|{signature}| -> js::Completion<{returns}> {{ {out} }}")
+    }
+
+    /// The same for an arrow function that returns what the call of an async function gives, as a
+    /// `js::Task`. Also returns the type of what that is for.
+    fn task_closure(
+        &mut self,
+        function: &Expression<'a>,
+        given: &[Type],
+        is_lent: &dyn Fn(usize) -> bool,
+        whole: &Ex,
+    ) -> (String, Type) {
+        let mut out = String::new();
+        let lent = (is_lent, Some(whole));
+        let (signature, call) = self.closure_parts(function, given, lent, Type::Any, &mut out);
+        let (task, ty) = call.map_or((String::new(), Type::Any), |it| (it.code, it.ty));
+        (format!("|{signature}| {{ {out} Ok({task}) }}"), ty)
+    }
+
+    /// The parameters of a closure, and its code in `out`. If that ends with a call which gives a
+    /// task, returns that instead.
+    fn closure_parts(
+        &mut self,
+        function: &Expression<'a>,
+        given: &[Type],
+        (is_lent, whole): (&dyn Fn(usize) -> bool, Option<&Ex>),
+        returns: Type,
+        out: &mut String,
+    ) -> (String, Option<Ex>) {
         let direct = &self.module.analysis.direct[&function.node_id()];
         let results = direct.results();
         let body = Body {
@@ -208,7 +250,6 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let body = std::mem::replace(&mut self.body, body);
         let jumps = std::mem::take(&mut self.jumps);
-        let mut out = String::new();
         let mut signature = Vec::new();
         for (index, ty) in given.iter().enumerate() {
             let symbol = direct.parameters().get(index).copied();
@@ -231,37 +272,41 @@ impl<'a> Lowerer<'_, 'a> {
                     ..lent(*ty, name)
                 },
             };
-            self.declare_early(symbol, &mut out);
-            self.declare(symbol, &value.simple(), &mut out);
+            self.declare_early(symbol, out);
+            self.declare(symbol, &value.simple(), out);
         }
         let last = direct.parameters().get(given.len()).copied();
         let last = last.filter(|it| !self.module.scoping.symbol_is_unused(*it));
         if let (Some(symbol), Some(whole)) = (last, whole) {
-            self.declare_early(symbol, &mut out);
-            self.declare(symbol, whole, &mut out);
+            self.declare_early(symbol, out);
+            self.declare(symbol, whole, out);
         }
+        let mut task = None;
         match function {
             Expression::ArrowFunctionExpression(it) => match &it.body {
                 ArrowFunctionBody::FunctionBody(body) => {
-                    self.closure_body(&body.statements, &mut out);
+                    self.closure_body(&body.statements, out);
+                }
+                body if let Expression::CallExpression(call) = body.to_expression()
+                    && self.module.analysis.is_joined(call.node_id.get()) =>
+                {
+                    task = Some(self.expression(body.to_expression()));
                 }
                 body => {
-                    let value = self.result(body.to_expression(), &mut out);
+                    let value = self.result(body.to_expression(), out);
                     let _ = write!(out, "Ok({value})");
                 }
             },
             Expression::FunctionExpression(it) => {
                 if let Some(body) = &it.body {
-                    self.closure_body(&body.statements, &mut out);
+                    self.closure_body(&body.statements, out);
                 }
             }
             _ => {}
         }
         self.body = body;
         self.jumps = jumps;
-        let returns = self.representation(returns);
-        let signature = signature.join(", ");
-        format!("|{signature}| -> js::Completion<{returns}> {{ {out} }}")
+        (signature.join(", "), task)
     }
 
     fn closure_body(&mut self, statements: &[Statement<'a>], out: &mut String) {

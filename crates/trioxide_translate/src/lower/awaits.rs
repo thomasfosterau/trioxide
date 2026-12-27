@@ -13,7 +13,7 @@ use oxc_ast::{
 use oxc_syntax::{node::NodeId, scope::ScopeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Ex, Lowerer, expression::returned};
+use super::{Ex, Lowerer, expression::returned, structs::stored_element};
 use crate::{
     analysis::{Analysis, Capture, Direct, FrameId, FunctionPlace, Storage, Type, Variable, home},
     module::{Graph, Module},
@@ -28,6 +28,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(all) = self.module.analysis.awaited_all(it) {
             return self.await_all(it, all);
+        }
+        if let Some(map) = self.module.analysis.mapped_all(it) {
+            return self.await_mapped(it, map);
         }
         if let Some((call, kind)) = called_kind(&self.module.analysis, &it.argument)
             && self.names.async_kinds.contains(&kind)
@@ -111,6 +114,43 @@ impl<'a> Lowerer<'_, 'a> {
         Ex {
             code: format!("{code}{} }}", made.code),
             ..made
+        }
+    }
+
+    /// `await Promise.all(list.map((it) => f(it)))`, where the promises have no objects.
+    fn await_mapped(&mut self, it: &AwaitExpression<'a>, map: &CallExpression<'a>) -> Ex {
+        let made = self.call(map);
+        let (tasks, results) = (self.unique("tasks"), self.unique("results"));
+        let future = format!("coroutine.all({tasks}.elements())");
+        let future = self.keeping_with(it.node_id.get(), &future, std::slice::from_ref(&tasks));
+        let result = match made.ty {
+            Type::Any => Ex::value("result".to_owned()),
+            ty => returned(ty, "result".to_owned()),
+        };
+        let list = self.module.analysis.structs.types.get(&map.node_id.get());
+        let element = list.and_then(|list| Some((*list, self.element_type(*list)?)));
+        let stored = match (element, result.ty) {
+            (None | Some((_, Type::Any)), _) => result.handed().owned(),
+            (Some((_, element)), _) => result.represented_as(stored_element(element)),
+        };
+        let values = if made.ty == Type::Any {
+            format!("{tasks}.values(&{results}, |result| {stored})")
+        } else {
+            format!("{tasks}.results(|result| {stored})")
+        };
+        let code = format!(
+            "{{ let {tasks} = {}; let {results} = {future}.await?;",
+            made.code
+        );
+        match element {
+            Some((list, _)) => {
+                let name = self.type_name(list.of);
+                let code = format!("{code} js::Instance::<{name}>::collected({values}) }}");
+                Ex::instance(code, list)
+            }
+            None => Ex::value(format!(
+                "{code} js::Value::Object(js::create_array_from_list({values})) }}"
+            )),
         }
     }
 

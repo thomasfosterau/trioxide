@@ -28,4 +28,9 @@ async function together() {
   return first + second;
 }
 
-console.log(await collect(), await together());
+async function halves(values: number[]) {
+  const all = await Promise.all(values.map((value) => half(value)));
+  return all.length;
+}
+
+console.log(await collect(), await together(), await halves([1, 2]));

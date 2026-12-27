@@ -1,24 +1,75 @@
 //! Calls of async functions that are awaited where they are, which need no promise.
 //!
 //! In `await Promise.all([f(a), g(b)])` that goes for each of the calls, and the array literal
-//! stands for the array that this gives.
+//! stands for the array that this gives. In `await Promise.all(list.map((it) => f(it)))` it goes for
+//! the calls of the arrow function, and the call of `map` stands for the array.
 
 use oxc_ast::ast::{
-    ArrayExpression, ArrayExpressionElement, AwaitExpression, CallExpression, Expression,
-    IdentifierReference,
+    ArrayExpression, ArrayExpressionElement, ArrowFunctionBody, AwaitExpression, CallExpression,
+    Expression, IdentifierReference,
 };
 
 use oxc_syntax::node::NodeId;
 
 use crate::analysis::Direct;
 
-use super::{Form, FunctionPlace, INDEXES, Key, Kinds, Slot, Ty, Walker};
+use super::{Callback, Form, FunctionPlace, INDEXES, Key, Kinds, ListMethod, Slot, Ty, Walker};
 
 /// The `Promise` and the literal of an `await Promise.all([…])`. If that is a variable, then this is
 /// no such thing.
 pub fn awaited_all<'e, 'a>(
     it: &'e AwaitExpression<'a>,
 ) -> Option<(&'e IdentifierReference<'a>, &'e ArrayExpression<'a>)> {
+    let (promise, argument) = given_to_all(it)?;
+    let Expression::ArrayExpression(elements) = argument else {
+        return None;
+    };
+    let is_plain = |it: &ArrayExpressionElement<'_>| it.as_expression().is_some();
+    let has_plain = !elements.elements.is_empty() && elements.elements.iter().all(is_plain);
+    has_plain.then_some((promise, elements))
+}
+
+/// The parts of an `await Promise.all(list.map((it) => f(it)))`.
+pub struct MappedAll<'e, 'a> {
+    /// The `Promise`. If that is a variable, then this is no such thing.
+    pub promise: &'e IdentifierReference<'a>,
+    /// `list.map(…)`.
+    pub map: &'e CallExpression<'a>,
+    /// `f(it)`.
+    pub call: &'e CallExpression<'a>,
+}
+
+impl<'e, 'a> MappedAll<'e, 'a> {
+    pub fn of(it: &'e AwaitExpression<'a>) -> Option<Self> {
+        let (promise, argument) = given_to_all(it)?;
+        let Expression::CallExpression(map) = argument else {
+            return None;
+        };
+        let callback = Callback::of(map).filter(|it| it.method == ListMethod::Map)?;
+        let call = mapped_call(callback.function)?;
+        Some(Self { promise, map, call })
+    }
+}
+
+/// The call in an arrow function like `(it) => f(it)`.
+pub fn mapped_call<'e, 'a>(function: &'e Expression<'a>) -> Option<&'e CallExpression<'a>> {
+    let Expression::ArrowFunctionExpression(function) = function else {
+        return None;
+    };
+    let body = match &function.body {
+        ArrowFunctionBody::FunctionBody(_) => return None,
+        body => body.to_expression(),
+    };
+    match body {
+        Expression::CallExpression(call) if !function.r#async => Some(call),
+        _ => None,
+    }
+}
+
+/// The `Promise` and the only argument of an `await Promise.all(…)`.
+fn given_to_all<'e, 'a>(
+    it: &'e AwaitExpression<'a>,
+) -> Option<(&'e IdentifierReference<'a>, &'e Expression<'a>)> {
     let Expression::CallExpression(call) = it.argument.get_inner_expression() else {
         return None;
     };
@@ -35,12 +86,7 @@ pub fn awaited_all<'e, 'a>(
     let [argument] = &call.arguments[..] else {
         return None;
     };
-    let Expression::ArrayExpression(elements) = argument.as_expression()? else {
-        return None;
-    };
-    let is_plain = |it: &ArrayExpressionElement<'_>| it.as_expression().is_some();
-    let has_plain = !elements.elements.is_empty() && elements.elements.iter().all(is_plain);
-    (is_all && has_plain).then_some((promise, elements))
+    is_all.then_some((promise, argument.as_expression()?))
 }
 
 impl<'a> Walker<'_, '_, 'a> {
@@ -88,6 +134,32 @@ impl<'a> Walker<'_, '_, 'a> {
         awaited_all(it)
             .filter(|_| is_known)
             .map(|(_, elements)| elements)
+    }
+
+    /// The call of `map` in an `await Promise.all(list.map((it) => f(it)))`.
+    pub(super) fn mapped_all<'e>(
+        &self,
+        it: &'e AwaitExpression<'a>,
+    ) -> Option<&'e CallExpression<'a>> {
+        let is_known = self.is_together(it.node_id.get());
+        MappedAll::of(it).filter(|_| is_known).map(|it| it.map)
+    }
+
+    /// Goes through such an `await`, and says so if the list and the function are known.
+    pub(super) fn walk_mapped_all(&mut self, it: &AwaitExpression<'a>) {
+        let Some(all) = MappedAll::of(it) else {
+            return;
+        };
+        let given = given_to_all(it).map(|it| it.1);
+        if self.is_checking {
+            let is_list = matches!(self.list_call(all.map), Some((_, ListMethod::Map)));
+            if is_list && self.joined_result(all.call).is_some() {
+                self.mapped.push((self.module, it.node_id.get()));
+            }
+        }
+        if let Some(given) = given {
+            self.walk(given);
+        }
     }
 
     /// Whether this is such an `await`, or a call in its literal.
