@@ -150,8 +150,30 @@ function counts(): void {
   console.log(emitter.off.name, emitter.off.length, emitter.prependListener.length);
 }
 
+/** The listeners of an `EventTarget`. */
+function targets(): void {
+  const target = new EventTarget();
+  const listener = (): void => {};
+  const object = { handleEvent() {} };
+  target.addEventListener('a', listener);
+  target.addEventListener('a', object);
+  target.addEventListener('a', listener, { capture: true, once: true });
+  const found = getEventListeners(target, 'a');
+  console.log(found.length, found[0] === listener, (found[1] as unknown) === object, getEventListeners(target, 'b'));
+  const { signal } = new AbortController();
+  signal.onabort = listener;
+  const [handler] = getEventListeners(signal, 'abort') as (Function & { handler: unknown })[];
+  console.log(handler.name, handler.handler === listener);
+  try {
+    getEventListeners({} as EventTarget, 'a');
+  } catch (error) {
+    console.log((error as NodeJS.ErrnoException).code, (error as Error).message);
+  }
+}
+
 export async function main(): Promise<void> {
   listeners();
+  targets();
   removals();
   removalWhileEmitting();
   meta();

@@ -3294,6 +3294,18 @@ impl Namespace {
         key.is_symbol() || self.deferred.is_some() && *key == key!("then")
     }
 
+    /// What a read of the property gives, if that needs nothing to run.
+    pub(crate) fn read(&self, key: &PropertyKey) -> Option<Value> {
+        if self.has_ordinary(key) || self.deferred.is_some() {
+            return None;
+        }
+        match self.exports.get(key) {
+            Some(binding) => binding.initialized(),
+            // It inherits from nothing.
+            None => Some(Value::Undefined),
+        }
+    }
+
     /// `GetModuleExportsList`.
     fn exports(&self) -> Completion<&FxHashMap<PropertyKey, Binding>> {
         if let Some(module) = self.deferred {

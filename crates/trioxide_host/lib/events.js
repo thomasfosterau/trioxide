@@ -9,7 +9,11 @@ import {
   outOfRange,
 } from 'internal/errors';
 import { provided } from 'internal/optional';
-import { methods as nativeMethods, once_wrapper as onceWrapper } from 'native:events';
+import {
+  methods as nativeMethods,
+  once_wrapper as onceWrapper,
+  target_listeners as targetListeners,
+} from 'native:events';
 import { inspect } from 'native:util';
 
 const kCapture = Symbol('kCapture');
@@ -372,7 +376,12 @@ export function listenerCount(emitter, type) {
 }
 
 export function getEventListeners(emitter, type) {
-  return emitter.listeners(type);
+  if (typeof emitter.listeners === 'function') return emitter.listeners(type);
+  const listeners = targetListeners(emitter, type);
+  if (listeners === undefined) {
+    throw invalidArgumentType('emitter', 'an instance of EventEmitter or EventTarget', emitter);
+  }
+  return listeners;
 }
 
 export function getMaxListeners(emitter) {
