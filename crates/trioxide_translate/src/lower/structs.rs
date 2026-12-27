@@ -721,6 +721,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let element = self.structure(ty.of).0.element()?;
         if it.elements.iter().any(ArrayExpressionElement::is_spread) {
+            if let Some(list) = self.renewed_list(it, ty, element) {
+                return Some(list);
+            }
             let name = self.type_name(ty.of);
             let elements = it.elements.iter().filter_map(|it| match it {
                 ArrayExpressionElement::SpreadElement(it) => Some((&it.argument, true)),

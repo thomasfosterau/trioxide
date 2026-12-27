@@ -20,6 +20,7 @@ mod iterables;
 mod json;
 mod list_views;
 mod records;
+mod renewed;
 mod runs;
 mod scripts;
 mod shared_rounds;
@@ -1010,6 +1011,8 @@ struct Lowerer<'g, 'a> {
     /// Concatenations that the function returns, and the variable that each starts with; and
     /// uses of variables as what it returns.
     consumed: Vec<(NodeId, SymbolId)>,
+    /// The array and object literals that may take over what they copy first.
+    renewed: Vec<NodeId>,
     body: Body,
     jumps: Vec<Jump>,
     chains: Vec<Chain>,
@@ -1308,6 +1311,7 @@ pub fn program(
             has_hidden_globals: !missing.is_empty(),
             frame: PROGRAM,
             consumed: Vec::new(),
+            renewed: Vec::new(),
             body: Body {
                 is_async: module.is_async,
                 ..Body::PLAIN

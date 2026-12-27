@@ -761,7 +761,11 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = writeln!(out, "{{ {code} {added} }}");
             return;
         }
+        let is_renewed = it.operator == AssignmentOperator::Assign && self.renew_assigned(it);
         let value = self.assigned_value(it, target, &place);
+        if is_renewed {
+            self.renewed.pop();
+        }
         let put = self.put(&place, &value);
         let _ = if code.is_empty() && !put.starts_with("let ") {
             writeln!(out, "{put}")

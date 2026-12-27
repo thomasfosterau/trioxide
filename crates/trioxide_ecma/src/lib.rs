@@ -69,6 +69,7 @@ mod properties;
 mod proxy;
 mod realm;
 mod record;
+mod renewed;
 mod replicas;
 mod site;
 mod small;

@@ -111,6 +111,12 @@ impl<T: ListElement> Elements<T> {
         }
     }
 
+    /// Whether all elements are there, and nothing else is.
+    #[inline]
+    pub(crate) fn is_dense(&self) -> bool {
+        self.borrow().sparse.is_none()
+    }
+
     /// The contents, for reading them.
     #[inline]
     pub(crate) fn borrow(&self) -> Ref<'_, Contents<T>> {

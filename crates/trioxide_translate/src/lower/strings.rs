@@ -341,6 +341,9 @@ impl<'a> Lowerer<'_, 'a> {
                 return self.consume(&it.alternate);
             }
             Expression::LogicalExpression(it) => return self.consume(&it.right),
+            Expression::ArrayExpression(_) | Expression::ObjectExpression(_) => {
+                return self.renew_returned(returned);
+            }
             Expression::Identifier(it) => {
                 if let Some(symbol) = self.symbol(it)
                     && let Some(variable) = self.variable(symbol)
@@ -370,7 +373,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Whether a variable is one of the innermost function around a node. A closure can run several
     /// times for one variable of the function around it.
-    fn is_of_function(&self, symbol: SymbolId, node: NodeId) -> bool {
+    pub(super) fn is_of_function(&self, symbol: SymbolId, node: NodeId) -> bool {
         let scoping = &self.module.scoping;
         let function = |scope| {
             let mut around = scoping.scope_ancestors(scope);

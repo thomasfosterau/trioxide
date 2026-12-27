@@ -432,17 +432,19 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Results::Condition if !self.is_in_boundary() => self.condition(value),
             _ => {
-                let consumed = self.consumed.len();
+                let (consumed, renewed) = (self.consumed.len(), self.renewed.len());
                 if !self.is_in_boundary() && !self.body.suspends() {
                     self.consume(value);
                 }
                 if self.body.is_joined && !self.is_in_boundary() {
                     let code = self.joined_result(value);
                     self.consumed.truncate(consumed);
+                    self.renewed.truncate(renewed);
                     return code;
                 }
                 let value = self.expression(value);
                 self.consumed.truncate(consumed);
+                self.renewed.truncate(renewed);
                 if !self.is_in_boundary() {
                     value.represented_as(self.body.returns)
                 } else if self.keeps_result() {

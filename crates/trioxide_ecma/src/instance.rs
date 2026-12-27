@@ -51,6 +51,14 @@ impl<T> Instance<T> {
         unsafe { Rc::from_raw(this.0.as_ptr()) }
     }
 
+    /// Whether nothing else has a reference to it.
+    #[inline]
+    pub(crate) fn is_only(&self) -> bool {
+        // SAFETY: as for `strong_count`.
+        let fields = ManuallyDrop::new(unsafe { Rc::from_raw(self.0.as_ptr()) });
+        Rc::strong_count(&fields) == 1 && Rc::weak_count(&fields) == 0
+    }
+
     /// How many references to it there are.
     #[inline]
     pub(crate) fn strong_count(&self) -> usize {

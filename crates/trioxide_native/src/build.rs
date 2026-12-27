@@ -509,6 +509,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/record.rs"),
     ),
     (
+        "renewed.rs",
+        include_str!("../../trioxide_ecma/src/renewed.rs"),
+    ),
+    (
         "replicas.rs",
         include_str!("../../trioxide_ecma/src/replicas.rs"),
     ),

@@ -51,7 +51,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The same for a name that is in the program.
-    fn plain_key(&self, record: InstanceType, name: &str) -> String {
+    pub(super) fn plain_key(&self, record: InstanceType, name: &str) -> String {
         if self.has_tags(record) {
             return format!("&{}", super::tag_of(&quote(name)));
         }
@@ -179,6 +179,9 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.type_name(ty.of);
         let element = self.structure(ty.of).0.entry().and_then(|(_, value)| value);
         let stored = stored_element(element.unwrap_or(Type::Any));
+        if let Some(record) = self.renewed_record(it, ty, stored) {
+            return record;
+        }
         let record = self.temporary("record");
         let empty = format!("js::Instance::<{name}>::with_properties([])?");
         let mut all = parts(it).unwrap_or_default().into_iter().peekable();
