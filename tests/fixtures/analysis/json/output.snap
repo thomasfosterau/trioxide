@@ -16,4 +16,14 @@ export function main() {
 		text
 		/*@declared string*/
 	);
+	// Both call the functions they get with any values.
+	const callbacks = {
+		write: (key, value) => key === "n" ? "x" : value,
+		revive: (key, value) => key === "n" ? 1 : value
+	};
+	console.log(JSON.stringify({
+		n: 4,
+		m: 5
+	}, callbacks.write));
+	console.log(JSON.parse("{\"n\":4,\"m\":\"y\"}", callbacks.revive).m);
 }

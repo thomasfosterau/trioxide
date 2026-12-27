@@ -18,6 +18,14 @@
 //! one before it, with elements of any type. What makes a value of the elements, such as
 //! `toArray()` or `[...users.values().map(f)]`, becomes a function that is called at once.
 //!
+//! An iterator of a list that a program steps through itself becomes the list and an index:
+//! ```ts
+//! const tokens = list.values();
+//! for (let it = tokens.next(); !it.done; it = tokens.next()) read(it.value);
+//! ```
+//! Each `tokens.next()` is then an object literal with the element at that index, which the
+//! translation keeps out of the heap.
+//!
 //! It takes types to know that `values()` gives an iterator, so this comes after an analysis.
 
 use std::fmt::Write as _;
@@ -28,14 +36,14 @@ use oxc_ast::{
         Argument, ArrayExpression, ArrayExpressionElement, ArrayPattern, BindingIdentifier,
         BindingPattern, BindingProperty, BreakStatement, CallExpression, ContinueStatement,
         Expression, ExpressionStatement, ForOfStatement, ForStatementLeft, FormalParameters,
-        IdentifierReference, LabeledStatement, NewExpression, Statement, UnaryOperator,
-        VariableDeclarationKind, VariableDeclarator,
+        IdentifierReference, LabeledStatement, NewExpression, Statement, StaticMemberExpression,
+        UnaryOperator, VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
     },
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan as _, Span};
-use oxc_syntax::{scope::ScopeFlags, symbol::SymbolId};
+use oxc_syntax::{node::NodeId, scope::ScopeFlags, symbol::SymbolId};
 use rustc_hash::FxHashMap;
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
@@ -59,6 +67,9 @@ pub(crate) const ITERATORS: [&str; 6] = [
 
 /// The types of what has such an iterator.
 pub(crate) const COLLECTIONS: [&str; 4] = ["Map", "ReadonlyMap", "ReadonlySet", "Set"];
+
+/// An index that no list has.
+const DONE: &str = "4294967295";
 
 /// What a program has that makes such an iterator.
 const SOURCES: [&str; 9] = [
@@ -175,6 +186,10 @@ enum End<'s, 'a> {
     Some(&'s Expression<'a>),
     Every(&'s Expression<'a>),
     Find(&'s Expression<'a>),
+    /// `next().value` of an iterator that nothing else has.
+    First,
+    /// `next()` of one.
+    Next,
 }
 
 /// `[key, value]`, whose array may not be needed.
@@ -668,7 +683,7 @@ impl Writer<'_, '_> {
         let mut before = String::new();
         let mut after = String::new();
         let (function, start) = match end {
-            End::List => (None, 0),
+            End::List | End::First | End::Next => (None, 0),
             End::Reduce(function, first, _) => (Some((function, 2)), usize::from(first.is_none())),
             End::ForEach(it) | End::Some(it) | End::Every(it) | End::Find(it) => (Some((it, 1)), 0),
         };
@@ -677,7 +692,7 @@ impl Writer<'_, '_> {
         let item = &looped.item;
         let index = index.as_deref();
         let mut out = String::new();
-        if matches!(end, End::List | End::Find(_) | End::Reduce(..)) {
+        if !matches!(end, End::ForEach(_) | End::Some(_) | End::Every(_)) {
             self.make_entry(item, &mut out);
         }
         let entry = std::mem::take(&mut out);
@@ -706,6 +721,14 @@ impl Writer<'_, '_> {
                 after += " return undefined;";
                 let test = self.call(function, &[item], index, &mut out);
                 format!("{out}if ({test}) return {item};")
+            }
+            End::First => {
+                after += " return undefined;";
+                format!("return {item};")
+            }
+            End::Next => {
+                after += " return { value: undefined, done: true };";
+                format!("return {{ value: {item}, done: false }};")
             }
             End::Reduce(function, first, ty) => {
                 let result = self.name("result");
@@ -781,6 +804,134 @@ impl Writer<'_, '_> {
         Some((self.chain(object(call)?, &[])?, end))
     }
 
+    /// Writes `map.keys().next()`, or that with `.value` if `whole` has it.
+    fn first(&mut self, whole: Span, call: &CallExpression<'_>, end: End<'_, '_>) -> Option<()> {
+        let Some(("next", None)) = method(call) else {
+            return None;
+        };
+        let from = call.callee.as_member_expression()?.object();
+        // A generator would go on after its `yield` to return.
+        if !matches!(from.without_parentheses(), Expression::CallExpression(_))
+            || self.edits.iter().any(|it| it.span == whole)
+            || self.starts_with_generator(from)
+        {
+            return None;
+        }
+        let chain = self.chain(from, &[])?;
+        let text = self.called(whole, &chain, end)?;
+        self.replace(whole, text);
+        Some(())
+    }
+
+    fn starts_with_generator(&mut self, it: &Expression<'_>) -> bool {
+        let mut from = it;
+        while self.step(from).is_some() {
+            let Expression::CallExpression(call) = from.without_parentheses() else {
+                break;
+            };
+            let Some(member) = call.callee.as_member_expression() else {
+                break;
+            };
+            from = member.object();
+        }
+        self.has_type(from, &["Generator"])
+    }
+
+    /// Makes a list and an index of a variable with an iterator of the list, if the program only
+    /// calls its `next()`.
+    fn stepped(&mut self, it: &VariableDeclarator<'_>) -> Option<Edit> {
+        let BindingPattern::BindingIdentifier(id) = &it.id else {
+            return None;
+        };
+        let init = it.init.as_ref()?;
+        let Expression::CallExpression(call) = init.without_parentheses() else {
+            return None;
+        };
+        let list = match &call.callee {
+            Expression::StaticMemberExpression(_)
+                if matches!(method(call), Some(("values", None))) =>
+            {
+                call.callee.as_member_expression()?.object()
+            }
+            Expression::ComputedMemberExpression(member)
+                if !call.optional
+                    && !member.optional
+                    && call.arguments.is_empty()
+                    && matches!(&member.expression, Expression::StaticMemberExpression(it)
+                        if it.property.name == "iterator" && self.is_global(&it.object, "Symbol")) =>
+            {
+                &member.object
+            }
+            _ => return None,
+        };
+        let symbol = id.symbol_id();
+        if is_optional(list) || self.scoping.symbol_is_mutated(symbol) || !self.is_list(list) {
+            return None;
+        }
+        let nodes = self.nodes;
+        let mut steps = Vec::new();
+        for reference in self.scoping.get_resolved_references(symbol) {
+            let member = nodes.parent_id(reference.node_id());
+            let whole = nodes.parent_id(member);
+            let AstKind::CallExpression(call) = nodes.kind(whole) else {
+                return None;
+            };
+            let object = nodes.kind(reference.node_id()).span();
+            let Some(("next", None)) = method(call) else {
+                return None;
+            };
+            if call.callee.as_member_expression()?.object().span() != object {
+                return None;
+            }
+            let value = nodes.parent_id(whole);
+            let step = match nodes.kind(value) {
+                AstKind::StaticMemberExpression(it)
+                    if it.property.name == "value" && !it.optional && is_read(nodes, value) =>
+                {
+                    (it.span, true)
+                }
+                _ => (call.span, false),
+            };
+            let before = Span::new(0, step.0.start).source_text(self.source);
+            if is_continued(before)
+                || self
+                    .edits
+                    .iter()
+                    .any(|it| it.span.contains_inclusive(step.0))
+            {
+                return None;
+            }
+            steps.push(step);
+        }
+        let list = self.text(list.span());
+        let [held, at] = [self.name("list"), self.name("at")];
+        for (span, is_value) in steps {
+            let [found, none] = if is_value {
+                [format!("{held}[{at}++]"), "undefined".to_owned()]
+            } else {
+                [
+                    format!("{{ value: {held}[{at}++], done: false }}"),
+                    "{ value: undefined, done: true }".to_owned(),
+                ]
+            };
+            // It stays done if the list grows.
+            let text = format!("({at} < {held}.length ? {found} : ({at} = {DONE}, {none}))");
+            self.edits.push(Edit { span, text });
+        }
+        Some(Edit {
+            span: it.span,
+            text: format!("{held} = {list}, {at} = 0"),
+        })
+    }
+
+    fn is_list(&mut self, it: &Expression<'_>) -> bool {
+        let span = it.without_parentheses().span();
+        let ty = self.oracle.type_string_at(self.module, span);
+        ty.is_some_and(|it| {
+            it.ends_with("[]") && !it.contains('|') || is_single(&it, &["Array", "ReadonlyArray"])
+        })
+    }
+
     /// An expression with a list of what `it` gives, unless that is only what it starts from.
     fn listed(&mut self, it: &Expression<'_>) -> Option<String> {
         let chain = self.chain(it, &[])?;
@@ -806,7 +957,7 @@ impl Writer<'_, '_> {
     /// An expression that goes through a chain.
     fn called(&mut self, whole: Span, chain: &Chain<'_, '_>, end: End<'_, '_>) -> Option<String> {
         let before = Span::new(0, whole.start).source_text(self.source);
-        if is_continued(before) || has_wait(chain.from) {
+        if is_continued(before) || is_bound(chain.from) {
             return None;
         }
         Some(format!("(() => {{ {} }})()", self.through(chain, end)))
@@ -931,6 +1082,49 @@ impl<'a> Visit<'a> for Writer<'_, '_> {
         }
     }
 
+    fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+        walk::walk_variable_declaration(self, it);
+        let is_other = match self.nodes.parent_kind(it.node_id()) {
+            AstKind::ExportNamedDeclaration(_)
+            | AstKind::ForOfStatement(_)
+            | AstKind::ForInStatement(_) => true,
+            // Functions made in different iterations would each count on their own.
+            AstKind::ForStatement(it) => {
+                let mut functions = Functions(false);
+                functions.visit_for_statement(it);
+                functions.0
+            }
+            _ => false,
+        };
+        if is_other || it.declare || !it.kind.is_lexical() || it.kind.is_using() {
+            return;
+        }
+        let mut has_steps = false;
+        for declarator in &it.declarations {
+            if let Some(edit) = self.stepped(declarator) {
+                self.replace(edit.span, edit.text);
+                has_steps = true;
+            }
+        }
+        if has_steps && it.kind.is_const() {
+            self.edits.push(Edit {
+                span: Span::sized(it.span.start, 5),
+                text: "let".to_owned(),
+            });
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        walk::walk_static_member_expression(self, it);
+        if it.property.name == "value"
+            && !it.optional
+            && is_read(self.nodes, it.node_id())
+            && let Expression::CallExpression(call) = &it.object
+        {
+            let _ = self.first(it.span, call, End::First);
+        }
+    }
+
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         walk::walk_variable_declarator(self, it);
         if let BindingPattern::ArrayPattern(pattern) = &it.id
@@ -962,6 +1156,12 @@ impl<'a> Visit<'a> for Writer<'_, '_> {
 impl Writer<'_, '_> {
     fn write_call(&mut self, it: &CallExpression<'_>) {
         if it.optional {
+            return;
+        }
+        let parent = self.nodes.parent_id(it.node_id());
+        let is_part = matches!(self.nodes.kind(parent), AstKind::StaticMemberExpression(it)
+            if it.property.name == "value" && !it.optional && is_read(self.nodes, parent));
+        if !is_part && self.first(it.span, it, End::Next).is_some() {
             return;
         }
         if let Some((chain, end)) = self.end(it) {
@@ -1041,6 +1241,25 @@ fn method<'t, 'a>(call: &'t CallExpression<'a>) -> Option<(&'t str, Option<&'t E
         _ => return None,
     };
     Some((member.property.name.as_str(), argument))
+}
+
+/// Whether the program only reads the property that a node names, and doesn't call it.
+fn is_read(nodes: &AstNodes<'_>, property: NodeId) -> bool {
+    let span = nodes.kind(property).span();
+    match nodes.parent_kind(property) {
+        AstKind::AssignmentExpression(it) => it.left.span() != span,
+        AstKind::CallExpression(it) => it.callee.span() != span,
+        AstKind::UnaryExpression(it) => it.operator != UnaryOperator::Delete,
+        AstKind::UpdateExpression(_)
+        | AstKind::TaggedTemplateExpression(_)
+        | AstKind::ArrayAssignmentTarget(_)
+        | AstKind::AssignmentTargetWithDefault(_)
+        | AstKind::AssignmentTargetPropertyProperty(_)
+        | AstKind::AssignmentTargetRest(_)
+        | AstKind::ForOfStatement(_)
+        | AstKind::ForInStatement(_) => false,
+        _ => true,
+    }
 }
 
 /// Whether a type is one of those with these names and arguments, as in `Generator<A, B>`, and not
@@ -1158,14 +1377,18 @@ fn first_type(function: &Expression<'_>) -> Option<Span> {
     Some(first.type_annotation.as_ref()?.type_annotation.span())
 }
 
-/// Whether an expression has an `await` or a `yield` of the function that it is in.
-fn has_wait(it: &Expression<'_>) -> bool {
-    struct Waits(bool);
-    impl<'a> Visit<'a> for Waits {
+/// Whether an expression has an `await`, a `yield` or a `super` of the function that it is in, so
+/// that it has to stay there.
+fn is_bound(it: &Expression<'_>) -> bool {
+    struct Bound(bool);
+    impl<'a> Visit<'a> for Bound {
         fn visit_await_expression(&mut self, _: &oxc_ast::ast::AwaitExpression<'a>) {
             self.0 = true;
         }
         fn visit_yield_expression(&mut self, _: &oxc_ast::ast::YieldExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_super(&mut self, _: &oxc_ast::ast::Super) {
             self.0 = true;
         }
         fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {}
@@ -1175,28 +1398,29 @@ fn has_wait(it: &Expression<'_>) -> bool {
         ) {
         }
     }
-    let mut waits = Waits(false);
-    waits.visit_expression(it);
-    waits.0
+    let mut bound = Bound(false);
+    bound.visit_expression(it);
+    bound.0
 }
 
 /// Whether there is a function in an expression.
 fn has_function(it: &Expression<'_>) -> bool {
-    struct Functions(bool);
-    impl<'a> Visit<'a> for Functions {
-        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {
-            self.0 = true;
-        }
-        fn visit_arrow_function_expression(
-            &mut self,
-            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
-        ) {
-            self.0 = true;
-        }
-    }
     let mut functions = Functions(false);
     functions.visit_expression(it);
     functions.0
+}
+
+/// Finds functions.
+struct Functions(bool);
+
+impl<'a> Visit<'a> for Functions {
+    fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {
+        self.0 = true;
+    }
+
+    fn visit_arrow_function_expression(&mut self, _: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
+        self.0 = true;
+    }
 }
 
 /// The variables that a pattern declares, where, and whether that is also the name of the property

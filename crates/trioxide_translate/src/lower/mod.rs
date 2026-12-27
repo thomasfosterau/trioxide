@@ -951,6 +951,8 @@ struct Body {
     is_writer: bool,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
     receiver: Option<Type>,
+    /// Whether `argument_count` is a parameter.
+    is_counted: bool,
     /// Whether it is a constructor that [makes](Lowerer::makes) the object.
     /// `None` once the code for that is there.
     makes: Option<Maker>,
@@ -986,6 +988,7 @@ impl Body {
         is_joined: false,
         is_writer: false,
         receiver: None,
+        is_counted: false,
         makes: None,
         has_made: false,
     };
@@ -2028,6 +2031,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     .is_some_and(|last| last.span().end == it.span.end);
                 self.spread_operand(&it.argument, is_last)
             }
+            Argument::SpreadElement(it) if let Some(values) = self.generated(&it.argument) => Ex {
+                is_spread: true,
+                is_slice: true,
+                ..Ex::value(format!("(&{values}[..])"))
+            },
             Argument::SpreadElement(it) => {
                 let iterable = self.iterable(&it.argument, false).by_ref();
                 let name = quote(&self.describe(&it.argument));

@@ -50,8 +50,9 @@ use crate::{Pass, PassContext};
 
 /// PLAN §4 pass 7 (`"for-of"`).
 pub struct ForOf {
-    /// Whether loops over the names of an object's properties stay (see
-    /// [`PassOptions::is_native`](crate::PassOptions::is_native)).
+    /// Whether the output is for `trioxide native`, which goes through the parts of
+    /// `text.split(separator)` and the names of `Object.keys(object)` without a list, or once for
+    /// each property that the object is known to have.
     pub is_native: bool,
 }
 
@@ -72,6 +73,7 @@ impl Pass for ForOf {
             position: Position::default(),
             decisions: Decisions::new(self.name()),
             attempted: rustc_hash::FxHashSet::default(),
+            is_native: self.is_native,
         };
         ctx.traverse(&mut visitor, program, ());
         let changed = visitor.decisions.flush(ctx.log);
@@ -91,6 +93,7 @@ struct Visitor<'f> {
     decisions: Decisions,
     /// Loops already decided, by address (a loop in a list is tried before and after its body).
     attempted: rustc_hash::FxHashSet<usize>,
+    is_native: bool,
 }
 
 impl<'a> Traverse<'a, ()> for Visitor<'_> {
@@ -112,6 +115,24 @@ impl<'a> Traverse<'a, ()> for Visitor<'_> {
             self.array_spread(expression, ctx);
         }
     }
+}
+
+/// Whether this is `text.split(separator)` or `Object.keys(object)`, which native code goes through
+/// without a list.
+pub(super) fn gives_texts(it: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = it.get_inner_expression() else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return false;
+    };
+    let is_object = || matches!(&member.object, Expression::Identifier(it) if it.name == "Object");
+    call.arguments.len() == 1
+        && match member.property.name.as_str() {
+            "split" => true,
+            "keys" => is_object(),
+            _ => false,
+        }
 }
 
 impl<'a> Visitor<'_> {
@@ -157,6 +178,11 @@ impl<'a> Visitor<'_> {
         let span = for_of.span;
         if self.object_names.has(&for_of.right, ctx.scoping()) {
             self.decisions.skipped(span, ObjectNames::REASON);
+            return;
+        }
+        if self.is_native && gives_texts(&for_of.right) {
+            self.decisions
+                .skipped(span, "native code goes through the texts without a list");
             return;
         }
         // Generated references carry the loop's span (DCE tells uses apart by span).

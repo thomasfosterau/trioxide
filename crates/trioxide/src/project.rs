@@ -648,10 +648,6 @@ impl Project {
         if self.replace_sources(generators) {
             self.analyse();
         }
-        let loops = iterator_methods::declare(&mut *self.oracle, self.graph.modules());
-        if self.replace_sources(loops) {
-            self.analyse();
-        }
         let same = plainer::declare_comparisons(&mut *self.oracle, self.graph.modules());
         if self.replace_sources(same) {
             self.analyse();
@@ -659,6 +655,11 @@ impl Project {
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());
         let mut has_any = self.replace_sources(split);
         if has_any {
+            self.analyse();
+        }
+        // Those copies say which iterators are of lists.
+        let loops = iterator_methods::declare(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(loops) {
             self.analyse();
         }
         for index in 0..2 {
