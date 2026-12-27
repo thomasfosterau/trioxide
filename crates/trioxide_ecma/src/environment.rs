@@ -675,6 +675,7 @@ impl<'s> Slot<'s> {
 
     /// The value, if it has one yet.
     #[cfg(feature = "interpret")]
+    #[inline]
     pub(crate) fn initialized(self) -> Option<Value> {
         self.value.borrow().as_ref().map(|it| it.value().clone())
     }

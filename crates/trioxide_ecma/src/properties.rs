@@ -122,6 +122,11 @@ impl Shape {
     /// The shape with these keys, which are in the program's code, all with plain values. `None`
     /// if one is an array index or there twice, or if objects don't share their keys yet.
     pub(crate) fn of(keys: &[PropertyKey]) -> Option<&'static Self> {
+        Self::of_keys(keys, true)
+    }
+
+    /// The same. Whether the keys are in the program's code is `is_fixed`.
+    pub(crate) fn of_keys(keys: &[PropertyKey], is_fixed: bool) -> Option<&'static Self> {
         if !heap::is_started() {
             return None;
         }
@@ -130,7 +135,7 @@ impl Shape {
             if shape.position(key).is_some() {
                 return None;
             }
-            shape = shape.with_fixed(key, Attributes::ALL)?;
+            shape = shape.next(key, Attributes::ALL, is_fixed)?;
         }
         Some(shape)
     }

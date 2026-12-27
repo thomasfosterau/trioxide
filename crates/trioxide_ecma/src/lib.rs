@@ -134,7 +134,7 @@ pub use self::{
     closure::{Captures, Kept, OwnCaptures},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
-    context::{async_context, bind_async_context, set_async_context},
+    context::{async_context, bind_async_context, enter_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct},
     coroutine::{
         Called, Coroutine, Generation, Yields, async_function_run, async_function_start,
@@ -152,8 +152,8 @@ pub use self::{
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
         Adopting, Extends, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late,
-        Standing, check_constructed, face, fitting, function_face, function_known, handed,
-        instance_behind, known_instance, method_receiver, start_emitter, unwritable,
+        Standing, check_constructed, face, fitting, function_face, function_known, get_named,
+        handed, instance_behind, known_instance, method_receiver, start_emitter, unwritable,
     },
     function::{
         AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
@@ -184,7 +184,7 @@ pub use self::{
     list::{
         Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,
         OptionalInteger, OptionalNumber, OptionalString, added, array_length, is_at_least,
-        is_at_most, is_greater, is_less, is_newer, is_newer_value,
+        is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
     },
     literal::{Literal, object_literal},
     mixed::{Mixed, is_newer_mixed},

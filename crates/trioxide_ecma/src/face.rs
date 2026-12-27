@@ -29,8 +29,10 @@ use crate::{
     list::{OptionalBoolean, OptionalNumber, OptionalString, wrong_type},
     mixed::Mixed,
     object::WeakObject,
+    operations::{Operand, get_element},
     properties::Shape,
     realm::intrinsics,
+    string::Units,
     trace::{Reference, Trace as _, Tracer},
 };
 
@@ -44,6 +46,9 @@ pub trait Faced: Cyclic + Sized {
 
     /// The value of the public field at a position in [`FacedClass`].
     fn read(this: &Instance<Self>, field: usize) -> Value;
+
+    /// The position of the field called `name`, unless that has units above U+007F.
+    fn position(&self, name: &[u8]) -> Option<usize>;
 
     /// Assigns to such a field. A value that isn't of the field's type is an error.
     fn write(this: &Instance<Self>, field: usize, value: Value) -> Completion<()>;
@@ -890,6 +895,37 @@ pub fn handed<T: Handed>(it: &T) -> Value {
     it.handed()
 }
 
+/// Something that is or may be an instance with fields, whose properties a program can read by a
+/// name that it calculates.
+pub trait Named: Handed {
+    /// The value of the field called `name`, unless it may not have that yet.
+    fn named(&self, name: &JsString) -> Option<Value>;
+}
+
+impl<T: Faced + Standing> Named for Instance<T> {
+    fn named(&self, name: &JsString) -> Option<Value> {
+        if self.late().is_some() {
+            return None;
+        }
+        let Units::Latin1(name) = name.units() else {
+            return None;
+        };
+        T::position(self, name).map(|field| T::read(self, field))
+    }
+}
+
+impl<T: Faced + Standing> Named for Nullable<T> {
+    fn named(&self, name: &JsString) -> Option<Value> {
+        self.object()?.named(name)
+    }
+}
+
+/// `object[property]`, which only makes a face for the object if it has no such field.
+pub fn get_named<T: Named>(object: &T, property: impl Operand) -> Completion {
+    let found = property.text().and_then(|name| object.named(name));
+    found.map_or_else(|| get_element(&object.handed(), property), Ok)
+}
+
 /// A type that a value may have to be of, as one that untyped code assigns to a field.
 pub trait Fit: Sized {
     /// The value as one of this type, if it is one.
@@ -995,10 +1031,10 @@ pub fn unwritable(name: &str) -> Throw {
 mod tests {
     use std::cell::Cell;
 
-    use super::{Face, Faced, FacedClass, face, instance_behind};
+    use super::{Face, Faced, FacedClass, Standing, face, get_named, instance_behind};
     use crate::{
-        Attributes, Completion, Header, Instance, Object, PropertyDescriptor, Value, ValueLink,
-        error, get_v,
+        Attributes, Completion, Header, Instance, JsString, Object, PropertyDescriptor, Value,
+        ValueLink, error, get_v,
         heap::{self, collect},
         instance::{Cyclic, Links},
         key,
@@ -1046,6 +1082,14 @@ mod tests {
             }
         }
 
+        fn position(&self, name: &[u8]) -> Option<usize> {
+            match name {
+                b"count" => Some(0),
+                b"other" => Some(1),
+                _ => None,
+            }
+        }
+
         fn write(this: &Instance<Self>, field: usize, value: Value) -> Completion<()> {
             match (field, value) {
                 (0, Value::Number(count)) => this.count.set(count.get()),
@@ -1057,6 +1101,16 @@ mod tests {
 
         fn is_assigned(&self, field: usize) -> bool {
             field == 0
+        }
+    }
+
+    impl Standing for Counter {
+        fn object(this: &Instance<Self>) -> Object {
+            face(this)
+        }
+
+        fn behind(value: &Value) -> Option<Instance<Self>> {
+            instance_behind(value)
         }
     }
 
@@ -1078,6 +1132,19 @@ mod tests {
 
     fn set(object: &Object, name: &str, value: impl Into<Value>) -> Completion<bool> {
         object.set(&name.into(), value.into(), &object.into())
+    }
+
+    #[test]
+    fn fields_read_by_name_need_no_face() {
+        let counter = counter();
+        let named = |name: &str| get_named(&counter, &JsString::from(name)).unwrap();
+        assert!(matches!(named("count"), Value::Number(_)));
+        assert!(counter.face().get().is_none());
+        assert!(matches!(named("missing"), Value::Undefined));
+
+        let object = face(&counter);
+        assert!(set(&object, "added", 2.0).unwrap());
+        assert!(matches!(named("added"), Value::Number(_)));
     }
 
     #[test]

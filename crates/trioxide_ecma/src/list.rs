@@ -696,6 +696,14 @@ impl<T: ListElement> Default for Contents<T> {
 
 impl<T: ListElement> Contents<T> {
     /// `ArrayCreate`: only holes.
+    /// Without elements, but with room for some.
+    fn with_capacity(count: usize) -> Self {
+        Self {
+            dense: Dense::with_capacity(count),
+            sparse: None,
+        }
+    }
+
     fn with_length(length: u32) -> Self {
         let mut contents = Self::default();
         let sparse = contents.sparse_part();
@@ -882,6 +890,16 @@ impl<T: ListElement> Contents<T> {
             }
         }
         self.set_other(key, value)
+    }
+
+    /// [`set`](Self::set) for a new list, which gets its elements in order.
+    #[inline]
+    fn put(&mut self, index: u32, value: T) {
+        if self.sparse.is_none() && index as usize == self.dense.len() {
+            self.dense.push(value);
+        } else {
+            self.set(f64::from(index), value);
+        }
     }
 
     #[cold]
@@ -1369,6 +1387,27 @@ impl<L: List> Iterator for ListIteration<L> {
             None => self.list = None,
         }
         value
+    }
+
+    /// How many there are now, without holes and what is stored elsewhere.
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let count = self.list.as_ref().map_or(0, |list| list.elements().count());
+        (count.saturating_sub(self.next as usize), None)
+    }
+}
+
+/// Adds what an array literal or call spreads to the values that it has so far, and makes room for
+/// `more` that follow.
+#[inline]
+pub fn spread_into<T>(values: &mut Vec<T>, items: impl Iterator<Item = T>, more: usize) {
+    let expected = items.size_hint().0;
+    if expected > 0 {
+        values.reserve_exact(expected + more);
+    }
+    // Without another look at how many there are, as `extend` would.
+    for item in items {
+        values.push(item);
     }
 }
 

@@ -775,21 +775,33 @@ impl<'a> Lowerer<'_, 'a> {
     {
         let stored = stored_element(element);
         let name = self.temporary("values");
-        let mut code = format!("{{ let mut {name} = ::std::vec::Vec::new(); ");
-        for (value, is_spread) in values {
+        let values: Vec<_> = values.collect();
+        let has_spread = values.iter().any(|(_, is_spread)| *is_spread);
+        let mut code = if has_spread {
+            format!("{{ let mut {name} = ::std::vec::Vec::new(); ")
+        } else {
+            let count = values.len();
+            format!("{{ let mut {name} = ::std::vec::Vec::with_capacity({count}); ")
+        };
+        for (index, &(value, is_spread)) in values.iter().enumerate() {
+            // At least so many follow.
+            let more = values[index + 1..].iter().filter(|(_, it)| !it).count();
             let items = match is_spread {
                 true if is_call => self.generated_items(value, stored),
                 true => self.iteration_of(value, stored),
                 false => None,
             };
             if let Some(items) = items {
-                let _ = write!(code, "{name}.extend({items}); ");
+                let _ = write!(code, "js::spread_into(&mut {name}, {items}, {more}); ");
                 continue;
             }
             let lowered = self.expression(value);
             let _ = if is_spread {
                 let list = self.spread_list(value, &lowered);
-                write!(code, "{name}.extend({list}.iterate()); ")
+                write!(
+                    code,
+                    "js::spread_into(&mut {name}, {list}.iterate(), {more}); "
+                )
             } else {
                 write!(code, "{name}.push({}); ", lowered.represented_as(stored))
             };

@@ -26,6 +26,11 @@ impl<T: Default> Dense<T> {
         }
     }
 
+    /// Without elements, but with room for some.
+    pub(super) fn with_capacity(count: usize) -> Self {
+        Vec::with_capacity(count).into()
+    }
+
     /// Where the first element is, which nothing but methods that change this makes invalid.
     #[inline]
     pub(super) fn first(&mut self) -> *mut T {

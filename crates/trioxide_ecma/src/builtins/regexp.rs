@@ -12,7 +12,7 @@ use std::{
     rc::Rc,
 };
 
-use regress::{Match, Range, Regex};
+use regress::{Flags, Match, Range, Regex};
 use rustc_hash::FxHashMap;
 
 use self::{
@@ -58,7 +58,8 @@ pub struct RegExp {
 
 /// What can match a pattern at run time.
 struct Engines {
-    regex: Regex,
+    /// Made when a text needs it. What runs instead matches most.
+    regex: OnceCell<Regex>,
     /// What runs instead of `regex`, if the pattern is that simple.
     simple: Option<Simple>,
     /// What runs instead of `regex` otherwise, if it can.
@@ -167,40 +168,48 @@ impl Found {
     }
 }
 
+/// How `regress` reads a pattern, and whether that has a wide character as `has_wide` says. Without
+/// `is_fast`, only its syntax is checked: making it fast takes most of the time.
+fn read(source: &JsString, flags: &str, is_fast: bool) -> Completion<(Regex, bool)> {
+    let points: Vec<u32> = if flags.contains(['u', 'v']) {
+        let mut index = 0;
+        std::iter::from_fn(|| {
+            let (point, width) = source.code_point_at(index)?;
+            index += width;
+            Some(point)
+        })
+        .collect()
+    } else {
+        source.to_units().into_iter().map(u32::from).collect()
+    };
+    let invalid = |problem: &str| {
+        error::syntax_error(&format!(
+            "Invalid regular expression: /{source}/{flags}: {problem}"
+        ))
+    };
+    let points = rewrite(&points, flags).map_err(invalid)?.unwrap_or(points);
+    let has_wide = has_wide(&points);
+    let mut flags = Flags::from(flags);
+    flags.no_opt = !is_fast;
+    let regex =
+        Regex::from_unicode(points.into_iter(), flags).map_err(|problem| invalid(&problem.text))?;
+    Ok((regex, has_wide))
+}
+
 impl Engines {
     fn new(source: &JsString, flags: &str) -> Completion<Self> {
-        let is_unicode = flags.contains(['u', 'v']);
-        let points: Vec<u32> = if is_unicode {
-            let mut index = 0;
-            std::iter::from_fn(|| {
-                let (point, width) = source.code_point_at(index)?;
-                index += width;
-                Some(point)
-            })
-            .collect()
-        } else {
-            source.to_units().into_iter().map(u32::from).collect()
-        };
-        let invalid = |problem: &str| {
-            error::syntax_error(&format!(
-                "Invalid regular expression: /{source}/{flags}: {problem}"
-            ))
-        };
-        let points = rewrite(&points, flags).map_err(invalid)?.unwrap_or(points);
-        let has_wide = has_wide(&points);
-        let regex = Regex::from_unicode(points.into_iter(), flags)
-            .map_err(|problem| invalid(&problem.text))?;
+        let (_, has_wide) = read(source, flags, false)?;
         let simple = Simple::new(source, flags);
         Ok(Self {
             // Under these flags some characters outside ASCII match ones in it, see `has_wide` too.
-            is_ascii_safe: !(has_wide || is_unicode && flags.contains('i')),
+            is_ascii_safe: !(has_wide || flags.contains(['u', 'v']) && flags.contains('i')),
             program: match simple {
                 Some(_) => None,
                 None => Program::new(source, flags),
             },
             simple,
             first: First::new(source, flags),
-            regex,
+            regex: OnceCell::new(),
         })
     }
 
@@ -282,6 +291,17 @@ impl RegExp {
             engines.unwrap_or_else(|_| {
                 unreachable!("the compiler has read /{}/{}", self.source, self.flags)
             })
+        })
+    }
+
+    /// What matches the texts that nothing else can.
+    fn regex<'e>(&self, engines: &'e Engines) -> &'e Regex {
+        engines.regex.get_or_init(|| {
+            let read = read(&self.source, &self.flags.to_string(), true);
+            read.unwrap_or_else(|_| {
+                unreachable!("/{}/{} has been read before", self.source, self.flags)
+            })
+            .0
         })
     }
 
@@ -577,17 +597,18 @@ impl RegExp {
             }
             return;
         }
+        let regex = self.regex(engines);
         if engines.is_ascii_safe
             && let Some(text) = text.as_ascii()
         {
-            each(engines.regex.find_from_ascii(text, start), take);
+            each(regex.find_from_ascii(text, start), take);
             return;
         }
         let units = units_of(text);
         if self.is_unicode() || text.as_ascii().is_some() {
-            each(engines.regex.find_from_utf16(&units, start), take);
+            each(regex.find_from_utf16(&units, start), take);
         } else {
-            each(engines.regex.find_from_ucs2(&units, start), take);
+            each(regex.find_from_ucs2(&units, start), take);
         }
     }
 }

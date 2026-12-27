@@ -72,6 +72,9 @@ impl<'a> Compiler<'a, '_> {
                     return Target::Super(base);
                 }
                 self.expression(&it.object);
+                if let Some(key) = self.text_key(&it.expression) {
+                    return Target::Named(key);
+                }
                 self.expression(&it.expression);
                 Target::Element
             }
@@ -100,7 +103,7 @@ impl<'a> Compiler<'a, '_> {
             }
             Target::Slot(place, _) => self.emit(Op::SetSlot(place)),
             Target::Reference => self.emit(Op::PutReference),
-            Target::Named(key) => self.emit(Op::PutNamed(key)),
+            Target::Named(key) => self.put_named(key),
             Target::Element => self.emit(Op::PutElement),
             Target::Super(base) => self.emit(Op::PutSuper(base)),
             Target::Private => self.emit(Op::PutPrivate),
@@ -114,7 +117,7 @@ impl<'a> Compiler<'a, '_> {
             Target::Reference => self.emit(Op::PeekReference),
             Target::Named(key) => {
                 self.emit(Op::Dup);
-                self.emit(Op::GetNamed(key));
+                self.get_named(key);
             }
             Target::Element => {
                 self.emit(Op::ToElementKey);

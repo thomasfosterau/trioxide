@@ -889,7 +889,10 @@ fn from_async(call: &Call<'_>) -> Completion {
 
 fn concat(call: &Call<'_>) -> Completion {
     let object = to_object(call.this)?;
-    let result = array_species_create(&object, 0)?;
+    let species = array_species(&object)?;
+    // Only this function has the result until it returns.
+    let is_new = species.is_none();
+    let result = create_of_species(species, 0)?;
     let mut count = 0;
     for item in std::iter::once(&Value::from(&object)).chain(call.arguments) {
         let spreadable = is_concat_spreadable(item)?;
@@ -898,6 +901,10 @@ fn concat(call: &Call<'_>) -> Completion {
         {
             let length = length_of_array_like(source)?;
             check_array_like_length(count + length)?;
+            if is_new && append_dense(&result, count, source) {
+                count += length;
+                continue;
+            }
             for_each_present(source, length, |index, value| {
                 append(&result, count + index, value)
             })?;
@@ -910,6 +917,26 @@ fn concat(call: &Call<'_>) -> Completion {
     }
     set_length(&result, count)?;
     Ok(result.into())
+}
+
+/// Adds the elements of an array without holes to `result`, another array that has `count` of them,
+/// and says whether it could.
+fn append_dense(result: &Object, count: usize, source: &Object) -> bool {
+    let (Some(result), Some(source)) = (result.as_array(), source.as_array()) else {
+        return false;
+    };
+    match (
+        &mut *result.elements.borrow_mut(),
+        &*source.elements.borrow(),
+    ) {
+        (Elements::Dense(all), Elements::Dense(more))
+            if all.len() == count && more.iter().all(Option::is_some) =>
+        {
+            all.extend_from_slice(more);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn copy_within(call: &Call<'_>) -> Completion {

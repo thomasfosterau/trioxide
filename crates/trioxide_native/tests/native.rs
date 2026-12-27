@@ -359,6 +359,8 @@ fn methods_of_lists_keep_instances_typed() {
         ("structs-list-methods", "M"),
         ("structs-list-loops", "M"),
         ("structs-list-methods-unusual", "P"),
+        ("structs-given-functions", "Item"),
+        ("structs-named-fields", "Named"),
     ] {
         let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
         let start = format!("struct {class} {{");

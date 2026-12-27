@@ -774,11 +774,23 @@ pub fn is_token(call: &Call<'_>) -> Completion {
 }
 
 fn is_token_text(text: &JsString) -> bool {
+    const IN_TOKENS: [bool; 256] = {
+        let mut all = [false; 256];
+        let others = b"!#$%&'*+-.^_`|~";
+        let mut at = 0;
+        while at < others.len() {
+            all[others[at] as usize] = true;
+            at += 1;
+        }
+        let mut byte = 0;
+        while byte < 128_u8 {
+            all[byte as usize] |= byte.is_ascii_alphanumeric();
+            byte += 1;
+        }
+        all
+    };
     text.as_ascii().is_some_and(|text| {
-        !text.is_empty()
-            && text
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+        !text.is_empty() && text.bytes().all(|byte| IN_TOKENS[usize::from(byte)])
     })
 }
 
