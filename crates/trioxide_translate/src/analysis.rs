@@ -3996,6 +3996,28 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
     }
 }
 
+impl Draft<'_, '_> {
+    /// Forgets what functions that nothing calls assign and pass: `structs` hasn't seen it either.
+    fn forget_uncalled(&mut self, uncalled: &FxHashSet<NodeId>) {
+        if uncalled.is_empty() {
+            return;
+        }
+        let nodes = self.collector.nodes;
+        let can_run = |node: &NodeId| nodes.ancestor_ids(*node).all(|it| !uncalled.contains(&it));
+        for assigned in self.collector.assigned.values_mut() {
+            assigned.retain_mut(|how| match how {
+                Assigned::Arguments(_, calls) => {
+                    calls.retain(can_run);
+                    true
+                }
+                Assigned::Assignment(node) | Assigned::Update(node) => can_run(node),
+                _ => true,
+            });
+        }
+        self.imported_calls.retain(|call, _| can_run(call));
+    }
+}
+
 /// Gives the structs' variables and functions their types, and has their methods called directly.
 fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)]) {
     // The functions of each module, with the calls in the same module.
@@ -4052,6 +4074,7 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
                 direct.note_first(assigned, |index| Assigned::Passed(index, *function));
             }
         }
+        draft.forget_uncalled(&structs.uncalled);
         for (symbol, ty) in &structs.variables {
             if let Some(variable) = draft.variables.get_mut(symbol) {
                 variable.ty = *ty;

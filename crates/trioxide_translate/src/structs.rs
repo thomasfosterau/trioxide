@@ -1070,6 +1070,8 @@ pub struct Structs {
     pub characters: FxHashSet<NodeId>,
     /// The functions that are values without objects.
     pub functions: FxHashSet<NodeId>,
+    /// Those of them that nothing calls.
+    pub uncalled: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
     pub parsed: FxHashMap<NodeId, Parsed>,
 }
@@ -1657,6 +1659,8 @@ enum Slot {
     /// Whether some objects of a kind lack a property, by the number of its name. It isn't
     /// `undefined` in those, which matters to what spreads them.
     Lacks(usize, usize),
+    /// Whether anything calls the functions of a kind.
+    Called(usize),
 }
 
 /// The class that isn't the program's that one extends.
@@ -3377,6 +3381,8 @@ struct Walker<'w, 'c, 'a> {
     callees: FxHashSet<(usize, NodeId)>,
     /// Those that are values without objects.
     functions: Vec<FunctionPlace>,
+    /// Those of them that nothing calls.
+    uncalled: Vec<FunctionPlace>,
     /// Those that use `this`, with the kind of literal that it is.
     receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
@@ -3554,6 +3560,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             characters: Vec::new(),
             callees: FxHashSet::default(),
             functions: Vec::new(),
+            uncalled: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
@@ -4615,6 +4622,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Slot::Key(kind) => Slot::Key(self.kind(kind)),
                 Slot::Field(class, field) => Slot::Field(self.kind(class), field),
                 Slot::Lacks(kind, name) => Slot::Lacks(self.kind(kind), name),
+                Slot::Called(kind) => Slot::Called(self.kind(kind)),
                 slot => slot,
             };
             // Most stay as they are, and what reads them doesn't have to be gone through again.
@@ -4992,7 +5000,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 | Slot::Field(..)
                 | Slot::Element(_)
                 | Slot::Key(_)
-                | Slot::Lacks(..) => {}
+                | Slot::Lacks(..)
+                | Slot::Called(_) => {}
             }
         }
         for (slot, ty) in &self.slots {
@@ -5014,7 +5023,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     use_in(*module, of, all);
                     found[*module].0.yields.insert(*function, ty);
                 }
-                Slot::Field(..) | Slot::Element(_) | Slot::Key(_) | Slot::Lacks(..) => {}
+                Slot::Field(..)
+                | Slot::Element(_)
+                | Slot::Key(_)
+                | Slot::Lacks(..)
+                | Slot::Called(_) => {}
             }
         }
         for ((module, node), ty) in std::mem::take(&mut self.types) {
@@ -5085,6 +5098,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         for &(module, function) in &self.functions {
             found[module].0.functions.insert(function);
+        }
+        for &(module, function) in &self.uncalled {
+            found[module].0.uncalled.insert(function);
         }
         for &((module, function), of) in &self.receivers {
             let of = ids[&self.kind(of)];
@@ -5876,17 +5892,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
                 self.doubtful.insert(slot);
-                // Such code never runs, so that an instance is behind any value is enough there.
-                // Where any value can be, an instance is in an object.
-                let count = self.context.candidates.len();
-                let is_enough =
-                    |class| class < count || self.is_boxable(class) && self.can_be_boxed(holds);
-                if !holds.class.is_some_and(is_enough) {
-                    self.unknown.extend(holds.class);
-                }
-                if let Slot::Element(kind) | Slot::Key(kind) = slot {
-                    self.unknown.push(kind);
-                }
+                // Such code never runs, so what the slot holds can stay as it is: there the value has
+                // to be one of those.
             }
             if let Slot::Field(class, field) = slot {
                 let expression = self.alloc(expression);
@@ -6581,8 +6588,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    /// The type of a property of `object`, or its result, if it isn't a candidate's: nothing, if
-    /// isn't known yet that `object` can be an object, or which properties it has.
+    /// The type of a property of `object`, or its result, or that of a call of it, if it isn't a
+    /// candidate's: nothing, if it isn't known yet that `object` can be an object, or which
+    /// properties it has.
     fn ty_of_unknown(&self, object: &Expression<'a>) -> Ty {
         let object = self.ty(object);
         if object.only().is_some_and(|kind| self.names(kind).is_some()) {
