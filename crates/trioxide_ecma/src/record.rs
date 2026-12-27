@@ -93,6 +93,11 @@ pub trait Name: TableKey {
     /// The name that this is the key of.
     fn text_of(&self) -> JsString;
 
+    /// The same if it is an array index.
+    fn index(&self) -> Option<u32> {
+        array_index(&self.text_of())
+    }
+
     /// See [`Collection::place`].
     #[inline]
     fn place_in<C: Collection>(_given: &Self::Given) -> usize {
@@ -183,20 +188,19 @@ impl<K: Name, V: ListElement> Table<K, V> {
     /// The properties in the order of an object's: first those with an index for a name.
     fn properties<T>(&self, read: impl Fn(&K, &V) -> T) -> Vec<T> {
         let entries = self.entries.borrow();
-        let all = || {
-            entries
-                .iter()
-                .map(|(key, value)| (key.text_of(), key, value))
-        };
-        let mut indexed: Vec<_> = all()
-            .filter_map(|(name, key, value)| Some((array_index(&name)?, read(key, value))))
+        let mut indexed: Vec<_> = entries
+            .iter()
+            .filter_map(|(key, value)| Some((key.index()?, read(key, value))))
             .collect();
         if indexed.is_empty() {
-            return all().map(|(_, key, value)| read(key, value)).collect();
+            return entries
+                .iter()
+                .map(|(key, value)| read(key, value))
+                .collect();
         }
         indexed.sort_by_key(|(index, _)| *index);
-        let others = all().filter(|(name, ..)| array_index(name).is_none());
-        let others = others.map(|(_, key, value)| read(key, value));
+        let others = entries.iter().filter(|(key, _)| key.index().is_none());
+        let others = others.map(|(key, value)| read(key, value));
         indexed
             .into_iter()
             .map(|(_, it)| it)

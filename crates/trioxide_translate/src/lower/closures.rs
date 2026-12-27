@@ -864,6 +864,23 @@ impl<'a> Lowerer<'_, 'a> {
         Some(self.seen_from(ty.of, code))
     }
 
+    /// Whether a function that is called stays in the field that it was read from until the call
+    /// returns, as do the instances around that field.
+    fn stays_in_field(&self, callee: &Expression<'a>) -> bool {
+        let object = match callee {
+            Expression::StaticMemberExpression(it) if !it.optional => &it.object,
+            Expression::PrivateFieldExpression(it) if !it.optional => &it.object,
+            Expression::ThisExpression(_) => return true,
+            Expression::Identifier(it) => {
+                let variable = self.symbol(it).and_then(|it| self.variable(it));
+                return variable.is_some_and(|it| it.storage == Storage::Local);
+            }
+            _ => return false,
+        };
+        let node = callee.node_id();
+        self.module.analysis.unchanged.contains(&node) && self.stays_in_field(object)
+    }
+
     /// The code of a call of a function that has no object. If its kind can be async, `caller` is
     /// the coroutine that awaits the call.
     pub(super) fn call_of_kind(&mut self, it: &CallExpression<'a>, caller: &str) -> Option<String> {
@@ -898,13 +915,19 @@ impl<'a> Lowerer<'_, 'a> {
         let function = if is_kept && !(is_nullable && it.optional) {
             callee.code
         } else {
+            let stays = callee.kind == Kind::Reference && self.stays_in_field(&it.callee);
+            let (value, known) = if stays {
+                (callee.code, "known_ref")
+            } else {
+                (callee.owned(), "known")
+            };
             let name = self.temporary("callee");
-            let _ = write!(code, "let {name} = {};", callee.owned());
+            let _ = write!(code, "let {name} = {value};");
             if is_nullable && it.optional {
                 let stop = self.stop_chain();
                 let _ = write!(
                     code,
-                    "if {name}.is_nullish() {{ {stop} }} let {name} = {name}.known();"
+                    "if {name}.is_nullish() {{ {stop} }} let {name} = {name}.{known}();"
                 );
                 is_nullable = false;
             }

@@ -21,9 +21,9 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    called_functions, complete, declared_names, function_texts, function_values, generics, groups,
-    helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys, omitted,
-    one_or_many,
+    called_and_passed, called_functions, complete, declared_names, function_texts, function_values,
+    generics, groups, helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys,
+    omitted, one_or_many,
     originals::Originals,
     own_iterators,
     pipeline::{ModuleCompiler, ModuleSource},
@@ -463,14 +463,14 @@ impl Project {
         let texts = has_texts.then(|| function_texts::of(self.graph.modules()));
         let texts = texts.unwrap_or_default();
         let generics = generics::names(self.graph.modules());
-        let optimised =
-            self.optimised_for_native(entry, workers)
-                .and_then(|(project, entry, workers)| {
-                    let facts = &project.analysis.facts;
-                    project
-                        .translate(entry, &workers, Some(facts), &texts, &generics)
-                        .ok()
-                });
+        let optimised = self
+            .optimised_for_native(entry, workers, has_texts)
+            .and_then(|(project, entry, workers)| {
+                let facts = &project.analysis.facts;
+                project
+                    .translate(entry, &workers, Some(facts), &texts, &generics)
+                    .ok()
+            });
         debug_assert!(
             optimised.is_some(),
             "passes only write what can be compiled"
@@ -496,6 +496,7 @@ impl Project {
         &self,
         entry: ModuleId,
         workers: &[ModuleId],
+        has_texts: bool,
     ) -> Option<(Self, ModuleId, Vec<ModuleId>)> {
         let mut passes = self.options.passes.clone();
         for pass in ["inline-fn", "scalar"] {
@@ -583,18 +584,28 @@ impl Project {
                 }
             }
             if !changed {
-                let named = called_functions::declare(project.graph.modules());
-                if project.replace_sources(named) {
+                if project.name_functions(has_texts) {
                     project.analyse();
                 }
                 return Some((project, entry, workers));
             }
         }
-        let named = called_functions::declare(project.graph.modules());
-        project.replace_sources(named);
+        project.name_functions(has_texts);
         // The translation needs facts about the last round's output.
         project.analyse();
         Some((project, entry, workers))
+    }
+
+    /// Has functions be constants of which the translator knows all calls. Returns whether there
+    /// are any. Those with other code than the program's have to stay if it reads their text.
+    fn name_functions(&mut self, has_texts: bool) -> bool {
+        let named = called_functions::declare(self.graph.modules());
+        let has_named = self.replace_sources(named);
+        if has_texts {
+            return has_named;
+        }
+        let split = called_and_passed::declare(self.graph.modules());
+        self.replace_sources(split) || has_named
     }
 
     /// Gives the modules at some places other sources. Returns whether there are any.

@@ -87,7 +87,7 @@ fn spread_direct(count: &js::Value) -> js::Completion<f64> {
                 values
             },
         )?;
-    let rows = self::tuple_new(numbers.clone(), removed.clone());
+    let rows = self::tuple_new(numbers, removed);
     return Ok(
         (f64::from(
             copy

@@ -14,6 +14,23 @@ use crate::{
 /// The program's list of texts, for what isn't given it.
 static ALL: OnceLock<&'static [StaticText]> = OnceLock::new();
 
+/// The numbers of those texts at the places that their hashes give, or after those. 0 is none.
+static PLACES: OnceLock<Box<[u32]>> = OnceLock::new();
+
+/// Fills [`PLACES`], which has at least as many empty places as texts.
+fn places(all: &'static [StaticText]) -> Box<[u32]> {
+    let mut places = vec![0; (2 * all.len() + 1).next_power_of_two()];
+    let last = places.len() - 1;
+    for (number, text) in (1..).zip(all) {
+        let mut at = JsString::literal(text).content_hash() as usize & last;
+        while places[at] != 0 {
+            at = (at + 1) & last;
+        }
+        places[at] = number;
+    }
+    places.into()
+}
+
 /// Tells the runtime the program's list of texts, before the program starts.
 pub fn name_tags(all: &'static [StaticText]) {
     let _ = ALL.set(all);
@@ -70,15 +87,23 @@ impl Tag {
         if self.is_undefined() { undefined } else { self }
     }
 
-    /// The tag of any String, which is one that nothing has if it isn't in the program's list.
+    /// The tag of any String, which is one that nothing has if it isn't in the program's list. All
+    /// calls give the same list.
     #[must_use]
     pub fn sought(all: &'static [StaticText], text: &OptionalString) -> Self {
         let Some(text) = text.text() else {
             return Self::UNDEFINED;
         };
-        let index = all.binary_search_by(|it| JsString::literal(it).cmp(text));
-        let index = index.ok().and_then(|index| u32::try_from(index + 1).ok());
-        index.map_or(Self::NONE, Self)
+        let places = PLACES.get_or_init(|| places(all));
+        let last = places.len() - 1;
+        let mut at = text.content_hash() as usize & last;
+        while let Some(index) = places[at].checked_sub(1) {
+            if JsString::literal(&all[index as usize]) == *text {
+                return Self(index + 1);
+            }
+            at = (at + 1) & last;
+        }
+        Self::NONE
     }
 
     /// The String that this is.

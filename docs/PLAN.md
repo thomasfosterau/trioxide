@@ -1153,6 +1153,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   after going through everything once more. Functions given to methods such as `map` count as called
   directly at first. Those that something else than a list gets need objects, which the rest of the
   analysis has to know, so it stops there, and goes on with what it knew before (`structs::Earlier`).
+- A constant function is either called directly, or a value of a kind of which all calls are known.
+  One that its module both calls and passes on would be an object that anything can call, and what
+  it returns would have no type. After the JS passes, `trioxide::called_and_passed` makes two of it:
+  `const spare$own = () => row; const spare = () => spare$own();`, where calls in the module run the
+  first (`shared_name` in `declared.rs`). It leaves out functions with default values, patterns or a
+  rest parameter, and programs that read the text of functions.
 - `if (!count.ok) return count;` passes a `Result<number>` on as a `Result<Item>`. That would make
   both one struct, with a `value` that is a number or an item. `trioxide_translate::narrowed`
   returns `{ ok: false, error: count.error }` instead, as Rust code has to. It finds the tests that

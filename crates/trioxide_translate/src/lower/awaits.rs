@@ -654,7 +654,9 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 self.is_around(*symbol, node, &scopes)
             };
-            let is_plain = !self.is_slot(*symbol) && !self.borrowed.contains(symbol);
+            let is_plain = !self.is_slot(*symbol)
+                && !self.borrowed.contains(symbol)
+                && !self.empty.contains(symbol);
             // One for instances may have no value yet.
             let is_set = variable.storage == Storage::Shared
                 || !self.is_hoisted(*symbol)

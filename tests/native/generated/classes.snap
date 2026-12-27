@@ -93,9 +93,9 @@ fn shape_describe_direct(
             js::Value::String(this.name.get().text(&crate::TAGS).known_string()),
             js::Value::number(self::square_area_direct(this)),
             unit.clone().value(),
-            rest.clone(),
+            rest,
             first.clone().value(),
-            others.clone(),
+            others,
         ]),
     );
 }

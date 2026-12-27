@@ -269,10 +269,17 @@ impl<'a> Walker<'_, '_, 'a> {
         if self.context.changes.strings || it.optional || member.optional {
             return None;
         }
-        let method = StringMethod::named(&member.property.name)?;
         if self.ty(&member.object).primitive() != Some(Primitive::String) {
             return None;
         }
+        let pattern = it.arguments.first().and_then(Argument::as_expression);
+        if matches!(member.property.name.as_str(), "replace" | "replaceAll")
+            && matches!(pattern, Some(Expression::RegExpLiteral(_)))
+            && !self.context.changes.patterns
+        {
+            return Some(Ty::STRING);
+        }
+        let method = StringMethod::named(&member.property.name)?;
         let is_unknown = |it: &Argument<'a>| {
             let argument = it.as_expression();
             argument.is_some_and(|it| self.ty(it) == Ty::default())

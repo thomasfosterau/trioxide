@@ -1280,20 +1280,25 @@ impl<L: List> Instance<L> {
     #[inline]
     pub fn push(&self, value: L::Element) -> Completion<f64> {
         let is_newer = self.is_newer(&value);
-        let value = match self.elements().push(value) {
+        match self.elements().push(value) {
             Ok(before) => {
                 L::added(self, is_newer);
-                return Ok(f64::from(before) + 1.0);
+                Ok(f64::from(before) + 1.0)
             }
-            Err(value) => value,
-        };
+            Err(value) => self.push_other(value),
+        }
+    }
+
+    /// The same for a list with holes, or a full one.
+    #[cold]
+    #[inline(never)]
+    fn push_other(&self, value: L::Element) -> Completion<f64> {
         let length = self.length();
+        self.set_at(f64::from(length), value);
         if length == MOST_ELEMENTS {
             // It would be a property like any other, but the length can't follow.
-            self.set_at(f64::from(length), value);
             return Err(error::range_error("Invalid array length"));
         }
-        self.set_at(f64::from(length), value);
         Ok(f64::from(length) + 1.0)
     }
 

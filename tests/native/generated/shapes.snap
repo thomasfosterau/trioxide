@@ -163,7 +163,7 @@ fn main_direct(count: &js::Value) -> js::Completion<f64> {
         }
     }
     let box_: js::Mixed<Object> = self::cache_get_direct(&self::cache_new(), count)?;
-    let mut sum = self::size_direct(&self::object_new_3(box_.clone()))?
+    let mut sum = self::size_direct(&self::object_new_3(box_))?
         + self::size_direct(
             &{ self::object_new_3(::std::default::Default::default()) },
         )?;

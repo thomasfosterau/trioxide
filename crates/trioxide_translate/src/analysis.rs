@@ -68,6 +68,7 @@ use crate::{
     slices, stack,
     statics::is_member,
     strings::StringMethod,
+    structs::replacing::{Groups, replacement},
     structs::{
         self, Callback, Candidate, FieldValues, Form, InstanceType, Items, ListMethod,
         LoopVariables, MapMethod, NamedWrites, Others, Primitive, Results, Struct, StructId,
@@ -2388,9 +2389,15 @@ impl<'a> Collector<'_, 'a> {
         let Some((params, body)) = self.code_of(function, is_async) else {
             return;
         };
-        let most = method.callback().map_or(0, |(count, _)| count);
+        let most = match self.nodes.kind(call) {
+            AstKind::CallExpression(it) if method == ListMethod::Replace => {
+                replacement(it).map_or(0, |(_, pattern)| Groups::of(pattern).arguments())
+            }
+            _ => method.callback().map_or(0, |(count, _)| count),
+        };
         // The last can be the array.
-        let gets_list = !method.is_sort() && method != ListMethod::Settle;
+        let gets_list =
+            !method.is_sort() && !matches!(method, ListMethod::Settle | ListMethod::Replace);
         if params.items.len() > most + usize::from(gets_list) {
             return;
         }
@@ -5340,6 +5347,13 @@ impl Analysis {
     /// The type of what a list's method passes to a parameter of a closure.
     fn type_of_given(&self, nodes: &AstNodes<'_>, function: NodeId, index: usize) -> Type {
         let function = &self.direct[&function];
+        if let Some((ListMethod::Replace, call)) = function.callback
+            && let AstKind::CallExpression(call) = nodes.kind(call)
+        {
+            return replacement(call).map_or(Type::Any, |(_, pattern)| {
+                Groups::of(pattern).argument(index)
+            });
+        }
         let Some((method, element, _)) = self.callback(nodes, function) else {
             return Type::Any;
         };
@@ -5827,6 +5841,7 @@ impl Analysis {
                 }
             }
             it if let Some(ty) = self.type_of_dispatch(it.node_id.get()) => ty,
+            it if self.replacing(it).is_some() => Type::String,
             it if let Some(call) = self.pattern_replace(scoping, it) => match call.ty {
                 Type::Unknown => Type::Unknown,
                 Type::String | Type::OptionalString => Type::String,

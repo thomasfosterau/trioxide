@@ -44,6 +44,7 @@ mod named_writes;
 mod narrowing;
 mod opened;
 mod promised;
+pub mod replacing;
 mod settlers;
 mod small;
 mod split;
@@ -220,6 +221,8 @@ pub struct Struct {
     /// The names that a literal gives a dictionary, in their order, if they are chosen among the
     /// texts of the program. Others can have been added or deleted.
     pub first_names: Vec<String>,
+    /// Whether some names of the properties of a dictionary are Numbers.
+    pub is_numbered: bool,
     /// The names that the literals give a dictionary, in their order, if they could have made
     /// objects that always have the same.
     pub turned: Vec<String>,
@@ -264,6 +267,7 @@ impl Struct {
             late: None,
             reassigned: Vec::new(),
             first_names: Vec::new(),
+            is_numbered: false,
             turned: Vec::new(),
             by_name: None,
         }
@@ -789,6 +793,8 @@ pub enum ListMethod {
     Sort,
     /// Not a method, but `new Promise(…)`, which calls its function right away too.
     Settle,
+    /// Not of lists, but the method of Strings.
+    Replace,
 }
 
 /// What a method does with what its callback returns.
@@ -869,6 +875,8 @@ impl ListMethod {
             Self::Some | Self::Every | Self::Filter => (2, Results::Condition),
             _ if self.visits_holes() => (2, Results::Condition),
             Self::Map | Self::FlatMap => (2, Results::Value),
+            // It depends on the pattern.
+            Self::Replace => (0, Results::Value),
             _ if self.is_reduction() => (3, Results::Value),
             _ if self.is_sort() => (2, Results::Number),
             _ => return None,
@@ -926,7 +934,9 @@ pub struct Callback<'e, 'a> {
 
 impl<'e, 'a> Callback<'e, 'a> {
     pub fn of(call: &'e CallExpression<'a>) -> Option<Self> {
-        Self::any(call).filter(Self::is_written)
+        Self::any(call)
+            .filter(Self::is_written)
+            .or_else(|| Some(replacing::replacement(call)?.0))
     }
 
     /// The same for a function that isn't written there, which any expression can give.
@@ -2713,7 +2723,9 @@ fn find_in<'a>(
     let elsewhere = opened::Writes::outside(context, modules);
     // Untyped code calls methods of what is opened, which may call functions that nothing else does.
     let mut fills_functions = false;
-    while state.known.kinds.contains(&false) {
+    // Functions that replace matches of a pattern need no structs.
+    while state.known.kinds.contains(&false) || inlined(&context.modules, modules).next().is_some()
+    {
         let before = state.known.clone();
         let State {
             count,
@@ -3415,6 +3427,8 @@ struct Walker<'w, 'c, 'a> {
     texts: RefCell<FxHashSet<String>>,
     /// The dictionaries with names of properties that aren't among those.
     named: RefCell<FxHashSet<usize>>,
+    /// The dictionaries of which Numbers name properties, once the types are known.
+    numbered: RefCell<FxHashSet<usize>>,
     /// The slots that are given something this knows nothing of.
     doubtful: FxHashSet<Slot>,
     /// What something that nothing is known of flows to.
@@ -3427,9 +3441,11 @@ struct Walker<'w, 'c, 'a> {
     objects: Vec<Made>,
     /// The kinds of objects that `next()` of an iterator makes.
     firsts: Vec<usize>,
-    /// The properties that something may add to objects without them, or of which the place among
-    /// the others isn't known, by the kind and the number of the name.
+    /// The properties of which the place among the others isn't known, by the kind and the number of the name.
     unordered: Vec<(usize, usize)>,
+    /// The properties that something may add to objects without them, which puts them after all
+    /// others.
+    added: FxHashSet<(usize, usize)>,
     /// The properties that something assigns after a literal made the object, by the kind and the
     /// number of the name, and the lists that something adds to, with [`ELEMENTS`].
     changed: FxHashSet<(usize, usize)>,
@@ -3696,6 +3712,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             first_names: Vec::new(),
             texts: RefCell::default(),
             named: RefCell::default(),
+            numbered: RefCell::default(),
             doubtful: FxHashSet::default(),
             unknown: Vec::new(),
             idle: Idle::default(),
@@ -3703,6 +3720,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             objects: Vec::new(),
             firsts: Vec::new(),
             unordered: Vec::new(),
+            added: FxHashSet::default(),
             changed: FxHashSet::default(),
             compared: FxHashSet::default(),
             indexed: FxHashSet::default(),
@@ -4700,6 +4718,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             sequences.push(self.sequence(kind, given, path)?);
         }
         path.pop();
+        // Two could be added in any order.
+        let mut added = self.added.iter().filter(|(of, _)| self.kind(*of) == kind);
+        let last = added.next().map(|it| it.1);
+        let is_last = |name| {
+            let mut all = sequences.iter();
+            all.all(|it| !it.contains(&name) || it.last() == Some(&name))
+        };
+        if added.any(|it| Some(it.1) != last) || !last.is_none_or(is_last) {
+            return None;
+        }
+        open.retain(|name| Some(*name) != last);
         let mut order = Vec::new();
         while !open.is_empty() {
             // The first that no literal has after another one that is left.
@@ -4711,6 +4740,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             })?;
             order.push(open.remove(next));
         }
+        order.extend(last);
         Some(order)
     }
 
@@ -5555,6 +5585,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             settles: false,
             is_adopting: false,
             first_names: Vec::new(),
+            is_numbered: false,
             reassigned: self
                 .reassigned
                 .iter()
@@ -5655,6 +5686,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .filter_map(reassigned)
                 .collect(),
             first_names: self.first_names(kind),
+            is_numbered: self.is_numbered(kind),
             turned: self.turned_names(kind),
             by_name: self.is_looked_up(kind).then(|| {
                 let ty = self.slot(Slot::Element(kind));
@@ -6603,6 +6635,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 return ty;
             }
             match (self.here().primitive)(expression) {
+                // What is known here can be more, too.
+                Some((declared, true)) if ty.primitive() == Some(declared) => ty,
                 Some((declared, true)) => Ty::declared(declared),
                 Some((Primitive::Number, _)) => Ty::NUMBER,
                 Some((Primitive::Boolean, _)) => Ty::BOOLEAN,
@@ -8133,7 +8167,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.note_assignment(None, kind, field);
             self.reassigned.insert((kind, field));
             if self.slot(Slot::Lacks(kind, field)) != Ty::default() {
-                self.unordered.push((kind, field));
+                self.added.insert((kind, field));
             }
             let value = self.slot(it.from);
             self.join(Slot::Field(kind, field), value);
@@ -8314,6 +8348,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             self.walk(object);
             self.visit_expression(name);
+        } else if self.walk_replacement(it) {
+            // That goes through all of it.
         } else if let Some((list, method)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
                 match member.object.get_inner_expression() {
@@ -9141,7 +9177,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.note_assignment(Some(member.object), class, field);
                 self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
-                    self.unordered.push((class, field));
+                    self.added.insert((class, field));
                 }
             }
             match self.field(member) {
@@ -9345,7 +9381,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.note_assignment(Some(member.object), class, field);
                 self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
-                    self.unordered.push((class, field));
+                    self.added.insert((class, field));
                 }
                 self.join(Slot::Field(class, field), ty);
                 let update = self.alloc(it);

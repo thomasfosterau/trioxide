@@ -525,7 +525,7 @@ impl<'a> Lowerer<'_, 'a> {
                     let _ = write!(out, "{rest}");
                     return "()".to_owned();
                 }
-                let consumed = self.consumed.len();
+                let (consumed, renewed) = (self.consumed.len(), self.renewed.len());
                 if !self.is_in_boundary() && !self.body.suspends() {
                     self.consume(value);
                 }
@@ -538,6 +538,7 @@ impl<'a> Lowerer<'_, 'a> {
                     };
                     let code = format!("{{ {code} }}");
                     self.consumed.truncate(consumed);
+                    self.renewed.truncate(renewed);
                     return code;
                 }
                 let value =
@@ -547,6 +548,7 @@ impl<'a> Lowerer<'_, 'a> {
                         self.expression(value)
                     };
                 self.consumed.truncate(consumed);
+                self.renewed.truncate(renewed);
                 if !self.is_in_boundary() {
                     value.represented_as(self.body.returns)
                 } else if self.keeps_result() {

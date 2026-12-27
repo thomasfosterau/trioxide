@@ -85,7 +85,7 @@ fn early_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     let later = js::Binding::uninitialized();
     let read = js::Instance::new(Function_2 { later: later.clone() });
-    let before = read.clone();
+    let before = read;
     later.initialize(js::Value::number(1.0));
     return Ok({ self::function_code_2(&before)? });
 }

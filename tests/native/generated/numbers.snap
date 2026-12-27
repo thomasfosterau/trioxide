@@ -193,9 +193,7 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 js::Value::number(
-                    self::first_direct(
-                        &self::tuple_new(primes.clone(), self::list_new_3([])),
-                    ),
+                    self::first_direct(&self::tuple_new(primes, self::list_new_3([]))),
                 ),
             ],
             "console.log",

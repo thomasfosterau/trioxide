@@ -436,6 +436,23 @@ impl FieldAccess {
         format!("{{ let value = {code}; {} }}", assign(&receiver, "value"))
     }
 
+    /// Assigns `[]`, which `value` is, as a statement. A list that nothing else has is emptied.
+    pub fn empty(&self, object: &str, value: &Ex) -> Option<String> {
+        let (Type::Instance(from), Type::Instance(to)) = (value.ty, self.stored()) else {
+            return None;
+        };
+        let is_plain = self.place == Place::Struct
+            && from.of == to.of
+            && to.is_nullable
+            && !to.of.is_small()
+            && self.late.is_none()
+            && !(self.is_starting || self.is_fixed || self.is_link || self.object.is_nullable);
+        is_plain.then(|| {
+            let set = self.set(object, value);
+            format!("if !js::empties(&{object}.{}) {{ {set} }}", self.name)
+        })
+    }
+
     /// The type of what the field stores. It starts without an instance.
     pub(super) fn stored(&self) -> Type {
         if self.is_tag {
@@ -755,6 +772,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let element = self.structure(ty.of).0.element()?;
         if it.elements.iter().any(ArrayExpressionElement::is_spread) {
+            if let Some(list) = self.renewed_list(it, ty, element) {
+                return Some(list);
+            }
             if let Some(list) = self.copied_list(it) {
                 let value = self.evaluated(list);
                 if value.ty == Type::Instance(ty) {
@@ -2198,6 +2218,9 @@ impl<'a> Lowerer<'_, 'a> {
         // A variable that nothing changes still has it for as long as these are in scope.
         let is_kept = value.ty == Type::Instance(ty)
             && matches!(value.kind, Kind::Variable(Some(symbol)) if !self.module.scoping.symbol_is_mutated(symbol));
+        if is_kept {
+            self.lend(&value);
+        }
         let (kept, known) = if is_kept {
             (value.by_ref(), "known_ref")
         } else {

@@ -156,7 +156,7 @@ fn uses(semantic: &Semantic<'_>, symbol: SymbolId) -> Uses {
 
 /// Whether a call looks like one of a method of lists that calls what it is given. The translator
 /// has those call the function by its name.
-fn gives_to_list(it: &CallExpression<'_>) -> bool {
+pub(crate) fn gives_to_list(it: &CallExpression<'_>) -> bool {
     matches!(&it.callee, Expression::StaticMemberExpression(it) if matches!(
         it.property.name.as_str(),
         "every" | "filter" | "find" | "findIndex" | "findLast" | "findLastIndex" | "flatMap"

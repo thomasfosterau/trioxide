@@ -268,7 +268,7 @@ fn tree_names_direct_for_each(
         let _ = {
             let completion = self::tree_names_direct_for_each(
                 &mut *loop_body,
-                this.left.get().reading("names")?,
+                this.left.peek().reading("names")?,
             );
             js::delegated(&*loop_body, completion)
         }?;
@@ -278,7 +278,7 @@ fn tree_names_direct_for_each(
         let _ = {
             let completion = self::tree_names_direct_for_each(
                 &mut *loop_body,
-                this.right.get().reading("names")?,
+                this.right.peek().reading("names")?,
             );
             js::delegated(&*loop_body, completion)
         }?;
@@ -340,14 +340,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                         const { js::Tag::of(&crate::TAGS, "c") },
                     )? as f64),
                 ),
-                js::Value::number(
-                    js::keeping(
-                            &coroutine,
-                            coroutine.call(self::waits_direct(&coroutine)),
-                            js::variables![items_2],
-                        )
-                        .await?,
-                ),
+                js::Value::number(coroutine.call(self::waits_direct(&coroutine)).await?),
             ],
             "console.log",
         )?;

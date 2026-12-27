@@ -1057,7 +1057,7 @@ fn change_direct(
                 let value = (&source.n1).clone();
                 {
                     let key = name;
-                    (&settings).set_property(&key, value.clone())?;
+                    (&settings).set_property(&key, value)?;
                 }
             }
             i += 1;
@@ -1662,14 +1662,14 @@ fn main_direct() -> js::Completion {
                 let key_2 = items.at(i_2);
                 let mut keys = index
                     .keys
-                    .get()
-                    .known()
+                    .peek()
+                    .known_ref()
                     .look_up(&const { js::Tag::of(&crate::TAGS, "x") });
                 if !keys.is_object() {
                     let _ = index
                         .keys
-                        .get()
-                        .known()
+                        .peek()
+                        .known_ref()
                         .store(
                             const { js::Tag::of(&crate::TAGS, "x") },
                             js::Nullable::of({
@@ -1683,8 +1683,8 @@ fn main_direct() -> js::Completion {
                 let counts = {
                     let left = index
                         .counts
-                        .get()
-                        .known()
+                        .peek()
+                        .known_ref()
                         .look_up(&const { js::Tag::of(&crate::TAGS, "x") });
                     if left.is_object() {
                         left.known()
@@ -1694,8 +1694,8 @@ fn main_direct() -> js::Completion {
                 };
                 let _ = index
                     .counts
-                    .get()
-                    .known()
+                    .peek()
+                    .known_ref()
                     .store(
                         const { js::Tag::of(&crate::TAGS, "x") },
                         js::Nullable::of(
@@ -1844,7 +1844,7 @@ fn main_direct() -> js::Completion {
     let first = self::object_new_6(
         1_i64,
         const { js::Tag::of(&crate::TAGS, "x") },
-        tags.clone(),
+        tags,
         js::Value::Object(
             js::object_literal(js::literal![js::key!("line"),], [js::Value::number(1.0)]),
         ),
@@ -1912,7 +1912,7 @@ fn index_of_direct(
         js::spread_into(
             &mut values,
             ({
-                let left = this.keys.get().known().look_up(&name);
+                let left = this.keys.peek().known_ref().look_up(&name);
                 if left.is_object() {
                     left.known()
                 } else {
@@ -1969,7 +1969,7 @@ fn index_counted_direct(
             js::spread_into(
                 &mut values,
                 ({
-                    let left = this.counts.get().known().look_up(&name);
+                    let left = this.counts.peek().known_ref().look_up(&name);
                     if left.is_object() {
                         left.known()
                     } else {

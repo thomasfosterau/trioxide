@@ -28,13 +28,13 @@ pub fn object_new(
     })
 }
 pub struct Object_2 {
-    pub data: js::OptionalString,
+    pub data: js::Tag,
     pub updates: js::OptionalNumber,
     pub error: js::Mixed<js::Primitives>,
     pub status: js::Tag,
 }
 pub fn object_new_2(
-    argument_0: js::OptionalString,
+    argument_0: js::Tag,
     argument_1: js::OptionalNumber,
     argument_2: js::Mixed<js::Primitives>,
     argument_3: js::Tag,
@@ -334,9 +334,7 @@ pub fn reduce_direct(
         if action.times.is_undefined() {
             {
                 let source_0 = state;
-                let value_1 = js::OptionalString::from(
-                    action.data.text(&crate::TAGS).known_string(),
-                );
+                let value_1 = action.data;
                 let value_2 = js::Mixed::Null;
                 let value_3 = const { js::Tag::of(&crate::TAGS, "success") };
                 let value_4 = js::OptionalNumber::from(state.updates.number() + 1.0);
@@ -345,9 +343,7 @@ pub fn reduce_direct(
         } else {
             {
                 let source_0 = state;
-                let value_1 = js::OptionalString::from(
-                    action.data.text(&crate::TAGS).known_string(),
-                );
+                let value_1 = action.data;
                 let value_2 = js::Mixed::Null;
                 let value_3 = const { js::Tag::of(&crate::TAGS, "success") };
                 let value_4 = action.times;
@@ -360,9 +356,7 @@ pub fn reduce_direct(
                 let source_0 = state;
                 let value_0_2 = (&source_0.error).clone();
                 let value_0_3 = source_0.status;
-                let value_1 = js::OptionalString::from(
-                    action.data.text(&crate::TAGS).known_string(),
-                );
+                let value_1 = action.data;
                 let value_2 = js::OptionalNumber::from(state.updates.number() + 1.0);
                 self::object_new_2(value_1, value_2, value_0_2, value_0_3)
             }
@@ -371,9 +365,7 @@ pub fn reduce_direct(
                 let source_0 = state;
                 let value_0_2 = (&source_0.error).clone();
                 let value_0_3 = source_0.status;
-                let value_1 = js::OptionalString::from(
-                    action.data.text(&crate::TAGS).known_string(),
-                );
+                let value_1 = action.data;
                 let value_2 = action.times;
                 self::object_new_2(value_1, value_2, value_0_2, value_0_3)
             }
@@ -385,8 +377,10 @@ pub fn show_direct(state: &js::Instance<Object_2>) -> js::Completion<js::JsStrin
     let parts = js::Local::<js::OptionalString>::new([]);
     {
         {
-            let value = (&state.data);
-            if (!value.clone().value().is_null()) && (!value.is_undefined()) {
+            let value = state.data;
+            if (!value.text(&crate::TAGS).value().is_null())
+                && (!value.text(&crate::TAGS).is_undefined())
+            {
                 parts
                     .push(
                         js::OptionalString::from(
@@ -394,7 +388,7 @@ pub fn show_direct(state: &js::Instance<Object_2>) -> js::Completion<js::JsStrin
                                 &[
                                     js::Part::ascii("data"),
                                     js::Part::ascii(":"),
-                                    js::Part::optional(value),
+                                    js::Part::optional(&value.text(&crate::TAGS)),
                                 ],
                             )?,
                         ),

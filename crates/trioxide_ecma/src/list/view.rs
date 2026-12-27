@@ -68,7 +68,27 @@ impl<T: ListElement> Elements<T> {
 
     /// Adds an element at the end if that is all there is to do, and returns the length before.
     #[inline]
+    #[expect(clippy::cast_possible_truncation, reason = "arrays aren't longer")]
     pub(super) fn push(&self, value: T) -> Result<u32, T> {
+        let count = self.count.get();
+        if count == 0 || count >= super::MOST_ELEMENTS as usize - 1 {
+            return self.push_further(value);
+        }
+        // The others stay where they are.
+        let pushed = self.contents.borrow_mut().dense.push_in_room(value);
+        match pushed {
+            Ok(()) => {
+                self.count.set(count + 1);
+                Ok(count as u32)
+            }
+            Err(value) => self.push_further(value),
+        }
+    }
+
+    /// The same for a list that is empty or has no room, or whose contents have to be looked at.
+    #[cold]
+    #[inline(never)]
+    fn push_further(&self, value: T) -> Result<u32, T> {
         let mut contents = self.contents.borrow_mut();
         if contents.sparse.is_some() || contents.dense.len() >= super::MOST_ELEMENTS as usize - 1 {
             return Err(value);
@@ -109,6 +129,12 @@ impl<T: ListElement> Elements<T> {
             count,
             is_whole: count > 0 || self.borrow().sparse.is_none(),
         }
+    }
+
+    /// Whether all elements are there, and nothing else is.
+    #[inline]
+    pub(crate) fn is_dense(&self) -> bool {
+        self.borrow().sparse.is_none()
     }
 
     /// The contents, for reading them.
@@ -165,6 +191,18 @@ impl<T: ListElement> Elements<T> {
     /// Takes all of them.
     pub(crate) fn clear(&self) -> Contents<T> {
         mem::take(&mut *self.change())
+    }
+
+    /// Drops all of them, and keeps the room if that isn't much.
+    pub(crate) fn empty(&self) {
+        if self.count.get() == 0 && self.is_dense() {
+            return;
+        }
+        // The elements are dropped when the list can be used again.
+        let mut contents = self.clear();
+        if let Some(room) = contents.dense.emptied() {
+            self.change().dense = room;
+        }
     }
 }
 
