@@ -52,6 +52,18 @@ pub fn object_items<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Expressio
     }
 }
 
+/// Whether this is `Object.create(null)`. If `Object` is a variable, then this is no such call.
+pub fn is_bare_object(it: &CallExpression<'_>) -> bool {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return false;
+    };
+    matches!(&member.object, Expression::Identifier(id) if id.name == "Object")
+        && member.property.name == "create"
+        && !it.optional
+        && !member.optional
+        && matches!(&it.arguments[..], [Argument::NullLiteral(_)])
+}
+
 /// The target and source of `Object.assign(target, source)`. If `Object` is a variable, then this
 /// is no such call.
 pub fn object_assign<'e, 'a>(
@@ -541,6 +553,13 @@ impl<'a> Walker<'_, '_, 'a> {
         if self.is_checking {
             self.check_items(self.kind(kind));
         }
+    }
+
+    /// The dictionary that `Object.create(null)` makes.
+    pub(super) fn bare_record(&self, it: &CallExpression<'a>) -> Option<usize> {
+        let is_known =
+            is_bare_object(it) && self.is_global_call(it) && !self.context.changes.globals;
+        is_known.then(|| self.made(it.node_id.get())).flatten()
     }
 
     /// Goes through `for (const name in object)`, and returns whether it is that.
