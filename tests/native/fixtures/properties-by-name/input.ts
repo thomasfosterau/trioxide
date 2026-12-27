@@ -81,5 +81,5 @@ export function main() {
   for (const a of sizes) console.log(sizes.map((b) => names.map((name) => compared(a, b, name)).join(' ')).join(' | '));
   const tags = ['b'], first: Span = { start: 1, name: 'x', tags, at: { line: 1 } };
   const second: Span = { start: 1, name: 'y', tags: ['c'], at: first.at }, third: Span = { ...first, tags: ['b'] };
-  for (const by of ['start', 'name', 'tags', 'at'] as (keyof Span)[]) console.log(by, spans(first, second, by), spans(first, third, by), spans(first, first, by));
+  for (const by of ['start', 'name', 'tags', 'at'] as (keyof Span)[]) console.log(spans(first, second, by), spans(first, third, by), spans(first, first, by), by);
 }

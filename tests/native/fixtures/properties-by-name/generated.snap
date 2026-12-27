@@ -1883,10 +1883,10 @@ fn main_direct() -> js::Completion {
                     )?
                     .call(
                         &[
-                            js::Value::String(by.text(&crate::TAGS).known_string()),
                             js::Value::String(self::spans_direct(&first, &second, by)?),
                             js::Value::String(self::spans_direct(&first, &third, by)?),
                             js::Value::String(self::spans_direct(&first, &first, by)?),
+                            js::Value::String(by.text(&crate::TAGS).known_string()),
                         ],
                         "console.log",
                     )?;
