@@ -2007,7 +2007,29 @@ impl<'a> Lowerer<'_, 'a> {
         let object = self.temporary("object");
         let key_name = self.temporary("key");
         let mut code = format!("{{ let {object} = {start};");
+        // Those with known names, which only add to the object, are added together.
+        let (mut keys, mut values) = (String::new(), String::new());
+        let flush = |code: &mut String, keys: &mut String, values: &mut String| {
+            if !keys.is_empty() {
+                let _ = write!(
+                    code,
+                    "js::extend_literal(&{object}, js::literal![{keys}], [{values}]);"
+                );
+                keys.clear();
+                values.clear();
+            }
+        };
         for property in rest {
+            if let ObjectPropertyKind::ObjectProperty(property) = property
+                && let Some(key) = Self::static_key(&property.key)
+                && !is_proto(&property.key, property.shorthand)
+            {
+                let value = self.named(&property.value, &key).owned();
+                let _ = write!(keys, "{key},");
+                let _ = write!(values, "{value},");
+                continue;
+            }
+            flush(&mut code, &mut keys, &mut values);
             let _ = match property {
                 ObjectPropertyKind::SpreadProperty(spread) => {
                     let source = self.expression(&spread.argument).by_ref();
@@ -2020,17 +2042,12 @@ impl<'a> Lowerer<'_, 'a> {
                     write!(code, "js::set_literal_prototype(&{object}, {value})?;")
                 }
                 ObjectPropertyKind::ObjectProperty(property) => {
-                    if let Some(key) = Self::static_key(&property.key) {
-                        let value = self.named(&property.value, &key).owned();
-                        write!(code, "{object}.literal_property({key}, {value});")
-                    } else {
-                        let key = self.key(&property.key);
-                        let value = self.named(&property.value, &key_name).owned();
-                        write!(
-                            code,
-                            "{{ let {key_name} = {key}; let value = {value}; {object}.literal_property({key_name}, value); }}"
-                        )
-                    }
+                    let key = self.key(&property.key);
+                    let value = self.named(&property.value, &key_name).owned();
+                    write!(
+                        code,
+                        "{{ let {key_name} = {key}; let value = {value}; {object}.literal_property({key_name}, value); }}"
+                    )
                 }
                 ObjectPropertyKind::MethodProperty(method) if self.is_plain_method(method) => {
                     let key = self.key(&method.key);
@@ -2075,6 +2092,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             };
         }
+        flush(&mut code, &mut keys, &mut values);
         let _ = write!(code, "js::Value::Object({object}) }}");
         Ex::value(code)
     }

@@ -2,11 +2,15 @@
 
 use oxc_ast::{
     AstKind,
-    ast::{Argument, CallExpression, Expression, IdentifierReference, RegExpFlags, RegExpLiteral},
+    ast::{
+        Argument, CallExpression, Expression, IdentifierReference, NewExpression, RegExpFlags,
+        RegExpLiteral,
+    },
 };
 use oxc_semantic::Scoping;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_types::BuiltInClass;
 
 use crate::{
     analysis::{Analysis, Assigned, Collector, Type},
@@ -144,6 +148,17 @@ pub struct PatternReplace<'e, 'a> {
 pub fn is_unresolved(scoping: &Scoping, id: &IdentifierReference<'_>) -> bool {
     let reference = id.reference_id.get();
     reference.is_some_and(|it| scoping.get_reference(it).symbol_id().is_none())
+}
+
+/// The class of the language that this makes an instance of, unless something replaced the global
+/// variable.
+pub fn new_built_in(scoping: &Scoping, it: &NewExpression<'_>) -> Option<BuiltInClass> {
+    let Expression::Identifier(id) = &it.callee else {
+        return None;
+    };
+    let mut classes = BuiltInClass::ALL.into_iter();
+    let class = classes.find(|class| id.name == class.name())?;
+    is_unresolved(scoping, id).then_some(class)
 }
 
 /// The function that a call calls, if it is a global one, which gets one argument. Only
