@@ -8,81 +8,23 @@ js::module_environment! {
     PUT, NAMESPACE
 }
 pub struct Object {
-    pub header: js::Header,
-    pub face: js::Face,
     pub count: i64,
     pub open: bool,
 }
-impl js::Cyclic for Object {
-    fn header(&self) -> &js::Header {
-        &self.header
-    }
-    fn trace(&self, links: &mut js::Links<'_, '_>) {
-        links.face(&self.face);
-    }
-}
 pub fn object_new(argument_0: i64, argument_1: bool) -> js::Instance<Object> {
     js::Instance::new(Object {
-        header: js::Header::new(),
-        face: ::std::default::Default::default(),
         count: argument_0,
         open: argument_1,
     })
 }
-impl js::Standing for Object {
-    fn object(this: &js::Instance<Self>) -> js::Object {
-        js::face(this)
-    }
-    fn behind(value: &js::Value) -> ::std::option::Option<js::Instance<Self>> {
-        js::instance_behind(value)
-    }
-}
-impl js::Faced for Object {
-    fn face(&self) -> &js::Face {
-        &self.face
-    }
-    fn class(&self) -> &'static ::std::thread::LocalKey<js::FacedClass> {
-        match () {
-            _ => &self::OBJECT_OBJECTS,
-        }
-    }
-    fn read(this: &js::Instance<Self>, field: usize) -> js::Value {
-        match ((), field) {
-            (_, 0) => js::Value::number((this.count as f64)),
-            (_, 1) => js::Value::boolean(this.open),
-            _ => js::Value::Undefined,
-        }
-    }
-    fn position(&self, name: &[u8]) -> ::std::option::Option<usize> {
-        Some(
-            match ((), name) {
-                (_, b"count") => 0,
-                (_, b"open") => 1,
-                _ => return None,
-            },
-        )
-    }
-    fn write(
-        this: &js::Instance<Self>,
-        field: usize,
-        value: js::Value,
-    ) -> js::Completion<()> {
-        match ((), field) {
-            (_, 0) => return Err(js::unwritable("count")),
-            (_, 1) => return Err(js::unwritable("open")),
-            _ => {}
-        }
+impl js::ToJsonStruct for Object {
+    fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {
+        let start = out.open();
+        out.property(start, "count", ",\"count\":", &((self.count) as f64))?;
+        out.property(start, "open", ",\"open\":", &(self.open))?;
+        out.close(start);
         Ok(())
     }
-    fn is_assigned(&self, field: usize) -> bool {
-        match ((), field) {
-            _ => false,
-        }
-    }
-}
-::std::thread_local! {
-    pub static OBJECT_OBJECTS : js::FacedClass =
-    js::FacedClass::of_literal(::std::vec![js::key!("count"), js::key!("open"),]);
 }
 pub struct Record {
     table: js::Table<js::Tag, js::OptionalNumber>,

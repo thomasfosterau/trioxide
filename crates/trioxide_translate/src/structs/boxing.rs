@@ -26,7 +26,7 @@ pub(super) struct Boxes<'a> {
     pub read: FxHashSet<&'a str>,
     pub assigned: FxHashSet<&'a str>,
     /// The roots of the families whose instances change once they are made.
-    changed: FxHashSet<usize>,
+    pub changed: FxHashSet<usize>,
     /// Those whose `message` something assigns.
     pub messages: FxHashSet<usize>,
 }

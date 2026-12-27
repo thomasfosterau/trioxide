@@ -27,59 +27,24 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+#[derive(Clone)]
 struct Object {
-    variant: ObjectKind,
+    kind: js::Tag,
+    w: js::OptionalNumber,
+    h: js::OptionalNumber,
+    r: js::OptionalNumber,
 }
-enum ObjectKind {
-    Circle { r: js::OptionalNumber },
-    Rect { w: js::OptionalNumber, h: js::OptionalNumber },
-}
-impl Object {
-    #[inline]
-    fn read_kind(&self) -> js::Tag {
-        match &self.variant {
-            ObjectKind::Circle { .. } => const { js::Tag::of(&crate::TAGS, "circle") }
-            ObjectKind::Rect { .. } => const { js::Tag::of(&crate::TAGS, "rect") }
-        }
-    }
-    #[inline]
-    fn read_w(&self) -> js::OptionalNumber {
-        match &self.variant {
-            ObjectKind::Rect { w: it, .. } => *it,
-            _ => ::std::default::Default::default(),
-        }
-    }
-    #[inline]
-    fn read_h(&self) -> js::OptionalNumber {
-        match &self.variant {
-            ObjectKind::Rect { h: it, .. } => *it,
-            _ => ::std::default::Default::default(),
-        }
-    }
-    #[inline]
-    fn read_r(&self) -> js::OptionalNumber {
-        match &self.variant {
-            ObjectKind::Circle { r: it, .. } => *it,
-            _ => ::std::default::Default::default(),
-        }
-    }
-}
-fn object_new_circle(argument_3: js::OptionalNumber) -> js::Instance<Object> {
-    js::Instance::new(Object {
-        variant: ObjectKind::Circle {
-            r: argument_3,
-        },
-    })
-}
-fn object_new_rect(
+fn object_new(
+    argument_0: js::Tag,
     argument_1: js::OptionalNumber,
     argument_2: js::OptionalNumber,
-) -> js::Instance<Object> {
-    js::Instance::new(Object {
-        variant: ObjectKind::Rect {
-            w: argument_1,
-            h: argument_2,
-        },
+    argument_3: js::OptionalNumber,
+) -> js::Small<Object> {
+    js::Small::new(Object {
+        kind: argument_0,
+        w: argument_1,
+        h: argument_2,
+        r: argument_3,
     })
 }
 struct List {
@@ -114,16 +79,16 @@ fn list_new_2<const N: usize>(
 ) -> js::Instance<List_2> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn area_direct(s: &js::Instance<Object>) -> f64 {
-    if s.read_kind() == const { js::Tag::of(&crate::TAGS, "circle") } {
-        let squared = s.read_r().number() * s.read_r().number();
+fn area_direct(s: &js::Small<Object>) -> f64 {
+    if s.kind == const { js::Tag::of(&crate::TAGS, "circle") } {
+        let squared = s.r.number() * s.r.number();
         return squared * 3.0;
     }
-    return s.read_w().number() * s.read_h().number();
+    return s.w.number() * s.h.number();
 }
 fn difference_direct(
-    a: &js::Instance<Object>,
-    b: &js::Instance<Object>,
+    a: &js::Small<Object>,
+    b: &js::Small<Object>,
     scales: &js::Instance<List_2>,
 ) -> js::Completion<f64> {
     let between = self::area_direct(a) - self::area_direct(b);
@@ -152,7 +117,7 @@ fn halvings_direct(n: f64) -> js::Completion<i64> {
         }),
     );
 }
-fn checked_direct(s: &js::Instance<Object>) -> js::Completion<f64> {
+fn checked_direct(s: &js::Small<Object>) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     if self::area_direct(s) < 0.0 {
         return Err(
@@ -170,11 +135,22 @@ fn checked_direct(s: &js::Instance<Object>) -> js::Completion<f64> {
 }
 fn main_direct() -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let first = self::object_new_circle(js::OptionalNumber::from(2.0));
-    let second = self::object_new_rect(
-        js::OptionalNumber::from(3.0),
-        js::OptionalNumber::from(4.0),
-    );
+    let first = {
+        let value_0 = const { js::Tag::of(&crate::TAGS, "circle") };
+        let value_1 = js::OptionalNumber::from(2.0);
+        self::object_new(
+            value_0,
+            ::std::default::Default::default(),
+            ::std::default::Default::default(),
+            value_1,
+        )
+    };
+    let second = {
+        let value_0 = const { js::Tag::of(&crate::TAGS, "rect") };
+        let value_1 = js::OptionalNumber::from(3.0);
+        let value_2 = js::OptionalNumber::from(4.0);
+        self::object_new(value_0, value_1, value_2, ::std::default::Default::default())
+    };
     return Ok(
         self::list_new([
                 js::OptionalNumber::from(self::area_direct(&first)),

@@ -89,7 +89,7 @@ pub(crate) fn copy(modules: &[Module]) -> Vec<(usize, String)> {
 }
 
 /// Whether a module imports another one, perhaps through others.
-fn reaches(
+pub(crate) fn reaches(
     modules: &[Module],
     places: &FxHashMap<ModuleId, usize>,
     from: usize,

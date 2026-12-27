@@ -622,6 +622,9 @@ impl Ex {
     /// [`by_ref`](Self::by_ref) for an operation that only looks at the value, which often is a
     /// Number: nothing has to be called to drop that then.
     fn passing(&self) -> String {
+        if let Some(value) = &self.boxed {
+            return value.passing();
+        }
         if self.is_made() {
             format!("&*js::passing({})", self.code)
         } else {

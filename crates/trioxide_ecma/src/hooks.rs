@@ -1,75 +1,91 @@
 //! What tells `node:async_hooks` of asynchronous operations: when each begins, before and after
 //! what it calls, and when it is over.
 //!
-//! Only programs that name a function of that module which needs this install a hook
-//! ([`set_async_hook`]). For others it's one check of a flag for each operation.
+//! Only programs that name a function of that module which needs this have hooks
+//! ([`set_async_hooks`]). For others it's one check of a flag for each operation.
 
 use std::cell::{Cell, RefCell};
 
 use crate::{Object, Value, bind_async_context, call, function::closure, promise};
 
-thread_local! {
-    static IS_TOLD: Cell<bool> = const { Cell::new(false) };
-    static HEARS_PROMISES: Cell<bool> = const { Cell::new(false) };
-    /// `hook(event, …)`
-    static HOOK: RefCell<Value> = const { RefCell::new(Value::Undefined) };
-    /// Operations that nothing can continue any more
-    static DROPPED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+/// An asynchronous operation, as `node:async_hooks` knows it.
+#[derive(Debug, Clone, Default)]
+pub struct AsyncOperation {
+    /// Its own id.
+    pub id: f64,
+    /// That of the operation that caused it.
+    pub trigger: f64,
+    /// The object that stands for it.
+    pub resource: Value,
 }
 
-/// Whether there is a hook.
+/// What hears of operations.
+pub trait AsyncHooks {
+    /// One of a type began. `resource` is `undefined` if it has no object.
+    fn init(&self, kind: &str, resource: Value) -> AsyncOperation;
+    /// One calls something.
+    fn before(&self, operation: &AsyncOperation);
+    /// What it called returned.
+    fn after(&self, operation: &AsyncOperation);
+    /// The one with this id is over.
+    fn destroy(&self, id: f64);
+    /// This is instead of [`after`](Self::after), once the program handled an uncaught error.
+    fn thrown(&self);
+    /// A promise was made, from `parent` if that is one.
+    fn promise_init(&self, promise: &Object, parent: Option<&Object>);
+    /// What continues a promise runs.
+    fn promise_before(&self, promise: &Value);
+    /// What continues a promise returned.
+    fn promise_after(&self, promise: &Value);
+    /// A promise was resolved or rejected.
+    fn promise_settled(&self, promise: &Object);
+}
+
+thread_local! {
+    static HOOKS: Cell<Option<&'static dyn AsyncHooks>> = const { Cell::new(None) };
+    static HEARS_PROMISES: Cell<bool> = const { Cell::new(false) };
+    /// Operations that nothing can continue any more, by their ids
+    static DROPPED: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether there are hooks.
 #[inline]
 pub(crate) fn is_told() -> bool {
-    IS_TOLD.get()
+    HOOKS.get().is_some()
 }
 
-/// Calls `hook` with the name of each event of an operation, or stops that if it is `undefined`:
-///
-/// - `init`, a type and the operation's object or `undefined`; it returns what stands for the
-///   operation in the other events;
-/// - `before`, `after` and `destroy`, with that;
-/// - `thrown` instead of `after`, once the program handled an uncaught error;
-/// - `promiseInit`, a promise and the one it was derived from or `undefined`;
-/// - `promiseBefore`, `promiseAfter` and `promiseSettled`, with the promise.
-pub fn set_async_hook(hook: Value) {
-    IS_TOLD.set(hook.as_callable().is_some());
-    HOOK.set(hook);
+/// Has `hooks` hear of operations.
+pub fn set_async_hooks(hooks: &'static dyn AsyncHooks) {
+    HOOKS.set(Some(hooks));
 }
 
-/// Whether the hook gets the events of promises, which are many.
+/// Whether the hooks hear of promises, which are many.
 pub fn set_hears_promises(hears: bool) {
     HEARS_PROMISES.set(hears);
 }
 
-fn tell(event: &str, rest: &[Value]) -> Value {
-    let hook = HOOK.with_borrow(Clone::clone);
-    let mut arguments = vec![Value::from(event)];
-    arguments.extend_from_slice(rest);
-    // It catches what the program's own hooks throw.
-    call(&hook, &Value::Undefined, &arguments).unwrap_or_default()
-}
-
-/// An operation that the hook knows of.
-struct Operation {
-    known: Value,
+/// An operation that the hooks know of.
+struct Known {
+    hooks: &'static dyn AsyncHooks,
+    operation: AsyncOperation,
     is_over: Cell<bool>,
 }
 
-impl Operation {
+impl Known {
     fn end(&self) {
         if !self.is_over.replace(true) {
-            end_operation(self.known.clone());
+            end_operation(self.operation.id);
         }
     }
 }
 
-/// Tells of an operation's end in this turn of the event loop, given what `init` returned.
-pub fn end_operation(known: Value) {
+/// Tells of an operation's end in this turn of the event loop.
+pub fn end_operation(id: f64) {
     // The program may end, and its variables with it.
-    let _ = DROPPED.try_with(|dropped| dropped.borrow_mut().push(known));
+    let _ = DROPPED.try_with(|dropped| dropped.borrow_mut().push(id));
 }
 
-impl Drop for Operation {
+impl Drop for Known {
     fn drop(&mut self) {
         self.end();
     }
@@ -77,18 +93,18 @@ impl Drop for Operation {
 
 /// Tells of the operations that ended since the last time.
 pub(crate) fn tell_ended() {
-    if !IS_TOLD.get() {
+    let Some(hooks) = HOOKS.get() else {
         return;
-    }
-    for known in DROPPED.take() {
-        tell("destroy", &[known]);
+    };
+    for id in DROPPED.take() {
+        hooks.destroy(id);
     }
 }
 
 /// Tells that what ran is over, as the program handled an error that nothing caught.
 pub(crate) fn tell_thrown() {
-    if IS_TOLD.get() {
-        tell("thrown", &[]);
+    if let Some(hooks) = HOOKS.get() {
+        hooks.thrown();
     }
 }
 
@@ -96,22 +112,26 @@ pub(crate) fn tell_thrown() {
 /// happens `once`.
 #[must_use]
 pub(crate) fn bind_operation(function: Value, kind: &str, once: bool, resource: Value) -> Value {
-    if !IS_TOLD.get() || function.as_callable().is_none() {
+    let Some(hooks) = HOOKS.get() else {
+        return function;
+    };
+    if function.as_callable().is_none() {
         return function;
     }
-    let operation = Operation {
-        known: tell("init", &[kind.into(), resource]),
+    let known = Known {
+        hooks,
+        operation: hooks.init(kind, resource),
         is_over: Cell::new(false),
     };
     closure(0, move |it| {
-        tell("before", std::slice::from_ref(&operation.known));
+        known.hooks.before(&known.operation);
         let result = call(&function, it.this, it.arguments);
         // After an error `tell_thrown` does this.
         if result.is_ok() {
-            tell("after", std::slice::from_ref(&operation.known));
+            known.hooks.after(&known.operation);
         }
         if once {
-            operation.end();
+            known.end();
         }
         result
     })
@@ -129,30 +149,37 @@ pub(crate) fn hears_promises() -> bool {
     HEARS_PROMISES.get()
 }
 
+fn of_promises() -> Option<&'static dyn AsyncHooks> {
+    HOOKS.get().filter(|_| hears_promises())
+}
+
 /// Tells of a promise that was just made, from `parent` if that is one.
 #[inline]
 pub(crate) fn tell_new_promise(promise: &Object, parent: Option<&Object>) {
-    if hears_promises() {
-        let parent = parent.map_or(Value::Undefined, Value::from);
-        tell("promiseInit", &[promise.into(), parent]);
+    if hears_promises()
+        && let Some(hooks) = of_promises()
+    {
+        hooks.promise_init(promise, parent);
     }
 }
 
 #[inline]
 pub(crate) fn tell_settled(promise: &Object) {
-    if hears_promises() {
-        tell("promiseSettled", &[promise.into()]);
+    if hears_promises()
+        && let Some(hooks) = of_promises()
+    {
+        hooks.promise_settled(promise);
     }
 }
 
 /// Runs what continues a promise.
 #[inline]
 pub(crate) fn within_promise(promise: Option<&Value>, run: impl FnOnce()) {
-    match promise {
-        Some(promise) if hears_promises() && promise::is_promise(promise) => {
-            tell("promiseBefore", std::slice::from_ref(promise));
+    match (promise, of_promises()) {
+        (Some(promise), Some(hooks)) if promise::is_promise(promise) => {
+            hooks.promise_before(promise);
             run();
-            tell("promiseAfter", std::slice::from_ref(promise));
+            hooks.promise_after(promise);
         }
         _ => run(),
     }

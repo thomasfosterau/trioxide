@@ -7,7 +7,7 @@ import { checkString, codedError, invalidArgumentType } from 'internal/errors';
 import { isUrl } from 'internal/file_url';
 import { MessageChannel, MessagePort, createPort, isPort, portsToSend, receiveMessage } from 'internal/messaging';
 import { provided, required } from 'internal/optional';
-import { utilizationOf } from 'internal/performance/utilization';
+import { utilization_of as utilizationOf } from 'native:performance';
 import { packError, unpackError } from 'internal/worker/errors';
 import { isAbsolute, resolve } from 'path';
 import { fileURLToPath } from 'url';

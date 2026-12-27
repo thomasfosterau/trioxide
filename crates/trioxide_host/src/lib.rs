@@ -26,6 +26,10 @@ pub mod assert;
 pub mod asymmetric;
 #[cfg(feature = "async_context")]
 pub mod async_context;
+#[cfg(feature = "async_hooks")]
+pub mod async_hooks;
+#[cfg(feature = "blocklist")]
+pub mod blocklist;
 #[cfg(feature = "brotli")]
 pub mod brotli;
 pub mod buffer;
@@ -35,7 +39,18 @@ mod bytes;
 pub mod child;
 #[cfg(feature = "codec")]
 mod codec;
-#[cfg(any(feature = "os", feature = "timers", feature = "util", feature = "x509"))]
+#[cfg(any(
+    feature = "async_hooks",
+    feature = "blocklist",
+    feature = "diagnostics",
+    feature = "v8",
+    feature = "os",
+    feature = "performance",
+    feature = "sqlite",
+    feature = "timers",
+    feature = "util",
+    feature = "x509"
+))]
 mod common;
 #[cfg(feature = "credentials")]
 pub mod credentials;
@@ -45,6 +60,8 @@ pub mod crypto;
 pub mod decode;
 #[cfg(feature = "deflate")]
 pub mod deflate;
+#[cfg(feature = "diagnostics")]
+pub mod diagnostics;
 #[cfg(feature = "digest")]
 pub mod digest;
 #[cfg(feature = "dns")]
@@ -133,6 +150,8 @@ pub mod url;
 pub mod usage;
 #[cfg(feature = "util")]
 pub mod util;
+#[cfg(feature = "v8")]
+pub mod v8;
 #[cfg(feature = "warning")]
 pub mod warning;
 #[cfg(feature = "watch")]
