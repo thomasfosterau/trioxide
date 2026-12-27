@@ -34,6 +34,15 @@ use crate::{
 /// How many bytes of Rust are too many for a closure.
 const LONG_CODE: usize = 4000;
 
+/// The frame, kind, name, parameters and code of a function.
+type VisitingCode<'e, 'a> = (
+    FrameId,
+    &'static str,
+    String,
+    &'e FormalParameters<'a>,
+    String,
+);
+
 /// What a function runs.
 #[derive(Clone, Copy)]
 pub(super) enum Code<'l, 'a> {
@@ -271,11 +280,24 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         params: &FormalParameters<'a>,
         code: &str,
     ) -> String {
+        self.create_as("function_create", frame, kind, key, params, code)
+    }
+
+    /// The same with another function of the runtime.
+    fn create_as(
+        &self,
+        create: &str,
+        frame: FrameId,
+        kind: &str,
+        key: &str,
+        params: &FormalParameters<'a>,
+        code: &str,
+    ) -> String {
         let frame = &self.module.analysis.frames[frame.0];
         let captures = &frame.captures;
         let kind = sloppy_kind(frame.is_sloppy, kind);
         format!(
-            "js::function_create(js::FunctionKind::{kind}, &{key}, {}, {}, {code})",
+            "js::{create}(js::FunctionKind::{kind}, &{key}, {}, {}, {code})",
             length(params),
             self.captures(captures)
         )
@@ -294,6 +316,36 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Lowers a function for which [`Self::can_visit`] is true to a `js::Visitor` and its code. If that
     /// needs the function's object, that is the error.
     pub(super) fn visitor(&mut self, it: &Expression<'a>) -> Result<String, String> {
+        let (frame, kind, key, params, code) = self.visiting_code(it)?;
+        let frame = &self.module.analysis.frames[frame.0];
+        let captures = &frame.captures;
+        let kind = sloppy_kind(frame.is_sloppy, kind);
+        let lend = |of: &str, list: &str| match list {
+            "" => "&[]".to_owned(),
+            list => format!("&js::{of}([{list}])"),
+        };
+        let bindings = self.captured_bindings(captures);
+        let instances = self.captured_instances(captures).join(", ");
+        Ok(format!(
+            "js::Visitor {{ kind: js::FunctionKind::{kind}, name: &{key}, length: {}, captures: {}, values: {}, instances: &[{instances}] }}, {code}",
+            length(params),
+            lend("lend_bindings", bindings.trim_matches(['[', ']'])),
+            lend("lend_values", &self.captured_values(captures).join(", ")),
+        ))
+    }
+
+    /// The same to a `js::Later`, for a function that something calls after it was passed.
+    pub(super) fn later(&mut self, it: &Expression<'a>) -> Result<String, String> {
+        let (frame, kind, key, params, code) = self.visiting_code(it)?;
+        Ok(self.create_as("later", frame, kind, &key, params, &code))
+    }
+
+    /// The frame, kind, name, parameters and code of a function that needs no object, or else the
+    /// function with one.
+    fn visiting_code<'e>(
+        &mut self,
+        it: &'e Expression<'a>,
+    ) -> Result<VisitingCode<'e, 'a>, String> {
         let (kind, frame, name, params, code) = match it.get_inner_expression() {
             Expression::ArrowFunctionExpression(it) => {
                 let frame = self.module.analysis.frame_of[&it.node_id.get()];
@@ -319,21 +371,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if needs_object {
             return Err(self.create(frame, kind, &key, params, &code));
         }
-        let frame = &self.module.analysis.frames[frame.0];
-        let captures = &frame.captures;
-        let kind = sloppy_kind(frame.is_sloppy, kind);
-        let lend = |of: &str, list: &str| match list {
-            "" => "&[]".to_owned(),
-            list => format!("&js::{of}([{list}])"),
-        };
-        let bindings = self.captured_bindings(captures);
-        let instances = self.captured_instances(captures).join(", ");
-        Ok(format!(
-            "js::Visitor {{ kind: js::FunctionKind::{kind}, name: &{key}, length: {}, captures: {}, values: {}, instances: &[{instances}] }}, {code}",
-            length(params),
-            lend("lend_bindings", bindings.trim_matches(['[', ']'])),
-            lend("lend_values", &self.captured_values(captures).join(", ")),
-        ))
+        Ok((frame, kind, key, params, code))
     }
 
     /// Lowers a function's code, which uses a variable `call`.

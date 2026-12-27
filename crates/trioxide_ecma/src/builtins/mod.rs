@@ -27,7 +27,7 @@ mod math;
 pub(crate) mod message;
 pub mod number;
 mod object;
-mod promise;
+pub(crate) mod promise;
 mod reflect;
 pub(crate) mod regexp;
 #[cfg(feature = "interpret")]

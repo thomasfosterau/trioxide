@@ -164,9 +164,10 @@ pub use self::{
         unwritable,
     },
     function::{
-        AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
-        Passing, bindings, captured, derived_constructor_result, function_create, lend_bindings,
-        lend_values, lent, make_method, native_closure, native_function, passing, shared_closure,
+        AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Later, Lent, LentText, OwnedCall,
+        Passing, bindings, captured, derived_constructor_result, function_create, later,
+        lend_bindings, lend_values, lent, make_method, native_closure, native_function, passing,
+        shared_closure,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},

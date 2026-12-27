@@ -7,17 +7,18 @@ use std::{
 };
 
 use crate::{
-    Completion, Object, Symbol, Throw, Value,
+    Completion, Method, Object, Symbol, Throw, Value,
     builtins::Slots,
-    context::{self, async_context, bind_async_context, call_in, run_in},
+    context::{self, async_context, bind_async_context, call_in, run_in, within},
     coroutine::{Waiting, async_generator_go_on},
     error,
     function::{
-        closure, create_resolving_function, create_resolving_functions,
+        Capturing, JobCode, Later, closure, create_resolving_function, create_resolving_functions,
         get_prototype_from_constructor,
     },
     get_v_at, hooks,
     instance::Instance,
+    invoke, key,
     realm::intrinsics,
     site,
     task::All,
@@ -216,6 +217,12 @@ impl std::fmt::Debug for Reaction {
 pub(crate) enum Handler {
     /// `onFulfilled` and `onRejected`: each a function or `undefined`.
     Functions(Value, Value),
+    /// The function that a `then` with no other got.
+    Fulfilled(JobCode),
+    /// The function that `catch` got.
+    Rejected(JobCode),
+    /// The function that `finally` got.
+    Finally(Callback),
     /// An async function goes on with the outcome.
     Await(Waiting),
     /// An async generator goes on with the outcome.
@@ -226,6 +233,30 @@ pub(crate) enum Handler {
     Native(Box<dyn FnOnce(Completion)>),
     /// Another promise of `%Promise%` was resolved to this one, and settles in the same way.
     Adopt(Object),
+}
+
+/// A function that a job calls.
+pub(crate) enum Callback {
+    Value(Value),
+    Code(JobCode),
+}
+
+impl Callback {
+    fn call(&self, context: &Value, arguments: &[Value]) -> Completion {
+        match self {
+            Self::Value(function) => call_in(context, function, &Value::Undefined, arguments),
+            Self::Code(code) => within(context, || code.call(arguments)),
+        }
+    }
+}
+
+impl Trace for Callback {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Value(function) => function.trace(tracer),
+            Self::Code(code) => code.trace(tracer),
+        }
+    }
 }
 
 impl Trace for Promise {
@@ -275,6 +306,8 @@ impl Trace for Reaction {
                 on_fulfilled.trace(tracer);
                 on_rejected.trace(tracer);
             }
+            Handler::Fulfilled(code) | Handler::Rejected(code) => code.trace(tracer),
+            Handler::Finally(handler) => handler.trace(tracer),
             Handler::Adopt(object) | Handler::Generator(object) => object.trace(tracer),
             Handler::Await(waiting) => waiting.trace(tracer),
             Handler::Element(all, _) => tracer.instance(all),
@@ -685,7 +718,9 @@ impl Handler {
                 Ok(value) => resolve_promise(&promise, value),
                 Err(throw) => reject_promise(&promise, throw.into_value()),
             },
-            Self::Functions(..) => unreachable!("only `run_reaction` calls functions"),
+            Self::Functions(..) | Self::Fulfilled(_) | Self::Rejected(_) | Self::Finally(_) => {
+                unreachable!("only `run_reaction` calls functions")
+            }
         }
     }
 }
@@ -696,8 +731,19 @@ fn run_reaction(reaction: Reaction, outcome: Completion) {
         handler,
         context,
     } = reaction;
-    let (on_fulfilled, on_rejected) = match handler {
-        Handler::Functions(on_fulfilled, on_rejected) => (on_fulfilled, on_rejected),
+    let handler = match handler {
+        Handler::Functions(on_fulfilled, _) if outcome.is_ok() => {
+            Some(Callback::Value(on_fulfilled))
+        }
+        Handler::Functions(_, on_rejected) => Some(Callback::Value(on_rejected)),
+        Handler::Fulfilled(code) => outcome.is_ok().then_some(Callback::Code(code)),
+        Handler::Rejected(code) => outcome.is_err().then_some(Callback::Code(code)),
+        Handler::Finally(handler) => {
+            if let Some(capability) = capability {
+                run_finally(&capability, &handler, context, outcome);
+            }
+            return;
+        }
         handler => {
             run_in(context, || handler.run(outcome));
             if let Some(capability) = capability {
@@ -706,16 +752,12 @@ fn run_reaction(reaction: Reaction, outcome: Completion) {
             return;
         }
     };
-    let handler = if outcome.is_ok() {
-        on_fulfilled
-    } else {
-        on_rejected
-    };
-    let result = if handler.is_undefined() {
-        outcome
-    } else {
-        let argument = outcome.unwrap_or_else(Throw::into_value);
-        call_in(&context, &handler, &Value::Undefined, &[argument])
+    let result = match handler {
+        None | Some(Callback::Value(Value::Undefined)) => outcome,
+        Some(handler) => {
+            let argument = outcome.unwrap_or_else(Throw::into_value);
+            handler.call(&context, &[argument])
+        }
     };
     let Some(capability) = capability else {
         return;
@@ -724,6 +766,106 @@ fn run_reaction(reaction: Reaction, outcome: Completion) {
         Ok(value) => capability.resolve(value),
         Err(throw) => capability.reject(throw.into_value()),
     };
+}
+
+/// `promise.finally(handler)`, if both that and `then` are the built-in ones.
+pub(crate) fn finally_unpatched(promise: &Object, handler: &Value) -> Option<Value> {
+    if handler.as_callable().is_none() || hooks::hears_promises() || !is_unpatched(promise) {
+        return None;
+    }
+    let handler = Handler::Finally(Callback::Value(handler.clone()));
+    Some(derive(promise, handler))
+}
+
+/// What a method of `promise` returns whose function is in `handler`.
+fn derive(promise: &Object, handler: Handler) -> Value {
+    let capability = own_capability(Some(promise));
+    let result = capability.promise.clone();
+    let reaction = Reaction {
+        capability: Some(capability),
+        handler,
+        context: async_context(),
+    };
+    perform_then(promise, reaction);
+    result
+}
+
+/// The promise that a method of compiled code is called on, if it can take a [`JobCode`].
+#[inline]
+fn takes_code<'v>(method: &Method<'v>) -> Option<&'v Object> {
+    match method.this() {
+        // If the promise still has the language's methods, that is what `method` is.
+        Value::Object(promise)
+            if !cfg!(feature = "callers") && !hooks::hears_promises() && is_unpatched(promise) =>
+        {
+            Some(promise)
+        }
+        _ => None,
+    }
+}
+
+impl Method<'_> {
+    /// `value.then(function)`, for a function that is written there.
+    pub fn then<C: Capturing>(&self, function: Later<C>, source: &str) -> Completion {
+        match takes_code(self) {
+            Some(promise) => Ok(derive(promise, Handler::Fulfilled(function.job()))),
+            None => self.call(&[function.object().into()], source),
+        }
+    }
+
+    /// `value.catch(function)`.
+    pub fn catch<C: Capturing>(&self, function: Later<C>, source: &str) -> Completion {
+        match takes_code(self) {
+            Some(promise) => Ok(derive(promise, Handler::Rejected(function.job()))),
+            None => self.call(&[function.object().into()], source),
+        }
+    }
+
+    /// `value.finally(function)`.
+    pub fn finally<C: Capturing>(&self, function: Later<C>, source: &str) -> Completion {
+        match takes_code(self) {
+            Some(promise) => {
+                let handler = Handler::Finally(Callback::Code(function.job()));
+                Ok(derive(promise, handler))
+            }
+            None => self.call(&[function.object().into()], source),
+        }
+    }
+}
+
+/// Calls the function that `finally` got, and settles the promise of `capability` as the one that
+/// `finally` was called on, unless the function throws or returns a promise that is rejected.
+///
+/// In the specification, two functions made by `finally` do this. Without them, everything still
+/// takes as many jobs.
+fn run_finally(capability: &Capability, handler: &Callback, context: Value, outcome: Completion) {
+    let Value::Object(own) = &capability.promise else {
+        unreachable!("promises are objects");
+    };
+    let result = match handler.call(&context, &[]) {
+        Ok(result) => result,
+        Err(throw) => return reject_promise(own, throw.into_value()),
+    };
+    if matches!(result, Value::Object(_)) {
+        let waited = run_in(context, || {
+            let waited = promise_resolve(&intrinsics().promise(), &result)?;
+            let give = closure(0, move |_| outcome.clone());
+            invoke(&waited, &key!("then"), &[give.into()])
+        });
+        return match waited {
+            Ok(waited) => resolve_promise(own, waited),
+            Err(throw) => reject_promise(own, throw.into_value()),
+        };
+    }
+    if matches!(outcome, Ok(Value::Object(_))) {
+        // The value's `then` is read twice.
+        let given = new_promise();
+        let give = Reaction::new(Handler::Adopt(given.clone()), context);
+        enqueue_reaction(Box::new(give), outcome);
+        return resolve_promise(own, given.into());
+    }
+    let settle = Reaction::new(Handler::Adopt(own.clone()), context);
+    enqueue_job(move || enqueue_reaction(Box::new(settle), outcome));
 }
 
 /// The `Promise` constructor.

@@ -110,11 +110,16 @@ pub(crate) fn call_in(
     this: &Value,
     arguments: &[Value],
 ) -> Completion {
+    within(context, || call(function, this, arguments))
+}
+
+/// The same for any code of the program.
+pub(crate) fn within(context: &Value, run: impl FnOnce() -> Completion) -> Completion {
     if context.is_undefined() {
-        return call(function, this, arguments);
+        return run();
     }
     run_in(context.clone(), || {
-        let result = call(function, this, arguments);
+        let result = run();
         if result.is_err() {
             THREW_IN.set(async_context());
         }

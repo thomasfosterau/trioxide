@@ -3060,6 +3060,24 @@ impl Object {
         Some(place)
     }
 
+    /// Whether looking for the property finds nothing, and runs nothing.
+    pub(crate) fn plainly_lacks(&self, key: &PropertyKey) -> bool {
+        let mut object = self.clone();
+        loop {
+            let is_missing = match object.slots() {
+                Slots::Instance(_) => matches!(object.own(key), Ok(Own::Missing)),
+                _ => object.has_plain(key) && object.plain_properties().slot(key).is_none(),
+            };
+            if !is_missing {
+                return false;
+            }
+            let Some(prototype) = object.0.prototype.get() else {
+                return true;
+            };
+            object = prototype;
+        }
+    }
+
     /// `[[Get]]`.
     pub fn get(&self, key: &PropertyKey, receiver: &Value) -> Completion {
         let mut object = self;

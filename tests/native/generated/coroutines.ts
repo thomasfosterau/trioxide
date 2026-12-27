@@ -67,4 +67,8 @@ function waits(delay: number): Promise<number> {
   });
 }
 
-console.log(await waits(1), await collect(), await together(), await halves([1, 2]), await later(), await boxes());
+function named(value: number, names: string[]) {
+  return half(value).then((it) => names[it]).catch(() => 'none').finally(() => names.push('done'));
+}
+
+console.log(await waits(1), await named(2, ['a', 'b']), await collect(), await together(), await halves([1, 2]), await later(), await boxes());

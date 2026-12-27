@@ -8,11 +8,19 @@ use trioxide_ecma as js;
 mod coroutines;
 fn main() -> ::std::process::ExitCode {
     js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
         coroutines::instantiate();
         coroutines::evaluate(&coroutine).await?;
         Ok(js::Value::Undefined)
     })
 }
+static TAGS: [js::StaticText; 5] = [
+    js::StaticText::new("a"),
+    js::StaticText::new("b"),
+    js::StaticText::new("delay"),
+    js::StaticText::new("done"),
+    js::StaticText::new("none"),
+];
 
 //- coroutines.rs
 //! Compiled from TypeScript by trioxide. Do not edit.
@@ -105,20 +113,35 @@ fn list_new_4<const N: usize>(
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_5 {
-    elements: js::Elements<js::OptionalNumber>,
+    elements: js::Elements<js::Tag>,
 }
 impl js::List for List_5 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_5 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_5<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_5> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_6 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_6 {
     type Element = js::OptionalNumber;
     fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
-        List_5 { elements }
+        List_6 { elements }
     }
     fn elements(&self) -> &js::Elements<js::OptionalNumber> {
         &self.elements
     }
 }
-fn list_new_5<const N: usize>(
+fn list_new_6<const N: usize>(
     elements: [js::OptionalNumber; N],
-) -> js::Instance<List_5> {
+) -> js::Instance<List_6> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 async fn count_direct(
@@ -270,7 +293,7 @@ fn together_direct_start() -> js::Completion {
 }
 async fn halves_direct(
     coroutine: &js::Coroutine,
-    values: &js::Instance<List_5>,
+    values: &js::Instance<List_6>,
 ) -> js::Completion<f64> {
     let all = {
         let tasks = {
@@ -333,7 +356,7 @@ async fn halves_direct(
     };
     return Ok(f64::from(sums.length()));
 }
-fn halves_direct_start(argument_0: &js::Instance<List_5>) -> js::Completion {
+fn halves_direct_start(argument_0: &js::Instance<List_6>) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let argument_0 = argument_0.clone();
     js::async_function_start(move |coroutine| async move {
@@ -576,6 +599,68 @@ fn waits_direct(delay: f64) -> js::Completion {
         }),
     );
 }
+fn named_direct(value: i64, names: &js::Instance<List_5>) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::Method::member(
+                &js::Method::member(
+                        &js::Method::member(
+                                &self::half_direct_start(value)?,
+                                js::site!("then"),
+                            )?
+                            .then(
+                                js::later(
+                                    js::FunctionKind::Method,
+                                    &js::key!(""),
+                                    1,
+                                    js::captured(
+                                        [],
+                                        [],
+                                        [js::Kept::of::<List_5>(names.as_nullable())],
+                                    ),
+                                    |call| {
+                                        let [names] = call.instances();
+                                        let names = &*names.instance::<List_5>();
+                                        let it = js::OptionalNumber::declared(call.borrowed(0))?;
+                                        Ok(names.at(it).text(&crate::TAGS).value())
+                                    },
+                                ),
+                                "half(...).then",
+                            )?,
+                        js::site!("catch"),
+                    )?
+                    .catch(
+                        js::later(
+                            js::FunctionKind::Method,
+                            &js::key!(""),
+                            0,
+                            [],
+                            |call| { Ok(js::string!("none")) },
+                        ),
+                        "half(...).then(...).catch",
+                    )?,
+                js::site!("finally"),
+            )?
+            .finally(
+                js::later(
+                    js::FunctionKind::Method,
+                    &js::key!(""),
+                    0,
+                    js::captured([], [], [js::Kept::of::<List_5>(names.as_nullable())]),
+                    |call| {
+                        let [names] = call.instances();
+                        let names = &*names.instance::<List_5>();
+                        Ok(
+                            js::Value::number(
+                                names.push(const { js::Tag::of(&crate::TAGS, "done") })?,
+                            ),
+                        )
+                    },
+                ),
+                "half(...).then(...).catch(...).finally",
+            )?,
+    );
+}
 struct ClassBox {
     value: ::std::cell::Cell<i64>,
 }
@@ -658,6 +743,21 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                         )
                         .await?
                 },
+                {
+                    let awaited = self::named_direct(
+                        2_i64,
+                        &self::list_new_5([
+                            const { js::Tag::of(&crate::TAGS, "a") },
+                            const { js::Tag::of(&crate::TAGS, "b") },
+                        ]),
+                    )?;
+                    js::keeping(
+                            &coroutine,
+                            coroutine.await_value(awaited),
+                            js::variables![collect],
+                        )
+                        .await?
+                },
                 js::keeping(
                         &coroutine,
                         coroutine
@@ -682,7 +782,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                 .call(
                                     self::halves_direct(
                                         &coroutine,
-                                        &self::list_new_5([
+                                        &self::list_new_6([
                                             js::OptionalNumber::from(1.0),
                                             js::OptionalNumber::from(2.0),
                                         ]),
