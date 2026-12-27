@@ -21,13 +21,15 @@ use crate::{
 };
 
 impl<'a> Lowerer<'_, 'a> {
-    /// A call of a list's method that calls a closure. `object` is the list, of type `ty`.
+    /// A call of a list's method that calls a closure. `object` is the list, of type `ty`, or the
+    /// parts that it would have (`is_parts`).
     pub(super) fn callback_call(
         &mut self,
         it: &CallExpression<'a>,
         object: &Ex,
         ty: InstanceType,
         element: Type,
+        is_parts: bool,
     ) -> Option<Ex> {
         let Callback {
             method,
@@ -74,8 +76,9 @@ impl<'a> Lowerer<'_, 'a> {
         };
 
         // Those of `sort` are of a copy.
-        let is_lent =
-            !stored.is_copied() && self.module.analysis.unchanged.contains(&it.node_id.get());
+        let is_lent = !is_parts
+            && !stored.is_copied()
+            && self.module.analysis.unchanged.contains(&it.node_id.get());
         let is_lent_at = |index: usize| match method {
             method if method.is_sort() => true,
             method if method.is_reduction() => is_lent && index == 1,
@@ -84,18 +87,19 @@ impl<'a> Lowerer<'_, 'a> {
 
         // The closure can change what the list is read from.
         let mut code = String::from("{ ");
-        let list = if matches!(object.kind, Kind::Variable(_)) || self.is_lasting(object) {
-            object.clone()
-        } else {
-            let name = self.temporary("list");
-            let _ = write!(code, "let {name} = {};", object.owned());
-            Ex {
-                ty: object.ty,
-                kind: Kind::Variable(None),
-                ..Ex::value(name)
-            }
-            .simple()
-        };
+        let list =
+            if is_parts || matches!(object.kind, Kind::Variable(_)) || self.is_lasting(object) {
+                object.clone()
+            } else {
+                let name = self.temporary("list");
+                let _ = write!(code, "let {name} = {};", object.owned());
+                Ex {
+                    ty: object.ty,
+                    kind: Kind::Variable(None),
+                    ..Ex::value(name)
+                }
+                .simple()
+            };
         let Expression::StaticMemberExpression(member) = &it.callee else {
             return None;
         };
@@ -105,7 +109,11 @@ impl<'a> Lowerer<'_, 'a> {
             ..ty
         };
         let whole = Ex::instance(format!("{receiver}.clone()"), whole);
-        let mut list = receiver;
+        let mut list = if is_parts {
+            object.code.clone()
+        } else {
+            receiver
+        };
         if method == ListMethod::ToSorted {
             list.push_str(".without_holes()");
         } else if is_lent && !method.is_sort() {
@@ -166,7 +174,12 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let call = match method {
             ListMethod::ForEach => {
-                let _ = write!(code, "{list}.for_each({closure})?; js::Value::Undefined }}");
+                let method = if is_parts {
+                    "for_each_part"
+                } else {
+                    "for_each"
+                };
+                let _ = write!(code, "{list}.{method}({closure})?; js::Value::Undefined }}");
                 return Some(Ex::value(code));
             }
             ListMethod::Some => format!("some({closure})"),
@@ -181,23 +194,29 @@ impl<'a> Lowerer<'_, 'a> {
             }
             ListMethod::FlatMap => format!("flat_map_to_values({closure})"),
             ListMethod::Map if let Some(separator) = separator => {
+                let [written, joined] = if is_parts {
+                    ["write_parts_joined", "map_parts_joined"]
+                } else {
+                    ["write_joined", "map_joined"]
+                };
                 return Some(Ex {
                     written: Some(
-                        format!(
-                            "{code}{list}.write_joined(joined_text, {separator}, {closure})? }}"
-                        )
-                        .into(),
+                        format!("{code}{list}.{written}(joined_text, {separator}, {closure})? }}")
+                            .into(),
                     ),
-                    ..Ex::string(format!(
-                        "{code}{list}.map_joined({separator}, {closure})? }}"
-                    ))
+                    ..Ex::string(format!("{code}{list}.{joined}({separator}, {closure})? }}"))
                 });
             }
             ListMethod::Map if let Some(mapped) = mapped => {
                 let name = self.type_name(mapped.of);
-                format!("map::<{name}>({closure})")
+                let method = if is_parts { "map_parts" } else { "map" };
+                format!("{method}::<{name}>({closure})")
             }
             ListMethod::Map => format!("map_to_values({closure})"),
+            ListMethod::Filter if is_parts => {
+                let name = self.type_name(ty.of);
+                format!("filter_parts::<{name}>({closure})")
+            }
             ListMethod::Filter => format!("filter({closure})"),
             method if method.is_sort() => format!("sort({closure})"),
             _ => {

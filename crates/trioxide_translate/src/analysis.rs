@@ -56,8 +56,7 @@ use crate::{
     bigints::Width,
     bounds,
     declared::{
-        DeclaredResult, declared_built_in, declared_class, declared_elements, declared_primitive,
-        declared_result,
+        DeclaredResult, declared_built_in, declared_elements, declared_primitive, declared_result,
     },
     direct_evals,
     facts::Known,
@@ -139,6 +138,8 @@ pub struct Frame {
     pub uses_arguments: bool,
     /// Whether it reads `arguments.length`.
     pub uses_argument_count: bool,
+    /// Whether it uses more of a call than that, besides arguments and `this`.
+    uses_more_of_call: bool,
     /// Whether it reads elements of `arguments` or passes them on with `apply`, without the
     /// object unless [`uses_arguments`](Self::uses_arguments) is set.
     reads_arguments: bool,
@@ -594,6 +595,8 @@ pub struct Direct {
     is_value: bool,
     /// Whether it is such a value that uses the `this` it is called with.
     pub uses_this: bool,
+    /// Whether it is such a value that uses `arguments.length`.
+    pub counts_arguments: bool,
     is_async: bool,
     /// The call whose promise it returns, if it isn't async and all that call it await that promise.
     /// It then returns a `js::Task`.
@@ -967,6 +970,7 @@ impl<'a> Collector<'_, 'a> {
             shared: Vec::new(),
             uses_arguments: false,
             uses_argument_count: false,
+            uses_more_of_call: false,
             reads_arguments: false,
             is_sloppy: false,
             has_simple_parameters: false,
@@ -1104,6 +1108,7 @@ impl<'a> Collector<'_, 'a> {
             self.frames[frame.0].uses_super = true;
         } else {
             self.frames[frame.0].uses_call = true;
+            self.frames[frame.0].uses_more_of_call = true;
         }
         if what == Capture::Arguments {
             self.frames[frame.0].uses_arguments = true;
@@ -1168,6 +1173,7 @@ impl<'a> Collector<'_, 'a> {
         let frame = &mut self.frames[self.current.0];
         frame.reads_arguments = true;
         frame.uses_call = true;
+        frame.uses_more_of_call = true;
     }
 
     /// Has a function use the object if reading `arguments` could give what was assigned to a
@@ -2208,6 +2214,7 @@ impl<'a> Collector<'_, 'a> {
             callback: None,
             is_value: false,
             uses_this: false,
+            counts_arguments: false,
             is_async: it.r#async,
             passes: None,
             forwards: None,
@@ -2226,7 +2233,8 @@ impl<'a> Collector<'_, 'a> {
     }
 
     /// The parameters and statements of a function that needs no object of its own. An arrow
-    /// function can be an expression instead. Those that are values may use `this` and be async.
+    /// function can be an expression instead. Those that are values may use `this` and
+    /// `arguments.length`, and be async.
     fn code_of<'e>(
         &self,
         function: &'e Expression<'a>,
@@ -2246,7 +2254,7 @@ impl<'a> Collector<'_, 'a> {
                 let body = &it.body.as_ref()?.statements[..];
                 let id = it.node_id.get();
                 let frame = &self.frames[self.frame_of[&id].0];
-                let uses_only_this = is_value && !(frame.uses_call || frame.uses_super);
+                let uses_only_this = is_value && !(frame.uses_more_of_call || frame.uses_super);
                 let is_plain = !is_named && (uses_only_this || self.uses_no_caller(id));
                 is_plain.then_some((&it.params, Some(body)))
             }
@@ -2303,6 +2311,7 @@ impl<'a> Collector<'_, 'a> {
             callback: None,
             is_value: false,
             uses_this: false,
+            counts_arguments: false,
             is_async: false,
             passes: None,
             forwards: None,
@@ -2424,21 +2433,23 @@ impl<'a> Collector<'_, 'a> {
         let Some((params, body)) = self.code_of(function, true) else {
             return;
         };
-        if let Some((frame, direct)) = self.describe(id, params, body)
-            && !self.frames[frame.0].uses_argument_count
-            && !self.frames[frame.0].reads_arguments
-        {
+        if let Some((frame, direct)) = self.describe(id, params, body) {
             let is_async = match function {
                 Expression::ArrowFunctionExpression(it) => it.r#async,
                 Expression::FunctionExpression(it) => it.r#async,
                 _ => false,
             };
+            let counts_arguments = self.frames[frame.0].uses_argument_count;
+            if is_async && counts_arguments {
+                return;
+            }
             let direct = Direct {
                 name: "function".to_owned(),
                 is_value: true,
                 is_async,
                 uses_this: matches!(function, Expression::FunctionExpression(_))
                     && self.frames[frame.0].uses_this,
+                counts_arguments,
                 ..direct
             };
             self.functions.insert(id, direct);
@@ -2495,6 +2506,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
             shared: Vec::new(),
             uses_arguments: false,
             uses_argument_count: false,
+            uses_more_of_call: false,
             reads_arguments: false,
             is_sloppy: false,
             has_simple_parameters: false,
@@ -3885,7 +3897,6 @@ fn find_structs<'a>(
             written: &module.said.written,
             lists: &module.said.lists,
             is_library: module.is_library,
-            vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
             imports,
             tracked: Box::new(tracked(draft)),
@@ -3982,12 +3993,6 @@ fn find_structs<'a>(
         claims: structs::Uses::default(),
     };
     structs::find(context, before)
-}
-
-/// Whether variables of a module are declared to be of a class.
-fn declares_classes(scoping: &Scoping) -> bool {
-    let mut names = scoping.symbol_names();
-    names.any(|it| declared_class(it).is_some())
 }
 
 /// Says which variables get no value but those in the source.

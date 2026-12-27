@@ -54,11 +54,13 @@
 //!   a `filter` and an intermediate array are not available (the chain stays if a callback
 //!   declares them), so intermediate arrays never escape.
 //! - `reduce` with no seed throws a `TypeError` on an empty range, as the builtin does.
+//! - For native code, a chain on `text.split(separator)` or `Object.keys(object)` becomes a
+//!   `for…of` loop, unless a callback uses the index: that goes through them without a list.
 
 use oxc_allocator::{ArenaVec, CloneIn, TakeIn};
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentOperator, BinaryOperator,
-    BindingPattern, CallExpression, Expression, ForStatementInit, IdentifierName,
+    BindingPattern, CallExpression, Expression, ForStatementInit, ForStatementLeft, IdentifierName,
     IdentifierReference, LogicalOperator, Program, Statement, UnaryOperator, UpdateOperator,
     VariableDeclarationKind, VariableDeclarator,
 };
@@ -77,8 +79,8 @@ use trioxide_types::Type;
 
 use super::{
     Decisions, Position,
-    arrays::{ArrayProof, FunctionNames, Kept, NamesIn, prove_array},
-    for_of::{length_of, stable_binding, zero},
+    arrays::{ArrayProof, FunctionNames, Kept, NamesIn, ObjectNames, prove_array},
+    for_of::{gives_texts, length_of, stable_binding, zero},
     track_position,
     util::{Query, is_global_constant, is_global_name, is_inert, never_nullish, weak},
 };
@@ -106,6 +108,7 @@ impl Pass for Pipelines {
             query,
             is_native: self.is_native,
             kept: Kept::new(program, ctx.keep, query),
+            object_names: ObjectNames::new(program, self.is_native),
             names: FunctionNames::new(program),
             position: Position::default(),
             decisions: Decisions::new(self.name()),
@@ -123,6 +126,7 @@ impl Pass for Pipelines {
 struct Visitor<'f> {
     query: Query<'f>,
     is_native: bool,
+    object_names: ObjectNames,
     kept: Kept,
     names: FunctionNames,
     position: Position,
@@ -445,6 +449,13 @@ impl<'a> Visitor<'_> {
             (Form::Statement, Method::ForEach) => {}
             (Form::Statement, _) | (_, Method::ForEach) => return None,
             _ => {}
+        }
+        if matches!(terminal, Method::Some | Method::Every | Method::ForEach)
+            && calls.len() == 1
+            && self.object_names.has(receiver, ctx.scoping())
+        {
+            self.decisions.skipped(span, ObjectNames::REASON);
+            return None;
         }
         let plan = match self.check(&calls, receiver, ctx.scoping()) {
             Ok(plan) => plan,
@@ -869,6 +880,14 @@ impl<'a> Visitor<'_> {
         methods.reverse();
         callbacks.reverse();
         let mut extra = extras.into_iter().next().flatten();
+        let uses_index = methods.contains(&Method::FindIndex)
+            || (methods.iter().zip(&callbacks)).any(|(method, callback)| {
+                count_params(callback.as_ref()) > method.value_param() + 1
+            });
+        let is_streamed = self.is_native && !uses_index && gives_texts(&receiver);
+        // New lists have no holes.
+        let has_guard = plan.guard && !is_streamed;
+        let keeps_holes = plan.hole_map && !is_streamed;
         // Names: those of the whole chain, and of each callback.
         let mut local = NamesIn::default();
         let per_callback: Vec<NamesIn> = callbacks
@@ -889,6 +908,7 @@ impl<'a> Visitor<'_> {
         }
         local.0.extend(generated.0.iter().cloned());
         let mut before: Vec<Statement<'a>> = Vec::new();
+        let mut streamed = None;
         // The receiver: a binding nothing reassigns, or a new one.
         let array = if let Some(binding) = stable_binding(&receiver, self.query, ctx) {
             binding
@@ -898,7 +918,11 @@ impl<'a> Visitor<'_> {
                 _ => "items".to_string(),
             };
             let binding = self.declare(&base, at, outer, ctx);
-            before.push(const_declaration(&binding, receiver, ctx));
+            if is_streamed {
+                streamed = Some(receiver);
+            } else {
+                before.push(const_declaration(&binding, receiver, ctx));
+            }
             binding
         };
         generated.0.insert(array.name.to_string());
@@ -935,7 +959,7 @@ impl<'a> Visitor<'_> {
         // The result's declaration.
         if let Some(target) = &target {
             let initial = match terminal {
-                Method::Map if plan.hole_map => Some(Expression::new_new_expression(
+                Method::Map if keeps_holes => Some(Expression::new_new_expression(
                     SPAN,
                     ctx.create_unbound_ident_expr(SPAN, "Array".into(), ReferenceFlags::Read),
                     None,
@@ -1129,7 +1153,7 @@ impl<'a> Visitor<'_> {
         let length = super::for_of::generate(&mut local, "length", loop_scope, ctx);
         // The body.
         let mut body: Vec<Statement<'a>> = Vec::new();
-        if plan.guard {
+        if has_guard {
             let test = Expression::new_binary_expression(
                 SPAN,
                 index.create_spanned_read_expression(at, ctx),
@@ -1298,7 +1322,7 @@ impl<'a> Visitor<'_> {
                     let result = strip(result.expect("map returns"));
                     if last {
                         let target = target.expect("map has a result");
-                        body.push(if plan.hole_map {
+                        body.push(if keeps_holes {
                             let element = Expression::new_computed_member_expression(
                                 SPAN,
                                 target.create_spanned_read_expression(at, ctx),
@@ -1369,62 +1393,96 @@ impl<'a> Visitor<'_> {
             }
         }
         // The loop.
-        let init = ForStatementInit::new_variable_declaration(
-            SPAN,
-            VariableDeclarationKind::Let,
-            ArenaVec::from_iter_in(
-                [
-                    VariableDeclarator::new(
-                        SPAN,
-                        index.create_binding_pattern(ctx),
-                        None,
-                        Some(zero(ctx)),
-                        false,
-                        ctx,
+        if let Some(streamed) = streamed {
+            let left = if let Some(left) = take_head(&mut body, &array, &index) {
+                left
+            } else {
+                let unused = super::for_of::generate(&mut local, "item", loop_scope, ctx);
+                ForStatementLeft::new_variable_declaration(
+                    SPAN,
+                    VariableDeclarationKind::Const,
+                    ArenaVec::from_iter_in(
+                        [VariableDeclarator::new(
+                            SPAN,
+                            unused.create_binding_pattern(ctx),
+                            None,
+                            None,
+                            false,
+                            ctx,
+                        )],
+                        &ctx.ast,
                     ),
-                    VariableDeclarator::new(
-                        SPAN,
-                        length.create_binding_pattern(ctx),
-                        None,
-                        Some(length_of(&array, at, ctx)),
-                        false,
-                        ctx,
-                    ),
-                ],
-                &ctx.ast,
-            ),
-            false,
-            ctx,
-        );
-        let test = Expression::new_binary_expression(
-            SPAN,
-            index.create_spanned_read_expression(at, ctx),
-            BinaryOperator::LessThan,
-            length.create_spanned_read_expression(at, ctx),
-            ctx,
-        );
-        let update = Expression::new_update_expression(
-            SPAN,
-            UpdateOperator::Increment,
-            false,
-            index.create_spanned_read_write_simple_target(at, ctx),
-            ctx,
-        );
-        let body = Statement::new_block_statement_with_scope_id(
-            SPAN,
-            ArenaVec::from_iter_in(body, &ctx.ast),
-            body_scope,
-            ctx,
-        );
-        before.push(Statement::new_for_statement_with_scope_id(
-            SPAN,
-            Some(init),
-            Some(test),
-            Some(update),
-            body,
-            loop_scope,
-            ctx,
-        ));
+                    false,
+                    ctx,
+                )
+            };
+            let body = Statement::new_block_statement_with_scope_id(
+                SPAN,
+                ArenaVec::from_iter_in(body, &ctx.ast),
+                body_scope,
+                ctx,
+            );
+            before.push(Statement::new_for_of_statement_with_scope_id(
+                SPAN, false, left, streamed, body, loop_scope, ctx,
+            ));
+        } else {
+            let init = ForStatementInit::new_variable_declaration(
+                SPAN,
+                VariableDeclarationKind::Let,
+                ArenaVec::from_iter_in(
+                    [
+                        VariableDeclarator::new(
+                            SPAN,
+                            index.create_binding_pattern(ctx),
+                            None,
+                            Some(zero(ctx)),
+                            false,
+                            ctx,
+                        ),
+                        VariableDeclarator::new(
+                            SPAN,
+                            length.create_binding_pattern(ctx),
+                            None,
+                            Some(length_of(&array, at, ctx)),
+                            false,
+                            ctx,
+                        ),
+                    ],
+                    &ctx.ast,
+                ),
+                false,
+                ctx,
+            );
+            let test = Expression::new_binary_expression(
+                SPAN,
+                index.create_spanned_read_expression(at, ctx),
+                BinaryOperator::LessThan,
+                length.create_spanned_read_expression(at, ctx),
+                ctx,
+            );
+            let update = Expression::new_update_expression(
+                SPAN,
+                UpdateOperator::Increment,
+                false,
+                index.create_spanned_read_write_simple_target(at, ctx),
+                ctx,
+            );
+            let body = Statement::new_block_statement_with_scope_id(
+                SPAN,
+                ArenaVec::from_iter_in(body, &ctx.ast),
+                body_scope,
+                ctx,
+            );
+            before.push(Statement::new_for_statement_with_scope_id(
+                SPAN,
+                Some(init),
+                Some(test),
+                Some(update),
+                body,
+                loop_scope,
+                ctx,
+            ));
+        }
         if let Some(empty) = &empty {
             let error = Expression::new_new_expression(
                 SPAN,
@@ -1887,6 +1945,42 @@ fn const_declaration<'a>(
 }
 
 /// `const pattern = init;`, or `let` if the pattern binds something that is reassigned.
+/// Takes the declaration that reads the element, which the loop's body starts with if anything uses
+/// it, for the head of a `for…of` loop.
+fn take_head<'a>(
+    body: &mut Vec<Statement<'a>>,
+    array: &BoundIdentifier<'a>,
+    index: &BoundIdentifier<'a>,
+) -> Option<ForStatementLeft<'a>> {
+    let Some(Statement::VariableDeclaration(first)) = body.first() else {
+        return None;
+    };
+    let [declarator] = &first.declarations[..] else {
+        return None;
+    };
+    let Some(Expression::ComputedMemberExpression(read)) = &declarator.init else {
+        return None;
+    };
+    let is_name = |it: &Expression<'_>, name: &BoundIdentifier<'_>| matches!(it, Expression::Identifier(it) if it.name == name.name);
+    if !is_name(&read.object, array) || !is_name(&read.expression, index) {
+        return None;
+    }
+    let Statement::VariableDeclaration(mut first) = body.remove(0) else {
+        unreachable!("matched above");
+    };
+    first.declarations[0].init = None;
+    Some(ForStatementLeft::VariableDeclaration(first))
+}
+
+/// How many parameters a callback that is written there has.
+fn count_params(callback: Option<&Argument<'_>>) -> usize {
+    match callback {
+        Some(Argument::ArrowFunctionExpression(it)) => it.params.items.len(),
+        Some(Argument::FunctionExpression(it)) => it.params.items.len(),
+        _ => 0,
+    }
+}
+
 fn declare_pattern<'a>(
     pattern: BindingPattern<'a>,
     init: Expression<'a>,

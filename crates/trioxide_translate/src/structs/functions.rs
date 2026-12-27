@@ -49,16 +49,20 @@ impl Literals<'_> {
             let place = (self.module, **id);
             !self.by_node.contains_key(&place)
         });
-        let functions = functions.map(|(id, it)| (*id, it.count(), it.uses_this));
+        let functions =
+            functions.map(|(id, it)| (*id, it.count(), it.uses_this, it.counts_arguments));
         let mut functions: Vec<_> = functions.collect();
         functions.sort_unstable();
-        for (function, count, uses_this) in functions {
+        for (function, count, uses_this, counts_arguments) in functions {
             self.add(function, Form::Function);
             if let Some(last) = self.counts.last_mut() {
                 *last = count;
             }
             if let Some(last) = self.uses_this.last_mut() {
                 *last = uses_this;
+            }
+            if let Some(last) = self.counts_arguments.last_mut() {
+                *last = counts_arguments;
             }
         }
     }
@@ -94,9 +98,21 @@ impl<'a> Walker<'_, '_, 'a> {
         self.uses_this.borrow()[self.kind(kind) - self.context.candidates.len()]
     }
 
+    /// Whether a function of a kind uses `arguments.length`.
+    pub(super) fn counts_arguments(&self, kind: usize) -> bool {
+        self.counts_arguments.borrow()[self.kind(kind) - self.context.candidates.len()]
+    }
+
     /// Whether each function of a kind returns a promise that needs no object, as far as is known.
     pub(super) fn settles(&self, kind: usize) -> bool {
         !self.plain.borrow()[self.kind(kind) - self.context.candidates.len()]
+    }
+
+    /// For each literal whether some function of its kind returns something else than a promise.
+    pub(super) fn found_plain(&self) -> Vec<bool> {
+        let first = self.context.candidates.len();
+        let literals = 0..self.literals.plain.len();
+        literals.map(|it| !self.settles(first + it)).collect()
     }
 
     /// What the functions of a kind return, or what the promises are for.
@@ -292,7 +308,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Something of this type is passed to a kind of function.
-    fn pass_known(&mut self, kind: usize, index: usize, ty: Ty) {
+    pub(super) fn pass_known(&mut self, kind: usize, index: usize, ty: Ty) {
         let field = parameter_field(index);
         let slot = Slot::Field(self.kind(kind), field);
         self.join(slot, ty);
@@ -305,7 +321,7 @@ impl<'a> Walker<'_, '_, 'a> {
         self.value(self.kind(kind), field, value);
     }
 
-    fn note_kind_called(&mut self, kind: usize) {
+    pub(super) fn note_kind_called(&mut self, kind: usize) {
         self.join(Slot::Called(self.kind(kind)), Ty::UNDEFINED);
     }
 

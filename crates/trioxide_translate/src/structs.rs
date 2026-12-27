@@ -29,6 +29,7 @@ mod boxing;
 mod called_fields;
 mod claims;
 mod class_values;
+mod deriving;
 mod dictionaries;
 mod dictionary_writes;
 mod emitters;
@@ -86,6 +87,7 @@ use trioxide_types::Written;
 pub use self::{
     awaiting::{Maker, MappedAll, all_of, awaited_all, awaited_call, given_to_all, held},
     claims::{Claim, Uses},
+    deriving::{Derived, Derives, Deriving, Handler, returns_promise},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, from_entries, is_bare_object, match_call,
         name_variable, object_assign, object_items, own_test, plain_name, split_call,
@@ -124,6 +126,7 @@ use crate::{
         untyped_name,
     },
     globals::Pattern,
+    guesses::is_guess,
     integers::Range,
     intrinsics::{Changes, native_error},
     module::Variable,
@@ -204,6 +207,9 @@ pub struct Struct {
     /// Whether what each function of this kind returns is a promise. The field for that is of the
     /// type that the promise is for.
     pub settles: bool,
+    /// Whether calls of functions of this kind say how many arguments they pass, for
+    /// `arguments.length`.
+    pub counts_arguments: bool,
     /// Whether other objects can become such objects of a literal, as untyped code can call their
     /// methods on those.
     pub is_adopting: bool,
@@ -221,6 +227,9 @@ pub struct Struct {
     pub first_names: Vec<String>,
     /// Whether some names of the properties of a dictionary are Numbers.
     pub is_numbered: bool,
+    /// The names that the literals give a dictionary, in their order, if they could have made
+    /// objects that always have the same.
+    pub turned: Vec<String>,
 }
 
 /// The number of [`Struct::primitives`] among the kinds, and where that is in the graph.
@@ -249,6 +258,7 @@ impl Struct {
             is_searched: false,
             called: None,
             settles: false,
+            counts_arguments: false,
             has_captures: false,
             boxing: None,
             is_small: false,
@@ -260,6 +270,7 @@ impl Struct {
             reassigned: Vec::new(),
             first_names: Vec::new(),
             is_numbered: false,
+            turned: Vec::new(),
         }
     }
 
@@ -1185,6 +1196,8 @@ pub struct Structs {
     pub promises: FxHashMap<NodeId, StructId>,
     /// What each `new Promise(…)` makes that needs no objects.
     pub settlers: FxHashMap<NodeId, Settler>,
+    /// The calls of `then` and so on whose promises need no objects.
+    pub derived: FxHashMap<NodeId, Derived>,
     /// Those whose promise is what a function of such a kind returns.
     pub forwarded: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
@@ -1277,10 +1290,6 @@ pub struct ModuleContext<'c, 'a> {
     pub lists: &'c FxHashSet<Span>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
-    /// Whether it is one of those that declares variables to be of a class. Then code that assigns
-    /// properties of objects that nothing is known of, in any module, is taken to give the fields
-    /// of its classes only what fits. The field itself finds what doesn't, and throws.
-    pub vouches: bool,
     pub scoping: &'c Scoping,
     /// The variables of other modules that its imports stand for, except those whose values may
     /// be used in ways that this doesn't see.
@@ -2754,6 +2763,13 @@ fn find_in<'a>(
         walker.add_writes(&elsewhere);
         walker.boxable = walker.find_boxable();
         walker.solve();
+        let plain = walker.found_plain();
+        if plain != walker.literals.plain {
+            // Values that were taken to be promises until then have made other types unknown.
+            literals.plain = plain;
+            *known = before;
+            continue;
+        }
         let unserved = std::mem::take(&mut walker.unserved);
         let refused = std::mem::take(&mut walker.refused);
         let changes = walker.changes(&before.opened);
@@ -2906,6 +2922,8 @@ struct Literals<'a> {
     counts: Vec<usize>,
     /// Whether each function uses `this`.
     uses_this: Vec<bool>,
+    /// Whether it is a function that uses `arguments.length`.
+    counts_arguments: Vec<bool>,
     /// Whether each function returns something else than a promise, as far as is known.
     plain: Vec<bool>,
     /// The calls whose value is all that a function without an object returns, with that function.
@@ -2918,10 +2936,18 @@ struct Literals<'a> {
     made_promises: FxHashMap<FunctionPlace, usize>,
     /// What stands for what each `new Promise(…)` makes.
     settlers: FxHashMap<FunctionPlace, Settler<usize>>,
+    /// The literals that stand for the promises that calls of `then` and so on return.
+    derived: FxHashMap<FunctionPlace, usize>,
     /// How the program can get methods to other objects, if it has functions that use `this`.
     borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
     turns: Vec<Option<Turn>>,
+    /// How many functions have a copy of their code for a [guess](crate::guesses), and whether
+    /// this goes through one.
+    guesses: usize,
+    in_guess: bool,
+    /// The object literals of those functions by where they are, which are the same in both copies.
+    copied: FxHashMap<(usize, Span), Vec<usize>>,
     /// The literals that are taken for something else, with the form and names that each had.
     turned: Vec<(usize, Form, Option<Vec<usize>>)>,
     /// Those that were of one kind with others that are no dictionaries by the program's types.
@@ -2950,6 +2976,7 @@ impl<'a> Literals<'a> {
         self.texts.push(Vec::new());
         self.counts.push(0);
         self.uses_this.push(false);
+        self.counts_arguments.push(false);
         self.plain.push(true);
         self.turns.push(None);
     }
@@ -3201,6 +3228,7 @@ impl<'a> Visit<'a> for Literals<'a> {
             self.add_parsed(it.node_id.get(), declared);
         }
         self.add_made_promise(it);
+        self.add_derived(it);
         walk::walk_call_expression(self, it);
     }
 
@@ -3230,8 +3258,22 @@ impl<'a> Visit<'a> for Literals<'a> {
             if let Some(turn) = self.turns.last_mut() {
                 *turn = Some(Turn::Record);
             }
+            if self.in_guess {
+                let copies = self.copied.entry((self.guesses, it.span)).or_default();
+                copies.push(literal);
+            }
         }
         walk::walk_object_expression(self, it);
+    }
+
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        let is_guess = matches!(&it.consequent, Statement::BlockStatement(it) if is_guess(it));
+        if is_guess {
+            self.guesses += 1;
+            self.in_guess = true;
+        }
+        walk::walk_if_statement(self, it);
+        self.in_guess &= !is_guess;
     }
 }
 
@@ -3386,6 +3428,8 @@ struct Walker<'w, 'c, 'a> {
     counts: RefCell<Vec<usize>>,
     /// Whether one of the functions uses `this`, for each kind of function.
     uses_this: RefCell<Vec<bool>>,
+    /// The same for `arguments.length`.
+    counts_arguments: RefCell<Vec<bool>>,
     /// Whether some function of a kind returns something else than a promise.
     plain: RefCell<Vec<bool>>,
     /// Whether kinds turned out to be the same.
@@ -3493,6 +3537,8 @@ struct Walker<'w, 'c, 'a> {
     known_uses: FxHashMap<usize, u32>,
     /// How often code reads properties by each name of objects that it doesn't know.
     unknown_uses: FxHashMap<&'a str, u32>,
+    /// Where those are that count.
+    counted_uses: FxHashSet<(usize, Span)>,
     /// What the target of the assignment that this goes into is given, if that is known.
     given_target: Option<Ty>,
     /// The literals that are to be taken for something else, by their number among these.
@@ -3579,6 +3625,10 @@ struct Walker<'w, 'c, 'a> {
     promised: Vec<(FunctionPlace, usize)>,
     /// The `new Promise(…)`s that make no objects, with the kinds of what they make.
     settlers: Vec<(FunctionPlace, Settler<usize>)>,
+    /// The calls of `then` and so on of promises that need no object.
+    derived: Vec<(FunctionPlace, Derived<usize>)>,
+    /// What goes from one field to another without being in the source.
+    passing: Vec<deriving::Passing>,
     /// Those that use `this`, with the kind of literal that it is.
     receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
@@ -3672,6 +3722,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             records: RefCell::new(literals.records.clone()),
             counts: RefCell::new(literals.counts.clone()),
             uses_this: RefCell::new(literals.uses_this.clone()),
+            counts_arguments: RefCell::new(literals.counts_arguments.clone()),
             plain: RefCell::new(literals.plain.clone()),
             has_merged: Cell::new(false),
             known: RefCell::default(),
@@ -3723,6 +3774,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             literal_in: FxHashMap::default(),
             known_uses: FxHashMap::default(),
             unknown_uses: FxHashMap::default(),
+            counted_uses: FxHashSet::default(),
             reassigned: BTreeSet::new(),
             frozen: BTreeSet::new(),
             given_target: None,
@@ -3769,6 +3821,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             settling: Vec::new(),
             promised: Vec::new(),
             settlers: Vec::new(),
+            derived: Vec::new(),
+            passing: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
@@ -4855,6 +4909,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             counts[to - count] = counts[to - count].max(counts[from - count]);
             let mut uses_this = self.uses_this.borrow_mut();
             uses_this[to - count] |= uses_this[from - count];
+            let mut counting = self.counts_arguments.borrow_mut();
+            counting[to - count] |= counting[from - count];
             let mut plain = self.plain.borrow_mut();
             plain[to - count] |= plain[from - count];
             self.kinds.borrow_mut()[from - count] = to - count;
@@ -5336,6 +5392,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 Slot::Yield((module, function)) => {
                     use_in(*module, of, all);
+                    // Loops in other modules name it, though nothing there may keep it.
+                    all[of.0].is_shared |= self.context.modules.len() > 1;
                     found[*module].0.yields.insert(*function, ty);
                 }
                 Slot::Field(..)
@@ -5420,6 +5478,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.finish_settling(&ids, found);
         self.finish_promises(&ids, found);
         self.finish_settlers(&ids, found);
+        self.finish_derived(&ids, all, found);
         for &((module, function), of) in &self.receivers {
             let of = ids[&self.kind(of)];
             found[module].0.receivers.insert(function, of);
@@ -5543,10 +5602,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_fixed: self.is_fixed(root),
             }),
             given: Vec::new(),
+            turned: Vec::new(),
             late: None,
             is_opened: self.opened.contains(&root),
             is_foreign: false,
             settles: false,
+            counts_arguments: false,
             is_adopting: false,
             first_names: Vec::new(),
             is_numbered: false,
@@ -5642,6 +5703,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_opened: self.is_opened(kind),
             is_foreign: false,
             settles: form == Form::Function && self.settles(kind),
+            counts_arguments: form == Form::Function && self.counts_arguments(kind),
             is_adopting: self.is_adopting(kind),
             reassigned: names
                 .iter()
@@ -5651,6 +5713,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .collect(),
             first_names: self.first_names(kind),
             is_numbered: self.is_numbered(kind),
+            turned: self.turned_names(kind),
         }
     }
 
@@ -6954,7 +7017,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(node) = made.or_else(|| Some(self.late_mapped_all(it)?.node_id.get())) {
             return self.made(node).map_or(Ty::MADE, Ty::instance);
         }
-        if let Some(ty) = self.ty_of_made_promise(it) {
+        if let Some(ty) = self
+            .ty_of_made_promise(it)
+            .or_else(|| self.ty_of_derived(it))
+        {
             return ty;
         }
         if self.async_result(it).is_some() {
@@ -7263,7 +7329,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::CallExpression(it) if let Some(result) = self.joined_result(it) => {
                 self.walk_awaited(it, result);
             }
-            Expression::CallExpression(it) if self.walk_made_promise(it) => {}
+            Expression::CallExpression(it)
+                if self.walk_made_promise(it) || self.walk_derived(it) => {}
             Expression::CallExpression(it) => {
                 self.make_promise(it);
                 self.note_frozen(it);

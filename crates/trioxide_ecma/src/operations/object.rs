@@ -505,6 +505,12 @@ fn check_method(method: Value) -> Completion {
     Ok(method)
 }
 
+/// `IsCallable`.
+#[inline]
+pub fn is_callable(value: &Value) -> bool {
+    value.as_callable().is_some()
+}
+
 /// `Call`.
 #[inline]
 pub fn call(function: &Value, this: &Value, arguments: &[Value]) -> Completion {

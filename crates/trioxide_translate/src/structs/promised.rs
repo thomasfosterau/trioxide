@@ -90,7 +90,7 @@ impl<'a> Literals<'a> {
 
 impl<'a> Walker<'_, '_, 'a> {
     /// The kind of the promises that a literal stands for, if they need no objects.
-    fn promise_kind(&self, literal: Option<&usize>) -> Option<usize> {
+    pub(super) fn promise_kind(&self, literal: Option<&usize>) -> Option<usize> {
         let promise = literal? + self.context.candidates.len();
         (!self.dropped[promise]).then(|| self.kind(promise))
     }

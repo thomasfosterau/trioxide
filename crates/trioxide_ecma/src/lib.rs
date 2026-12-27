@@ -82,6 +82,7 @@ mod tag;
 mod task;
 mod text;
 mod text_writer;
+mod texts;
 mod thin;
 mod thread;
 mod trace;
@@ -263,7 +264,7 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    task::{Element, Group, Promised, Reports, Results, Task, Tasks},
+    task::{Derive, Element, Group, Pass, Promised, Reports, Results, Task, Tasks},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
         concatenation_is, concatenation_length, grow, grow_value, into_string, is_concatenation,
@@ -271,6 +272,7 @@ pub use self::{
         surround, to_text, unit_of,
     },
     text_writer::{TextWriter, append_written},
+    texts::{ObjectNames, Parts, Texts, names_of},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
         start_worker,

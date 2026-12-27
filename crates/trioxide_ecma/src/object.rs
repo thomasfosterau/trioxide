@@ -25,7 +25,7 @@ use crate::{
     key,
     list::ListBehind,
     operations::exact_index,
-    properties::{Extended, Layout, Properties, Shape, Slot},
+    properties::{Extended, Layout, Names, Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
     site::{Chain, InstanceSite, Known, Place, Run, Site},
@@ -930,6 +930,16 @@ impl Object {
         match self.slots() {
             Slots::Ordinary => properties.enumerable_names(of),
             Slots::Array(array) if properties.is_empty() => Some(array.index_names(of)),
+            _ => None,
+        }
+    }
+
+    /// The names that [`plain_names`](Self::plain_names) gives, without a list where that is
+    /// possible.
+    #[inline]
+    pub(crate) fn shared_names(&self) -> Option<Names> {
+        match self.slots() {
+            Slots::Ordinary => self.0.properties.borrow().shared_names(),
             _ => None,
         }
     }
@@ -3000,6 +3010,28 @@ impl Object {
             }
             _ => false,
         }
+    }
+
+    /// Overwrites the Number that the first property holds with the one that `change` returns next
+    /// to something else, which is the result. `None` if `change` returns that, if there is no such
+    /// Number or if it can't be assigned. `change` must not use the object.
+    #[inline]
+    pub(crate) fn replace_first_number<T>(
+        &self,
+        change: impl FnOnce(f64) -> Option<(f64, T)>,
+    ) -> Option<T> {
+        let mut properties = self.0.properties.borrow_mut();
+        let old = properties.first_number()?;
+        if !properties.is_writable(0) {
+            return None;
+        }
+        let (new, result) = change(old)?;
+        if new.to_bits() != old.to_bits()
+            && let Some(Value::Number(number)) = properties.value_at_mut(0)
+        {
+            *number = Number::new(new);
+        }
+        Some(result)
     }
 
     /// `[[Set]]` where `site` expects the property, or finds its place now. An error gives the

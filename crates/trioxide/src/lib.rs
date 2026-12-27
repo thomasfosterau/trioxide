@@ -25,6 +25,7 @@
 
 mod analysis;
 mod calculated_names;
+mod called_and_passed;
 mod called_functions;
 mod chosen_keys;
 mod complete;
@@ -42,6 +43,7 @@ mod islands;
 mod iterated;
 mod iterator_methods;
 mod json_types;
+mod list_getters;
 mod mixins;
 mod named_keys;
 mod omitted;
@@ -51,6 +53,7 @@ mod originals;
 mod output;
 mod own_iterators;
 mod pipeline;
+mod plainer;
 mod project;
 mod report;
 mod text_edits;

@@ -1153,6 +1153,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   after going through everything once more. Functions given to methods such as `map` count as called
   directly at first. Those that something else than a list gets need objects, which the rest of the
   analysis has to know, so it stops there, and goes on with what it knew before (`structs::Earlier`).
+- A constant function is either called directly, or a value of a kind of which all calls are known.
+  One that its module both calls and passes on would be an object that anything can call, and what
+  it returns would have no type. After the JS passes, `trioxide::called_and_passed` makes two of it:
+  `const spare$own = () => row; const spare = () => spare$own();`, where calls in the module run the
+  first (`shared_name` in `declared.rs`). It leaves out functions with default values, patterns or a
+  rest parameter, and programs that read the text of functions.
 - `if (!count.ok) return count;` passes a `Result<number>` on as a `Result<Item>`. That would make
   both one struct, with a `value` that is a number or an item. `trioxide_translate::narrowed`
   returns `{ ok: false, error: count.error }` instead, as Rust code has to. It finds the tests that
@@ -1160,6 +1166,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   pass them. If those have different properties, it asks for their tag. It leaves objects alone that
   the program changes, compares with `===`, uses as keys or shows to untyped code, for which a new
   object would be another one, and undoes everything if that makes no more structs.
+- A function with a parameter that can be anything, but on which it only calls methods that a single
+  class of the program has, like `$$renderer.component(…)`, starts with `instanceof` for that class
+  and has a copy of its code for instances (`trioxide_translate::guesses`). The analysis runs again
+  then, and everything is typed there. Only classes count whose instances are structs that untyped
+  code sees, for which the test is a comparison. Names that arrays and other objects of the language
+  have too, such as `push`, say nothing by themselves. If a guessed class stops being a struct, the
+  copies are taken out again.
 - `add(items: Item | Item[])` that asks `Array.isArray(items)` gets a copy for calls that pass an
   array and one for those that pass anything else, `add$array_l` and `add$array_o`, in which the
   test is `true` or `false` (`one_or_many.rs` in `trioxide`). So `items` has one type in each, and
@@ -1516,8 +1529,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   Promises that programs keep in variables, fields, lists and `Map`s, or that several `return`s give,
   are of a kind, as what object literals make is (`structs/promised.rs`, `Form::Promise`). If the
   program only awaits and compares those of a kind, also with `Promise.all(list)`, then each is a
-  `js::Promised<T>`, the same as a task but shared. `Promise.resolve(value)` makes one too. Anything
-  else, such as `.then(…)`, gives the kind up, and its promises are objects.
+  `js::Promised<T>`, the same as a task but shared. `Promise.resolve(value)` makes one too.
+  `promise.then(…)`, `catch(…)` and `finally(…)` of such a promise return one of a kind of its own, for
+  what the functions return (`structs/deriving.rs`, `lower/deriving.rs`, `Task::derive`). The functions
+  are of a kind too, or any value: then the promise that the call returns is for any value.
+  Anything else gives the kind up, and its promises are objects.
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - The function in `new Promise((resolve, reject) => …)` is a Rust closure (`js::promise_with`,
@@ -1622,17 +1638,6 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `Record<string, string>` that has a Number. `trioxide` writes that into the key
   (`errors[trioxide$writes("2", field)]`, `calculated_names.rs`), and `trioxide_translate` takes it out again
   (`structs/dictionary_writes.rs`). An `as` right before the brackets isn't trusted.
-- Modules of the library that are JavaScript, of which there are none now, can declare types too, as TypeScript
-  (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
-  variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or
-  `undefined` or `null`, and throws a `TypeError` otherwise (`trioxide_translate`'s
-  `annotations.rs`). So values that a program or another package can give don't get a type. If a
-  module declares variables to be of its classes, code that assigns properties of objects of any
-  kind, in there or elsewhere, doesn't make the fields of those classes any value. What a response
-  keeps for itself is in an instance of such a class (`OutgoingState`), as the response itself has
-  a prototype that programs change. So are the internal slots of web streams and the states of
-  requests, responses and headers in the Fetch Standard. The promise of a reader (`closed`) and the signal of
-  a request that follows no other are only made once a program asks for them.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable or function is declared

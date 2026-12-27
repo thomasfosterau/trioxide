@@ -28,6 +28,7 @@ use crate::analysis::{
     math_constant,
 };
 use crate::{
+    declared::untyped_name,
     direct_evals,
     keys::is_name,
     members::namespace_member,
@@ -1112,7 +1113,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
-        if let Some(made) = self.made_promise(it) {
+        if let Some(made) = self.made_promise(it).or_else(|| self.derived_promise(it)) {
             return made;
         }
         let made = self.plain_call(it);
@@ -1811,7 +1812,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             return None;
         };
-        let name = quote(home.scoping.symbol_name(symbol));
+        let name = quote(untyped_name(home.scoping.symbol_name(symbol)));
         Some(format!("{binding}.check({name})?;"))
     }
 

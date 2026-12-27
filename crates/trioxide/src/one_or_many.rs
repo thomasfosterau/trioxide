@@ -1,5 +1,6 @@
-//! A copy of functions that take one value or an array of them for each of both, of methods that
-//! take the name of a property for each name, and of functions that take anything for each type.
+//! A copy of functions that take one value or an array of them for each of both, of functions that
+//! take an `Iterable` for arrays and sets, of methods that take the name of a property for each
+//! name, and of functions that take anything for each type.
 //!
 //! ```ts
 //! add(items: Item | Item[]) {
@@ -32,6 +33,17 @@
 //! `reply.send(orders)` and `reply.send(user)` call a copy each, `send$array_t0` and
 //! `send$array_t1`. Otherwise `data` could be either, and all orders and users would be objects.
 //!
+//! ```ts
+//! function sum(values: Iterable<number>): number {
+//!     let sum = 0;
+//!     for (const value of values) sum += value;
+//!     return sum;
+//! }
+//! ```
+//!
+//! `sum(list)` calls `sum$array_l`, whose parameter is a `readonly number[]`. An array that a
+//! function gets as an `Iterable` would have to be an object wherever the program uses it.
+//!
 //! A function that only passes a parameter on to such a function is copied too.
 //!
 //! A method is only copied if no other object can stand in for one of its class.
@@ -46,8 +58,8 @@ use oxc_ast::{
         ClassElement, ComputedMemberExpression, Declaration, ExportAllDeclaration, Expression,
         FormalParameters, Function, IdentifierReference, ImportDeclaration,
         ImportDeclarationSpecifier, ImportExpression, MethodDefinition, MethodDefinitionKind,
-        ModuleExportName, ObjectProperty, PropertyKey, Statement, TSAccessibility,
-        VariableDeclaration, VariableDeclarationKind,
+        ModuleExportName, ObjectProperty, PropertyKey, Statement, TSAccessibility, TSType,
+        TSTypeName, VariableDeclaration, VariableDeclarationKind,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -60,13 +72,19 @@ use trioxide_common::ModuleId;
 use trioxide_project::{ImportTarget, Module};
 use trioxide_types::{ClassId, Type, TypeOracle};
 
-use crate::generics::has_any;
-use crate::text_edits::{Edit, apply};
+use crate::{
+    generics::has_any,
+    iterator_methods::is_single,
+    text_edits::{Edit, apply},
+};
 
-/// What separates the name of a function from what its copy is for: `l` for an array and `o` for
-/// anything else, for each parameter that is tested, `n` and its length before a name, `t` before
-/// the number of a type, or `_` if that isn't known.
+/// What separates the name of a function from what its copy is for: `l` for an array, `s` for a set
+/// and `o` for anything else, for each parameter that is tested or an `Iterable`, `n` and its
+/// length before a name, `t` before the number of a type, or `_` if that isn't known.
 const COPY: &str = "$array_";
+
+/// The type of what a loop can go through.
+const ITERABLE: &str = "Iterable<";
 
 /// How many names a method can be copied for. More are probably no events.
 const MOST_NAMES: usize = 24;
@@ -79,7 +97,7 @@ const MOST_TEXT: usize = 200_000;
 
 /// The sources of the modules that change, by their places.
 pub(crate) fn split(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usize, String)> {
-    let words = ["isArray", "keyof", "unknown", "any"];
+    let words = ["isArray", "keyof", "unknown", "any", ITERABLE];
     let is_known = modules.iter().any(|it| {
         it.source_type.is_typescript() && words.iter().any(|word| it.source.contains(word))
     });
@@ -128,6 +146,8 @@ struct Parameter {
     symbol: SymbolId,
     /// Its type, if that can be narrowed.
     ty: Option<Span>,
+    /// If it is declared as an `Iterable` and not tested, that type and the one of the elements.
+    iterable: Option<(Span, Span)>,
     tests: Vec<Span>,
     /// Where it is the name of a property of what a field of `this` holds.
     names: Vec<Span>,
@@ -153,6 +173,8 @@ struct Call {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Kind {
     Array,
+    /// Of an `Iterable`.
+    Set,
     Other,
     Name(String),
     /// One of [`Program::types`].
@@ -164,6 +186,7 @@ impl std::fmt::Display for Kind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Array => f.write_str("l"),
+            Self::Set => f.write_str("s"),
             Self::Other => f.write_str("o"),
             Self::Name(name) => write!(f, "n{}{name}", name.len()),
             Self::Type(number) => write!(f, "t{number}"),
@@ -183,7 +206,7 @@ fn suffix(kinds: &[Kind]) -> String {
 
 impl Parameter {
     fn matters(&self) -> bool {
-        self.is_tested || self.is_name || self.is_loose
+        self.is_tested || self.is_name || self.is_loose || self.iterable.is_some()
     }
 }
 
@@ -394,6 +417,7 @@ impl Program {
                 for (call, callee) in &found {
                     let call = &self.calls[*call];
                     let parameters = self.tested[*callee].parameters.iter();
+                    // One that passes an array on as an `Iterable` says that it is one.
                     for it in parameters.filter(|it| it.is_tested || it.is_name) {
                         if let Some(Passed::At(_, Some(symbol))) = call.arguments.get(it.index) {
                             *passed.entry((call.place, *symbol)).or_default() |= it.is_tested;
@@ -407,6 +431,7 @@ impl Program {
                             Some(true) if !it.is_tested => {
                                 it.is_tested = true;
                                 it.is_name = false;
+                                it.iterable = None;
                             }
                             Some(false) if !it.is_tested && !it.is_name => it.is_name = true,
                             _ => continue,
@@ -501,6 +526,16 @@ impl Program {
                     Some(Passed::At(_, Some(symbol))) => {
                         known.get(symbol).cloned().unwrap_or(Kind::Unknown)
                     }
+                    _ => Kind::Unknown,
+                });
+                continue;
+            }
+            if it.iterable.is_some() {
+                kinds.push(match passed {
+                    Some(Passed::Array(_)) => Kind::Array,
+                    Some(Passed::At(span, symbol)) => symbol
+                        .and_then(|it| known.get(&it).cloned())
+                        .unwrap_or_else(|| iterable_kind(oracle, module, *span)),
                     _ => Kind::Unknown,
                 });
                 continue;
@@ -648,6 +683,21 @@ impl Program {
                     }));
                     continue;
                 }
+                if let Some((whole, element)) = it.iterable {
+                    let [start, end] = match kind {
+                        Kind::Array => ["readonly (", ")[]"],
+                        _ => ["ReadonlySet<", ">"],
+                    };
+                    own.push(Edit {
+                        span: Span::new(whole.start, element.start),
+                        text: start.to_owned(),
+                    });
+                    own.push(Edit {
+                        span: Span::new(element.end, whole.end),
+                        text: end.to_owned(),
+                    });
+                    continue;
+                }
                 if let Kind::Type(_) = kind {
                     continue;
                 }
@@ -739,6 +789,31 @@ impl Plan {
         }
         Some(Edit::insert(call.callee.end, suffix))
     }
+}
+
+/// What a call passes for an `Iterable`.
+fn iterable_kind(oracle: &mut dyn TypeOracle, module: ModuleId, span: Span) -> Kind {
+    if let Some(Type::Array(_) | Type::Tuple(_)) = oracle.type_at(module, span) {
+        return Kind::Array;
+    }
+    let ty = oracle.type_string_at(module, span);
+    if ty.is_some_and(|it| is_single(&it, &["Set", "ReadonlySet"])) {
+        Kind::Set
+    } else {
+        Kind::Unknown
+    }
+}
+
+/// The type `Iterable<T>` and `T`.
+fn iterable(scoping: &Scoping, it: &TSType<'_>) -> Option<(Span, Span)> {
+    let TSType::TSTypeReference(it) = it else {
+        return None;
+    };
+    let TSTypeName::IdentifierReference(name) = &it.type_name else {
+        return None;
+    };
+    let element = it.type_arguments.as_ref()?.params.first()?;
+    (name.name == "Iterable" && is_global(scoping, name)).then(|| (it.span, element.span()))
 }
 
 /// Whether arrays have a property of a name.
@@ -905,6 +980,10 @@ impl Reader<'_, '_> {
                     index,
                     symbol,
                     ty: ty.map(|it| it.type_annotation.span()),
+                    iterable: it
+                        .type_annotation
+                        .as_ref()
+                        .and_then(|it| iterable(self.scoping, &it.type_annotation)),
                     tests: Vec::new(),
                     names: Vec::new(),
                     is_tested: false,
@@ -924,6 +1003,7 @@ impl Reader<'_, '_> {
             .into_iter()
             .zip(tests.found.into_iter().zip(tests.names))
             .map(|(it, (tests, names))| Parameter {
+                iterable: it.iterable.filter(|_| tests.is_empty()),
                 is_tested: !tests.is_empty(),
                 is_name: tests.is_empty() && !names.is_empty() && method.is_some(),
                 tests,
