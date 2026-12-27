@@ -39,9 +39,9 @@ impl<'a> Lowerer<'_, 'a> {
             if it.module != self.place || it.form != Form::Function || it.called.is_some() {
                 continue;
             }
-            let (name, public) = (self.type_name(StructId(index)), public(it));
-            let (mut types, mut returns) = self.signature(StructId(index));
-            if self.names.async_kinds.contains(&StructId(index)) {
+            let (name, public) = (self.type_name(it.id(index)), public(it));
+            let (mut types, mut returns) = self.signature(it.id(index));
+            if self.names.async_kinds.contains(&it.id(index)) {
                 types.push("::std::option::Option<&js::Coroutine>".to_owned());
                 "js::Called".clone_into(&mut returns);
             }
@@ -64,9 +64,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }}\n",
                 types = types.join(", "),
             );
-            let is_passed_on = self.is_passed_on(StructId(index));
+            let is_passed_on = self.is_passed_on(it.id(index));
             if it.is_foreign {
-                out.push_str(&self.foreign_function(StructId(index), &types, is_passed_on));
+                out.push_str(&self.foreign_function(it.id(index), &types, is_passed_on));
             }
             if is_passed_on {
                 let names = (0..types.len()).map(|it| format!("it_{it}"));
@@ -111,7 +111,7 @@ impl<'a> Lowerer<'_, 'a> {
                 );
             }
             if it.is_opened {
-                out.push_str(&self.faced_function(StructId(index)));
+                out.push_str(&self.faced_function(it.id(index)));
             }
         }
         out
@@ -521,11 +521,11 @@ impl<'a> Lowerer<'_, 'a> {
                 Passed::Nothing => String::new(),
                 Passed::Object => {
                     let of = self.holders[&frame];
-                    format!("call: &js::Instance<{}>,", self.type_name(of))
+                    format!("call: &{}<{}>,", of.instance(), self.type_name(of))
                 }
                 Passed::Instance => {
                     let this = self.receiver_of(self.own_frame())?;
-                    format!("this: &js::Instance<{}>,", self.type_name(this.of))
+                    format!("this: &{}<{}>,", this.of.instance(), self.type_name(this.of))
                 }
             };
             let returns = self.representation(fields[0]);

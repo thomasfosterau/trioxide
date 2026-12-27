@@ -41,6 +41,7 @@ mod kept;
 mod named_writes;
 mod narrowing;
 mod opened;
+mod small;
 mod split;
 mod units;
 
@@ -61,7 +62,7 @@ use oxc_ast::ast::{
     LogicalExpression, MethodDefinition, NewExpression, NewTarget, ObjectExpression,
     ObjectPropertyKind, PrivateFieldExpression, PrivateInExpression, Program, PropertyKey,
     ReturnStatement, SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression,
-    Super, TaggedTemplateExpression, TemplateLiteral, ThisExpression, ThrowStatement, TryStatement,
+    Super, SwitchStatement, TaggedTemplateExpression, TemplateLiteral, ThisExpression, ThrowStatement, TryStatement,
     UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement,
     YieldExpression,
 };
@@ -120,9 +121,17 @@ use crate::{
     statics::original_name,
 };
 
-/// A class whose instances are Rust structs: an index into [`Structs::all`].
+/// A class whose instances are Rust structs: an index into [`Structs::all`], and
+/// [whether](Struct::is_small) they are passed by value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct StructId(pub usize);
+pub struct StructId(pub usize, bool);
+
+impl StructId {
+    /// See [`Struct::is_small`].
+    pub fn is_small(self) -> bool {
+        self.1
+    }
+}
 
 /// The type of a value that is an instance of a struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +148,9 @@ pub struct Struct {
     pub module: usize,
     /// Whether other modules use it.
     pub is_shared: bool,
+    /// Whether a copy of an instance can't be told apart from it, and is as cheap as counting. So
+    /// instances have no place of their own on the heap.
+    pub is_small: bool,
     /// Its class and those that extend it, which have no objects, or none for a list or
     /// literals. An instance has the number of its class in here, if there are several.
     pub classes: Vec<StructClass>,
@@ -331,6 +343,11 @@ impl StructClass {
 }
 
 impl Struct {
+    /// Its number, given where it is in [`Structs::all`].
+    pub fn id(&self, index: usize) -> StructId {
+        StructId(index, self.is_small)
+    }
+
     /// Whether instances only get some of their public fields at some time, and their objects have
     /// to show that.
     pub fn has_late_fields(&self) -> bool {
@@ -2414,6 +2431,7 @@ fn find_in<'a>(
     let mut unturned = None;
     // Untyped code calls methods of what is opened, which may call functions that nothing else does.
     let mut fills_functions = false;
+    let mut has_tuples = false;
     while dropped.contains(&false) {
         let before = (dropped.clone(), doubted.clone(), opened.clone());
         let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
@@ -2444,6 +2462,9 @@ fn find_in<'a>(
         if !walker.has_dropped && !fills_functions {
             fills_functions = true;
             continue;
+        }
+        if !walker.has_dropped && !std::mem::replace(&mut has_tuples, true) {
+            walker.turn_pairs();
         }
         if !walker.has_dropped {
             walker.opened = opened;
@@ -3002,6 +3023,12 @@ struct Walker<'w, 'c, 'a> {
     /// The properties that something assigns after a literal made the object, by the kind and the
     /// number of the name, and the lists that something adds to, with [`ELEMENTS`].
     changed: FxHashSet<(usize, usize)>,
+    /// The kinds whose instances something compares with another.
+    compared: FxHashSet<usize>,
+    /// The lists of which something reads an element at a constant index, and those that are used
+    /// in ways which a tuple can't be.
+    indexed: FxHashSet<usize>,
+    listed: FxHashSet<usize>,
     /// The kinds that `JSON.stringify` writes.
     written: Vec<usize>,
     /// The kinds that `console` prints.
@@ -3223,6 +3250,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             firsts: Vec::new(),
             unordered: Vec::new(),
             changed: FxHashSet::default(),
+            compared: FxHashSet::default(),
+            indexed: FxHashSet::default(),
+            listed: FxHashSet::default(),
             written: Vec::new(),
             shown: Vec::new(),
             matches: Vec::new(),
@@ -4440,8 +4470,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 roots.push(root);
             }
         }
+        let small = self.small(&roots);
         for &class in roots.iter().chain(&self.evaluated) {
-            ids.insert(class, StructId(all.len() + ids.len()));
+            let id = StructId(all.len() + ids.len(), small.contains(&class));
+            ids.insert(class, id);
         }
         let (called, itselves) = self.called_fields(&roots);
         for (module, symbol, literal) in itselves {
@@ -4486,6 +4518,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             all.push(self.class_struct(root, kept));
             if let Some(it) = all.last_mut() {
+                it.is_small = small.contains(&root);
                 for called in called.iter().filter(|it| it.of == root) {
                     it.fields[called.field].place = Place::Called;
                 }
@@ -4632,6 +4665,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         for &kind in &self.evaluated {
             let mut it = self.literal_struct(kind, kept);
+            it.is_small = small.contains(&kind);
             if let Some(called) = called.iter().find(|it| it.kind == kind) {
                 it.called = Some(called.passed);
                 let name = self.field_name(called.of, called.field);
@@ -4888,6 +4922,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .map_or_else(String::new, |it| candidates[*it].name()),
             module,
             is_shared: all.clone().any(|it| it.module != module),
+            is_small: false,
             classes: classes.collect(),
             form: Form::Class,
             fields: fields.collect(),
@@ -4977,6 +5012,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             name: format!("{form:?}"),
             module: self.literals.modules[kind - self.context.candidates.len()],
             is_shared: false,
+            is_small: false,
             classes: Vec::new(),
             form,
             shapes: self.shapes(kind, &fields),
@@ -5554,6 +5590,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if ty.is_string() {
             ty.others = Kinds::TEXT;
         }
+        self.note_compared(ty, self.slot(slot));
         self.flow_as(expression, slot, ty);
     }
 
@@ -6477,6 +6514,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::UnaryExpression(it) => self.walk_unary(it),
             Expression::BinaryExpression(it) if self.is_comparison(it) => {
+                self.note_compared(self.ty(&it.left), self.ty(&it.right));
                 self.walk(&it.left);
                 self.walk(&it.right);
             }
@@ -8671,7 +8709,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Gives variables the elements of an array of this type.
     fn give_elements(&mut self, taken: &[Taken<'_, 'a>], ty: Ty) {
         let kind = self.array_kind(ty);
+        self.indexed.extend(kind);
         for it in taken {
+            if it.rest.is_some() {
+                self.listed.extend(kind);
+            }
             let variable = (self.module, it.symbol);
             let slot = Slot::Variable(variable);
             let index = INDEXES.iter().position(|name| *name == it.name);
@@ -8734,6 +8776,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             .thrown
             .extend(class.filter(|class| *class < count));
         walk::walk_throw_statement(self, it);
+    }
+
+    fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
+        let ty = self.ty(&it.discriminant);
+        self.note_compared(ty, ty);
+        walk::walk_switch_statement(self, it);
     }
 
     /// Something in a pattern or an update.

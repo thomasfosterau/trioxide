@@ -70,6 +70,7 @@ mod realm;
 mod record;
 mod replicas;
 mod site;
+mod small;
 mod string;
 mod table;
 mod tag;
@@ -223,6 +224,7 @@ pub use self::{
         InstanceSite, Run, Site, get_length, get_number_at, get_numbers_length, get_v_at,
         has_property_at, put_number_at, put_value_at, put_values_at,
     },
+    small::{NullableSmall, Small, SmallVariable},
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},

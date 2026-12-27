@@ -577,6 +577,26 @@ impl ElementAccess {
     }
 }
 
+impl StructId {
+    /// The Rust type that holds an instance.
+    pub(super) fn instance(self) -> &'static str {
+        if self.is_small() {
+            "js::Small"
+        } else {
+            "js::Instance"
+        }
+    }
+
+    /// The same for one that can be `null` or `undefined`.
+    pub(super) fn nullable(self) -> &'static str {
+        if self.is_small() {
+            "js::NullableSmall"
+        } else {
+            "js::Nullable"
+        }
+    }
+}
+
 impl<'a> Lowerer<'_, 'a> {
     /// Declares the kinds of lists and of objects that literals make.
     pub(super) fn literal_structs(&self) -> String {
@@ -585,7 +605,7 @@ impl<'a> Lowerer<'_, 'a> {
         let all = self.module.analysis.structs.all.iter();
         for (index, (list, names)) in all.zip(&self.names.structs).enumerate() {
             if list.module == self.place && list.form == Form::Class {
-                let id = StructId(index);
+                let id = list.id(index);
                 if list.is_written {
                     out.push_str(&self.write_json(id));
                 }
@@ -596,7 +616,7 @@ impl<'a> Lowerer<'_, 'a> {
             if list.module == self.place && list.entry().is_some() {
                 out.push_str(&self.collection_struct(list, public(list), &names.name));
                 if list.form == Form::Record {
-                    out.push_str(&self.record_uses(StructId(index)));
+                    out.push_str(&self.record_uses(list.id(index)));
                 }
             }
             let Some(element) = list.element().filter(|_| list.module == self.place) else {
@@ -1391,7 +1411,7 @@ impl<'a> Lowerer<'_, 'a> {
         for (index, it) in analysis.structs.all.iter().enumerate() {
             for class in it.classes.iter().filter(|it| it.module == self.place) {
                 let frames = class.frames.iter();
-                let frames = frames.map(|node| (analysis.frame_of[node], StructId(index)));
+                let frames = frames.map(|node| (analysis.frame_of[node], it.id(index)));
                 self.struct_frames.extend(frames);
             }
         }
@@ -1490,8 +1510,13 @@ impl<'a> Lowerer<'_, 'a> {
             })
             .filter_map(|(symbol, ty)| {
                 let name = self.name(Capture::Symbol(*symbol));
-                let is_mixed = matches!(ty, Type::Mixed(_));
-                Some((is_mixed, name, self.type_name(ty.structure()?)))
+                let of = ty.structure()?;
+                let environment = match ty {
+                    Type::Mixed(_) => "mixed",
+                    _ if of.is_small() => "small",
+                    _ => "instance",
+                };
+                Some((environment, name, self.type_name(of)))
             })
             .collect();
         if all.is_empty() {
@@ -1499,9 +1524,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         all.sort_unstable();
         let mut out = String::new();
-        for (is_mixed, environment) in [(false, "instance"), (true, "mixed")] {
+        for environment in ["instance", "small", "mixed"] {
             let mut own = String::new();
-            for (_, name, of) in all.iter().filter(|it| it.0 == is_mixed) {
+            for (_, name, of) in all.iter().filter(|it| it.0 == environment) {
                 let _ = write!(own, "{name}: {of},");
             }
             if !own.is_empty() {
@@ -1569,7 +1594,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
         }
         let code = match (storage, ty.is_nullable) {
-            (Storage::Static, true) => format!("{name}.with(js::InstanceVariable::get)"),
+            (Storage::Static, true) => format!("{name}.with(|it| it.get())"),
             (Storage::Static, false) => format!("{name}.with(|it| it.known({key}))?"),
             (_, true) => format!("{name}.instance::<{of}>()"),
             (_, false) => format!("{name}.known_instance::<{of}>({key})?"),
@@ -1629,12 +1654,12 @@ impl<'a> Lowerer<'_, 'a> {
             Type::OptionalBoolean => "js::OptionalBoolean".to_owned(),
             Type::OptionalString => "js::OptionalString".to_owned(),
             Type::Instance(ty) => {
-                let wrapper = if ty.is_nullable {
-                    "Nullable"
+                let holder = if ty.is_nullable {
+                    ty.of.nullable()
                 } else {
-                    "Instance"
+                    ty.of.instance()
                 };
-                format!("js::{wrapper}<{}>", self.type_name(ty.of))
+                format!("{holder}<{}>", self.type_name(ty.of))
             }
             Type::Mixed(of) => format!("js::Mixed<{}>", self.type_name(of)),
             Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
@@ -1750,7 +1775,12 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(fields, "{public}{VARIANT}: {},", names.kinds);
             enumeration = self.enumeration(id);
         }
-        let mut out = format!("\n{public}struct {name} {{ {fields} }}\n{enumeration}");
+        let copied = if structure.is_small {
+            "#[derive(Clone)] "
+        } else {
+            ""
+        };
+        let mut out = format!("\n{copied}{public}struct {name} {{ {fields} }}\n{enumeration}");
         if structure.is_cyclic {
             let _ = write!(
                 out,
@@ -1899,7 +1929,7 @@ impl<'a> Lowerer<'_, 'a> {
             if structure.module != self.place || !is_object {
                 continue;
             }
-            let id = StructId(index);
+            let id = structure.id(index);
             let (declaration, _) = self.declare_struct(id);
             let (names, public) = (&self.names.structs[index], public(structure));
             let _ = writeln!(out, "{declaration}");
@@ -1950,9 +1980,10 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let _ = write!(
                     out,
-                    "{public}fn {new}({parameters}) -> js::Instance<{name}> {{
-                        js::Instance::new({name} {{ {values} }})
-                    }}\n"
+                    "{public}fn {new}({parameters}) -> {instance}<{name}> {{
+                        {instance}::new({name} {{ {values} }})
+                    }}\n",
+                    instance = id.instance(),
                 );
             }
             if structure.is_opened {
@@ -2444,10 +2475,11 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let _ = write!(
             self.items,
-            "\n{}fn {new}({signature}) -> js::Completion<js::Instance<{name}>> {{
-                let this = js::Instance::new({name} {{ {initial} }}); {start} Ok(this)
+            "\n{}fn {new}({signature}) -> js::Completion<{instance}<{name}>> {{
+                let this = {instance}::new({name} {{ {initial} }}); {start} Ok(this)
             }}\n",
-            public(structure)
+            public(structure),
+            instance = id.instance(),
         );
     }
 
@@ -3606,29 +3638,30 @@ impl Ex {
 
     /// As an owned instance of type `ty`.
     pub(super) fn as_instance(&self, ty: InstanceType) -> String {
+        let nullable = ty.of.nullable();
         match self.ty {
             Type::Instance(own) if own.is_nullable == ty.is_nullable => self.owned(),
             Type::Instance(own) if ty.is_nullable => {
                 debug_assert!(!own.is_nullable);
-                format!("js::Nullable::of({})", self.owned())
+                format!("{nullable}::of({})", self.owned())
             }
             Type::Instance(_) => format!("{}.known()", self.owned()),
             Type::Mixed(_) => format!("{}.clone()", self.declared_part(ty)),
             // Only for a part that never runs, like the argument for a parameter that every call
             // leaves to its default value, or a function that nothing calls.
             Type::Any if !ty.is_nullable => {
-                format!("js::Nullable::declared({})?.known()", self.by_ref())
+                format!("{nullable}::declared({})?.known()", self.by_ref())
             }
             _ if !ty.is_nullable => {
-                format!("js::Nullable::from_nullish({}).known()", self.by_ref())
+                format!("{nullable}::from_nullish({}).known()", self.by_ref())
             }
             _ => match &*self.code {
-                "js::Value::Undefined" => "js::Nullable::UNDEFINED".to_owned(),
-                "js::Value::Null" => "js::Nullable::NULL".to_owned(),
+                "js::Value::Undefined" => format!("{nullable}::UNDEFINED"),
+                "js::Value::Null" => format!("{nullable}::NULL"),
                 _ if self.ty == Type::Any => {
-                    format!("js::Nullable::declared({})?", self.by_ref())
+                    format!("{nullable}::declared({})?", self.by_ref())
                 }
-                _ => format!("js::Nullable::from_nullish({})", self.by_ref()),
+                _ => format!("{nullable}::from_nullish({})", self.by_ref()),
             },
         }
     }
