@@ -1,6 +1,7 @@
 // `http.request`: a request and the response to it, on a connection of an `http.Agent`.
 
-import { _startReading, _stopReading, connect, kConsume } from 'net';
+import { _startReading, _stopReading, kConsume } from 'internal/net';
+import { connect } from 'net';
 import { finished } from 'stream';
 import { URL, urlToHttpOptions } from 'url';
 import {

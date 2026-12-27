@@ -8,10 +8,12 @@ use trioxide_ecma::{
 };
 
 use super::{
-    failure,
+    classes::classes,
+    failures,
     finished::{Wanted, finished},
-    function_of, is_function, is_nullish, listen, shared,
+    function_of, is_function, is_nullish, listen,
 };
+use crate::buffer;
 
 /// What wakes a loop that waits for a stream.
 #[derive(Default)]
@@ -157,7 +159,7 @@ pub(super) fn iterate(stream: Value, destroys_on_return: bool) -> Completion {
 }
 
 /// `readable.iterator(options)`.
-pub fn iterator(call: &Call<'_>) -> Completion {
+pub(super) fn iterator(call: &Call<'_>) -> Completion {
     let options = call.borrowed(0);
     let destroys = is_nullish(options)
         || !js::is_strictly_equal(&js::get_v_at(options, js::site!("destroyOnReturn"))?, false);
@@ -165,7 +167,7 @@ pub fn iterator(call: &Call<'_>) -> Completion {
 }
 
 /// `readable[Symbol.asyncIterator]()`.
-pub fn async_iterator(call: &Call<'_>) -> Completion {
+pub(super) fn async_iterator(call: &Call<'_>) -> Completion {
     iterate(call.this.clone(), true)
 }
 
@@ -213,7 +215,7 @@ impl Source {
             }
             if chunk.is_null() {
                 this.is_reading.set(false);
-                return Err(failure!("nullChunk")?);
+                return Err(failures::null_chunk());
             }
             if !js::to_boolean(&push(chunk)?) {
                 this.is_reading.set(false);
@@ -265,12 +267,13 @@ fn with_object_mode(options: &Value) -> Completion<js::Object> {
 }
 
 fn new_readable(options: js::Object) -> Completion {
-    js::evaluate_new(&shared().readable, &[options.into()], "Readable")
+    let class = (&classes()?.readable.constructor).into();
+    js::evaluate_new(&class, &[options.into()], "Readable")
 }
 
 /// A stream of what `iterable` has.
 pub(super) fn from(iterable: &Value, options: &Value) -> Completion {
-    if matches!(iterable, Value::String(_)) || is_buffer(iterable)? {
+    if matches!(iterable, Value::String(_)) || buffer::is_buffer(iterable)? {
         let own = with_object_mode(options)?;
         let read = js::function_create(
             js::FunctionKind::Method,
@@ -301,7 +304,7 @@ pub(super) fn from(iterable: &Value, options: &Value) -> Completion {
     if !is_async {
         method_of_it = method(&js::Symbol::iterator().into())?;
         if !js::to_boolean(&method_of_it) {
-            return Err(failure!("notIterable", iterable.clone())?);
+            return Err(failures::not_iterable(iterable));
         }
     }
     let iterator = js::call(&method_of_it, iterable, &[])?;
@@ -357,15 +360,7 @@ pub(super) fn from(iterable: &Value, options: &Value) -> Completion {
     Ok(readable)
 }
 
-/// Whether a value is a `Buffer`.
-fn is_buffer(value: &Value) -> Completion<bool> {
-    if value.as_object().is_none() {
-        return Ok(false);
-    }
-    js::instanceof_operator(value, &shared().buffer)
-}
-
 /// `Readable.from(iterable, options)`.
-pub fn readable_from(call: &Call<'_>) -> Completion {
+pub(super) fn readable_from(call: &Call<'_>) -> Completion {
     from(call.borrowed(0), call.borrowed(1))
 }

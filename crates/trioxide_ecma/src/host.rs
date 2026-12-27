@@ -27,6 +27,8 @@ use crate::{
 mod embedded;
 mod timers;
 
+pub use timers::{clear_host_timer, refresh_host_timer, set_host_timer};
+
 pub(crate) use embedded::embedded;
 pub use embedded::{Embedder, embed, enter, run_timer};
 pub(crate) use timers::{TimerSlots, set_background_timer};
@@ -648,6 +650,12 @@ fn function_argument(call: &Call<'_>, kind: &str, once: bool, object: Value) -> 
         once,
         object,
     ))
+}
+
+/// `setImmediate` for the code of a host.
+pub fn set_immediate(task: impl FnOnce() -> Completion + 'static) {
+    let immediate = Immediate::Task(Box::new(task));
+    LOOP.with(|own| own.immediates.borrow_mut().push_back(immediate));
 }
 
 /// Defines the host's globals.

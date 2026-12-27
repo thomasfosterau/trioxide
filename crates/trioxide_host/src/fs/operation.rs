@@ -192,7 +192,7 @@ pub(super) fn call(callback: &Value, arguments: &[Value]) -> Completion {
 /// The error of what a signal aborted.
 pub(super) fn aborted_by(signal: &Value) -> Completion<Throw> {
     let reason = js::get_v_at(signal, js::site!("reason"))?;
-    Ok(Throw::new(errors::abort_error(reason)?))
+    Ok(Throw::new(errors::abort_error(Some(&reason))?))
 }
 
 /// Runs a body that never waits.

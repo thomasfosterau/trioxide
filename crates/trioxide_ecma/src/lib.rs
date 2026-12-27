@@ -178,9 +178,10 @@ pub use self::{
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
     host::{
-        Embedder, EventSource, LoopTimes, begin_with_ticks, bind_task, embed, enter, flush_output,
-        has_events, keep_running, loop_times, next_tick, now, queue_background_event,
-        queue_closing, queue_event, run, run_now, run_timer, set_event_source, set_exit_action,
+        Embedder, EventSource, LoopTimes, begin_with_ticks, bind_task, clear_host_timer, embed,
+        enter, flush_output, has_events, keep_running, loop_times, next_tick, now,
+        queue_background_event, queue_closing, queue_event, refresh_host_timer, run, run_now,
+        run_timer, set_event_source, set_exit_action, set_host_timer, set_immediate,
         set_process_events, write_standard,
     },
     inspect::{
@@ -200,8 +201,9 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        Deferred, ErrorKind, coded_error, dom_exception, error_object, iterator_prototype,
-        native_class, native_method, prototype_for, set_error_code, shared_symbol,
+        Deferred, ErrorKind, async_iterator_prototype, coded_error, dom_exception, error_object,
+        iterator_prototype, native_class, native_method, prototype_for, set_error_code,
+        shared_symbol,
     },
     list::{
         Elements, JoinedText, List, ListIteration, ListKey, ListPart, OptionalBigInt,

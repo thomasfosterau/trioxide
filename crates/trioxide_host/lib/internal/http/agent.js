@@ -1,7 +1,8 @@
 // `http.Agent`: the connections of a client, by where they go to.
 
 import { EventEmitter } from 'events';
-import { _hasPending, _startReading, connect, isIP, kConsume } from 'net';
+import { _hasPending, _startReading, kConsume } from 'internal/net';
+import { connect, isIP } from 'net';
 import { checkString, invalidArgumentType, invalidArgumentValue, outOfRange } from 'internal/errors';
 import { inherit } from 'internal/http/messages';
 

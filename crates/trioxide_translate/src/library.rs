@@ -84,7 +84,11 @@ const MODULES: &[Source] = sources![
     "dns",
     "dns/promises",
     "domain",
-    "events",
+    "events" = events::exports [
+        EventEmitter EventEmitterAsyncResource addAbortListener captureRejectionSymbol
+        captureRejections defaultMaxListeners errorMonitor getEventListeners getMaxListeners init
+        listenerCount on once setMaxListeners usingDomains
+    ],
     "fs" = fs::exports [
         Dir Dirent F_OK FileReadStream FileWriteStream R_OK ReadStream Stats W_OK WriteStream X_OK _toUnixTimestamp access accessSync appendFile appendFileSync chmod chmodSync chown chownSync close closeSync constants copyFile copyFileSync cp cpSync createReadStream createWriteStream exists existsSync fchmod fchmodSync fchown fchownSync fdatasync fdatasyncSync fstat fstatSync fsync fsyncSync ftruncate ftruncateSync futimes futimesSync glob globSync lchown lchownSync link linkSync lstat lstatSync lutimes lutimesSync mkdir mkdirSync mkdtemp mkdtempSync open openAsBlob openSync opendir opendirSync promises read readFile readFileSync readSync readdir readdirSync readlink readlinkSync readv readvSync realpath realpathSync rename renameSync rm rmSync rmdir rmdirSync stat statSync statfs statfsSync symlink symlinkSync truncate truncateSync unlink unlinkSync unwatchFile utimes utimesSync watch watchFile write writeFile writeFileSync writeSync writev writevSync
     ],
@@ -152,7 +156,7 @@ const MODULES: &[Source] = sources![
     "internal/fs/stats" = fs::stats [Dirent Stats constants emptyStats],
     "internal/fs/streams",
     "internal/fs/watch",
-    "internal/handles",
+    "internal/handles" = handles::exports [NativeHandle],
     "internal/http/agent",
     "internal/http/client" ts,
     "internal/http/messages" ts,
@@ -174,7 +178,10 @@ const MODULES: &[Source] = sources![
     "internal/ipc/handles",
     "internal/messaging",
     "internal/navigator",
-    "internal/net/connect",
+    "internal/net" = net::internals [
+        _acceptWith _bind _consume _descriptorOf _detach _hasPending _hold _holdDescriptor
+        _normalize _passOn _putOnTopOf _refresh _socketOf _startReading _stopReading kConsume
+    ],
     "internal/object_urls",
     "internal/optional" = optional::exports [builtInModules provide provided required],
     "internal/package_json",
@@ -260,7 +267,11 @@ const MODULES: &[Source] = sources![
     "internal/zlib/deflate",
     "internal/zlib/zstd",
     "module",
-    "net",
+    "net" = net::exports [
+        BlockList Server Socket SocketAddress Stream connect createConnection createServer
+        getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6
+        setDefaultAutoSelectFamily setDefaultAutoSelectFamilyAttemptTimeout
+    ],
     "os" = os::exports [
         EOL arch availableParallelism constants cpus devNull endianness freemem getPriority homedir
         hostname loadavg machine networkInterfaces platform release setPriority tmpdir totalmem
@@ -288,7 +299,12 @@ const MODULES: &[Source] = sources![
     "readline/promises",
     "sea",
     "sqlite",
-    "stream" ts,
+    "stream" = streams::exports [
+        Duplex PassThrough Readable Stream Transform Writable _isArrayBufferView _isUint8Array
+        _uint8ArrayToBuffer addAbortSignal compose destroy duplexPair finished
+        getDefaultHighWaterMark isDestroyed isDisturbed isErrored isReadable isWritable pipeline
+        promises setDefaultHighWaterMark
+    ],
     "stream/consumers",
     "stream/promises",
     "stream/web",
@@ -584,6 +600,19 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
+/// What the modules in Rust assign that may be properties of a program's objects: the states of
+/// streams of other libraries, errors and sockets.
+pub(crate) const ASSIGNED: &[&str] = &[
+    "_httpMessage",
+    "code",
+    "errorEmitted",
+    "errored",
+    "host",
+    "hostname",
+    "message",
+    "port",
+    "server",
+];
 /// What tells more of the certificates of a TLS connection.
 const CERTIFICATES: &[&str] = &[
     "checkServerIdentity",

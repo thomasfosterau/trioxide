@@ -504,7 +504,7 @@ impl ReadableState {
         let encoding = js::get_v_at(options, js::site!("encoding"))?;
         let own = Instance::new(own);
         if js::to_boolean(&encoding) {
-            let decoder = super::decoder(&encoding)?;
+            let decoder = crate::string_decoder::decoder(&encoding)?;
             own.link_value(|it| &it.decoder, decoder);
             own.link_value(|it| &it.encoding, encoding);
         }
@@ -654,6 +654,6 @@ fn checked_mark(mark: &Value, name: &str, object_mode: bool) -> Completion<f64> 
         Value::Number(number) if js::is_integer(number.get()) && number.get() >= 0.0 => {
             Ok(number.get())
         }
-        mark => Err(super::failure!("wrongMark", name.into(), mark.clone())?),
+        mark => Err(super::failures::wrong_mark(name, mark)),
     }
 }
