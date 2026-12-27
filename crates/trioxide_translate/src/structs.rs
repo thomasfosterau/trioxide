@@ -3395,6 +3395,8 @@ struct Walker<'w, 'c, 'a> {
     settled: FxHashSet<(usize, NodeId)>,
     /// Those for the property of a literal's object: the module, the `in`, the kind and the name.
     searched: Vec<(usize, NodeId, usize, &'a str)>,
+    /// The calls of `Object.values` and the like that list the fields of a kind of object.
+    listed: Vec<(usize, NodeId, usize)>,
     /// The kinds of objects of which something calculates the name of a property, with what the
     /// program's types say of that.
     by_calculated_name: BTreeMap<usize, Dictionaries>,
@@ -3538,6 +3540,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             valueless: FxHashSet::default(),
             settled: FxHashSet::default(),
             searched: Vec::new(),
+            listed: Vec::new(),
             by_calculated_name: BTreeMap::new(),
             held: FxHashMap::default(),
             parses: Vec::new(),
@@ -4157,6 +4160,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.shown = done;
         self.check_species();
         self.check_searched();
+        self.check_listed();
     }
 
     /// Has the objects be dictionaries in which `in` looks for something, if their literals don't
