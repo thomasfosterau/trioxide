@@ -8,7 +8,7 @@ mod site;
 
 use std::cell::OnceCell;
 
-use functions::domain_to_ascii;
+pub(crate) use functions::domain_to_ascii;
 pub use functions::exports;
 use ordinary::Places;
 use trioxide_ecma::{

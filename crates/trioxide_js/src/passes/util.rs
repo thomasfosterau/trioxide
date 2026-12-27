@@ -415,7 +415,8 @@ impl Slot {
 
     /// `replacement`, ready to take the visited expression's place: in a callee, a member
     /// expression or `eval` becomes `(0, x)` so it keeps the original's `this` (undefined)
-    /// and stays an indirect eval; elsewhere it is parenthesised where precedence needs it.
+    /// and stays an indirect eval, and so does a function that would get a name; elsewhere it is
+    /// parenthesised where precedence needs it.
     pub fn wrap<'a, S>(
         self,
         replacement: Expression<'a>,
@@ -429,7 +430,18 @@ impl Slot {
             Expression::Identifier(ident) => ident.name == "eval",
             _ => false,
         };
-        if self == Self::Callee && rebinds {
+        // A function without a name would get that of what now holds it.
+        let is_named = self == Self::Value
+            && replacement.is_anonymous_function_definition()
+            && matches!(
+                ctx.parent(),
+                Ancestor::VariableDeclaratorInit(_)
+                    | Ancestor::AssignmentExpressionRight(_)
+                    | Ancestor::AssignmentPatternRight(_)
+                    | Ancestor::ObjectPropertyValue(_)
+                    | Ancestor::PropertyDefinitionValue(_)
+            );
+        if is_named || self == Self::Callee && rebinds {
             let span = replacement.span();
             let zero = Expression::new_numeric_literal(span, 0.0, None, ctx);
             let sequence = Expression::new_sequence_expression(
