@@ -201,14 +201,14 @@ impl Pending {
 
 /// The chunks that wait to be written. JavaScript gets a copy.
 #[derive(Default)]
-pub(super) struct Buffered(pub(super) RefCell<VecDeque<Pending>>);
+pub(crate) struct Buffered(pub(super) RefCell<VecDeque<Pending>>);
 
 impl Buffered {
     pub(super) fn len(&self) -> usize {
         self.0.borrow().len()
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.borrow().is_empty()
     }
 }
@@ -243,7 +243,7 @@ impl Part for Buffered {
 
 /// What to call once the write that is under way is over.
 #[derive(Debug, Default)]
-pub(super) enum Outstanding {
+pub(crate) enum Outstanding {
     /// There is no such write.
     #[default]
     None,
@@ -282,7 +282,7 @@ impl Outstanding {
 
 /// Values that JavaScript doesn't see.
 #[derive(Default)]
-pub(super) struct Callbacks(pub(super) RefCell<Vec<Value>>);
+pub(crate) struct Callbacks(pub(super) RefCell<Vec<Value>>);
 
 /// Writes that finished at once and share a tick.
 #[derive(Debug)]
@@ -293,7 +293,7 @@ pub(super) struct AfterWrite {
 
 /// The [`AfterWrite`] that other writes can still join.
 #[derive(Debug, Default)]
-pub(super) struct Joinable(RefCell<Option<Rc<AfterWrite>>>);
+pub(crate) struct Joinable(RefCell<Option<Rc<AfterWrite>>>);
 
 impl Joinable {
     /// Adds a write to it, or gives back its callbacks if they are others.

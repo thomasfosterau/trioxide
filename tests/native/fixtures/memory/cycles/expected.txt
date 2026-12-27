@@ -10,6 +10,8 @@ ring from the middle 0
 ring closed by a new link 0
 closure 0
 recursion 0
+function given to others 0
+function that waits for itself 0
 map 0
 class 0
 promise 0
