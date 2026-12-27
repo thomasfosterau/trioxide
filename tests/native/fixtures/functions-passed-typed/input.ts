@@ -43,6 +43,18 @@ function recursive(depth: number, run: (depth: number) => number): number {
   return depth === 0 ? run(0) : recursive(depth - 1, (inner) => run(depth) + inner * 2);
 }
 
+// Two functions that pass each other closures, one of which uses nothing around it.
+function down(depth: number, run: (depth: number) => number): number {
+  return depth <= 0 ? run(depth) : up(depth - 1, (it) => run(it) + 1);
+}
+function up(depth: number, run: (depth: number) => number): number {
+  return depth <= 0 ? run(depth) : down(depth - 1, () => depth) + times(2, (it) => run(it));
+}
+// The same without types.
+function untyped(depth: number, run: any): any {
+  return depth === 0 ? run(0) : untyped(depth - 1, (it: any) => `${run(depth)}${it}`);
+}
+
 class Counter {
   count = 0;
   readonly step: number;
@@ -186,6 +198,8 @@ export function main() {
   calls = 50;
   console.log(kept[0](1), times(2, kept[0]));
   console.log(recursive(4, (depth) => depth + calls));
+  console.log(down(5, (depth) => depth + calls), up(4, (depth) => depth - calls));
+  console.log(untyped(3, (it: any) => it + calls), untyped(2, (it: any) => `<${it}>`));
   const counter = new Counter(3);
   console.log(counter.all([1, 2, 3]), counter.with((it) => { it.count *= 2; }).count);
   const read = counter.both([1, 2]);
