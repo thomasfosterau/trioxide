@@ -156,7 +156,7 @@ export async function main(): Promise<void> {
     console.log((error as NodeJS.ErrnoException).code);
   }
   try {
-    mine.traceCallback(() => { throw new Error('at once'); }, 0, { id: 7 }, undefined, () => {});
+    mine.traceCallback(() => { throw new Error('right away'); }, 0, { id: 7 }, undefined, () => {});
   } catch (error) {
     console.log((error as Error).message);
   }
