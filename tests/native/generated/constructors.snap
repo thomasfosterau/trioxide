@@ -195,14 +195,18 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &js::Lent::new([
                 &shapes,
-                &js::evaluate_new(&replaces, js::only(&shapes), "Replaces")?,
-                &js::evaluate_new(&child, &[], "Child")?,
-                &js::evaluate_new(&counts, &[], "Counts")?,
-                &js::evaluate_new(
-                    &self::pick_direct(x > 1_i64)?,
-                    &[js::Value::number(1.0), js::Value::number(2.0)],
-                    "pick(...)",
-                )?,
+                &*js::passing(
+                    js::evaluate_new(&replaces, js::only(&shapes), "Replaces")?,
+                ),
+                &*js::passing(js::evaluate_new(&child, &[], "Child")?),
+                &*js::passing(js::evaluate_new(&counts, &[], "Counts")?),
+                &*js::passing(
+                    js::evaluate_new(
+                        &self::pick_direct(x > 1_i64)?,
+                        &[js::Value::number(1.0), js::Value::number(2.0)],
+                        "pick(...)",
+                    )?,
+                ),
             ]),
             "console.log",
         )?;
