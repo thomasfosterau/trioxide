@@ -1068,6 +1068,17 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
+        if let Some(made) = self.made_promise(it) {
+            return made;
+        }
+        let made = self.plain_call(it);
+        match self.module.analysis.structs.promises.get(&it.node_id.get()) {
+            Some(kind) => self.promise(&made, *kind),
+            None => made,
+        }
+    }
+
+    fn plain_call(&mut self, it: &CallExpression<'a>) -> Ex {
         if let Some(call) = self.apply_arguments(it) {
             return call;
         }
@@ -1941,6 +1952,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             if let Some(collection) = self.new_collection(it) {
                 return collection;
+            }
+            if let Some(promise) = self.new_promise(it) {
+                return promise;
             }
             return self.new_instance(it, ty);
         }

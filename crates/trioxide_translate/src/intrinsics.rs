@@ -6,9 +6,9 @@
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
     BinaryExpression, BindingPattern, CallExpression, ClassHeritage, ComputedMemberExpression,
-    Declaration, ExportDeclaration, Expression, IdentifierReference, NewExpression, Program,
-    PropertyKey, SimpleAssignmentTarget, StaticMemberExpression, StringLiteral, SwitchCase,
-    UnaryExpression, VariableDeclarator,
+    Declaration, ExportDeclaration, Expression, IdentifierReference, ImportSpecifier,
+    NewExpression, Program, PropertyKey, SimpleAssignmentTarget, StaticMemberExpression,
+    StringLiteral, SwitchCase, UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping};
@@ -55,7 +55,7 @@ pub struct Changes {
     /// instances that a constructor made.
     pub clones: bool,
     /// Whether a module does more with `Promise` than to make promises, to test for them and to call
-    /// its functions, or can change what they inherit.
+    /// its functions, or can change what they inherit, or hear of each promise.
     pub promises: bool,
     /// Whether a module uses the constructor of an object or a global such as `Array` as a key, as
     /// in `parts.set(part.constructor, part)`, so that others may get it from there.
@@ -65,6 +65,9 @@ pub struct Changes {
     /// function, unless that is of a class or an object of its own.
     patches_classes: bool,
 }
+
+/// The function of `node:async_hooks` with which a program hears of each promise that is made.
+const HEARS_PROMISES: &str = "createHook";
 
 /// The language's classes of errors that a class can extend and still be a struct.
 pub fn native_error(name: &str) -> Option<&'static str> {
@@ -606,6 +609,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             return;
         }
         self.found |= is_way(name);
+        self.promises |= name == HEARS_PROMISES;
         // In a static method, that of the class above.
         self.found |= name == "prototype" && matches!(it.object, Expression::Super(_));
         // `globalThis.console`.
@@ -791,7 +795,13 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
         // `const { prototype } = String`.
         self.prototype |= it.is_specific_static_name("prototype");
         self.patches |= it.is_specific_static_name("prototype");
+        self.promises |= it.is_specific_static_name(HEARS_PROMISES);
         walk::walk_property_key(self, it);
+    }
+
+    fn visit_import_specifier(&mut self, it: &ImportSpecifier<'a>) {
+        self.promises |= it.imported.name() == HEARS_PROMISES;
+        walk::walk_import_specifier(self, it);
     }
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {

@@ -14,7 +14,9 @@ use super::{
 };
 use crate::{
     analysis::Type,
-    structs::{Callback, InstanceType, ListMethod, Results, executor, parameter_field},
+    structs::{
+        Callback, InstanceType, ListMethod, Results, Settler, StructId, executor, parameter_field,
+    },
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -222,6 +224,10 @@ impl<'a> Lowerer<'_, 'a> {
     /// Lowers `new Promise(…)` if its function can be a Rust closure.
     pub(super) fn new_promise(&mut self, it: &NewExpression<'a>) -> Option<Ex> {
         let (_, callback) = executor(it)?;
+        let settlers = &self.module.analysis.structs.settlers;
+        if let Some(settler) = settlers.get(&it.node_id.get()).copied() {
+            return Some(self.settled_promise(callback.function, settler));
+        }
         let direct = self
             .module
             .analysis
@@ -244,6 +250,67 @@ impl<'a> Lowerer<'_, 'a> {
             (Type::Any, false),
         );
         Some(Ex::value(format!("js::{make}({closure})")))
+    }
+
+    /// The same if neither the promise nor the functions that settle it need an object.
+    fn settled_promise(&mut self, function: &Expression<'a>, settler: Settler) -> Ex {
+        let analysis = &self.module.analysis;
+        let is_used = |it: &SymbolId| !self.module.scoping.symbol_is_unused(*it);
+        let parameters = analysis.direct[&function.node_id()].parameters();
+        let functions = [(settler.resolve, false), (settler.reject, true)];
+        let functions: Vec<(StructId, bool)> = functions
+            .into_iter()
+            .zip(parameters)
+            .filter(|(_, it)| is_used(it))
+            .map(|it| it.0)
+            .collect();
+        let count = functions.last().map_or(0, |it| 1 + usize::from(it.1));
+        // What a parameter that isn't used gets doesn't matter.
+        let given = [(settler.resolve, false), (settler.reject, true)].map(|it| {
+            if functions.contains(&it) {
+                Type::Instance(InstanceType {
+                    of: it.0,
+                    is_nullable: false,
+                })
+            } else {
+                Type::Any
+            }
+        });
+        let promise = self.temporary("promise");
+        let made: Vec<String> = [(settler.resolve, false), (settler.reject, true)][..count]
+            .iter()
+            .map(|&(of, is_reject)| {
+                if functions.contains(&(of, is_reject)) {
+                    self.settling_function(of, settler.promise, &promise, is_reject)
+                } else {
+                    "js::Value::Undefined".to_owned()
+                }
+            })
+            .collect();
+        let closure = self.closure(
+            function,
+            &given[..count],
+            &|_| false,
+            None,
+            (Type::Any, false),
+        );
+        let ty = self.promised_type(settler.promise);
+        let reports = match self.reports(ty) {
+            Some(it) => format!("::std::option::Option::Some({it})"),
+            None => "::std::option::Option::None".to_owned(),
+        };
+        let code = format!(
+            "js::Promised::<{}>::executed({reports}, |{promise}| ({closure})({}))",
+            self.representation(ty),
+            made.join(", ")
+        );
+        Ex::instance(
+            code,
+            InstanceType {
+                of: settler.promise,
+                is_nullable: false,
+            },
+        )
     }
 
     /// A Rust closure that takes parameters of the types `given`, of which some are references to
@@ -352,7 +419,7 @@ impl<'a> Lowerer<'_, 'a> {
                     self.closure_body(&body.statements, out);
                 }
                 body if let Expression::CallExpression(call) = body.to_expression()
-                    && self.module.analysis.is_joined(call.node_id.get()) =>
+                    && self.module.analysis.gives_task(call.node_id.get()) =>
                 {
                     task = Some(self.expression(body.to_expression()));
                 }
@@ -444,7 +511,12 @@ impl<'a> Lowerer<'_, 'a> {
                     self.consumed.truncate(consumed);
                     return code;
                 }
-                let value = self.expression(value);
+                let value =
+                    if self.body.is_async && !self.body.is_generator && !self.is_in_boundary() {
+                        self.late_value(value)
+                    } else {
+                        self.expression(value)
+                    };
                 self.consumed.truncate(consumed);
                 if !self.is_in_boundary() {
                     value.represented_as(self.body.returns)

@@ -624,6 +624,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn literal_structs(&self) -> String {
         let mut out = self.object_structs();
         out.push_str(&self.function_structs());
+        out.push_str(&self.promise_types());
         let all = self.module.analysis.structs.all.iter();
         for (index, (list, names)) in all.zip(&self.names.structs).enumerate() {
             if list.module == self.place && list.form == Form::Class {

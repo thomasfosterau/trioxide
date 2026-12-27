@@ -13,11 +13,16 @@ use oxc_ast::{
 use oxc_syntax::{node::NodeId, scope::ScopeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Ex, Lowerer, expression::returned, generators::Runs, structs::stored_element};
+use super::{
+    Ex, Lowerer,
+    expression::returned,
+    generators::Runs,
+    structs::{public, stored_element},
+};
 use crate::{
     analysis::{Analysis, Capture, Direct, FrameId, FunctionPlace, Storage, Type, Variable, home},
     module::{Graph, Module},
-    structs::StructId,
+    structs::{Form, InstanceType, MadePromise, StructId},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -45,7 +50,13 @@ impl<'a> Lowerer<'_, 'a> {
             let call = self.keeping(it.node_id.get(), &format!("coroutine.call_value({called})"));
             return Ex::value(format!("{call}.await?"));
         }
+        if let Some(all) = self.await_listed(it) {
+            return all;
+        }
         let value = self.expression(&it.argument);
+        if let Some(ty) = self.module.analysis.promised(value.ty) {
+            return self.await_promise(it.node_id.get(), &value, ty, "");
+        }
         match value.ty {
             Type::Any | Type::Unknown | Type::Undefined | Type::Instance(_) => {
                 if value.is_pure {
@@ -84,7 +95,7 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(map) = analysis.late_mapped_all(it) {
             return Some(self.await_mapped(id, map, "all_late"));
         }
-        if !analysis.late.contains(&id) || !analysis.is_joined(id) {
+        if !analysis.late.contains(&id) || !analysis.gives_task(id) {
             return None;
         }
         let made = self.call(it);
@@ -94,6 +105,188 @@ impl<'a> Lowerer<'_, 'a> {
         let future = self.keeping_with(id, &future, std::slice::from_ref(&task));
         let code = format!("{{ let {task} = {}; {future}.await? }}", made.code);
         Some(returned(made.ty, code))
+    }
+
+    /// A value that an async function returns. If that is a promise without an object, then this is
+    /// what that is for.
+    pub(super) fn late_value(&mut self, it: &Expression<'a>) -> Ex {
+        let value = self.expression(it);
+        match self.module.analysis.promised(value.ty) {
+            Some(ty) => self.await_promise(it.node_id(), &value, ty, "_late"),
+            None => value,
+        }
+    }
+
+    /// Waits for a promise that is a value, or for one job if it is nullish. What it is for has the
+    /// type `ty`.
+    fn await_promise(&mut self, node: NodeId, promise: &Ex, ty: Type, late: &str) -> Ex {
+        let Type::Instance(of) = promise.ty else {
+            unreachable!("promises without objects are instances");
+        };
+        let result = self.promised_type(of.of);
+        let any = if result == Type::Any { "_any" } else { "" };
+        let task = self.unique("task");
+        let future = format!("coroutine.task{any}{late}(&{task})");
+        let future = self.keeping_with(node, &future, std::slice::from_ref(&task));
+        if !of.is_nullable {
+            let code = format!(
+                "{{ let {task} = js::Task::of_promise({}); {future}.await? }}",
+                promise.owned()
+            );
+            return returned(result, code);
+        }
+        let ty = if ty == Type::Unknown { Type::Any } else { ty };
+        let nullish = match ty {
+            Type::Instance(of) => nullish_instance(of, &task),
+            _ => format!("{task}.nullish()"),
+        };
+        let turn = if late.is_empty() {
+            "coroutine.turn().await; "
+        } else {
+            ""
+        };
+        let value = returned(result, format!("{future}.await?"));
+        let value = match ty {
+            Type::Instance(_) => value.represented_as(ty),
+            _ => value.handed().owned(),
+        };
+        returned(
+            ty,
+            format!(
+                "{{ let {task} = {}; if {task}.is_nullish() {{ {turn}{nullish} }} else {{
+                    let {task} = js::Task::of_promise({task}.known()); {value} }} }}",
+                promise.owned()
+            ),
+        )
+    }
+
+    /// The type of what a kind of promise is for.
+    pub(super) fn promised_type(&self, of: StructId) -> Type {
+        match self.module.analysis.structs.all[of.0].fields[0].ty {
+            Type::Unknown | Type::Undefined => Type::Any,
+            ty => ty,
+        }
+    }
+
+    /// The value for the promise that a call `made` as a `js::Task`.
+    pub(super) fn promise(&self, made: &Ex, of: StructId) -> Ex {
+        let turned = self.turned(made.ty, self.promised_type(of));
+        let ty = InstanceType {
+            of,
+            is_nullable: false,
+        };
+        Ex::instance(format!("{}{turned}.promise()", made.code), ty)
+    }
+
+    /// The promise of a call of a function of `Promise`, if that needs no object.
+    pub(super) fn made_promise(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let promises = &self.module.analysis.structs.promises;
+        let of = *promises.get(&it.node_id.get())?;
+        let ty = self.promised_type(of);
+        let made = match MadePromise::of(it)?.1 {
+            MadePromise::All(list) => {
+                let list = self.expression(list);
+                let result = self.listed_results(&list, ty, ("tasks", "results"));
+                let any = if ty == Type::Any { "_any" } else { "" };
+                format!(
+                    "js::Task::all{any}(js::Tasks::listed({}), |tasks, results| Ok({result}))",
+                    list.owned()
+                )
+            }
+            MadePromise::Resolved(value) => {
+                let value = value.map_or_else(Ex::undefined, |it| self.expression(it));
+                if ty == Type::Any {
+                    format!("js::Task::settled_any({})", value.handed().owned())
+                } else {
+                    format!("js::Task::settled({})", value.represented_as(ty))
+                }
+            }
+        };
+        let made = Ex {
+            code: format!("{made}{}", self.tracing(ty)),
+            ty,
+            ..Ex::undefined()
+        };
+        Some(self.promise(&made, of))
+    }
+
+    /// `await Promise.all(list)` of a list of promises without objects.
+    fn await_listed(&mut self, it: &AwaitExpression<'a>) -> Option<Ex> {
+        let Expression::CallExpression(call) = it.argument.get_inner_expression() else {
+            return None;
+        };
+        let promises = &self.module.analysis.structs.promises;
+        let ty = self.promised_type(*promises.get(&call.node_id.get())?);
+        let (_, MadePromise::All(list)) = MadePromise::of(call)? else {
+            return None;
+        };
+        let list = self.expression(list);
+        let (tasks, results) = (self.unique("tasks"), self.unique("results"));
+        let future = format!("coroutine.all({tasks}.elements())");
+        let future = self.keeping_with(it.node_id.get(), &future, std::slice::from_ref(&tasks));
+        let made = self.listed_results(&list, ty, (&tasks, &format!("&{results}")));
+        let code = format!(
+            "{{ let {tasks} = js::Tasks::listed({}); let {results} = {future}.await?; {made} }}",
+            list.owned()
+        );
+        Some(returned(ty, code))
+    }
+
+    /// The array for a `Promise.all` of the promises in `list`, whose `tasks` are settled.
+    fn listed_results(&self, list: &Ex, ty: Type, (tasks, results): (&str, &str)) -> String {
+        let element = match list.ty {
+            Type::Instance(list) => self.element_type(list),
+            _ => None,
+        };
+        let of = element.and_then(Type::structure);
+        let from = of.map_or(Type::Any, |of| self.promised_type(of));
+        let value = returned(from, "result".to_owned());
+        let to = match ty {
+            Type::Instance(list) => self.element_type(list).map(stored_element),
+            _ => None,
+        };
+        let value = match to {
+            Some(to) if to != Type::Any => value.represented_as(to),
+            _ => value.handed().owned(),
+        };
+        let values = if from == Type::Any {
+            format!("{tasks}.values({results}, |result| Ok({value}))?")
+        } else {
+            format!("{tasks}.shared_results(|result| Ok({value}))?")
+        };
+        match ty {
+            Type::Instance(list) => {
+                let made = format!(
+                    "js::Instance::<{}>::collected({values})",
+                    self.type_name(list.of)
+                );
+                let of = InstanceType {
+                    is_nullable: false,
+                    ..list
+                };
+                Ex::instance(made, of).represented_as(ty)
+            }
+            _ => format!("js::Value::Object(js::create_array_from_list({values}))"),
+        }
+    }
+
+    /// Declares the kinds of promises that need no objects.
+    pub(super) fn promise_types(&self) -> String {
+        let mut out = String::new();
+        let structs = &self.module.analysis.structs.all;
+        for (index, it) in structs.iter().enumerate() {
+            if it.module == self.place && it.form == Form::Promise {
+                let id = it.id(index);
+                let ty = self.representation(self.promised_type(id));
+                let _ = writeln!(
+                    out,
+                    "{}type {} = js::Promised<{ty}>;",
+                    public(it),
+                    self.type_name(id)
+                );
+            }
+        }
+        out
     }
 
     /// The `js::Task` for the call that a function returns the promise of. The type is that of what
@@ -131,12 +324,14 @@ impl<'a> Lowerer<'_, 'a> {
     /// Code after that for a `js::Task`, which lets the collector see what a result of type `ty`
     /// refers to.
     pub(super) fn tracing(&self, ty: Type) -> String {
-        match ty {
-            Type::Instance(_) | Type::Mixed(_) => {
-                format!(".tracing(js::reports!({}))", self.representation(ty))
-            }
-            _ => String::new(),
-        }
+        self.reports(ty)
+            .map_or_else(String::new, |it| format!(".tracing({it})"))
+    }
+
+    /// What lets the collector see such a value, if that can refer to others.
+    pub(super) fn reports(&self, ty: Type) -> Option<String> {
+        matches!(ty, Type::Instance(_) | Type::Mixed(_))
+            .then(|| format!("js::reports!({})", self.representation(ty)))
     }
 
     /// The type of what the `js::Task` is for that a function returns.
@@ -164,7 +359,7 @@ impl<'a> Lowerer<'_, 'a> {
             _ => analysis.direct[&next.1].result(),
         };
         match ty {
-            Type::Unknown => Type::Any,
+            Type::Unknown | Type::Undefined => Type::Any,
             ty => ty,
         }
     }
@@ -212,10 +407,24 @@ impl<'a> Lowerer<'_, 'a> {
             }
             let task = self.unique("task");
             let value = self.expression(element);
-            let is_joined = matches!(element, Expression::CallExpression(call)
-                if self.module.analysis.is_joined(call.node_id.get()));
+            let is_task = matches!(element, Expression::CallExpression(call)
+                if self.module.analysis.gives_task(call.node_id.get()));
+            let kind = match value.ty {
+                Type::Instance(kind) if !is_task => Some(kind),
+                _ => None,
+            };
+            let promised = self.module.analysis.promised(value.ty);
             let (made, ty) = match value.ty {
-                ty if is_joined => (value.code, ty),
+                ty if is_task => (value.code, ty),
+                _ if let (Some(kind), Some(ty)) = (kind, promised) => {
+                    let of = self.promised_type(kind.of);
+                    parts.shared.push((task.clone(), kind.is_nullable, of));
+                    if kind.is_nullable {
+                        (value.owned(), ty)
+                    } else {
+                        (format!("js::Task::of_promise({})", value.owned()), of)
+                    }
+                }
                 Type::Any | Type::Unknown | Type::Undefined => {
                     (format!("js::Task::given({})", value.owned()), Type::Any)
                 }
@@ -232,10 +441,34 @@ impl<'a> Lowerer<'_, 'a> {
         parts
     }
 
+    /// What a promise that is a value was for, as something of type `ty`. If that can be any value,
+    /// then it is `value`.
+    fn shared_part((task, is_nullable, of): &(String, bool, Type), ty: Type, value: &str) -> Ex {
+        if *of == Type::Any {
+            return Ex::value(value.to_owned());
+        }
+        if !is_nullable {
+            return returned(ty, format!("{task}.shared_result()"));
+        }
+        let known = format!("js::Task::of_promise({task}.known()).shared_result()");
+        let known = returned(*of, known);
+        let (nullish, known) = match ty {
+            Type::Instance(of) => (nullish_instance(of, task), known.represented_as(ty)),
+            _ => (format!("{task}.nullish()"), known.handed().owned()),
+        };
+        returned(
+            ty,
+            format!("if {task}.is_nullish() {{ {nullish} }} else {{ {known} }}"),
+        )
+    }
+
     /// The array that such a `Promise.all([…])` is for, made of what the tasks and `results` have.
     fn gathered(&mut self, all: &ArrayExpression<'a>, parts: &Parts, results: &str) -> Ex {
         let values = parts.tasks.iter().zip(&parts.types).enumerate();
         let values = values.map(|(index, (task, ty))| match *ty {
+            _ if let Some(shared) = parts.shared.iter().find(|it| it.0 == *task) => {
+                Self::shared_part(shared, *ty, &format!("{results}.value({index})"))
+            }
             Type::Any => Ex::value(format!("{results}.value({index})")),
             ty if parts.held.contains(task) => returned(ty, format!("{task}.shared_result()")),
             ty => returned(ty, format!("{task}.result()")),
@@ -360,7 +593,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if self.module.analysis.is_joined(call) {
             let ty = match function.result() {
-                Type::Unknown => Type::Any,
+                Type::Unknown | Type::Undefined => Type::Any,
                 ty => ty,
             };
             return Ex {
@@ -574,7 +807,7 @@ impl<'a> Lowerer<'_, 'a> {
         } = Passing::of(types);
         let returns = function.result();
         let any = match returns {
-            Type::Any | Type::Unknown => "_any",
+            Type::Any | Type::Unknown | Type::Undefined => "_any",
             _ => "",
         };
         let ty = self.representation(returns);
@@ -629,6 +862,11 @@ impl<'a> Lowerer<'_, 'a> {
     }
 }
 
+/// The `null` or `undefined` that the nullable promise `task` is, for an instance.
+fn nullish_instance(ty: InstanceType, task: &str) -> String {
+    format!("{}::from_nullish(&{task}.nullish())", ty.of.nullable())
+}
+
 /// The elements of a `Promise.all([…])`.
 #[derive(Default)]
 struct Parts {
@@ -640,6 +878,9 @@ struct Parts {
     types: Vec<Type>,
     /// Those that others may use too.
     held: Vec<String>,
+    /// Those of promises that are values, which others may use as well, whether each
+    /// can be nullish instead, and what it is for.
+    shared: Vec<(String, bool, Type)>,
 }
 
 /// How a function that starts another passes on its arguments.
@@ -737,9 +978,9 @@ pub(super) fn joined(graph: &Graph<'_>) -> FxHashSet<FunctionPlace> {
     let mut found = FxHashSet::default();
     for (place, module) in graph.0.iter().enumerate() {
         let analysis = &module.analysis;
-        let calls = analysis
-            .together
-            .iter()
+        let calls = analysis.together.iter();
+        let calls = calls
+            .chain(analysis.structs.promises.keys())
             .filter(|it| analysis.is_joined(**it));
         found.extend(calls.filter_map(|it| analysis.called(place, *it)));
     }
