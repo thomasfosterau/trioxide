@@ -8,6 +8,13 @@ mod servers;
 mod socket;
 mod state;
 
+#[cfg(feature = "http1_client")]
+pub(crate) use self::socket::{can_consume, connect_by, has_pending};
+#[cfg(feature = "http1")]
+pub(crate) use self::{
+    servers::{close as close_server, start as start_server},
+    socket::{consume_with, hold_reading as stop_reading, read_on},
+};
 use std::{cell::OnceCell, rc::Rc};
 
 use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Object, Value};
@@ -43,6 +50,18 @@ fn classes() -> Completion<Rc<Classes>> {
         send_waiting: js::native_method("", 0, socket::send_waiting),
     });
     Ok(CLASSES.with(|own| own.get_or_init(|| made).clone()))
+}
+
+/// `Server`.
+#[cfg(feature = "http1")]
+pub(crate) fn server() -> Completion<Object> {
+    Ok(classes()?.server.constructor.clone())
+}
+
+/// Whether a text is an address, and not a name.
+#[cfg(feature = "http1_client")]
+pub(crate) fn is_address(text: &str) -> bool {
+    tcp::version_of(text) != 0
 }
 
 /// The addresses that a socket or a server has nothing to do with, if its options have some.
@@ -238,7 +257,7 @@ pub fn internals(_: &Call<'_>) -> Completion {
             ("_consume", 2, socket::consume),
             ("_descriptorOf", 1, socket::descriptor_of),
             ("_detach", 1, socket::detach),
-            ("_hasPending", 1, socket::has_pending),
+            ("_hasPending", 1, socket::has_pending_of),
             ("_hold", 1, servers::hold),
             ("_holdDescriptor", 2, servers::hold_descriptor_of),
             ("_normalize", 1, normalize_list),

@@ -1089,6 +1089,55 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "http/headers.rs",
         include_str!("../../trioxide_host/src/http/headers.rs"),
     ),
+    (
+        "access.rs",
+        include_str!("../../trioxide_host/src/access.rs"),
+    ),
+    (
+        "hidden.rs",
+        include_str!("../../trioxide_host/src/hidden.rs"),
+    ),
+    ("http1.rs", include_str!("../../trioxide_host/src/http1.rs")),
+    (
+        "http1/connection.rs",
+        include_str!("../../trioxide_host/src/http1/connection.rs"),
+    ),
+    (
+        "http1/head.rs",
+        include_str!("../../trioxide_host/src/http1/head.rs"),
+    ),
+    (
+        "http1/incoming.rs",
+        include_str!("../../trioxide_host/src/http1/incoming.rs"),
+    ),
+    (
+        "http1/outgoing.rs",
+        include_str!("../../trioxide_host/src/http1/outgoing.rs"),
+    ),
+    (
+        "http1/response.rs",
+        include_str!("../../trioxide_host/src/http1/response.rs"),
+    ),
+    (
+        "http1/server.rs",
+        include_str!("../../trioxide_host/src/http1/server.rs"),
+    ),
+    (
+        "http1/state.rs",
+        include_str!("../../trioxide_host/src/http1/state.rs"),
+    ),
+    (
+        "http1_client.rs",
+        include_str!("../../trioxide_host/src/http1_client.rs"),
+    ),
+    (
+        "http1_client/agent.rs",
+        include_str!("../../trioxide_host/src/http1_client/agent.rs"),
+    ),
+    (
+        "http1_client/client.rs",
+        include_str!("../../trioxide_host/src/http1_client/client.rs"),
+    ),
     ("http2.rs", include_str!("../../trioxide_host/src/http2.rs")),
     (
         "http2/frame.rs",

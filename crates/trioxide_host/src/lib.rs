@@ -20,6 +20,8 @@
 
 #[cfg(feature = "assert")]
 pub mod assert;
+#[cfg(feature = "http1")]
+mod access;
 #[cfg(feature = "asymmetric")]
 pub mod asymmetric;
 #[cfg(feature = "async_context")]
@@ -68,10 +70,16 @@ pub mod global;
 pub mod handles;
 #[cfg(feature = "held")]
 pub mod held;
+#[cfg(feature = "net")]
+mod hidden;
 #[cfg(feature = "histogram")]
 pub mod histogram;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "http1")]
+pub mod http1;
+#[cfg(feature = "http1_client")]
+pub mod http1_client;
 #[cfg(feature = "http2")]
 pub mod http2;
 #[cfg(feature = "mailbox")]

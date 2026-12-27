@@ -228,36 +228,64 @@ fn stop_reading(state: &State) {
     }
 }
 
+/// Reads on from a socket.
+pub(crate) fn read_on(socket: &Value) -> Completion<()> {
+    if let Some(state) = state_of!(socket) {
+        start_reading(socket, &state);
+    }
+    Ok(())
+}
+
+/// Reads nothing more from a socket for now.
+pub(crate) fn hold_reading(socket: &Value) -> Completion<()> {
+    if let Some(state) = state_of!(socket) {
+        stop_reading(&state);
+    }
+    Ok(())
+}
+
 /// `_startReading(socket)`.
 pub(super) fn start_reading_of(call: &Call<'_>) -> Completion {
-    if let Some(state) = state_of!(call.borrowed(0)) {
-        start_reading(call.borrowed(0), &state);
-    }
+    read_on(call.borrowed(0))?;
     Ok(Value::Undefined)
 }
 
 /// `_stopReading(socket)`.
 pub(super) fn stop_reading_of(call: &Call<'_>) -> Completion {
-    if let Some(state) = state_of!(call.borrowed(0)) {
-        stop_reading(&state);
-    }
+    hold_reading(call.borrowed(0))?;
     Ok(Value::Undefined)
+}
+
+/// Whether `consume_with` has an effect on a socket, which can be any stream of a program.
+#[cfg(feature = "http1_client")]
+pub(crate) fn can_consume(socket: &Value) -> Completion<bool> {
+    js::has_property_at(socket, js::site!(symbol CONSUME.with(Clone::clone)))
+}
+
+/// Gives the data of a socket to `receive`, or back to its stream if that is null.
+pub(crate) fn consume_with(socket: &Value, receive: Value) -> Completion<()> {
+    let site = js::site!(symbol CONSUME.with(Clone::clone));
+    js::put_value_at(socket, site, receive)
 }
 
 /// `_consume(socket, receive)`: gives the socket's data to `receive`, or back to its stream if that
 /// is null.
 pub(super) fn consume(call: &Call<'_>) -> Completion {
-    let site = js::site!(symbol CONSUME.with(Clone::clone));
-    js::put_value_at(call.borrowed(0), site, call.argument(1))?;
+    consume_with(call.borrowed(0), call.argument(1))?;
     Ok(Value::Undefined)
 }
 
 /// `_hasPending(socket)`: whether something arrived that the program doesn't know of yet, even if
 /// it's the end.
-pub(super) fn has_pending(call: &Call<'_>) -> Completion {
-    let state = state_of!(call.borrowed(0));
+pub(super) fn has_pending_of(call: &Call<'_>) -> Completion {
+    Ok(has_pending(call.borrowed(0))?.into())
+}
+
+/// The same for the library.
+pub(crate) fn has_pending(socket: &Value) -> Completion<bool> {
+    let state = state_of!(socket);
     let handle = state.map_or(0, |state| state.handle.get());
-    Ok((handle != 0 && tcp::has_pending(handle)).into())
+    Ok(handle != 0 && tcp::has_pending(handle))
 }
 
 /// `_descriptorOf(socket)`: its descriptor, for another program, or -1.
@@ -686,7 +714,12 @@ fn connect_with(socket: &Value, options: &Value, callback: Option<Value>) -> Com
 
 /// `connect(…)`: a new socket that connects.
 pub(super) fn connect_new(call: &Call<'_>) -> Completion {
-    let (options, callback) = normalize(call.arguments)?;
+    connect_by(call.arguments)
+}
+
+/// The same for the library.
+pub(crate) fn connect_by(arguments: &[Value]) -> Completion {
+    let (options, callback) = normalize(arguments)?;
     let socket = create(&options)?;
     let timeout = js::get_v_at(&options, js::site!("timeout"))?;
     if js::to_boolean(&timeout) {

@@ -93,7 +93,11 @@ const MODULES: &[Source] = sources![
         Dir Dirent F_OK FileReadStream FileWriteStream R_OK ReadStream Stats W_OK WriteStream X_OK _toUnixTimestamp access accessSync appendFile appendFileSync chmod chmodSync chown chownSync close closeSync constants copyFile copyFileSync cp cpSync createReadStream createWriteStream exists existsSync fchmod fchmodSync fchown fchownSync fdatasync fdatasyncSync fstat fstatSync fsync fsyncSync ftruncate ftruncateSync futimes futimesSync glob globSync lchown lchownSync link linkSync lstat lstatSync lutimes lutimesSync mkdir mkdirSync mkdtemp mkdtempSync open openAsBlob openSync opendir opendirSync promises read readFile readFileSync readSync readdir readdirSync readlink readlinkSync readv readvSync realpath realpathSync rename renameSync rm rmSync rmdir rmdirSync stat statSync statfs statfsSync symlink symlinkSync truncate truncateSync unlink unlinkSync unwatchFile utimes utimesSync watch watchFile write writeFile writeFileSync writeSync writev writevSync
     ],
     "fs/promises",
-    "http" ts,
+    "http" = http1::exports [
+        Agent ClientRequest CloseEvent IncomingMessage METHODS MessageEvent OutgoingMessage
+        STATUS_CODES Server ServerResponse WebSocket _connectionListener createServer get globalAgent maxHeaderSize
+        request setMaxIdleHTTPParsers validateHeaderName validateHeaderValue
+    ],
     "http2",
     "https",
     "inspector",
@@ -157,9 +161,13 @@ const MODULES: &[Source] = sources![
     "internal/fs/streams",
     "internal/fs/watch",
     "internal/handles" = handles::exports [NativeHandle],
-    "internal/http/agent",
-    "internal/http/client" ts,
-    "internal/http/messages" ts,
+    "internal/http/agent" = http1_client::agent_exports [Agent],
+    "internal/http/client" = http1_client::exports [
+        Agent ClientRequest agents get globalAgent normalize request
+    ],
+    "internal/http/messages" = http1::internals [
+        _serve _serverMembers inherit validateHeaderName
+    ],
     "internal/http2/client",
     "internal/http2/compat",
     "internal/http2/constants",

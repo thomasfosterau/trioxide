@@ -1,9 +1,8 @@
 // The server of `node:https`. It is `node:http`'s, over TLS.
 
-import { _serve, _serverMembers } from 'http';
 import { Server as NetServer } from 'net';
 import { invalidArgumentType } from 'internal/errors';
-import { inherit } from 'internal/http/messages';
+import { _serve, _serverMembers, inherit } from 'internal/http/messages';
 import { provide } from 'internal/optional';
 import { initialize, members } from 'internal/tls/server';
 

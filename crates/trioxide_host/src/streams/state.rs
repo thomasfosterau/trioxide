@@ -66,7 +66,7 @@ impl Part for ValueLink {
 
 /// Whether a readable stream gives its data by itself.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Flow {
+pub(crate) enum Flow {
     /// Nothing has said.
     #[default]
     Unknown,
@@ -104,7 +104,7 @@ impl Part for Cell<Flow> {
 
 /// An array that most streams never need, made when JavaScript first asks for it.
 #[derive(Default)]
-pub(super) struct RareList(ValueLink);
+pub(crate) struct RareList(ValueLink);
 
 impl RareList {
     pub(super) fn link(&self) -> &ValueLink {
@@ -136,7 +136,7 @@ impl Part for RareList {
 
 /// What a stream has read. JavaScript gets a copy.
 #[derive(Default)]
-pub(super) struct Chunks(pub(super) RefCell<VecDeque<Value>>);
+pub(crate) struct Chunks(pub(super) RefCell<VecDeque<Value>>);
 
 impl Part for Chunks {
     fn read<S: Cyclic>(state: &Instance<S>, part: impl Fn(&S) -> &Self) -> Value {
@@ -334,11 +334,11 @@ macro_rules! state {
     ) => {
         $(#[$about])*
         #[derive(Default)]
-        pub(super) struct $name {
+        pub(crate) struct $name {
             header: Header,
             face: Face,
-            $($(#[$field_about])* pub(super) $field: $kind,)*
-            $($(#[$hidden_about])* pub(super) $hidden: $hidden_kind,)*
+            $($(#[$field_about])* pub(crate) $field: $kind,)*
+            $($(#[$hidden_about])* pub(crate) $hidden: $hidden_kind,)*
         }
 
         impl Cyclic for $name {
