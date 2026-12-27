@@ -92,6 +92,14 @@ export async function main(): Promise<void> {
   await timed("service", async () => { const a = service.use(); const b = service.use(); return [await a, await b]; });
   await timed("service again", () => service.use());
   for (const jobs of [0, 1, 2]) await timed(`all ${jobs}`, () => all(jobs));
+  // A list of promises with objects, whose own promise only an `await` uses, later.
+  await timed("held", async () => {
+    const ask = async (it: number): Promise<string> => { await null; return `${it}!`; };
+    const waiting = Promise.all([ask(1), ask(2)]);
+    const known = Promise.resolve(await count(4));
+    log("waiting");
+    return [await waiting, await known, (await waiting).length];
+  });
   await timed("failing", failing);
   await timed("iterated", iterated);
   await timed("twice", twice);

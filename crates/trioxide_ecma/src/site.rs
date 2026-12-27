@@ -676,8 +676,17 @@ pub struct Run<const N: usize> {
 impl<const N: usize> Run<N> {
     /// The assignments to the properties `names`. For [`run!`](crate::run!).
     pub fn new(names: [&str; N]) -> &'static Self {
+        Self::with(names.map(Site::new))
+    }
+
+    /// The same for the properties `keys`, any of which can be Symbols.
+    pub fn of(keys: [PropertyKey; N]) -> &'static Self {
+        Self::with(keys.map(Site::of))
+    }
+
+    fn with(sites: [&'static Site; N]) -> &'static Self {
         crate::lasting::keep(Self {
-            sites: names.map(Site::new),
+            sites,
             entries: Default::default(),
             next: Cell::new(0),
             failures: Cell::new(0),
@@ -685,7 +694,7 @@ impl<const N: usize> Run<N> {
     }
 
     /// The assignments one by one.
-    pub(crate) fn sites(&self) -> &[&'static Site; N] {
+    pub const fn sites(&self) -> &[&'static Site; N] {
         &self.sites
     }
 
@@ -797,6 +806,28 @@ pub fn put_values_at<const N: usize>(
     new: [Value; N],
 ) -> Completion<()> {
     put_all(value, run, new, put_value_at)
+}
+
+/// Does all assignments of `run` at once if that only adds properties and `new` makes the values
+/// then, or else nothing. What `new` reads of the object has no getters, if `run` assigns to it.
+#[inline]
+pub fn add_values_at<const N: usize>(
+    value: &Value,
+    run: &'static Run<N>,
+    new: impl FnOnce() -> Completion<Option<[Value; N]>>,
+) -> Completion<bool> {
+    let Value::Object(object) = value else {
+        return Ok(false);
+    };
+    let Some(shape) = object.shape_after(run) else {
+        return Ok(false);
+    };
+    let new = new()?;
+    let is_adding = new.is_some();
+    if let Some(new) = new {
+        object.add_all_of(shape, new);
+    }
+    Ok(is_adding)
 }
 
 /// Gives an object all its properties at once if it can, and else assigns one after the other.
