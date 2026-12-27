@@ -333,6 +333,15 @@ impl<'a> Lowerer<'_, 'a> {
         Place::Variable(symbol)
     }
 
+    /// A field of an instance, whose code is `code`.
+    fn field_place(&self, object: &Expression<'a>, code: &str, field: FieldAccess) -> Place {
+        let field = FieldAccess {
+            is_starting: self.is_starting(object),
+            ..field
+        };
+        Place::Field(format!("({code})"), field)
+    }
+
     /// Evaluates the parts of a target once. `later` is evaluated before the assignment.
     pub(super) fn place(
         &mut self,
@@ -358,7 +367,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let object = self.part("object", &it.object, later, out);
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
-                    return Place::Field(format!("({object})"), field);
+                    return self.field_place(&it.object, &object, field);
                 }
                 let (member, name) = (it.node_id.get(), &it.property.name);
                 if let Some(accessor) = self.accessor(assignment, member, &it.object, name) {
@@ -400,7 +409,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(name) = element_name(it)
                     && let Some(field) = self.instance_field(&it.object, name)
                 {
-                    return Place::Field(format!("({object})"), field);
+                    return self.field_place(&it.object, &object, field);
                 }
                 if let Some((list, element)) = self.module.analysis.record(&it.object) {
                     let index = self.record_place(list, &it.expression, later, out);
@@ -454,7 +463,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) =
                     self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
                 {
-                    return Place::Field(format!("({object})"), field);
+                    return self.field_place(&it.object, &object, field);
                 }
                 let (member, name) = (it.node_id.get(), &it.field.name);
                 if let Some(accessor) = self.accessor(assignment, member, &it.object, name) {
