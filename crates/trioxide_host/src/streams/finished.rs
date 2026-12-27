@@ -343,7 +343,7 @@ pub(crate) fn finished_once(stream: &Value, callback: &Value) -> Completion<()> 
 }
 
 /// [`finished`] for any value, which may be a web stream or no stream at all.
-pub(super) fn finished_any(stream: &Value, options: &Value, callback: &Value) -> Completion {
+pub(crate) fn finished_any(stream: &Value, options: &Value, callback: &Value) -> Completion {
     if !is_function(callback) {
         return Err(crate::errors::invalid_type(
             "callback",

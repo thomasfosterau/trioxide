@@ -34,6 +34,27 @@ fn captures() -> Value {
     CAPTURES.with(Clone::clone)
 }
 
+/// `EventEmitter.errorMonitor`.
+#[cfg(feature = "dgram")]
+pub(crate) fn error_monitor() -> Value {
+    ERROR_MONITOR.with(Clone::clone)
+}
+
+/// Calls a listener once a signal aborts, until what this returns is disposed of.
+#[cfg(any(feature = "child_process", feature = "dgram", feature = "readline"))]
+pub(crate) fn on_abort(signal: &Value, listener: Value) -> Completion {
+    let class = class()?.into();
+    js::Method::member(&class, js::site!("addAbortListener"))?
+        .call(&[signal.clone(), listener], "EventEmitter.addAbortListener")
+}
+
+/// `value[Symbol.dispose]()`.
+#[cfg(any(feature = "child_process", feature = "dgram", feature = "readline"))]
+pub(crate) fn dispose(value: &Value) -> Completion {
+    let dispose = js::get_v(value, &Symbol::dispose().into())?;
+    js::call(&dispose, value, &[])
+}
+
 /// `emitter._events`.
 macro_rules! events_of {
     ($emitter:expr) => {

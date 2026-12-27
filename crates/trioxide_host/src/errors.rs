@@ -262,6 +262,13 @@ pub(crate) fn abort_error(cause: Option<&Value>) -> Completion {
     js::evaluate_new(&class, &given, "AbortError")
 }
 
+/// A new `AbortError` with a message.
+#[cfg(feature = "readline")]
+pub(crate) fn abort_error_saying(message: &str) -> Completion {
+    let class = js::get_v_at(&exports_object()?.into(), js::site!("AbortError"))?;
+    js::evaluate_new(&class, &[message.into()], "AbortError")
+}
+
 /// `codedError(Base, code, message)`: a new error of the class with a code, which its stack shows
 /// after its name.
 fn coded(call: &Call<'_>) -> Completion {

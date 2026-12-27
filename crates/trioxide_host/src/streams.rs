@@ -21,13 +21,27 @@ use trioxide_ecma::{
 };
 
 pub use self::classes::exports;
+#[cfg(all(
+    any(feature = "process_input", feature = "worker_stdio"),
+    not(feature = "http1")
+))]
+pub(crate) use self::classes::readable_class;
+#[cfg(any(feature = "compression", feature = "net"))]
+pub(crate) use self::classes::{Class, constructed_by};
+#[cfg(feature = "process_output")]
+pub(crate) use self::classes::{start_writable_side, writable_class};
 #[cfg(not(feature = "http1"))]
 use self::state::ReadableState;
 use self::state::WritableState;
 #[cfg(feature = "net")]
 pub(crate) use self::{
-    classes::{Class, constructed_by, duplex, start_duplex},
+    classes::{duplex, start_duplex},
     readable::{pause, resume},
+};
+#[cfg(feature = "compression")]
+pub(crate) use self::{
+    classes::{start_transform, transform},
+    finished::finished_any,
 };
 use crate::{
     buffer,

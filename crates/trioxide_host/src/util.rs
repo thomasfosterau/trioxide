@@ -13,10 +13,13 @@ mod style;
 mod system_errors;
 pub(crate) mod types;
 
-pub use colors::{color_depths, colors};
+pub use colors::colors;
+#[cfg(feature = "terminal")]
+pub(crate) use colors::define_depths;
 pub use comparisons::comparisons;
 pub use deprecate::deprecates;
-pub use parse_env::parse_envs;
+#[cfg(feature = "env_file")]
+pub(crate) use parse_env::variables;
 use trioxide_ecma::{self as js, Attributes, Call, Completion, JsString, Object, Value};
 pub use types::{all_types, types};
 

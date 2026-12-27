@@ -2,7 +2,7 @@
 
 use std::io::ErrorKind;
 
-use trioxide_ecma::{Call, Completion, Value};
+use trioxide_ecma::Value;
 
 use crate::failure::failure;
 
@@ -10,14 +10,18 @@ fn unsupported() -> Value {
     failure(&ErrorKind::Unsupported.into())
 }
 
-/// Returns an error.
-pub fn take_descriptors(_: &Call<'_>) -> Completion {
-    Ok(unsupported())
-}
+#[cfg(feature = "ipc")]
+pub(crate) fn expect_descriptors(_: u32) {}
 
-/// Returns an error.
-pub fn write_with(_: &Call<'_>) -> Completion {
-    Ok(unsupported())
+#[cfg(feature = "ipc")]
+#[expect(clippy::unnecessary_wraps, reason = "as where sockets can go")]
+pub(crate) fn send_with(
+    stream: u32,
+    bytes: Vec<u8>,
+    _: &Value,
+    written: impl FnOnce() -> Value,
+) -> trioxide_ecma::Completion<bool> {
+    Ok(super::send(stream, bytes, written))
 }
 
 pub(crate) fn hold(_: u32) -> Value {

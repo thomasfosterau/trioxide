@@ -1456,7 +1456,7 @@ impl Object {
 
     /// What a private field holds, if the object has it and it is one.
     #[inline]
-    pub(crate) fn private_field(&self, name: &PrivateName) -> Option<Value> {
+    pub fn private_field(&self, name: &PrivateName) -> Option<Value> {
         let rare = self.0.rare.get()?.borrow();
         if let Some(value) = rare.class.as_ref().and_then(|it| it.field(name)) {
             return Some(value.clone());
@@ -1527,6 +1527,11 @@ impl Object {
                 None => rare.private.push((name.clone(), element)),
             },
         );
+    }
+
+    /// Adds or replaces a private field, for the classes of a library.
+    pub fn set_private_field(&self, name: &PrivateName, value: Value) {
+        self.set_private_element(name, PrivateElement::Field(value));
     }
 
     /// The array's length, if all of its elements are in one list.

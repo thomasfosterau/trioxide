@@ -92,24 +92,6 @@ impl js::EventSource for Reactor {
     }
 }
 
-/// Does what takes long here, or on another thread if `done` is a function. What comes of it
-/// then is an event that calls that.
-#[cfg(any(feature = "codec", feature = "crypto"))]
-pub(crate) fn run<T: Send + 'static>(
-    done: &Value,
-    work: impl FnOnce() -> T + Send + 'static,
-    finish: impl FnOnce(T) -> Value + 'static,
-) -> Value {
-    if done.as_callable().is_none() {
-        return finish(work());
-    }
-    let done = done.clone();
-    perform("FSREQCALLBACK", work, move |outcome| {
-        js::call(&done, &Value::Undefined, &[finish(outcome)])
-    });
-    Value::Undefined
-}
-
 /// Does what takes long on another thread. `finish` gets what comes of it in an event, in the
 /// async context of now. `kind` is what `async_hooks` calls it.
 #[cfg(any(feature = "codec", feature = "crypto", feature = "dns", feature = "fs"))]

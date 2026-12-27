@@ -54,10 +54,14 @@ fn required(call: &Call<'_>) -> Completion {
     required_part(&js::to_string(call.borrowed(0))?, &api)
 }
 
-/// The functions that add and find parts, and the map of Node's modules that something in the
-/// program requires, for `process.getBuiltinModule`.
-pub fn exports(_: &Call<'_>) -> Completion {
-    let exports = crate::exports!({
+/// The map of Node's modules that something in the program requires, for
+/// `process.getBuiltinModule`.
+pub(crate) fn built_in_modules() -> Completion {
+    js::get_v_at(&exports_object()?.into(), js::site!("builtInModules"))
+}
+
+fn exports_object() -> Completion<Object> {
+    Ok(crate::exports!({
         let exports = Object::new();
         exports.define_functions(&[
             ("provide", 2, provide),
@@ -67,6 +71,10 @@ pub fn exports(_: &Call<'_>) -> Completion {
         let map = js::evaluate_new(&js::host_global_at(js::site!("Map"))?, &[], "Map")?;
         exports.define_value("builtInModules", map, Attributes::ALL);
         exports
-    });
-    Ok(exports.into())
+    }))
+}
+
+/// The functions that add and find parts, and that map.
+pub fn exports(_: &Call<'_>) -> Completion {
+    Ok(exports_object()?.into())
 }

@@ -1,4 +1,4 @@
-//! `native:mailbox`: the queues of message ports whose other end is on another thread.
+//! The queues of message ports whose other end is on another thread.
 //!
 //! A mailbox has a number, which is what the rest goes by: a port moves to another thread by
 //! telling it the numbers of its own mailbox and of its peer's. One belongs to the thread that has
@@ -7,19 +7,24 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
+    rc::Rc,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
-use trioxide_ecma::{self as js, Call, Completion, Inbox, Message, Value};
+use trioxide_ecma::{self as js, Completion, Inbox, Message, Value};
 
-type Id = u32;
+/// The number of a mailbox.
+pub(crate) type Id = u32;
+
+/// What to call when a message comes.
+type Reader = Rc<dyn Fn() -> Completion<()>>;
 
 /// What waits in a mailbox.
 enum Letter {
     Message {
         message: Message,
         /// The mailboxes and peers of the ports in it, for when it's never read.
-        ports: Vec<Id>,
+        ports: Vec<(Id, Id)>,
     },
     /// The other end was closed.
     Closed,
@@ -45,7 +50,7 @@ static MAILBOXES: LazyLock<Mutex<Mailboxes>> = LazyLock::new(Mutex::default);
 
 thread_local! {
     /// What to call when a message comes, for each mailbox this thread has open.
-    static READERS: RefCell<HashMap<Id, Value>> = RefCell::default();
+    static READERS: RefCell<HashMap<Id, Reader>> = RefCell::default();
 }
 
 fn mailboxes() -> MutexGuard<'static, Mailboxes> {
@@ -79,7 +84,7 @@ impl Mailboxes {
     /// Closes the ports in a letter that no one will read.
     fn discard(&mut self, letter: Letter) {
         if let Letter::Message { ports, .. } = letter {
-            for &[own, other] in ports.as_chunks::<2>().0 {
+            for (own, other) in ports {
                 self.close(own);
                 self.post(other, Letter::Closed);
             }
@@ -97,14 +102,14 @@ impl Mailboxes {
 
 /// Tells the port that a letter came, unless it moved away since.
 fn arrived(id: Id) -> Completion {
-    match READERS.with_borrow(|readers| readers.get(&id).cloned()) {
-        Some(reader) => js::call(&reader, &Value::Undefined, &[]),
-        None => Ok(Value::Undefined),
+    if let Some(reader) = READERS.with_borrow(|readers| readers.get(&id).cloned()) {
+        reader()?;
     }
+    Ok(Value::Undefined)
 }
 
 /// Closes what this thread still has open, as it ends.
-#[cfg(feature = "threads")]
+#[cfg(feature = "worker_threads")]
 pub(crate) fn close_all() {
     let ids: Vec<Id> = READERS.with_borrow_mut(|readers| readers.drain().map(|it| it.0).collect());
     let mut mailboxes = mailboxes();
@@ -120,96 +125,72 @@ pub(crate) fn close_all() {
     }
 }
 
-fn id(call: &Call<'_>, index: usize) -> Completion<Id> {
-    js::to_uint32(&call.argument(index))
+/// The number of a new mailbox.
+pub(crate) fn create() -> Id {
+    mailboxes().create()
 }
 
-/// `create_mailbox()`: the number of a new mailbox.
-pub fn create_mailbox(_: &Call<'_>) -> Completion {
-    Ok(mailboxes().create().into())
-}
-
-/// `open_mailbox(id, peer, callback)`: makes this thread the one that reads a mailbox. It calls
-/// back for each message that comes from now on. `peer` is where a port sends its messages.
-pub fn open_mailbox(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
-    let peer = match call.argument(1) {
-        Value::Undefined => None,
-        peer => Some(js::to_uint32(&peer)?),
-    };
-    let reader = js::inbox();
+/// Makes this thread the one that reads a mailbox, and calls back for each message that comes from
+/// now on. `peer` is where a port sends its messages.
+pub(crate) fn open(id: Id, peer: Option<Id>, reader: impl Fn() -> Completion<()> + 'static) {
+    let inbox = js::inbox();
     if let Some(mailbox) = mailboxes().open.get_mut(&id) {
-        mailbox.reader = Some(reader);
+        mailbox.reader = Some(inbox);
         mailbox.peer = peer;
     }
-    READERS.with_borrow_mut(|readers| readers.insert(id, call.argument(2)));
-    Ok(Value::Undefined)
+    READERS.with_borrow_mut(|readers| readers.insert(id, Rc::new(reader)));
 }
 
-/// `leave_mailbox(id)`: stops reading a mailbox, for another thread to open it.
-pub fn leave_mailbox(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
+/// Stops reading a mailbox, for another thread to open it.
+pub(crate) fn leave(id: Id) {
     if let Some(mailbox) = mailboxes().open.get_mut(&id) {
         mailbox.reader = None;
     }
     let reader = READERS.with_borrow_mut(|readers| readers.remove(&id));
     drop(reader);
-    Ok(Value::Undefined)
 }
 
-/// `close_mailbox(id)`: the messages in it, and those that will come, are lost.
-pub fn close_mailbox(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
+/// Closes a mailbox: the messages in it, and those that will come, are lost.
+pub(crate) fn close(id: Id) {
     let reader = READERS.with_borrow_mut(|readers| readers.remove(&id));
     drop(reader);
     mailboxes().close(id);
-    Ok(Value::Undefined)
 }
 
-fn message(call: &Call<'_>) -> Completion<Letter> {
+fn letter(value: &Value, ports: Vec<(Id, Id)>) -> Completion<Letter> {
     // What a worker wrote before it sent this gets to its parent first.
     js::flush_output();
-    let ports = js::iterable_to_list(&call.argument(2), "")?;
-    Ok(Letter::Message {
-        message: js::pack(&call.argument(1))?,
-        ports: ports.iter().map(js::to_uint32).collect::<Completion<_>>()?,
-    })
+    let message = js::pack(value)?;
+    Ok(Letter::Message { message, ports })
 }
 
-/// `post_message(id, value, ports)`: sends something that was cloned already, and that nothing
-/// uses any more. `ports` has the mailbox and the peer of each port in it.
-pub fn post_message(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
-    let letter = message(call)?;
+/// Sends something that was cloned already, and that nothing uses any more. `ports` has the mailbox
+/// and the peer of each port in it.
+pub(crate) fn post(id: Id, value: &Value, ports: Vec<(Id, Id)>) -> Completion<()> {
+    let letter = letter(value, ports)?;
     mailboxes().post(id, letter);
-    Ok(Value::Undefined)
+    Ok(())
 }
 
-/// `post_closed(id)`: says that the port that sent messages to this mailbox was closed.
-pub fn post_closed(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
+/// Says that the port that sent messages to this mailbox was closed.
+pub(crate) fn post_closed(id: Id) {
     mailboxes().post(id, Letter::Closed);
-    Ok(Value::Undefined)
 }
 
-/// `count_messages(id)`: how many letters are in a mailbox.
-pub fn count_messages(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
-    let count = mailboxes().open.get(&id).map_or(0, |it| it.letters.len());
-    Ok(count.into())
+/// How many letters are in a mailbox.
+pub(crate) fn count(id: Id) -> usize {
+    mailboxes().open.get(&id).map_or(0, |it| it.letters.len())
 }
 
-/// `is_closed_next(id)`: whether the next letter says that the other end was closed.
-pub fn is_closed_next(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
+/// Whether the next letter says that the other end was closed.
+pub(crate) fn is_closed_next(id: Id) -> bool {
     let mailboxes = mailboxes();
     let next = mailboxes.open.get(&id).and_then(|it| it.letters.front());
-    Ok(matches!(next, Some(Letter::Closed)).into())
+    matches!(next, Some(Letter::Closed))
 }
 
-/// `take_message(id)`: the value of the next letter.
-pub fn take_message(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
+/// The value of the next letter.
+pub(crate) fn take(id: Id) -> Completion {
     let letter = mailboxes()
         .open
         .get_mut(&id)
@@ -220,38 +201,30 @@ pub fn take_message(call: &Call<'_>) -> Completion {
     }
 }
 
-/// `join_group(name, id)`: gives a mailbox what is broadcast to `name`, until it's closed with
-/// `leave_group`.
-pub fn join_group(call: &Call<'_>) -> Completion {
-    let name = js::to_string(&call.argument(0))?.to_string();
-    let id = id(call, 1)?;
-    mailboxes().groups.entry(name).or_default().push(id);
-    Ok(Value::Undefined)
+/// Gives a mailbox what is broadcast to `name`, until it leaves the group.
+pub(crate) fn join_group(name: &str, id: Id) {
+    let mut mailboxes = mailboxes();
+    mailboxes.groups.entry(name.into()).or_default().push(id);
 }
 
-/// `leave_group(name, id)`.
-pub fn leave_group(call: &Call<'_>) -> Completion {
-    let name = js::to_string(&call.argument(0))?.to_string();
-    let id = id(call, 1)?;
+/// Stops what [`join_group`] started.
+pub(crate) fn leave_group(name: &str, id: Id) {
     let mut mailboxes = mailboxes();
-    if let Some(group) = mailboxes.groups.get_mut(&name) {
+    if let Some(group) = mailboxes.groups.get_mut(name) {
         group.retain(|own| *own != id);
         if group.is_empty() {
-            mailboxes.groups.remove(&name);
+            mailboxes.groups.remove(name);
         }
     }
-    Ok(Value::Undefined)
 }
 
-/// `broadcast(id, value, ports, name)`: sends a message to every mailbox of a group but `id`.
-pub fn broadcast(call: &Call<'_>) -> Completion {
-    let id = id(call, 0)?;
-    let Letter::Message { message, .. } = message(call)? else {
-        return Ok(Value::Undefined);
+/// Sends a message to every mailbox of a group but `id`.
+pub(crate) fn broadcast(id: Id, value: &Value, name: &str) -> Completion<()> {
+    let Letter::Message { message, .. } = letter(value, Vec::new())? else {
+        return Ok(());
     };
-    let name = js::to_string(&call.argument(3))?.to_string();
     let mut mailboxes = mailboxes();
-    let group = mailboxes.groups.get(&name).cloned().unwrap_or_default();
+    let group = mailboxes.groups.get(name).cloned().unwrap_or_default();
     for member in group.into_iter().filter(|member| *member != id) {
         let letter = Letter::Message {
             message: message.clone(),
@@ -259,10 +232,5 @@ pub fn broadcast(call: &Call<'_>) -> Completion {
         };
         mailboxes.post(member, letter);
     }
-    Ok(Value::Undefined)
-}
-
-/// `has_threads()`: whether the program can have more than one.
-pub fn has_threads(_: &Call<'_>) -> Completion {
-    Ok(js::has_workers().into())
+    Ok(())
 }

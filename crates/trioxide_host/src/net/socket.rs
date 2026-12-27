@@ -294,14 +294,15 @@ pub(crate) fn has_pending(socket: &Value) -> Completion<bool> {
     Ok(handle != 0 && tcp::has_pending(handle))
 }
 
-/// `_descriptorOf(socket)`: its descriptor, for another program, or -1.
-pub(super) fn descriptor_of(call: &Call<'_>) -> Completion {
-    let state = state_of!(call.borrowed(0));
+/// The descriptor of a socket, for another program, or -1.
+#[cfg(feature = "child_process")]
+pub(crate) fn descriptor(socket: &Value) -> Completion<i32> {
+    let state = state_of!(socket);
     let handle = state.map_or(0, |state| state.handle.get());
     Ok(if handle == 0 {
-        (-1).into()
+        -1
     } else {
-        tcp::descriptor(handle).into()
+        tcp::descriptor(handle)
     })
 }
 
@@ -339,11 +340,11 @@ pub(crate) fn write_bytes(socket: &Value, bytes: Vec<u8>, callback: &Value) -> C
     send(socket, &state, bytes, callback)
 }
 
-/// `_detach(socket)`: leaves its connection to another process.
-pub(super) fn detach(call: &Call<'_>) -> Completion {
-    let socket = call.borrowed(0);
+/// Leaves the connection of a socket to another process.
+#[cfg(feature = "ipc_handles")]
+pub(crate) fn detach(socket: &Value) -> Completion<()> {
     let Some(state) = state_of!(socket) else {
-        return Ok(Value::Undefined);
+        return Ok(());
     };
     names(&state)?;
     stop_reading(&state);
@@ -355,12 +356,13 @@ pub(super) fn detach(call: &Call<'_>) -> Completion {
         servers::count(&server, -1.0)?;
         state.link_value(|it| &it.server, Value::Undefined);
     }
-    Ok(Value::Undefined)
+    Ok(())
 }
 
-/// `_socketOf(native)`: the socket of a connection that another process had.
-pub(super) fn socket_of(call: &Call<'_>) -> Completion {
-    let handle = opened(&crate::handles::id_of(call.borrowed(0))?)?;
+/// The socket of a connection that another process had.
+#[cfg(feature = "ipc_handles")]
+pub(crate) fn socket_of(native: &Value) -> Completion {
+    let handle = opened(&crate::handles::id_of(native)?)?;
     let keys = js::literal![
         js::key!("handle"),
         js::key!("readable"),

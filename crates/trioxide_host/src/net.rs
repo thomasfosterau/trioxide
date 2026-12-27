@@ -10,12 +10,19 @@ mod state;
 
 #[cfg(any(feature = "http1", feature = "tls"))]
 pub(crate) use self::servers::start as start_server;
+#[cfg(feature = "cluster")]
+pub(crate) use self::servers::{At, accept_by, bind, hold_descriptor, pass_on};
 #[cfg(feature = "http1_client")]
 pub(crate) use self::socket::{can_consume, connect_by, has_pending};
 #[cfg(feature = "http1")]
 pub(crate) use self::{
     servers::close as close_server,
     socket::{consume_with, hold_reading as stop_reading, read_on},
+};
+#[cfg(feature = "ipc_handles")]
+pub(crate) use self::{
+    servers::hold,
+    socket::{detach, socket_of},
 };
 use std::{cell::OnceCell, rc::Rc};
 
@@ -55,13 +62,18 @@ fn classes() -> Completion<Rc<Classes>> {
 }
 
 /// `Socket`.
-#[cfg(feature = "tls")]
+#[cfg(any(
+    feature = "child_process",
+    feature = "ipc_handles",
+    feature = "terminal",
+    feature = "tls"
+))]
 pub(crate) fn socket() -> Completion<Object> {
     Ok(classes()?.socket.constructor.clone())
 }
 
 /// `Server`.
-#[cfg(any(feature = "http1", feature = "tls"))]
+#[cfg(any(feature = "http1", feature = "ipc_handles", feature = "tls"))]
 pub(crate) fn server() -> Completion<Object> {
     Ok(classes()?.server.constructor.clone())
 }
@@ -260,19 +272,11 @@ pub fn internals(_: &Call<'_>) -> Completion {
         let consume = socket::CONSUME.with(Clone::clone);
         exports.define_value("kConsume", consume, Attributes::ALL);
         exports.define_functions(&[
-            ("_acceptWith", 2, servers::accept_with),
-            ("_bind", 4, servers::bind),
             ("_consume", 2, socket::consume),
-            ("_descriptorOf", 1, socket::descriptor_of),
-            ("_detach", 1, socket::detach),
             ("_hasPending", 1, socket::has_pending_of),
-            ("_hold", 1, servers::hold),
-            ("_holdDescriptor", 2, servers::hold_descriptor_of),
             ("_normalize", 1, normalize_list),
-            ("_passOn", 1, servers::pass_on),
             ("_putOnTopOf", 2, socket::put_on_top_of),
             ("_refresh", 1, socket::refresh_socket),
-            ("_socketOf", 1, socket::socket_of),
             ("_startReading", 1, socket::start_reading_of),
             ("_stopReading", 1, socket::stop_reading_of),
         ]);

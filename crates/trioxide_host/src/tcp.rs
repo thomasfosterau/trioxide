@@ -38,8 +38,9 @@ use tokio::{
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
 pub use for_fetch::{addresses, connect_socket, find_addresses, stay_open};
+#[cfg(feature = "ipc")]
+pub(crate) use passing::{expect_descriptors, send_with};
 pub(crate) use passing::{hold, hold_bound, hold_path, listen_held, open_held};
-pub use passing::{take_descriptors, write_with};
 
 use crate::{buffer, failure::failure, held, reactor::reactor};
 
@@ -360,12 +361,15 @@ pub(crate) fn cancel(attempt: u32) {
 
 /// `open(descriptor)`: a stream for a descriptor that is open, or an error.
 pub fn open(call: &Call<'_>) -> Completion {
-    let descriptor = js::to_int32(&call.argument(0))?;
+    Ok(open_descriptor(js::to_int32(&call.argument(0))?))
+}
+
+pub(crate) fn open_descriptor(descriptor: i32) -> Value {
     let _guard = reactor().runtime.enter();
-    Ok(match Connection::of_descriptor(descriptor) {
+    match Connection::of_descriptor(descriptor) {
         Ok(connection) => sockets().insert_stream(connection, None).into(),
         Err(error) => failure(&error),
-    })
+    }
 }
 
 /// The number of a stream's descriptor, or -1.

@@ -1,10 +1,8 @@
-//! `native:udp`: UDP sockets on Tokio, for `node:dgram`.
-//!
-//! Sockets are numbers here, as in `native:tcp`.
+//! UDP sockets on Tokio, for `node:dgram`. Their errors are lists of a code and its number.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     io::{self, ErrorKind},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
     rc::Rc,
@@ -15,16 +13,17 @@ use tokio::{
     net::UdpSocket,
     task::{AbortHandle, yield_now},
 };
-use trioxide_ecma::{self as js, Call, Completion, Value};
+use trioxide_ecma::{self as js, Value};
 
-pub use passing::{bind_held, hold, hold_bound};
+pub(crate) use passing::{bind_held, hold, hold_bound};
 
 use crate::{buffer, failure::failure, reactor::reactor};
 
 /// The largest packet.
 const PACKET_SIZE: usize = 1 << 16;
 
-struct Own {
+/// A socket of the system's.
+pub(crate) struct Handle {
     socket: UdpSocket,
     is_referenced: Cell<bool>,
     packets: RefCell<VecDeque<Packet>>,
@@ -39,20 +38,34 @@ struct Packet {
     sent: Value,
 }
 
-thread_local! {
-    static SOCKETS: RefCell<HashMap<u32, Rc<Own>>> = RefCell::default();
-    static LAST_ID: Cell<u32> = const { Cell::new(0) };
+/// Something, or an error.
+pub(crate) type Outcome<T> = Result<T, Value>;
+
+fn outcome<T>(result: io::Result<T>) -> Outcome<T> {
+    result.map_err(|error| failure(&error))
 }
 
-fn find(call: &Call<'_>) -> Completion<Result<Rc<Own>, io::Error>> {
-    let id = js::to_uint32(&call.argument(0))?;
-    let own = SOCKETS.with_borrow(|sockets| sockets.get(&id).cloned());
-    Ok(own.ok_or_else(|| io::Error::from_raw_os_error(9)))
+/// The error for a socket that isn't open.
+pub(crate) fn not_open() -> Value {
+    failure(&io::Error::from_raw_os_error(9))
 }
 
-/// 0, or an error.
-fn outcome(result: io::Result<()>) -> Value {
-    result.map_or_else(|error| failure(&error), |()| 0.into())
+/// The error for a descriptor of something else.
+pub(crate) fn not_valid() -> Value {
+    failure(&ErrorKind::InvalidInput.into())
+}
+
+/// Where a packet goes, or a socket is. There may be no such port.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place<'t> {
+    pub(crate) ip: &'t str,
+    pub(crate) port: Option<u16>,
+}
+
+impl Place<'_> {
+    fn address(self) -> io::Result<SocketAddr> {
+        address(self.ip, self.port.ok_or(ErrorKind::InvalidInput)?)
+    }
 }
 
 /// The number of a network interface, given that or its name.
@@ -81,43 +94,31 @@ fn address(text: &str, port: u16) -> io::Result<SocketAddr> {
     }
 }
 
-fn argument_address(call: &Call<'_>, index: usize) -> Completion<io::Result<SocketAddr>> {
-    let port = u16::try_from(crate::size(call, index + 1, 0)?);
-    let text = crate::text(call, index)?.to_string();
-    Ok(match port {
-        Ok(port) => address(&text, port),
-        Err(_) => Err(ErrorKind::InvalidInput.into()),
-    })
+/// How to bind a socket.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sharing {
+    pub(crate) reuses_address: bool,
+    pub(crate) reuses_port: bool,
+    pub(crate) is_only_v6: bool,
 }
 
-/// `bind(ip, port, reusesAddress, reusesPort, isOnlyV6)`: a socket, or an error.
-pub fn bind(call: &Call<'_>) -> Completion {
-    let at = argument_address(call, 0)?;
-    let [reuses_address, reuses_port, is_only_v6] =
-        [2, 3, 4].map(|index| js::to_boolean(&call.argument(index)));
+/// A new socket at an address.
+pub(crate) fn bind(at: Place<'_>, sharing: Sharing) -> Outcome<Rc<Handle>> {
     let _guard = reactor().runtime.enter();
-    let bound = at.and_then(|at| {
-        let socket = open(at, reuses_address, reuses_port, is_only_v6)?;
-        UdpSocket::from_std(socket.into())
-    });
-    Ok(insert(bound))
+    let bound = at.address().and_then(|at| open(at, sharing));
+    opened(bound.and_then(|socket| UdpSocket::from_std(socket.into())))
 }
 
-fn open(
-    at: SocketAddr,
-    reuses_address: bool,
-    reuses_port: bool,
-    is_only_v6: bool,
-) -> io::Result<Socket> {
+fn open(at: SocketAddr, sharing: Sharing) -> io::Result<Socket> {
     let socket = Socket::new(Domain::for_address(at), Type::DGRAM, None)?;
     socket.set_nonblocking(true)?;
     if at.is_ipv6() {
-        socket.set_only_v6(is_only_v6)?;
+        socket.set_only_v6(sharing.is_only_v6)?;
     }
-    if reuses_address {
+    if sharing.reuses_address {
         socket.set_reuse_address(true)?;
     }
-    if reuses_port {
+    if sharing.reuses_port {
         #[cfg(target_os = "linux")]
         socket.set_reuse_port(true)?;
         #[cfg(not(target_os = "linux"))]
@@ -127,27 +128,23 @@ fn open(
     Ok(socket)
 }
 
-fn insert(bound: io::Result<UdpSocket>) -> Value {
-    let socket = match bound {
-        Ok(socket) => socket,
-        Err(error) => return failure(&error),
-    };
-    let id = LAST_ID.get() + 1;
-    LAST_ID.set(id);
-    let own = Rc::new(Own {
-        socket,
+fn opened(bound: io::Result<UdpSocket>) -> Outcome<Rc<Handle>> {
+    let own = Handle {
+        socket: outcome(bound)?,
         is_referenced: Cell::new(true),
         packets: RefCell::default(),
         tasks: RefCell::default(),
         is_writing: Cell::new(false),
         is_closed: Cell::new(false),
-    });
-    SOCKETS.with_borrow_mut(|sockets| sockets.insert(id, own));
+    };
     reactor().pending.update(|count| count + 1);
-    id.into()
+    Ok(Rc::new(own))
 }
 
-fn describe(at: SocketAddr) -> [Value; 3] {
+/// The address, family and port of an end.
+pub(crate) type Name = [Value; 3];
+
+fn describe(at: SocketAddr) -> Name {
     let scope = match at {
         SocketAddr::V6(at) if at.scope_id() != 0 => format!("%{}", at.scope_id()),
         _ => String::new(),
@@ -159,14 +156,11 @@ fn describe(at: SocketAddr) -> [Value; 3] {
     ]
 }
 
-/// `receive(socket, received)`: calls `received` with each packet and the address, family and port
-/// that it came from, or with `undefined` and an error.
-pub fn receive(call: &Call<'_>) -> Completion {
-    let Ok(own) = find(call)? else {
-        return Ok(Value::Undefined);
-    };
-    let received = js::bind_async_operation(call.argument(1), "UDPWRAP", false);
-    let socket = own.clone();
+/// Calls `received` with each packet and the address, family and port that it came from, or with
+/// `undefined` and an error.
+pub(crate) fn receive(own: &Rc<Handle>, received: Value) {
+    let received = js::bind_async_operation(received, "UDPWRAP", false);
+    let (socket, own) = (own.clone(), own.clone());
     let task = reactor().tasks.spawn_local(async move {
         let mut buffer = vec![0; PACKET_SIZE];
         loop {
@@ -193,36 +187,27 @@ pub fn receive(call: &Call<'_>) -> Completion {
         }
     });
     socket.tasks.borrow_mut().push(task.abort_handle());
-    Ok(Value::Undefined)
 }
 
-/// `send(socket, chunks, ip, port, sent)`: sends a packet, to where the socket is connected if
-/// there is no address. Returns 0, an error, or `undefined` if `sent` is called later, with an
-/// error or nothing.
-pub fn send(call: &Call<'_>) -> Completion {
-    let own = match find(call)? {
-        Ok(own) => own,
-        Err(error) => return Ok(failure(&error)),
-    };
-    let mut bytes = Vec::new();
-    for chunk in js::create_list_from_array_like(&call.argument(1))? {
-        buffer::append(&mut bytes, &chunk, &Value::Undefined);
-    }
-    let to = if call.argument(2).is_undefined() {
-        None
-    } else {
-        match argument_address(call, 2)? {
-            Ok(to) => Some(to),
-            Err(error) => return Ok(failure(&error)),
-        }
+/// Sends a packet, to where the socket is connected if there is no address. If it can't do so now,
+/// it gives nothing and calls `sent` later, with an error or nothing.
+pub(crate) fn send(
+    own: &Rc<Handle>,
+    bytes: Vec<u8>,
+    to: Option<Place<'_>>,
+    sent: Value,
+) -> Option<Outcome<()>> {
+    let to = match to.map(Place::address).transpose() {
+        Ok(to) => to,
+        Err(error) => return Some(Err(failure(&error))),
     };
     if own.packets.borrow().is_empty() {
         match own.attempt(&bytes, to) {
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            result => return Ok(outcome(result)),
+            result => return Some(outcome(result)),
         }
     }
-    let sent = js::bind_async_operation(call.argument(4), "UDPSENDWRAP", true);
+    let sent = js::bind_async_operation(sent, "UDPSENDWRAP", true);
     own.packets
         .borrow_mut()
         .push_back(Packet { bytes, to, sent });
@@ -234,10 +219,10 @@ pub fn send(call: &Call<'_>) -> Completion {
         });
         own.tasks.borrow_mut().push(task.abort_handle());
     }
-    Ok(Value::Undefined)
+    None
 }
 
-impl Own {
+impl Handle {
     fn attempt(&self, bytes: &[u8], to: Option<SocketAddr>) -> io::Result<()> {
         match to {
             Some(to) => self.socket.try_send_to(bytes, to),
@@ -266,86 +251,132 @@ impl Own {
     }
 }
 
-/// `queued(socket)`: how many bytes and packets still wait to be sent.
-pub fn queued(call: &Call<'_>) -> Completion {
-    let (mut size, mut count) = (0, 0);
-    if let Ok(own) = find(call)? {
-        let packets = own.packets.borrow();
-        size = packets.iter().map(|packet| packet.bytes.len()).sum();
-        count = packets.len();
+/// An option of a socket.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Setting<'t> {
+    Broadcast(bool),
+    Loopback(bool),
+    Interface(&'t str),
+    Ttl(i32),
+    MulticastTtl(i32),
+}
+
+impl Handle {
+    /// How many bytes and packets still wait to be sent.
+    pub(crate) fn queued(&self) -> [usize; 2] {
+        let packets = self.packets.borrow();
+        let size = packets.iter().map(|packet| packet.bytes.len()).sum();
+        [size, packets.len()]
     }
-    Ok(js::create_array_from_list([size.into(), count.into()]).into())
-}
 
-/// `connect(socket, ip, port)`: makes it only talk to one address, or to any if there is none.
-/// Returns 0 or an error.
-pub fn connect(call: &Call<'_>) -> Completion {
-    let own = match find(call)? {
-        Ok(own) => own,
-        Err(error) => return Ok(failure(&error)),
-    };
-    let result = if call.argument(1).is_undefined() {
-        #[cfg(unix)]
-        {
-            rustix::net::connect_unspec(&own.socket).map_err(io::Error::from)
-        }
-        #[cfg(not(unix))]
-        Err(ErrorKind::Unsupported.into())
-    } else {
-        let to = argument_address(call, 1)?;
-        to.and_then(|to| SockRef::from(&own.socket).connect(&to.into()))
-    };
-    Ok(outcome(result))
-}
-
-/// `addresses(socket)`: its own address, family and port, and those it's connected to.
-pub fn addresses(call: &Call<'_>) -> Completion {
-    let Ok(own) = find(call)? else {
-        return Ok(Value::Undefined);
-    };
-    let local = own.socket.local_addr().ok();
-    let peer = own.socket.peer_addr().ok();
-    let list = [local, peer]
-        .into_iter()
-        .flatten()
-        .flat_map(describe)
-        .collect::<Vec<_>>();
-    Ok(js::create_array_from_list(list).into())
-}
-
-/// `set_option(socket, name, value)`: returns 0 or an error.
-pub fn set_option(call: &Call<'_>) -> Completion {
-    let own = match find(call)? {
-        Ok(own) => own,
-        Err(error) => return Ok(failure(&error)),
-    };
-    let name = crate::text(call, 1)?.to_string();
-    let value = call.argument(2);
-    let is_v4 = own.socket.local_addr().is_ok_and(|at| at.is_ipv4());
-    let socket = SockRef::from(&own.socket);
-    let is_on = js::to_boolean(&value);
-    let result = match (name.as_str(), is_v4) {
-        ("broadcast", _) => socket.set_broadcast(is_on),
-        ("loopback", true) => socket.set_multicast_loop_v4(is_on),
-        ("loopback", false) => socket.set_multicast_loop_v6(is_on),
-        ("interface", _) => set_interface(&socket, &js::to_string(&value)?.to_string(), is_v4),
-        _ => {
-            let count = js::to_int32(&value)?;
-            let least = i32::from(name == "ttl");
-            match u32::try_from(count) {
-                Ok(count) if (least..=255).contains(&count.cast_signed()) => {
-                    match (&*name, is_v4) {
-                        ("ttl", true) => socket.set_ttl_v4(count),
-                        ("ttl", false) => socket.set_unicast_hops_v6(count),
-                        (_, true) => socket.set_multicast_ttl_v4(count),
-                        (_, false) => socket.set_multicast_hops_v6(count),
-                    }
-                }
-                _ => Err(ErrorKind::InvalidInput.into()),
+    /// Makes it only talk to one address, or to any if there is none.
+    pub(crate) fn connect(&self, to: Option<Place<'_>>) -> Outcome<()> {
+        outcome(if let Some(to) = to {
+            let connect = |to: SocketAddr| SockRef::from(&self.socket).connect(&to.into());
+            to.address().and_then(connect)
+        } else {
+            #[cfg(unix)]
+            {
+                rustix::net::connect_unspec(&self.socket).map_err(io::Error::from)
             }
+            #[cfg(not(unix))]
+            Err(ErrorKind::Unsupported.into())
+        })
+    }
+
+    pub(crate) fn local(&self) -> Option<Name> {
+        self.socket.local_addr().ok().map(describe)
+    }
+
+    /// The end that it's connected to.
+    pub(crate) fn peer(&self) -> Option<Name> {
+        self.socket.peer_addr().ok().map(describe)
+    }
+
+    pub(crate) fn set(&self, setting: Setting<'_>) -> Outcome<()> {
+        let is_v4 = self.socket.local_addr().is_ok_and(|at| at.is_ipv4());
+        let socket = SockRef::from(&self.socket);
+        let count = |count: i32, least: u32| {
+            let count = u32::try_from(count).ok();
+            let count = count.filter(|count| (least..=255).contains(count));
+            count.ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))
+        };
+        outcome(match setting {
+            Setting::Broadcast(is_on) => socket.set_broadcast(is_on),
+            Setting::Loopback(is_on) if is_v4 => socket.set_multicast_loop_v4(is_on),
+            Setting::Loopback(is_on) => socket.set_multicast_loop_v6(is_on),
+            Setting::Interface(name) => set_interface(&socket, name, is_v4),
+            Setting::Ttl(ttl) => count(ttl, 1).and_then(|ttl| {
+                if is_v4 {
+                    socket.set_ttl_v4(ttl)
+                } else {
+                    socket.set_unicast_hops_v6(ttl)
+                }
+            }),
+            Setting::MulticastTtl(ttl) => count(ttl, 0).and_then(|ttl| {
+                if is_v4 {
+                    socket.set_multicast_ttl_v4(ttl)
+                } else {
+                    socket.set_multicast_hops_v6(ttl)
+                }
+            }),
+        })
+    }
+
+    /// Sets the size of what the system keeps for the socket, unless it's 0. Returns the size.
+    pub(crate) fn buffer_size(&self, size: usize, is_receiving: bool) -> Outcome<usize> {
+        let socket = SockRef::from(&self.socket);
+        outcome(match (is_receiving, size) {
+            (true, 0) => socket.recv_buffer_size(),
+            (false, 0) => socket.send_buffer_size(),
+            (true, size) => socket.set_recv_buffer_size(size).map(|()| size),
+            (false, size) => socket.set_send_buffer_size(size).map(|()| size),
+        })
+    }
+
+    /// Joins or leaves a multicast group through an interface, for the packets of one source if
+    /// that's given.
+    pub(crate) fn change_membership(
+        &self,
+        is_joining: bool,
+        group: &str,
+        through: &str,
+        source: Option<&str>,
+    ) -> Outcome<()> {
+        let socket = SockRef::from(&self.socket);
+        outcome(change_membership(
+            &socket, is_joining, group, through, source,
+        ))
+    }
+
+    /// Says whether it keeps the program running.
+    pub(crate) fn refer(&self, wanted: bool) {
+        let pending = &reactor().pending;
+        match (self.is_referenced.replace(wanted), wanted) {
+            (false, true) => pending.update(|count| count + 1),
+            (true, false) => pending.update(|count| count - 1),
+            _ => {}
         }
-    };
-    Ok(outcome(result))
+    }
+
+    /// Packets that still wait are given up.
+    pub(crate) fn close(&self) {
+        if self.is_closed.replace(true) {
+            return;
+        }
+        for task in self.tasks.take() {
+            task.abort();
+        }
+        let reactor = reactor();
+        if self.is_referenced.get() {
+            reactor.pending.update(|count| count - 1);
+        }
+        for packet in self.packets.take() {
+            reactor.emit(&packet.sent, || {
+                vec![js::create_array_from_list(["ECANCELED".into(), (-125).into()]).into()]
+            });
+        }
+    }
 }
 
 fn set_interface(socket: &Socket, text: &str, is_v4: bool) -> io::Result<()> {
@@ -354,48 +385,6 @@ fn set_interface(socket: &Socket, text: &str, is_v4: bool) -> io::Result<()> {
         SocketAddr::V6(at) if !is_v4 => socket.set_multicast_if_v6(at.scope_id()),
         _ => Err(ErrorKind::InvalidInput.into()),
     }
-}
-
-/// `buffer_size(socket, size, isReceiving)`: sets the size of what the system keeps for the
-/// socket, unless it's 0. Returns the size, or an error.
-pub fn buffer_size(call: &Call<'_>) -> Completion {
-    let own = match find(call)? {
-        Ok(own) => own,
-        Err(error) => return Ok(failure(&error)),
-    };
-    let size = crate::size(call, 1, 0)?;
-    let socket = SockRef::from(&own.socket);
-    let result = match (js::to_boolean(&call.argument(2)), size) {
-        (true, 0) => socket.recv_buffer_size(),
-        (false, 0) => socket.send_buffer_size(),
-        (true, size) => socket.set_recv_buffer_size(size).map(|()| size),
-        (false, size) => socket.set_send_buffer_size(size).map(|()| size),
-    };
-    Ok(result.map_or_else(|error| failure(&error), Value::from))
-}
-
-/// `membership(socket, isJoining, group, interface, source)`: joins or leaves a multicast group,
-/// for the packets of one source if that's given. Returns 0 or an error.
-pub fn membership(call: &Call<'_>) -> Completion {
-    let own = match find(call)? {
-        Ok(own) => own,
-        Err(error) => return Ok(failure(&error)),
-    };
-    let is_joining = js::to_boolean(&call.argument(1));
-    let group = crate::text(call, 2)?.to_string();
-    let through = crate::text(call, 3)?.to_string();
-    let source = match call.argument(4) {
-        Value::Undefined => None,
-        source => Some(js::to_string(&source)?.to_string()),
-    };
-    let socket = SockRef::from(&own.socket);
-    Ok(outcome(change_membership(
-        &socket,
-        is_joining,
-        &group,
-        &through,
-        source.as_deref(),
-    )))
 }
 
 fn change_membership(
@@ -443,91 +432,57 @@ fn change_membership(
     }
 }
 
-/// `reference(socket, isReferenced)`: whether it keeps the program running.
-pub fn reference(call: &Call<'_>) -> Completion {
-    if let Ok(own) = find(call)? {
-        let wanted = js::to_boolean(&call.argument(1));
-        let pending = &reactor().pending;
-        match (own.is_referenced.replace(wanted), wanted) {
-            (false, true) => pending.update(|count| count + 1),
-            (true, false) => pending.update(|count| count - 1),
-            _ => {}
-        }
-    }
-    Ok(Value::Undefined)
-}
-
-/// `close(socket)`. Packets that still wait are given up.
-pub fn close(call: &Call<'_>) -> Completion {
-    let id = js::to_uint32(&call.argument(0))?;
-    let Some(own) = SOCKETS.with_borrow_mut(|sockets| sockets.remove(&id)) else {
-        return Ok(Value::Undefined);
-    };
-    own.is_closed.set(true);
-    for task in own.tasks.take() {
-        task.abort();
-    }
-    let reactor = reactor();
-    if own.is_referenced.get() {
-        reactor.pending.update(|count| count - 1);
-    }
-    for packet in own.packets.take() {
-        reactor.emit(&packet.sent, || {
-            vec![js::create_array_from_list(["ECANCELED".into(), (-125).into()]).into()]
-        });
-    }
-    Ok(Value::Undefined)
-}
-
 #[cfg(not(unix))]
 mod passing {
-    use super::{Call, Completion, ErrorKind, failure};
+    use std::rc::Rc;
+
+    use super::{ErrorKind, Handle, Outcome, Place, Sharing, Value, failure, js};
 
     /// Returns an error: sockets can't go to other processes here.
-    pub fn hold(_: &Call<'_>) -> Completion {
-        Ok(failure(&ErrorKind::Unsupported.into()))
+    pub(crate) fn hold(_: &Handle) -> Option<Value> {
+        None
     }
-    pub use hold as bind_held;
-    pub use hold as hold_bound;
+
+    pub(crate) fn hold_bound(_: Place<'_>, _: Sharing) -> Outcome<Value> {
+        Err(failure(&ErrorKind::Unsupported.into()))
+    }
+
+    pub(crate) fn bind_held(_: &Value) -> js::Completion<Outcome<Rc<Handle>>> {
+        Ok(Err(failure(&ErrorKind::Unsupported.into())))
+    }
 }
 
 #[cfg(unix)]
 mod passing {
-    use std::os::fd::AsFd;
+    use std::{os::fd::AsFd, rc::Rc};
 
     use super::{
-        Call, Completion, ErrorKind, UdpSocket, argument_address, failure, find, insert, io, js,
-        open, reactor,
+        ErrorKind, Handle, Outcome, Place, Sharing, UdpSocket, Value, io, js, open, opened,
+        outcome, reactor,
     };
     use crate::held;
 
-    /// `hold(socket)`: a descriptor of the socket, for another process, or `undefined`.
-    pub fn hold(call: &Call<'_>) -> Completion {
-        let own = find(call)?.ok();
-        let copy = own.and_then(|own| own.socket.as_fd().try_clone_to_owned().ok());
-        Ok(copy.map(held::hold).unwrap_or_default())
+    /// A descriptor of the socket, for another process.
+    pub(crate) fn hold(own: &Handle) -> Option<Value> {
+        let copy = own.socket.as_fd().try_clone_to_owned().ok();
+        copy.map(held::hold)
     }
 
-    /// `hold_bound(ip, port, reusesAddress, isOnlyV6)`: a socket for another process, or an error.
-    pub fn hold_bound(call: &Call<'_>) -> Completion {
-        let at = argument_address(call, 0)?;
-        let [reuses_address, is_only_v6] =
-            [2, 3].map(|index| js::to_boolean(&call.argument(index)));
-        let bound = at.and_then(|at| open(at, reuses_address, false, is_only_v6));
-        Ok(bound.map_or_else(|error| failure(&error), |own| held::hold(own.into())))
+    /// A socket for another process.
+    pub(crate) fn hold_bound(at: Place<'_>, sharing: Sharing) -> Outcome<Value> {
+        let bound = at.address().and_then(|at| open(at, sharing));
+        Ok(held::hold(outcome(bound)?.into()))
     }
 
-    /// `bind_held(held)`: like [`super::bind`], with a socket that has an address.
-    pub fn bind_held(call: &Call<'_>) -> Completion {
-        let own = held::take(&call.argument(0))?;
+    /// Like [`super::bind`], with a socket that has an address, which [`held`] has.
+    pub(crate) fn bind_held(id: &Value) -> js::Completion<Outcome<Rc<Handle>>> {
+        let own = held::take(id)?;
         let _guard = reactor().runtime.enter();
-        let bound = own
-            .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))
-            .and_then(|own| {
-                let socket = std::net::UdpSocket::from(own);
-                socket.set_nonblocking(true)?;
-                UdpSocket::from_std(socket)
-            });
-        Ok(insert(bound))
+        let bound = own.ok_or_else(|| io::Error::from(ErrorKind::InvalidInput));
+        Ok(opened(bound.and_then(|own| {
+            let socket = std::net::UdpSocket::from(own);
+            socket.set_nonblocking(true)?;
+            UdpSocket::from_std(socket)
+        })))
     }
 }

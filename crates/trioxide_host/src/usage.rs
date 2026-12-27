@@ -1,44 +1,153 @@
-//! `native:usage`: the time and memory the program takes.
+//! What `process` says of the time and memory that the program takes.
 
-use trioxide_ecma::{self as js, Call, Completion, Value};
+use trioxide_ecma::{self as js, Call, Completion, ErrorKind, Object, Value};
 
-fn list(values: impl IntoIterator<Item = f64>) -> Value {
-    js::create_array_from_list(values.into_iter().map(Value::from)).into()
+use crate::{
+    common::{get, object},
+    errors::{MAX_SAFE_INTEGER, check_number, check_object, invalid_value},
+    optional::provide_part,
+};
+
+/// The microseconds of an earlier time, which a program gives back.
+fn check_time(previous: &Value, name: &str) -> Completion<f64> {
+    let value = get(previous, name)?;
+    if let Value::Number(time) = &value
+        && (0.0..=MAX_SAFE_INTEGER).contains(&time.get())
+    {
+        return Ok(time.get());
+    }
+    if name == "user" {
+        check_object(previous, "prevValue")?;
+    }
+    let name = format!("prevValue.{name}");
+    let any = f64::INFINITY;
+    check_number(&value, &name, -any, any)?;
+    // The same error as for other values, but in the class of those out of range.
+    let error = invalid_value(&name, &value, "is invalid");
+    let message = js::to_string(&get(error.value(), "message")?)?.to_string();
+    Err(js::coded_error(
+        ErrorKind::Range,
+        "ERR_INVALID_ARG_VALUE",
+        &message,
+    ))
 }
 
-/// `resources()`: what the process has used, in the order of `process.resourceUsage()`.
-pub fn resources(_: &Call<'_>) -> Completion {
-    Ok(list(system::resources()))
+/// The time in the program and in the system, or what of it is after an earlier one.
+fn time_since(call: &Call<'_>, now: fn() -> [f64; 2]) -> Completion {
+    let previous = call.borrowed(0);
+    let [user, system] = if js::to_boolean(previous) {
+        [
+            check_time(previous, "user")?,
+            check_time(previous, "system")?,
+        ]
+    } else {
+        [0.0; 2]
+    };
+    let now = now();
+    Ok(object([
+        ("user", (now[0] - user).into()),
+        ("system", (now[1] - system).into()),
+    ])
+    .into())
 }
 
-/// `thread_time()`: the microseconds this thread ran, in the program and in the system.
-pub fn thread_time(_: &Call<'_>) -> Completion {
-    Ok(list(system::thread_time()))
+fn process_time() -> [f64; 2] {
+    let [user, system, ..] = system::resources();
+    [user, system]
 }
 
-/// `resident()`: the bytes of memory the process has.
-pub fn resident(_: &Call<'_>) -> Completion {
+#[expect(clippy::unnecessary_wraps, reason = "JavaScript calls it")]
+fn resident(_: &Call<'_>) -> Completion {
     Ok(system::resident().into())
 }
 
-/// `heap()`: the bytes this thread has for objects, and those they take.
-pub fn heap(_: &Call<'_>) -> Completion {
-    Ok(list(heap_bytes()))
+/// `process.memoryUsage()`. The bytes in `ArrayBuffer`s are part of those in objects.
+#[expect(clippy::unnecessary_wraps, reason = "JavaScript calls it")]
+fn memory_usage(_: &Call<'_>) -> Completion {
+    let [total, used] = heap_bytes();
+    Ok(object([
+        ("rss", system::resident().into()),
+        ("heapTotal", total.into()),
+        ("heapUsed", used.into()),
+        ("external", 0.0.into()),
+        ("arrayBuffers", 0.0.into()),
+    ])
+    .into())
 }
 
-/// What [`heap`] returns.
+const RESOURCES: [&str; 16] = [
+    "userCPUTime",
+    "systemCPUTime",
+    "maxRSS",
+    "sharedMemorySize",
+    "unsharedDataSize",
+    "unsharedStackSize",
+    "minorPageFault",
+    "majorPageFault",
+    "swappedOut",
+    "fsRead",
+    "fsWrite",
+    "ipcSent",
+    "ipcReceived",
+    "signalsCount",
+    "voluntaryContextSwitches",
+    "involuntaryContextSwitches",
+];
+
+#[expect(clippy::unnecessary_wraps, reason = "JavaScript calls it")]
+fn resource_usage(_: &Call<'_>) -> Completion {
+    let all = system::resources();
+    let all: [_; 16] = std::array::from_fn(|at| (RESOURCES[at], all[at].into()));
+    Ok(object(all).into())
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "JavaScript calls it")]
+fn constrained_memory(_: &Call<'_>) -> Completion {
+    let [limit, _] = memory_limits();
+    // What Node says when a group of processes has no limit.
+    let none = 2_f64.powi(64);
+    Ok(if limit.is_infinite() { none } else { limit }.into())
+}
+
+/// Gives `process` its functions for these.
+fn add_to_process(call: &Call<'_>) -> Completion {
+    let Value::Object(process) = call.borrowed(0) else {
+        return Ok(Value::Undefined);
+    };
+    process.define_functions(&[
+        ("availableMemory", 0, |_| Ok(memory_limits()[1].into())),
+        ("constrainedMemory", 0, constrained_memory),
+        ("cpuUsage", 1, |call| time_since(call, process_time)),
+        ("memoryUsage", 0, memory_usage),
+        ("resourceUsage", 0, resource_usage),
+        ("threadCpuUsage", 1, |call| {
+            time_since(call, system::thread_time)
+        }),
+    ]);
+    if let Value::Object(usage) = js::get_v_at(call.borrowed(0), js::site!("memoryUsage"))? {
+        usage.define_functions(&[("rss", 0, resident)]);
+    }
+    Ok(Value::Undefined)
+}
+
+/// The part of `process` with these.
+pub fn exports(_: &Call<'_>) -> Completion {
+    let made = crate::exports!({
+        let add = js::native_method("usage", 1, add_to_process);
+        provide_part("process/usage".into(), add);
+        Object::new()
+    });
+    Ok(made.into())
+}
+
+/// The bytes this thread has for objects, and those they take.
 #[expect(clippy::cast_precision_loss, reason = "no memory is that large")]
 pub(crate) fn heap_bytes() -> [f64; 2] {
     let usage = js::memory_usage();
     [usage.total as f64, usage.used as f64]
 }
 
-/// `limits()`: how much memory the process may use, or infinity, and how much it could still get.
-pub fn limits(_: &Call<'_>) -> Completion {
-    Ok(list(memory_limits()))
-}
-
-/// What [`limits`] returns.
+/// How much memory the process may use, or infinity, and how much it could still get.
 pub(crate) fn memory_limits() -> [f64; 2] {
     system::limits()
 }
