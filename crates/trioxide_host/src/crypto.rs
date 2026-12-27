@@ -1,299 +1,235 @@
-//! `native:crypto`: random bytes, hash functions and ciphers, for `node:crypto` and the global
-//! `crypto`.
+//! `node:crypto` and the global `crypto`: random bytes, hash functions, ciphers and secret keys.
 //!
-//! The functions that take long end with a parameter `done`. With a function there, the work
-//! happens on another thread and what comes of it is an event that calls `done`; without one, the
-//! program waits. They have no result if they fail.
+//! What has to do with asymmetric keys, primes and certificates is in other modules, for the
+//! programs that name something of them.
 
-mod ciphers;
+pub(crate) mod cipher;
+pub(crate) mod ciphers;
+pub(crate) mod common;
+pub(crate) mod derive;
 pub(crate) mod digests;
+pub(crate) mod hash;
+pub(crate) mod keys;
+pub(crate) mod random;
+mod web;
+pub(crate) mod web_key;
 
-use std::cell::RefCell;
+use trioxide_ecma::{self as js, Attributes, Call, Completion, Object, Value};
 
-use subtle::ConstantTimeEq;
-use trioxide_ecma::{self as js, Call, Completion, Value};
-
-use self::{
-    ciphers::{BLOCK, Cipher, Mode, Problem},
-    digests::Algorithm,
+use self::common::{crypto_error, names};
+use crate::{
+    common::{get, object},
+    errors::check_string,
+    optional::{part, required_part},
 };
-use crate::{buffer, reactor};
 
-fn bytes(call: &Call<'_>, index: usize) -> Vec<u8> {
-    js::with_bytes(&call.argument(index), <[u8]>::to_vec).unwrap_or_default()
+/// The functions and classes of `node:crypto` that only some programs have, by their parts. The
+/// classes are those whose names start with a large letter.
+const PARTS: [(&str, &[&str]); 4] = [
+    (
+        "asymmetric",
+        &[
+            "ECDH",
+            "Sign",
+            "Verify",
+            "createECDH",
+            "createPrivateKey",
+            "createPublicKey",
+            "createSign",
+            "createVerify",
+            "diffieHellman",
+            "generateKeyPair",
+            "generateKeyPairSync",
+            "privateDecrypt",
+            "privateEncrypt",
+            "publicDecrypt",
+            "publicEncrypt",
+            "sign",
+            "verify",
+        ],
+    ),
+    (
+        "primes",
+        &[
+            "checkPrime",
+            "checkPrimeSync",
+            "generatePrime",
+            "generatePrimeSync",
+        ],
+    ),
+    (
+        "diffieHellman",
+        &[
+            "DiffieHellman",
+            "DiffieHellmanGroup",
+            "createDiffieHellman",
+            "createDiffieHellmanGroup",
+        ],
+    ),
+    ("x509", &["X509Certificate"]),
+];
+
+/// `globals()`: the module that defines the globals.
+pub fn globals(_: &Call<'_>) -> Completion {
+    Ok(web::exports_object()?.into())
 }
 
-fn algorithm(call: &Call<'_>) -> Completion<Option<Algorithm>> {
-    Ok(crate::text(call, 0)?.as_ascii().and_then(Algorithm::named))
+/// The exports of `node:crypto`.
+pub fn exports(_: &Call<'_>) -> Completion {
+    Ok(crate::exports!(make_exports()?).into())
 }
 
-/// The number at `index`, which is known to be one.
-fn count(call: &Call<'_>, index: usize) -> Completion<u32> {
-    Ok(u32::try_from(crate::size(call, index, 0)?).unwrap_or(u32::MAX))
+fn define_common(exports: &Object) -> Completion<()> {
+    cipher::define(exports)?;
+    hash::define(exports)?;
+    keys::define(exports)?;
+    derive::define(exports);
+    random::define(exports);
+    Ok(())
 }
 
-/// Does the work here, or on another thread if the argument at `done` is a function.
-fn run(
-    call: &Call<'_>,
-    done: usize,
-    work: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
-) -> Value {
-    reactor::run(&call.argument(done), work, |output| {
-        output.map_or(Value::Undefined, buffer::create)
-    })
-}
-
-/// `fill_random(view, start, length)`: random bytes from the system, in all of the view if the
-/// rest is left out.
-pub fn fill_random(call: &Call<'_>) -> Completion {
-    let start = crate::size(call, 1, 0)?;
-    let length = crate::size(call, 2, usize::MAX)?;
-    js::with_bytes_mut(&call.argument(0), |bytes| {
-        let end = start.saturating_add(length).min(bytes.len());
-        getrandom::fill(&mut bytes[start.min(end)..end]).expect("the system has random numbers");
+/// What other modules use, without what only some programs have.
+pub fn common_exports(_: &Call<'_>) -> Completion {
+    let exports = crate::exports!({
+        let exports = Object::new();
+        define_common(&exports)?;
+        exports
     });
-    Ok(Value::Undefined)
+    Ok(exports.into())
 }
 
-/// `equal(first, second)`: whether the bytes are the same, in a time that doesn't tell where
-/// they differ.
-pub fn equal(call: &Call<'_>) -> Completion {
-    let first = bytes(call, 0);
-    let is_equal = js::with_bytes(&call.argument(1), |second| {
-        bool::from(first.as_slice().ct_eq(second))
-    });
-    Ok(is_equal.unwrap_or(false).into())
+/// The class of the keys of Web Crypto, for threads that may be sent one.
+pub fn key_exports(_: &Call<'_>) -> Completion {
+    Ok(crate::exports!(object([("CryptoKey", web_key::class()?.0.into())])).into())
 }
 
-/// `digest_length(algorithm)`: how many bytes a hash has, below zero if it can also have any
-/// other number. `undefined` for an unknown algorithm.
-#[expect(clippy::cast_precision_loss, reason = "it is at most 64")]
-pub fn digest_length(call: &Call<'_>) -> Completion {
-    Ok(algorithm(call)?.map_or(Value::Undefined, |algorithm| {
-        let size = algorithm.size() as f64;
-        Value::from(if algorithm.is_extendable() {
-            -size
-        } else {
-            size
-        })
-    }))
+/// What a part that the program doesn't have throws.
+fn missing(call: &Call<'_>) -> Completion {
+    let name = js::to_string(&get(&call.function.into(), "name")?)?;
+    required_part(&"".into(), &format!("{name} of node:crypto"))
 }
 
-/// `hash(algorithm, bytes, length)`.
-pub fn hash(call: &Call<'_>) -> Completion {
-    let length = crate::size(call, 2, 0)?;
-    Ok(algorithm(call)?.map_or(Value::Undefined, |algorithm| {
-        let mut hash = algorithm.hash();
-        js::with_bytes(&call.argument(1), |bytes| hash.update(bytes));
-        buffer::create(hash.finish(length))
-    }))
-}
-
-/// `hasher(algorithm, key)`: a hash of what comes a chunk at a time, or an HMAC if there is a
-/// key. `undefined` if there is none. It is a function of an operation and its argument: 0 adds
-/// bytes, 1 ends with a hash of some length and 2 makes another one with the same state.
-pub fn hasher(call: &Call<'_>) -> Completion {
-    let Some(algorithm) = algorithm(call)? else {
-        return Ok(Value::Undefined);
-    };
-    let hash = match call.argument(1) {
-        Value::Undefined => Some(algorithm.hash()),
-        key => js::with_bytes(&key, |key| algorithm.hmac(key)).flatten(),
-    };
-    Ok(hash.map_or(Value::Undefined, hasher_of))
-}
-
-fn hasher_of(hash: Box<dyn digests::Digest>) -> Value {
-    let state = RefCell::new(Some(hash));
-    js::native_closure("hasher", move |call| {
-        let mut state = state.borrow_mut();
-        Ok(match crate::size(call, 0, 0)? {
-            0 => {
-                if let Some(hash) = &mut *state {
-                    js::with_bytes(&call.argument(1), |bytes| hash.update(bytes));
-                }
-                Value::Undefined
-            }
-            1 => {
-                let length = crate::size(call, 1, 0)?;
-                state
-                    .take()
-                    .map_or(Value::Undefined, |hash| buffer::create(hash.finish(length)))
-            }
-            _ => state
-                .as_ref()
-                .map_or(Value::Undefined, |hash| hasher_of(hash.copy())),
-        })
-    })
-}
-
-/// `digest(algorithm, bytes, done)`.
-pub fn digest(call: &Call<'_>) -> Completion {
-    let algorithm = algorithm(call)?;
-    let input = bytes(call, 1);
-    Ok(run(call, 2, move || {
-        let algorithm = algorithm?;
-        let mut hash = algorithm.hash();
-        hash.update(&input);
-        Some(hash.finish(algorithm.size()))
-    }))
-}
-
-/// `hmac(algorithm, key, bytes, expected, done)`: the code, or whether it is the expected one if
-/// there is one.
-pub fn hmac(call: &Call<'_>) -> Completion {
-    let algorithm = algorithm(call)?;
-    let key = bytes(call, 1);
-    let input = bytes(call, 2);
-    let expected = js::with_bytes(&call.argument(3), <[u8]>::to_vec);
-    let code = move || {
-        let mut code = algorithm?.hmac(&key)?;
-        code.update(&input);
-        Some(code.finish(0))
-    };
-    Ok(match expected {
-        None => run(call, 4, code),
-        Some(expected) => reactor::run(
-            &call.argument(4),
-            move || code().is_some_and(|code| code.ct_eq(&expected).into()),
-            Value::from,
-        ),
-    })
-}
-
-/// `pbkdf2(algorithm, password, salt, iterations, length, done)`.
-pub fn pbkdf2(call: &Call<'_>) -> Completion {
-    let algorithm = algorithm(call)?;
-    let [password, salt] = [1, 2].map(|index| bytes(call, index));
-    let rounds = count(call, 3)?;
-    let length = crate::size(call, 4, 0)?;
-    Ok(run(call, 5, move || {
-        let mut output = vec![0; length];
-        algorithm?.pbkdf2(&password, &salt, rounds, &mut output)?;
-        Some(output).filter(|output| !output.is_empty())
-    }))
-}
-
-/// `hkdf(algorithm, key, salt, info, length, done)`.
-pub fn hkdf(call: &Call<'_>) -> Completion {
-    let algorithm = algorithm(call)?;
-    let [key, salt, info] = [1, 2, 3].map(|index| bytes(call, index));
-    let length = crate::size(call, 4, 0)?;
-    Ok(run(call, 5, move || {
-        let mut output = vec![0; length];
-        algorithm?.hkdf(&key, &salt, &info, &mut output)?;
-        Some(output).filter(|output| !output.is_empty())
-    }))
-}
-
-/// `scrypt(password, salt, log2(N), r, p, length, done)`.
-pub fn scrypt(call: &Call<'_>) -> Completion {
-    let [password, salt] = [0, 1].map(|index| bytes(call, index));
-    let cost = u8::try_from(count(call, 2)?).unwrap_or(u8::MAX);
-    let parameters = scrypt::Params::new(cost, count(call, 3)?, count(call, 4)?);
-    let length = crate::size(call, 5, 0)?;
-    Ok(run(call, 6, move || {
-        let mut output = vec![0; length];
-        scrypt::scrypt(&password, &salt, &parameters.ok()?, &mut output).ok()?;
-        Some(output)
-    }))
-}
-
-fn problem(problem: Problem) -> Value {
-    match problem {
-        Problem::Length => "length",
-        Problem::Padding => "padding",
-        Problem::Tag => "tag",
-        Problem::State => "state",
-    }
-    .into()
-}
-
-/// `cipher(mode, key, iv, encrypts)`: a cipher for what comes a chunk at a time, or `undefined`
-/// if the key or the initialization vector doesn't fit. It is a function of an operation and its
-/// argument, which returns a string if something is wrong: 0 adds data, 1 ends it, 2 adds data
-/// that is only authenticated, 3 sets the tag to expect, 4 returns the tag and 5 sets whether
-/// the end is padded.
-pub fn cipher(call: &Call<'_>) -> Completion {
-    let mode = match crate::text(call, 0)?.as_ascii() {
-        Some("ecb") => Mode::Ecb,
-        Some("cbc") => Mode::Cbc,
-        Some("ctr") => Mode::Ctr,
-        Some("gcm") => Mode::Gcm,
-        Some("stream") => Mode::ChaCha20Poly1305,
-        _ => return Ok(Value::Undefined),
-    };
-    let encrypts = js::to_boolean(&call.argument(3));
-    let Some(cipher) = Cipher::new(mode, &bytes(call, 1), &bytes(call, 2), encrypts) else {
-        return Ok(Value::Undefined);
-    };
-    let state = RefCell::new(cipher);
-    Ok(js::native_closure("cipher", move |call| {
-        let mut cipher = state.borrow_mut();
-        let argument = call.argument(1);
-        let nothing = |()| Value::Undefined;
-        let result = match crate::size(call, 0, 0)? {
-            0 => js::with_bytes(&argument, |bytes| cipher.update(bytes))
-                .unwrap_or(Err(Problem::State))
-                .map(buffer::create),
-            1 => cipher.finish().map(buffer::create),
-            2 => js::with_bytes(&argument, |bytes| cipher.add(bytes))
-                .unwrap_or(Ok(()))
-                .map(nothing),
-            3 => js::with_bytes(&argument, |bytes| cipher.expect(bytes))
-                .unwrap_or(Ok(()))
-                .map(nothing),
-            4 => Ok(cipher
-                .tag()
-                .map_or(Value::Undefined, |tag| buffer::create(tag.to_vec()))),
-            _ => cipher.set_padding(js::to_boolean(&argument)).map(nothing),
-        };
-        Ok(result.unwrap_or_else(problem))
-    }))
-}
-
-/// `aes(name, encrypts, key, data, iv, additional, length, done)`: what Web Crypto does with an
-/// algorithm. The length is that of the tag for `AES-GCM`, in bytes, and that of the counter for
-/// `AES-CTR`, in bits.
-pub fn aes(call: &Call<'_>) -> Completion {
-    let name = crate::text(call, 0)?;
-    let name = name.as_ascii().unwrap_or_default().to_owned();
-    let encrypts = js::to_boolean(&call.argument(1));
-    let [key, data, iv, additional] = [2, 3, 4, 5].map(|index| bytes(call, index));
-    let length = count(call, 6)?;
-    Ok(run(call, 7, move || match name.as_str() {
-        "AES-CBC" => {
-            let mut cipher = Cipher::new(Mode::Cbc, &key, &iv, encrypts)?;
-            let mut output = cipher.update(&data).ok()?;
-            output.extend(cipher.finish().ok()?);
-            Some(output)
-        }
-        "AES-CTR" => {
-            let mut data = data;
-            let start: [u8; BLOCK] = iv.try_into().ok()?;
-            ciphers::count(&key, start, length, &mut data)?;
-            Some(data)
-        }
-        "AES-GCM" => {
-            let length = usize::try_from(length).ok()?;
-            let mut cipher = Cipher::new(Mode::Gcm, &key, &iv, encrypts)?;
-            cipher.add(&additional).ok()?;
-            let (data, tag) = data.split_at(if encrypts {
-                data.len()
+fn make_exports() -> Completion<Object> {
+    let exports = Object::new();
+    define_common(&exports)?;
+    for (name, members) in PARTS {
+        let own = part(&name.into());
+        for &name in members {
+            let member = if !own.is_undefined() {
+                get(&own, name)?
+            } else if name.starts_with(|first: char| first.is_ascii_uppercase()) {
+                js::native_class(name, 0, None, missing)?.0.into()
             } else {
-                data.len().checked_sub(length)?
-            });
-            if !encrypts {
-                cipher.expect(tag).ok()?;
-            }
-            let mut output = cipher.update(data).ok()?;
-            output.extend(cipher.finish().ok()?);
-            if encrypts {
-                output.extend_from_slice(cipher.tag()?.get(..length)?);
-            }
-            Some(output)
+                js::native_method(name, 0, missing)
+            };
+            exports.define_value(name, member, Attributes::ALL);
         }
-        "AES-KW" => ciphers::wrap(&key, &data, encrypts),
-        _ => None,
-    }))
+    }
+    let group = get(&(&exports).into(), "createDiffieHellmanGroup")?;
+    exports.define_value("getDiffieHellman", group, Attributes::ALL);
+    exports.define_value("constants", constants(), Attributes::ALL);
+    let web = get(&web::exports_object()?.into(), "crypto")?;
+    exports.define_value("subtle", get(&web, "subtle")?, Attributes::ALL);
+    exports.define_value("webcrypto", web, Attributes::ALL);
+    exports.define_functions(&[
+        ("getCurves", 0, |_| {
+            let curves = ["prime256v1", "secp256k1", "secp384r1", "secp521r1"];
+            Ok(names(curves))
+        }),
+        ("getFips", 0, |_| Ok(0.into())),
+        ("setFips", 1, |call| {
+            // The algorithms aren't a validated module.
+            if js::to_boolean(call.borrowed(0)) {
+                let message = "Cannot set FIPS mode in a non-FIPS build.";
+                return Err(crypto_error("FIPS_UNAVAILABLE", message));
+            }
+            Ok(Value::Undefined)
+        }),
+        ("setEngine", 2, |call| {
+            // Engines are libraries for OpenSSL.
+            let id = check_string(call.borrowed(0), "id")?;
+            let message = format!("Engine \"{id}\" was not found");
+            Err(crypto_error("ENGINE_UNKNOWN", &message))
+        }),
+        ("secureHeapUsed", 0, |_| {
+            let names = ["total", "used", "utilization", "min"];
+            Ok(object(names.map(|name| (name, 0.into()))).into())
+        }),
+    ]);
+    Ok(exports)
 }
+
+fn constants() -> Object {
+    let constants = Object::create(None);
+    for (name, value) in CONSTANTS {
+        if *name == "TLS1_VERSION" {
+            constants.define_value("defaultCoreCipherList", CIPHERS, Attributes::ALL);
+        }
+        constants.define_value(*name, *value, Attributes::ALL);
+    }
+    constants.define_value("defaultCipherList", CIPHERS, Attributes::ALL);
+    constants
+}
+
+/// The ciphers for TLS that Node starts with.
+const CIPHERS: &str = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256\
+    :ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384\
+    :DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA";
+
+/// The numbers in `constants`, which are OpenSSL's.
+const CONSTANTS: &[(&str, f64)] = &[
+    ("OPENSSL_VERSION_NUMBER", 810_549_408.0),
+    ("SSL_OP_ALL", 2_147_485_776.0),
+    ("SSL_OP_ALLOW_NO_DHE_KEX", 1_024.0),
+    ("SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION", 262_144.0),
+    ("SSL_OP_CIPHER_SERVER_PREFERENCE", 4_194_304.0),
+    ("SSL_OP_CISCO_ANYCONNECT", 32_768.0),
+    ("SSL_OP_COOKIE_EXCHANGE", 8_192.0),
+    ("SSL_OP_CRYPTOPRO_TLSEXT_BUG", 2_147_483_648.0),
+    ("SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS", 2_048.0),
+    ("SSL_OP_LEGACY_SERVER_CONNECT", 4.0),
+    ("SSL_OP_NO_COMPRESSION", 131_072.0),
+    ("SSL_OP_NO_ENCRYPT_THEN_MAC", 524_288.0),
+    ("SSL_OP_NO_QUERY_MTU", 4_096.0),
+    ("SSL_OP_NO_RENEGOTIATION", 1_073_741_824.0),
+    ("SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION", 65_536.0),
+    ("SSL_OP_NO_SSLv2", 0.0),
+    ("SSL_OP_NO_SSLv3", 33_554_432.0),
+    ("SSL_OP_NO_TICKET", 16_384.0),
+    ("SSL_OP_NO_TLSv1", 67_108_864.0),
+    ("SSL_OP_NO_TLSv1_1", 268_435_456.0),
+    ("SSL_OP_NO_TLSv1_2", 134_217_728.0),
+    ("SSL_OP_NO_TLSv1_3", 536_870_912.0),
+    ("SSL_OP_PRIORITIZE_CHACHA", 2_097_152.0),
+    ("SSL_OP_TLS_ROLLBACK_BUG", 8_388_608.0),
+    ("ENGINE_METHOD_RSA", 1.0),
+    ("ENGINE_METHOD_DSA", 2.0),
+    ("ENGINE_METHOD_DH", 4.0),
+    ("ENGINE_METHOD_RAND", 8.0),
+    ("ENGINE_METHOD_EC", 2_048.0),
+    ("ENGINE_METHOD_CIPHERS", 64.0),
+    ("ENGINE_METHOD_DIGESTS", 128.0),
+    ("ENGINE_METHOD_PKEY_METHS", 512.0),
+    ("ENGINE_METHOD_PKEY_ASN1_METHS", 1_024.0),
+    ("ENGINE_METHOD_ALL", 65_535.0),
+    ("ENGINE_METHOD_NONE", 0.0),
+    ("DH_CHECK_P_NOT_SAFE_PRIME", 2.0),
+    ("DH_CHECK_P_NOT_PRIME", 1.0),
+    ("DH_UNABLE_TO_CHECK_GENERATOR", 4.0),
+    ("DH_NOT_SUITABLE_GENERATOR", 8.0),
+    ("RSA_PKCS1_PADDING", 1.0),
+    ("RSA_NO_PADDING", 3.0),
+    ("RSA_PKCS1_OAEP_PADDING", 4.0),
+    ("RSA_X931_PADDING", 5.0),
+    ("RSA_PKCS1_PSS_PADDING", 6.0),
+    ("RSA_PSS_SALTLEN_DIGEST", -1.0),
+    ("RSA_PSS_SALTLEN_MAX_SIGN", -2.0),
+    ("RSA_PSS_SALTLEN_AUTO", -2.0),
+    ("TLS1_VERSION", 769.0),
+    ("TLS1_1_VERSION", 770.0),
+    ("TLS1_2_VERSION", 771.0),
+    ("TLS1_3_VERSION", 772.0),
+    ("POINT_CONVERSION_COMPRESSED", 2.0),
+    ("POINT_CONVERSION_UNCOMPRESSED", 4.0),
+    ("POINT_CONVERSION_HYBRID", 6.0),
+];

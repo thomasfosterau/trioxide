@@ -94,7 +94,7 @@ impl js::EventSource for Reactor {
 
 /// Does what takes long here, or on another thread if `done` is a function. What comes of it
 /// then is an event that calls that.
-#[cfg(any(feature = "codec", feature = "crypto", feature = "dns", feature = "fs"))]
+#[cfg(any(feature = "codec", feature = "crypto", feature = "dns"))]
 pub(crate) fn run<T: Send + 'static>(
     done: &Value,
     work: impl FnOnce() -> T + Send + 'static,
@@ -103,35 +103,60 @@ pub(crate) fn run<T: Send + 'static>(
     if done.as_callable().is_none() {
         return finish(work());
     }
-    let done = js::bind_async_operation(done.clone(), "FSREQCALLBACK", true);
+    let done = done.clone();
+    perform("FSREQCALLBACK", work, move |outcome| {
+        js::call(&done, &Value::Undefined, &[finish(outcome)])
+    });
+    Value::Undefined
+}
+
+/// Does what takes long on another thread. `finish` gets what comes of it in an event, in the
+/// async context of now. `kind` is what `async_hooks` calls it.
+#[cfg(any(feature = "codec", feature = "crypto", feature = "dns", feature = "fs"))]
+pub(crate) fn perform<T: Send + 'static>(
+    kind: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+    finish: impl FnOnce(T) -> js::Completion + 'static,
+) {
+    let outcome = Rc::new(Cell::new(None));
+    let filled = outcome.clone();
+    let task = js::bind_task(kind, move || match outcome.take() {
+        Some(outcome) => finish(outcome),
+        None => Ok(Value::Undefined),
+    });
     if cfg!(target_family = "wasm") {
         // There are no threads.
         js::queue_event(move || {
-            let outcome = finish(work());
-            js::call(&done, &Value::Undefined, &[outcome])
+            filled.set(Some(work()));
+            task()
         });
-        return Value::Undefined;
+        return;
     }
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
-    let task = reactor.runtime.spawn_blocking(work);
+    let working = reactor.runtime.spawn_blocking(work);
     reactor.tasks.spawn_local(async move {
-        let outcome = task.await;
+        let outcome = working.await;
         let reactor = self::reactor();
         reactor.pending.update(|count| count - 1);
         // It only fails if the work panics, which ends the program.
         if let Ok(outcome) = outcome {
-            reactor.emit(&done, move || vec![finish(outcome)]);
+            filled.set(Some(outcome));
+            reactor.queue(task);
         }
     });
-    Value::Undefined
 }
 
 impl Reactor {
     /// Queues a call of one of the program's functions.
     pub fn emit(&self, callback: &Value, arguments: impl FnOnce() -> Vec<Value> + 'static) {
         let callback = callback.clone();
-        js::queue_event(move || js::call(&callback, &Value::Undefined, &arguments()));
+        self.queue(move || js::call(&callback, &Value::Undefined, &arguments()));
+    }
+
+    /// Queues an event, and ends the wait for one.
+    fn queue(&self, task: impl FnOnce() -> js::Completion + 'static) {
+        js::queue_event(task);
         if let Some(waiter) = self.waiter.take() {
             waiter.wake();
         }

@@ -33,7 +33,7 @@ mod bytes;
 pub mod child;
 #[cfg(feature = "codec")]
 mod codec;
-#[cfg(any(feature = "os", feature = "timers", feature = "util"))]
+#[cfg(any(feature = "os", feature = "timers", feature = "util", feature = "x509"))]
 mod common;
 #[cfg(feature = "credentials")]
 pub mod credentials;
@@ -50,6 +50,8 @@ pub mod dns;
 pub mod errors;
 #[cfg(feature = "events")]
 pub mod events;
+#[cfg(feature = "exchange")]
+pub mod exchange;
 #[cfg(any(feature = "tcp", feature = "udp"))]
 mod failure;
 #[cfg(feature = "file_url")]
@@ -119,12 +121,18 @@ pub mod util;
 pub mod warning;
 #[cfg(feature = "watch")]
 pub mod watch;
+#[cfg(feature = "web_crypto")]
+pub mod web_crypto;
+#[cfg(feature = "web_keys")]
+pub use web_crypto::keys as web_keys;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 #[cfg(feature = "workers")]
 pub mod workers;
 #[cfg(feature = "x509")]
 pub mod x509;
+#[cfg(feature = "certificate")]
+pub use x509::site as certificate;
 #[cfg(feature = "zlib")]
 pub mod zlib;
 #[cfg(feature = "zstd")]
