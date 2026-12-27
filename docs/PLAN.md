@@ -1625,17 +1625,6 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `Record<string, string>` that has a Number. `trioxide` writes that into the key
   (`errors[trioxide$writes("2", field)]`, `calculated_names.rs`), and `trioxide_translate` takes it out again
   (`structs/dictionary_writes.rs`). An `as` right before the brackets isn't trusted.
-- Modules of the library that are JavaScript, of which there are none now, can declare types too, as TypeScript
-  (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
-  variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or
-  `undefined` or `null`, and throws a `TypeError` otherwise (`trioxide_translate`'s
-  `annotations.rs`). So values that a program or another package can give don't get a type. If a
-  module declares variables to be of its classes, code that assigns properties of objects of any
-  kind, in there or elsewhere, doesn't make the fields of those classes any value. What a response
-  keeps for itself is in an instance of such a class (`OutgoingState`), as the response itself has
-  a prototype that programs change. So are the internal slots of web streams and the states of
-  requests, responses and headers in the Fetch Standard. The promise of a reader (`closed`) and the signal of
-  a request that follows no other are only made once a program asks for them.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable or function is declared

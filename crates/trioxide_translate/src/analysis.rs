@@ -56,8 +56,7 @@ use crate::{
     bigints::Width,
     bounds,
     declared::{
-        DeclaredResult, declared_built_in, declared_class, declared_elements, declared_primitive,
-        declared_result,
+        DeclaredResult, declared_built_in, declared_elements, declared_primitive, declared_result,
     },
     direct_evals,
     facts::Known,
@@ -3878,7 +3877,6 @@ fn find_structs<'a>(
             written: &module.said.written,
             lists: &module.said.lists,
             is_library: module.is_library,
-            vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
             imports,
             tracked: Box::new(tracked(draft)),
@@ -3975,12 +3973,6 @@ fn find_structs<'a>(
         claims: structs::Uses::default(),
     };
     structs::find(context, before)
-}
-
-/// Whether variables of a module are declared to be of a class.
-fn declares_classes(scoping: &Scoping) -> bool {
-    let mut names = scoping.symbol_names();
-    names.any(|it| declared_class(it).is_some())
 }
 
 /// Says which variables get no value but those in the source.
