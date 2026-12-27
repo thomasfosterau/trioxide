@@ -70,6 +70,23 @@ fn list_new_2<const N: usize>(
 ) -> js::Instance<List_2> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
+struct List_3 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_3 {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_3 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_3<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_3> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
 async fn count_direct(
     coroutine: &js::Coroutine,
     limit: i64,
@@ -211,7 +228,7 @@ fn together_direct_start() -> js::Completion {
 }
 async fn halves_direct(
     coroutine: &js::Coroutine,
-    values: &js::Instance<List_2>,
+    values: &js::Instance<List_3>,
 ) -> js::Completion<f64> {
     let all = {
         let tasks = {
@@ -231,9 +248,50 @@ async fn halves_direct(
             List,
         >::collected(tasks.results(|result| js::OptionalNumber::from(result)))
     };
-    return Ok(f64::from(all.length()));
+    let sums = {
+        let tasks_2 = {
+            let captures = js::Captures::new(
+                [],
+                [],
+                [js::Kept::of::<List>(all.as_nullable())],
+            );
+            values
+                .map_to_tasks(|argument_0: js::OptionalNumber, _: f64| {
+                    let _depth = js::Depth::enter()?;
+                    let call = captures.owned::<0, 0, 1>();
+                    Ok(
+                        js::Task::start(move |coroutine| async move {
+                            let value = argument_0.number();
+                            let [all] = call.instances();
+                            let all = &*all.instance::<List>();
+                            Ok(
+                                js::keeping(
+                                        &coroutine,
+                                        coroutine
+                                            .call(
+                                                self::half_direct(&coroutine, js::known_integer(value)),
+                                            ),
+                                        js::variables![call],
+                                    )
+                                    .await? + f64::from(all.length()),
+                            )
+                        }),
+                    )
+                })?
+        };
+        let results_2 = js::keeping(
+                &coroutine,
+                coroutine.all(tasks_2.elements()),
+                js::variables![tasks_2, values, all],
+            )
+            .await?;
+        js::Instance::<
+            List_2,
+        >::collected(tasks_2.results(|result| js::OptionalNumber::from(result)))
+    };
+    return Ok(f64::from(sums.length()));
 }
-fn halves_direct_start(argument_0: &js::Instance<List_2>) -> js::Completion {
+fn halves_direct_start(argument_0: &js::Instance<List_3>) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let argument_0 = argument_0.clone();
     js::async_function_start(move |coroutine| async move {
@@ -332,7 +390,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                 .call(
                                     self::halves_direct(
                                         &coroutine,
-                                        &self::list_new_2([
+                                        &self::list_new_3([
                                             js::OptionalNumber::from(1.0),
                                             js::OptionalNumber::from(2.0),
                                         ]),

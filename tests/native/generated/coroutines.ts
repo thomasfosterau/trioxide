@@ -30,7 +30,8 @@ async function together() {
 
 async function halves(values: number[]) {
   const all = await Promise.all(values.map((value) => half(value)));
-  return all.length;
+  const sums = await Promise.all(values.map(async (value) => (await half(value)) + all.length));
+  return sums.length;
 }
 
 console.log(await collect(), await together(), await halves([1, 2]));

@@ -21,7 +21,8 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    declared_names, function_texts, generics, helpers, islands, json_types, mixins, one_or_many,
+    complete, declared_names, function_texts, generics, groups, helpers, islands, json_types,
+    mixins, omitted, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -542,6 +543,10 @@ impl Project {
         project.built_from_entries = true;
         let classes = mixins::declare(project.graph.modules());
         project.replace_sources(classes);
+        let functions = groups::declare(project.graph.modules());
+        project.replace_sources(functions);
+        let copies = omitted::declare(project.graph.modules());
+        project.replace_sources(copies);
         project.analyse();
         let has_types = project.describe_types();
         if project.copy_helpers() || has_types {
@@ -607,6 +612,10 @@ impl Project {
         // Otherwise a declaration doesn't say what can be `null`.
         if !self.settings.strict_null_checks {
             return false;
+        }
+        let ends = complete::declare(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(ends) {
+            self.analyse();
         }
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());
         let mut has_any = self.replace_sources(split);

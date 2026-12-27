@@ -122,7 +122,12 @@ impl<'a> Lowerer<'_, 'a> {
         let joins = method == ListMethod::Map && self.module.analysis.gives_tasks(function);
         let closure = match called {
             _ if joins => {
-                let (closure, ty) = self.task_closure(function, &given, &is_lent_at, &whole);
+                let is_async = self.module.analysis.direct[&function.node_id()].is_async();
+                let (closure, ty) = if is_async {
+                    self.async_closure(function, &given, &is_lent_at, &whole, &mut code)?
+                } else {
+                    self.task_closure(function, &given, &is_lent_at, &whole)
+                };
                 let _ = write!(code, "{list}.map_to_tasks({closure})? }}");
                 return Some(Ex {
                     ty,

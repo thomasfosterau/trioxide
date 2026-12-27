@@ -396,6 +396,13 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         };
         module::analyse(*source, syntax, &mut Vec::new())
     };
+    // Static methods only became functions above.
+    if statics.modules().next().is_some()
+        && let Some(places) = rests::lower_moved(&allocator, &mut graph, &links, &parse)
+    {
+        renew(&mut known, &graph, &places);
+        links = graph.links(&cyclic);
+    }
     let original = analysis::analyse(&graph, &links, known.clone(), changes);
     let mut apart = None;
     if input.facts.is_some() {

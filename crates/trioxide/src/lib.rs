@@ -24,15 +24,18 @@
 //! Analysis, optimisation passes and WASM islands plug in behind the same API.
 
 mod analysis;
+mod complete;
 mod declared_names;
 mod declared_properties;
 mod error;
 mod function_texts;
 mod generics;
+mod groups;
 mod helpers;
 mod islands;
 mod json_types;
 mod mixins;
+mod omitted;
 mod one_or_many;
 mod options;
 mod originals;

@@ -17,6 +17,8 @@ use std::{
     thread::LocalKey,
 };
 
+use num_traits::ToPrimitive as _;
+
 use crate::{
     Completion, JsString, Object, PropertyKey, Throw, Value,
     builtins::{Slots, function},
@@ -1006,6 +1008,22 @@ impl Fit for bool {
         }
     }
 }
+
+/// Fields that only hold `BigInt`s of some size.
+macro_rules! fit_bigints {
+    ($($kind:ty: $convert:ident),*) => {$(
+        impl Fit for $kind {
+            fn fit(value: &Value) -> Option<Self> {
+                match value {
+                    Value::BigInt(value) => value.large().$convert(),
+                    _ => None,
+                }
+            }
+        }
+    )*};
+}
+
+fit_bigints!(i64: to_i64, u64: to_u64, i128: to_i128);
 
 impl Fit for JsString {
     fn fit(value: &Value) -> Option<Self> {
