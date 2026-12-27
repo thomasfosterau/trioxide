@@ -98,23 +98,25 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[
-                self::forward_direct(
-                    &{
-                        let left = js::Method::member(
-                                &js::global_at(js::site!("JSON"))?,
-                                js::site!("parse"),
-                            )?
-                            .call(&[js::string!("null")], "JSON.parse")?;
-                        if left.is_nullish() {
-                            js::global_at(js::site!("String"))?
-                        } else {
-                            left
-                        }
-                    },
-                    &js::Lent::new([&js::string!("a"), &js::Value::number(1.0)]),
-                )?,
-            ],
+            js::only(
+                &*js::passing(
+                    self::forward_direct(
+                        &{
+                            let left = js::Method::member(
+                                    &js::global_at(js::site!("JSON"))?,
+                                    js::site!("parse"),
+                                )?
+                                .call(&[js::string!("null")], "JSON.parse")?;
+                            if left.is_nullish() {
+                                js::global_at(js::site!("String"))?
+                            } else {
+                                left
+                            }
+                        },
+                        &js::Lent::new([&js::string!("a"), &js::Value::number(1.0)]),
+                    )?,
+                ),
+            ),
             "console.log",
         )?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?

@@ -74,7 +74,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use self::{
-    awaiting::{MappedAll, awaited_all, mapped_call},
+    awaiting::{Maker, MappedAll, awaited_all},
     claims::{Claim, Uses},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
@@ -7575,6 +7575,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.give(function.node_id(), &given);
         self.enter_callback(function, method);
         let value = self.slot(result);
+        let value = self.awaited_from(function, value);
         if method == ListMethod::FlatMap {
             match (self.made(call), self.flat_result(value)) {
                 (Some(mapped), Some(list)) => {

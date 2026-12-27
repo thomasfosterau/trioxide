@@ -608,18 +608,22 @@ impl Ex {
     /// [`by_ref`](Self::by_ref) for an operation that only looks at the value, which often is a
     /// Number: nothing has to be called to drop that then.
     fn passing(&self) -> String {
-        let is_made = self.boxed.is_none()
+        if self.is_made() {
+            format!("&*js::passing({})", self.code)
+        } else {
+            self.by_ref()
+        }
+    }
+
+    /// Whether it is a value of any type that this code makes, and so has to drop.
+    fn is_made(&self) -> bool {
+        self.boxed.is_none()
             && self.kind == Kind::Owned
             && matches!(self.ty, Type::Any | Type::Unknown)
             && self.code.ends_with([')', '?', '}'])
             && !["js::Value::", "js::passed("]
                 .iter()
-                .any(|it| self.code.starts_with(it));
-        if is_made {
-            format!("&*js::passing({})", self.code)
-        } else {
-            self.by_ref()
-        }
+                .any(|it| self.code.starts_with(it))
     }
 
     /// As a `js::Operand`: a Number, Boolean or String as it is, for a function that is generic

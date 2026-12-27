@@ -269,9 +269,16 @@ impl Site {
         field
     }
 
-    /// The access to `name`, which lives as long as the program. For [`site!`](crate::site!).
+    /// The access to `name`, which lives as long as the program.
     pub fn new(name: &str) -> &'static Self {
         Self::of(name.into())
+    }
+
+    /// The same, kept in `site`. For [`site!`](crate::site!).
+    #[cold]
+    #[inline(never)]
+    pub fn first(name: &str, site: &crate::Made<Self>) -> &'static Self {
+        site.set(Self::new(name))
     }
 
     /// The access to the property under `key`, which must not be an array index.
@@ -460,18 +467,18 @@ impl Place {
 #[macro_export]
 macro_rules! site {
     ($text:literal) => {{
-        ::std::thread_local!(static SITE: &'static $crate::Site = $crate::Site::new($text));
-        SITE.with(|site| *site)
+        ::std::thread_local!(static SITE: $crate::Made<$crate::Site> = const { $crate::Made::new() });
+        SITE.with(|site| site.get_or(|site| $crate::Site::first($text, site)))
     }};
 }
 
 /// The [`Site`] of an access to the property under a well-known Symbol.
 macro_rules! symbol_site {
     ($name:ident) => {{
-        ::std::thread_local!(
-            static SITE: &'static $crate::Site = $crate::Site::of($crate::Symbol::$name().into())
-        );
-        SITE.with(|site| *site)
+        ::std::thread_local!(static SITE: $crate::Made<$crate::Site> = const { $crate::Made::new() });
+        SITE.with(|site| {
+            site.get_or(|site| site.set($crate::Site::of($crate::Symbol::$name().into())))
+        })
     }};
 }
 pub(crate) use symbol_site;
@@ -628,9 +635,10 @@ impl<const N: usize> Run<N> {
 macro_rules! run {
     ($($name:literal),+) => {{
         ::std::thread_local!(
-            static RUN: &'static $crate::Run<{ [$($name),+].len() }> = $crate::Run::new([$($name),+])
+            static RUN: $crate::Made<$crate::Run<{ [$($name),+].len() }>> =
+                const { $crate::Made::new() }
         );
-        RUN.with(|run| *run)
+        RUN.with(|run| run.get_or(|run| run.set($crate::Run::new([$($name),+]))))
     }};
 }
 
@@ -656,9 +664,9 @@ impl InstanceSite {
 macro_rules! instance_site {
     () => {{
         ::std::thread_local!(
-            static SITE: &'static $crate::InstanceSite = $crate::InstanceSite::create()
+            static SITE: $crate::Made<$crate::InstanceSite> = const { $crate::Made::new() }
         );
-        SITE.with(|site| *site)
+        SITE.with(|site| site.get_or(|site| site.set($crate::InstanceSite::create())))
     }};
 }
 

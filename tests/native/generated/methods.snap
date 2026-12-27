@@ -232,7 +232,9 @@ pub fn evaluate() -> js::Completion<()> {
                         js::site!("log"),
                     )?
                     .call(
-                        &[js::get_v_at(&error, js::site!("message"))?],
+                        js::only(
+                            &*js::passing(js::get_v_at(&error, js::site!("message"))?),
+                        ),
                         "console.log",
                     )?;
             }
