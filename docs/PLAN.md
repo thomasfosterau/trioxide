@@ -1443,7 +1443,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   keep those; `trioxide_translate` leaves them out of everything a program can see. Not trusted are
   variables that the program tests for other values (`typeof`, `null`, `??`, and `!`, `&&` and `||`
   for Numbers and Strings) or converts, what a `catch` caught or an `as` asserts, timers, which the types of
-  browsers say are Numbers, and everything without `strictNullChecks`.
+  browsers say are Numbers, and everything without `strictNullChecks`. Neither are the variables of
+  constructors and the fields of classes that extend `Array`, `Promise` and the like: the language
+  makes instances of those with arguments of its own, such as a length for `cart.map(…)`.
 - The same goes for variables and `#private` fields that are declared to hold instances of a class
   (`#cache$trioxide_k_Cache`). If a value there comes from code that isn't typed, as in
   `options.cache || new Cache()`, it is the instance behind the object, `null` or `undefined`, and
