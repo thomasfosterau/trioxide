@@ -842,18 +842,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `instance[name]`, which finds the field when the program runs.
     fn named_field(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
-        let analysis = &self.module.analysis;
-        let Type::Instance(of) = *analysis.structs.faced.get(&it.object.node_id())? else {
-            return None;
-        };
-        let structure = &analysis.structs.all[of.of.0];
-        let has_fields =
-            matches!(structure.form, Form::Class | Form::Object) && structure.kept().is_none();
-        let is_name = matches!(
-            self.type_of(&it.expression),
-            Type::String | Type::OptionalString | Type::Tag | Type::OptionalTag | Type::Any
-        );
-        if !has_fields || !is_name || it.optional {
+        if it.optional || !self.has_named_fields(&it.object, &it.expression) {
             return None;
         }
         let mut object = self.unfaced(&it.object)?;
@@ -864,6 +853,37 @@ impl<'a> Lowerer<'_, 'a> {
             object.by_ref(),
             name.as_operand()
         )))
+    }
+
+    /// `name in instance`, which does so too.
+    fn has_named_field(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        if it.operator != BinaryOperator::In || !self.has_named_fields(&it.right, &it.left) {
+            return None;
+        }
+        let mut name = self.expression(&it.left);
+        self.keep(&mut name, &[&it.right]);
+        let object = self.unfaced(&it.right)?;
+        Some(Ex::boolean(format!(
+            "js::has_named({}, {})?",
+            object.by_ref(),
+            name.as_operand()
+        )))
+    }
+
+    /// Whether an expression gives an instance with fields that `name` can name.
+    fn has_named_fields(&self, object: &Expression<'a>, name: &Expression<'a>) -> bool {
+        let analysis = &self.module.analysis;
+        let Some(Type::Instance(of)) = analysis.structs.faced.get(&object.node_id()) else {
+            return false;
+        };
+        let structure = &analysis.structs.all[of.of.0];
+        let is_name = matches!(
+            self.type_of(name),
+            Type::String | Type::OptionalString | Type::Tag | Type::OptionalTag | Type::Any
+        );
+        matches!(structure.form, Form::Class | Form::Object)
+            && structure.kept().is_none()
+            && is_name
     }
 
     /// `object[property]` of a value, which is proven to be of type `ty`.
@@ -2461,6 +2481,9 @@ impl<'a> Lowerer<'_, 'a> {
             return result;
         }
         if let Some(result) = self.list_has(it) {
+            return result;
+        }
+        if let Some(result) = self.has_named_field(it) {
             return result;
         }
         if it.operator == BinaryOperator::In

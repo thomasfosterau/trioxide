@@ -54,7 +54,7 @@ impl Dictionaries {
 }
 
 /// The sorts of values that something of this type can be.
-fn sorts_of(ty: Ty) -> Sorts {
+pub(super) fn sorts_of(ty: Ty) -> Sorts {
     if ty.others.has(Kinds::UNKNOWN) {
         return Sorts::ALL;
     }

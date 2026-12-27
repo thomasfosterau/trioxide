@@ -2856,6 +2856,8 @@ struct Literals<'a> {
     spreads: FxHashSet<usize>,
     /// The names of the properties that something assigns.
     assigned: FxHashSet<&'a str>,
+    /// The `object[name]` that something assigns or deletes.
+    written_by_name: FxHashSet<(usize, NodeId)>,
     /// The fields of properties that have several, by their numbers.
     parts: FxHashMap<usize, split::Part<'a>>,
     /// Those of them that became the same as another one.
@@ -3085,6 +3087,7 @@ impl<'a> Visit<'a> for Literals<'a> {
                 self.assigned.insert(it.property.name.as_str());
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
+                self.written_by_name.insert((self.module, it.node_id.get()));
                 if let Expression::StringLiteral(name) = &it.expression {
                     self.assigned.extend(name.value.as_str());
                 }
@@ -3095,10 +3098,15 @@ impl<'a> Visit<'a> for Literals<'a> {
     }
 
     fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
-        if it.operator == UnaryOperator::Delete
-            && let Expression::StaticMemberExpression(it) = &it.argument
-        {
-            self.assigned.insert(it.property.name.as_str());
+        match &it.argument {
+            Expression::StaticMemberExpression(member) if it.operator.is_delete() => {
+                self.assigned.insert(member.property.name.as_str());
+            }
+            Expression::ComputedMemberExpression(member) if it.operator.is_delete() => {
+                let place = (self.module, member.node_id.get());
+                self.written_by_name.insert(place);
+            }
+            _ => {}
         }
         walk::walk_unary_expression(self, it);
     }
@@ -3572,6 +3580,8 @@ struct Walker<'w, 'c, 'a> {
     /// The kinds of objects of which something calculates the name of a property, with what the
     /// program's types say of that.
     by_calculated_name: BTreeMap<usize, Dictionaries>,
+    /// Those of them of which code assigns or deletes such a property.
+    written_by_name: BTreeSet<usize>,
     /// What the properties of the objects that literals make start with.
     held: FxHashMap<usize, Vec<Ty>>,
     /// The calls of `JSON.parse` in each module.
@@ -3725,6 +3735,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             searched: Vec::new(),
             listed_fields: Vec::new(),
             by_calculated_name: BTreeMap::new(),
+            written_by_name: BTreeSet::new(),
             held: FxHashMap::default(),
             parses: Vec::new(),
             boxes: Boxes::default(),
@@ -7354,7 +7365,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.boxes.assigned.insert(member.property.name.as_str());
                 }
                 if let Expression::ComputedMemberExpression(member) = &it.argument {
-                    self.note_name(&member.object, &member.expression, self.dictionary(member));
+                    self.note_member_name(member);
                 }
                 self.note_deleted(&it.argument);
                 self.uses_receiver(&it.argument);
@@ -7564,7 +7575,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         if self.element(it).is_none() {
-            self.note_name(&it.object, &it.expression, self.dictionary(it));
+            self.note_member_name(it);
             walk::walk_computed_member_expression(self, it);
             return;
         }
@@ -9509,7 +9520,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
-        self.note_name(&it.object, &it.expression, self.dictionary(it));
+        self.note_member_name(it);
         walk::walk_computed_member_expression(self, it);
     }
 

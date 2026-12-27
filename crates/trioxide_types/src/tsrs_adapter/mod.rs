@@ -840,6 +840,12 @@ impl TypeOracle for TsrsOracle {
         })
     }
 
+    fn chosen_at(&mut self, module: ModuleId, span: Span) -> Option<Vec<String>> {
+        self.with_checker(module, span, |checker, node, _| {
+            written::chosen(checker, node)
+        })
+    }
+
     fn type_string_at(&mut self, module: ModuleId, span: Span) -> Option<String> {
         self.with_checker(module, span, |checker, node, _| {
             let ty = checker.get_type_at_location(node);

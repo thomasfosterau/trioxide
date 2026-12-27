@@ -31,7 +31,7 @@ use crate::{
     list::{OptionalBoolean, OptionalNumber, OptionalString, wrong_type},
     mixed::Mixed,
     object::WeakObject,
-    operations::{Operand, get_element},
+    operations::{Operand, get_element, has_property},
     properties::Shape,
     realm::intrinsics,
     site::Site,
@@ -953,17 +953,28 @@ pub fn handed<T: Handed>(it: &T) -> Value {
 pub trait Named: Handed {
     /// The value of the field called `name`, unless it may not have that yet.
     fn named(&self, name: &JsString) -> Option<Value>;
+    /// Whether it has a field called `name`, unless it may not have that yet.
+    fn has(&self, name: &JsString) -> bool;
+}
+
+/// The place of the field called `name`, unless an instance may not have that yet.
+fn position_of<T: Faced>(it: &Instance<T>, name: &JsString) -> Option<usize> {
+    if it.late().is_some() {
+        return None;
+    }
+    let Units::Latin1(name) = name.units() else {
+        return None;
+    };
+    T::position(it, name)
 }
 
 impl<T: Faced + Standing> Named for Instance<T> {
     fn named(&self, name: &JsString) -> Option<Value> {
-        if self.late().is_some() {
-            return None;
-        }
-        let Units::Latin1(name) = name.units() else {
-            return None;
-        };
-        T::position(self, name).map(|field| T::read(self, field))
+        position_of(self, name).map(|field| T::read(self, field))
+    }
+
+    fn has(&self, name: &JsString) -> bool {
+        position_of(self, name).is_some()
     }
 }
 
@@ -971,12 +982,24 @@ impl<T: Faced + Standing> Named for Nullable<T> {
     fn named(&self, name: &JsString) -> Option<Value> {
         self.object()?.named(name)
     }
+
+    fn has(&self, name: &JsString) -> bool {
+        self.object().is_some_and(|it| it.has(name))
+    }
 }
 
 /// `object[property]`, which only makes a face for the object if it has no such field.
 pub fn get_named<T: Named>(object: &T, property: impl Operand) -> Completion {
     let found = property.text().and_then(|name| object.named(name));
     found.map_or_else(|| get_element(&object.handed(), property), Ok)
+}
+
+/// `property in object`, which only makes a face for the object if it has no such field.
+pub fn has_named<T: Named>(object: &T, property: impl Operand) -> Completion<bool> {
+    if property.text().is_some_and(|name| object.has(name)) {
+        return Ok(true);
+    }
+    has_property(&object.handed(), property)
 }
 
 /// A type that a value may have to be of, as one that untyped code assigns to a field.

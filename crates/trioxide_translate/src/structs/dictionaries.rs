@@ -13,9 +13,12 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit as _, walk};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
+use trioxide_types::Sorts;
+
 use super::{
     Form, Given, Items, Key, Literals, Part, Primitive, Property, Slot, Ty, Walker,
-    dictionary_writes::Dictionaries, is_inherited, parts,
+    dictionary_writes::{Dictionaries, sorts_of},
+    is_inherited, parts,
 };
 use crate::globals::Pattern;
 
@@ -432,12 +435,42 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// The same for `object[name]`.
+    pub(super) fn note_member_name(&mut self, it: &ComputedMemberExpression<'a>) {
+        self.note_name(&it.object, &it.expression, self.dictionary(it));
+        let place = (self.module, it.node_id.get());
+        if self.is_checking
+            && self.literals.written_by_name.contains(&place)
+            && let Some(kind) = self.ty(&it.object).only()
+        {
+            self.written_by_name.insert(kind);
+        }
+    }
+
+    /// Whether objects of which code only reads properties by calculated names are better off as
+    /// structs: one has several properties, not all with the same sort of value. As dictionaries
+    /// they would have none of these types.
+    fn is_worth_fields(&self, kind: usize, own: &[usize]) -> bool {
+        !self.written_by_name.contains(&kind)
+            && own.iter().any(|literal| {
+                self.held.get(literal).is_some_and(|held| {
+                    let sorts = held.iter().map(|ty| sorts_of(*ty));
+                    let mut sorts = sorts.filter(|it| *it != Sorts::NONE);
+                    let first = sorts.next();
+                    sorts.any(|it| Some(it) != first)
+                })
+            })
+    }
+
     /// Has the objects be dictionaries of which something calculates the names of properties. If the
     /// program's types say what some of those dictionaries hold, then literals that have something
     /// else stay as they are.
     pub(super) fn turn_named(&mut self) {
         for (kind, dictionaries) in std::mem::take(&mut self.by_calculated_name) {
             let own = self.literals_of(kind);
+            if self.is_worth_fields(kind, &own) {
+                continue;
+            }
             let named: Vec<usize> = own
                 .iter()
                 .copied()

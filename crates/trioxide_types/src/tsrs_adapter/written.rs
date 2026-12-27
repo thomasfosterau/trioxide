@@ -49,6 +49,28 @@ pub fn written(checker: &mut Checker, member: P<Node>) -> Option<Written> {
     (sorts != Sorts::NONE).then_some(Written::Dictionary(sorts))
 }
 
+/// The properties that `member`, an `object[key]`, can be, if its object is declared to have them
+/// and no others that only the running program knows.
+pub fn chosen(checker: &mut Checker, member: P<Node>) -> Option<Vec<String>> {
+    let Written::Named(names) = written(checker, member)? else {
+        return None;
+    };
+    let object = checker.get_type_at_location(member.expression()?);
+    let object = extended(checker, object, MAX_DEPTH);
+    let [object] = members(object)[..] else {
+        return None;
+    };
+    if !object.flags().intersects(TypeFlags::Object)
+        || checker.is_array_like_type_exported(object)
+        || !checker.get_index_infos_of_type_exported(object).is_empty()
+    {
+        return None;
+    }
+    let properties = checker.get_properties_of_type_exported(object);
+    let has = |name: &String| properties.iter().any(|it| it.name() == name);
+    names.iter().all(has).then_some(names)
+}
+
 /// The types that a union is made of, without `null` and `undefined`.
 fn members(ty: P<TsType>) -> Vec<P<TsType>> {
     let all = if ty.flags().intersects(TypeFlags::Union) {

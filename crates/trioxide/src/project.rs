@@ -21,9 +21,9 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    called_functions, complete, declared_names, function_texts, function_values, generics, groups,
-    helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys, omitted,
-    one_or_many,
+    called_functions, chosen_keys, complete, declared_names, function_texts, function_values,
+    generics, groups, helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys,
+    omitted, one_or_many,
     originals::Originals,
     own_iterators,
     pipeline::{ModuleCompiler, ModuleSource},
@@ -640,6 +640,16 @@ impl Project {
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());
         let mut has_any = self.replace_sources(split);
         if has_any {
+            self.analyse();
+        }
+        // Where a call says which property it is, there is nothing to choose.
+        if self.name_keys() {
+            has_any = true;
+            self.analyse();
+        }
+        let chosen = chosen_keys::declare(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(chosen) {
+            has_any = true;
             self.analyse();
         }
         for index in 0..2 {

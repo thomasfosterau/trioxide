@@ -133,6 +133,13 @@ pub trait TypeOracle: Send {
         None
     }
 
+    /// The names of the properties that the `object[key]` at `span` can be. `None` if the key can be
+    /// something else, or if the object isn't declared to have only properties with such names.
+    fn chosen_at(&mut self, module: ModuleId, span: Span) -> Option<Vec<String>> {
+        let _ = (module, span);
+        None
+    }
+
     /// TypeScript's rendering of the type at `span`, e.g. `"number[]"`. For debugging and
     /// reports only: never parse it.
     fn type_string_at(&mut self, module: ModuleId, span: Span) -> Option<String> {

@@ -178,8 +178,8 @@ pub use self::{
     face::{
         Adopting, Extends, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late,
         Standing, Steps, check_constructed, face, fitting, function_face, function_known,
-        get_named, handed, instance_behind, known_instance, method_receiver, start_emitter,
-        unwritable,
+        get_named, handed, has_named, instance_behind, known_instance, method_receiver,
+        start_emitter, unwritable,
     },
     function::{
         AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Later, Lent, LentText, OwnedCall,
