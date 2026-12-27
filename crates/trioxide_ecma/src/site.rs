@@ -11,7 +11,7 @@ use crate::{
     get_v, has_property, key, known_number,
     object::{Data, Special},
     operations::prototype_of_primitive,
-    properties::{Layout, Properties, Shape},
+    properties::{Layout, Properties, Shape, Slot},
     put_value,
     value::length_to_number,
 };
@@ -36,7 +36,7 @@ pub struct Site {
     /// The kinds of keys that this is among.
     pub(crate) special: Special,
     /// Whether the program computes the key, so that there may be many like it.
-    is_computed: bool,
+    pub(crate) is_computed: bool,
     first: Entry,
     /// What it found in objects of other kinds than the first.
     more: OnceCell<Box<[Entry; MORE]>>,
@@ -71,6 +71,13 @@ thread_local! {
 #[derive(Debug)]
 struct Entry {
     layout: Cell<Option<Layout>>,
+    /// The address of the shape if the layout is that of one, and the property the object's own.
+    /// Otherwise 0, which no address is.
+    own: Cell<usize>,
+    /// The same if the property can be assigned too.
+    writable: Cell<usize>,
+    /// The same if an object in the prototype chain has the property instead.
+    inherited: Cell<usize>,
     kind: Cell<Kind>,
     position: Cell<usize>,
     chain: Cell<Chain>,
@@ -92,6 +99,9 @@ impl Default for Entry {
     fn default() -> Self {
         Self {
             layout: Cell::new(None),
+            own: Cell::new(0),
+            writable: Cell::new(0),
+            inherited: Cell::new(0),
             kind: Cell::new(Kind::Missing),
             position: Cell::new(0),
             chain: Cell::new(Chain {
@@ -165,6 +175,15 @@ impl Entry {
 
     fn set(&self, layout: Layout, place: Place) {
         self.layout.set(Some(layout));
+        let shape = layout.shape_address().unwrap_or(0);
+        let (own, writable, inherited) = match place {
+            Place::Own { is_writable, .. } => (shape, if is_writable { shape } else { 0 }, 0),
+            Place::Inherited { .. } => (0, 0, shape),
+            Place::Missing(_) | Place::Added { .. } => (0, 0, 0),
+        };
+        self.own.set(own);
+        self.writable.set(writable);
+        self.inherited.set(inherited);
         self.kind.set(match place {
             Place::Own {
                 is_writable: true, ..
@@ -192,6 +211,9 @@ impl Entry {
 
     fn copy(&self, other: &Self) {
         self.layout.set(other.layout.get());
+        self.own.set(other.own.get());
+        self.writable.set(other.writable.get());
+        self.inherited.set(other.inherited.get());
         self.kind.set(other.kind.get());
         self.position.set(other.position.get());
         self.chain.set(other.chain.get());
@@ -337,11 +359,33 @@ impl Site {
         self.first.inherited(layout, chain)
     }
 
-    /// The same as [`first_own`](Self::first_own), if the property can be assigned.
+    /// [`first_inherited`](Self::first_inherited) in one comparison less, if objects like this one
+    /// share a shape.
     #[inline]
-    pub(crate) fn first_writable(&self, layout: Layout) -> Option<usize> {
-        let position = self.first.own(layout)?;
-        (self.first.kind.get() == Kind::Own).then_some(position)
+    pub(crate) fn first_method(
+        &self,
+        properties: &Properties,
+        chain: impl Fn() -> Chain,
+    ) -> Option<(*const Data, usize)> {
+        let first = &self.first;
+        let is_it = properties.is_in(first.inherited.get()) && first.chain.get() == chain();
+        is_it.then(|| (first.holder.get(), first.position.get()))
+    }
+
+    /// What the property holds that the access found first, if that was the own one of an object
+    /// of the same shape.
+    #[inline]
+    pub(crate) fn first_slot<'p>(&self, properties: &'p Properties) -> Option<&'p Slot> {
+        // SAFETY: the access found the property there in an object of that shape.
+        unsafe { properties.slot_in(self.first.own.get(), self.first.position.get()) }
+    }
+
+    /// The position of the same, if the property can be assigned.
+    #[inline]
+    pub(crate) fn first_writable(&self, properties: &Properties) -> Option<usize> {
+        properties
+            .is_in(self.first.writable.get())
+            .then(|| self.first.position.get())
     }
 
     /// What the access found in an object of this layout with this prototype chain.
@@ -544,6 +588,7 @@ fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
 #[inline(never)]
 fn get_v_further(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
+        object.share_keys(site);
         if let Some(found) = object.get_at(site, value) {
             return found;
         }

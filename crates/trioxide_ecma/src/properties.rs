@@ -20,8 +20,12 @@ use crate::{
     trace::{Trace, Tracer},
 };
 
-/// An object with more properties has a map.
+/// An object with more properties has a map, unless a literal gave it all of them.
 const MAX_SHAPED: usize = 64;
+
+/// The same for such literals. There is one shape for all of its objects, and none for objects with
+/// only some of the keys.
+const MAX_LITERAL: usize = 1 << 10;
 
 /// How many shapes one can lead to by keys that may be data. More means that they are.
 const MAX_NEXT: usize = 256;
@@ -31,6 +35,16 @@ const MAX_SHAPES: usize = 1 << 14;
 
 /// How many there can be with those that keys in the program's code lead to.
 const MAX_ALL_SHAPES: usize = 1 << 16;
+
+/// How many keys the shapes can have in all that were made for one object each.
+const MAX_SINGLE: usize = 1 << 16;
+
+/// How often one object can get such a shape. The program may still change it a few times.
+const MAX_SHARES: u8 = 8;
+
+/// How many accesses look for a property first while its keys stay the same. Twice as many each
+/// time, because programs add globals and use them in turn while they start.
+const MIN_READS: u32 = 16;
 
 /// With more keys than this, finding one takes a hash table.
 const MAX_SEARCH: usize = 8;
@@ -63,12 +77,17 @@ pub(crate) struct Shape {
     from_data: Cell<usize>,
     /// The shape of such objects once they are frozen, if something froze one.
     frozen: Cell<Option<&'static Self>>,
+    /// How often its only object can get another one, if it was made for one object. See
+    /// [`Properties::share_keys`].
+    shares_left: Option<u8>,
 }
 
 thread_local! {
     /// The shape without properties, once something asked for it.
     static EMPTY: Cell<Option<&'static Shape>> = const { Cell::new(None) };
     static SHAPES: Cell<usize> = const { Cell::new(0) };
+    /// How many keys the shapes have that were made for one object.
+    static SINGLE: Cell<usize> = const { Cell::new(0) };
     /// How many layouts of an object's own keys there were.
     static LAYOUTS: Cell<usize> = const { Cell::new(0) };
 }
@@ -127,7 +146,31 @@ impl Shape {
         Self::of_keys(keys, true)
     }
 
-    /// The same. Whether the keys are in the program's code is `is_fixed`.
+    /// The shape of the objects that one literal in the program's code makes: [`of`](Self::of), but
+    /// with more keys than shapes otherwise have that is another one each time.
+    pub(crate) fn of_literal(keys: &[PropertyKey]) -> Option<&'static Self> {
+        if !(MAX_SHAPED + 1..=MAX_LITERAL).contains(&keys.len()) {
+            return Self::of(keys);
+        }
+        let is_index = |key: &PropertyKey| matches!(key, PropertyKey::Index(_));
+        let index = index(keys.iter());
+        let is_shared = heap::is_started()
+            && SHAPES.get() < MAX_ALL_SHAPES
+            && index.len() == keys.len()
+            && !keys.iter().any(is_index);
+        if !is_shared {
+            return None;
+        }
+        SHAPES.set(SHAPES.get() + 1);
+        let keys = keys.iter().map(|key| (key.clone(), Attributes::ALL));
+        Some(lasting::keep(Self {
+            keys: keys.collect(),
+            index: index.into(),
+            ..Self::default()
+        }))
+    }
+
+    /// [`of`](Self::of). Whether the keys are in the program's code is `is_fixed`.
     pub(crate) fn of_keys(keys: &[PropertyKey], is_fixed: bool) -> Option<&'static Self> {
         if !heap::is_started() {
             return None;
@@ -307,6 +350,12 @@ impl Layout {
         Self(NonNull::from(shape).addr())
     }
 
+    /// The address of the shape, if it is that of one.
+    pub(crate) fn shape_address(self) -> Option<usize> {
+        let address = self.0.get();
+        address.is_multiple_of(2).then_some(address)
+    }
+
     /// A number that no other layout has.
     pub(crate) fn number(self) -> usize {
         self.0.get()
@@ -325,11 +374,17 @@ struct OwnKeys {
     index: Option<Index>,
     /// Where they are, once an access asked. Changing them clears it.
     layout: Cell<Option<Layout>>,
+    /// How many accesses looked for a property since they changed.
+    reads: Cell<u32>,
+    /// How often [`Properties::share_keys`] may still make a shape of them.
+    shares_left: u8,
 }
 
 impl OwnKeys {
-    fn new(keys: Vec<(PropertyKey, Attributes)>) -> Self {
+    fn new(keys: Vec<(PropertyKey, Attributes)>, shares_left: u8) -> Self {
         Self {
+            reads: Cell::new(0),
+            shares_left,
             index: (keys.len() > MAX_SEARCH).then(|| index(keys.iter().map(|(key, _)| key))),
             keys,
             layout: Cell::new(None),
@@ -399,7 +454,7 @@ impl Properties {
             return Self::default();
         }
         Self {
-            keys: Keys::own(Box::default(), false),
+            keys: Keys::own(Box::new(OwnKeys::new(Vec::new(), MAX_SHARES)), false),
             slots: ThinVec::new(),
         }
     }
@@ -553,6 +608,28 @@ impl Properties {
         Some((shape, shape.list_of(values)))
     }
 
+    /// The same if the object shares its keys and `shape` is the address of its shape, which has a
+    /// key at that position. One comparison is all this takes.
+    ///
+    /// # Safety
+    ///
+    /// If `shape` is the address of a [`Shape`], that has to have more than `position` keys.
+    #[inline]
+    pub(crate) unsafe fn slot_in(&self, shape: usize, position: usize) -> Option<&Slot> {
+        if self.keys.shared_address() != shape {
+            return None;
+        }
+        debug_assert!(position < self.slots.len(), "as many as the shape has keys");
+        // SAFETY: there is a slot for each key of the shape, and the caller knows of the shape.
+        Some(unsafe { self.slots.get_unchecked(position) })
+    }
+
+    /// Whether `shape` is the address of the object's shape.
+    #[inline]
+    pub(crate) fn is_in(&self, shape: usize) -> bool {
+        self.keys.shared_address() == shape
+    }
+
     /// Whether the property at a position can be assigned.
     pub(crate) fn is_writable(&self, position: usize) -> bool {
         self.entries()[position].1.writable
@@ -608,16 +685,58 @@ impl Properties {
         }
     }
 
+    /// Before an access looks for a property: whether [`share_keys`](Self::share_keys) is due.
+    #[inline]
+    pub(crate) fn note_read(&self) -> bool {
+        let Either::Own(own) = self.keys.get() else {
+            return false;
+        };
+        if own.shares_left == 0 {
+            return false;
+        }
+        own.reads.set(own.reads.get().saturating_add(1));
+        own.reads.get() >= MIN_READS << MAX_SHARES.saturating_sub(own.shares_left)
+    }
+
+    /// Has the object, which the program's code reads a property of, use a shape in place of keys of
+    /// its own, as accesses find properties faster then. The shape is never freed, so this happens
+    /// only a few times, to objects of the realm and those with many keys.
+    pub(crate) fn share_keys(&mut self) {
+        let is_changed = self.keys.flag();
+        let Some(own) = self.keys.own_mut() else {
+            return;
+        };
+        let all = SINGLE.get() + own.keys.len();
+        let shares_left = std::mem::take(&mut own.shares_left).checked_sub(1);
+        if shares_left.is_none() || own.keys.len() > MAX_LITERAL || all > MAX_SINGLE {
+            return;
+        }
+        SINGLE.set(all);
+        let shape = lasting::keep(Shape {
+            keys: std::mem::take(&mut own.keys),
+            index: own.index.take().map_or_else(OnceCell::new, OnceCell::from),
+            shares_left,
+            ..Shape::default()
+        });
+        self.keys = Keys::shared(shape, is_changed);
+    }
+
     /// The keys to change, which from now on the object has for itself.
     fn own_keys(&mut self) -> &mut OwnKeys {
         if let Either::Shared(shape) = self.keys.get() {
-            let own = Box::new(OwnKeys::new(shape.keys.clone()));
+            // One with fewer keys was changed in another way than by adding some, which can happen
+            // to any number of objects.
+            let is_large = shape.len() >= MAX_SHAPED;
+            let shares = shape.shares_left;
+            let shares = shares.unwrap_or(if is_large { MAX_SHARES } else { 0 });
+            let own = Box::new(OwnKeys::new(shape.keys.clone(), shares));
             self.keys = Keys::own(own, self.keys.flag());
         }
         let Some(own) = self.keys.own_mut() else {
             unreachable!("replaced above");
         };
         own.layout.set(None);
+        own.reads.set(0);
         own
     }
 
@@ -740,7 +859,7 @@ impl Properties {
 
 #[cfg(test)]
 mod tests {
-    use super::{Either, Properties, Slot};
+    use super::{Either, MAX_SHARES, MIN_READS, Properties, Slot};
     use crate::{Attributes, Property, PropertyKey, PropertyValue, Value};
 
     fn with(names: &[&str]) -> Properties {
@@ -767,6 +886,46 @@ mod tests {
         keys.iter()
             .map(|key| key.to_js_string().to_string())
             .collect()
+    }
+
+    #[test]
+    fn keys_of_one_object_become_a_shape_a_few_times() {
+        for count in [3, 70] {
+            let mut all: Vec<String> = (0..count).map(|index| format!("k{index}")).collect();
+            let keys = all.iter().map(|key| (key.as_str().into(), Attributes::ALL));
+            let mut properties = Properties {
+                keys: super::Keys::own(
+                    Box::new(super::OwnKeys::new(keys.collect(), MAX_SHARES)),
+                    false,
+                ),
+                slots: all
+                    .iter()
+                    .map(|key| Slot::Data(Value::String(key.as_str().into())))
+                    .collect::<Vec<_>>()
+                    .into(),
+            };
+            properties.share_keys();
+            assert!(properties.layout().shape_address().is_some());
+            assert_eq!(names(&properties), all);
+
+            for time in 1..=MAX_SHARES {
+                let attributes = Attributes {
+                    writable: time % 2 == 0,
+                    ..Attributes::ALL
+                };
+                insert(&mut properties, "k1", attributes);
+                let is_last = time == MAX_SHARES;
+                let reads = MIN_READS << time;
+                assert!((1..reads).all(|_| !properties.note_read()));
+                assert_eq!(properties.note_read(), !is_last);
+                properties.share_keys();
+                assert_eq!(properties.layout().shape_address().is_none(), is_last);
+                assert_eq!(names(&properties), all);
+            }
+            properties.remove(&"k1".into());
+            all.retain(|key| key != "k1");
+            assert_eq!(names(&properties), all);
+        }
     }
 
     #[test]
