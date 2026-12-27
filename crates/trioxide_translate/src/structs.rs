@@ -29,6 +29,7 @@ mod boxing;
 mod called_fields;
 mod claims;
 mod class_values;
+mod deriving;
 mod dictionaries;
 mod dictionary_writes;
 mod emitters;
@@ -84,6 +85,7 @@ use trioxide_types::Written;
 pub use self::{
     awaiting::{Maker, MappedAll, all_of, awaited_all, awaited_call, given_to_all, held},
     claims::{Claim, Uses},
+    deriving::{Derived, Derives, Deriving, Handler, returns_promise},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, from_entries, is_bare_object, match_call,
         name_variable, object_assign, object_items, own_test, plain_name, split_call,
@@ -1164,6 +1166,8 @@ pub struct Structs {
     pub promises: FxHashMap<NodeId, StructId>,
     /// What each `new Promise(…)` makes that needs no objects.
     pub settlers: FxHashMap<NodeId, Settler>,
+    /// The calls of `then` and so on whose promises need no objects.
+    pub derived: FxHashMap<NodeId, Derived>,
     /// Those whose promise is what a function of such a kind returns.
     pub forwarded: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
@@ -2900,6 +2904,8 @@ struct Literals<'a> {
     made_promises: FxHashMap<FunctionPlace, usize>,
     /// What stands for what each `new Promise(…)` makes.
     settlers: FxHashMap<FunctionPlace, Settler<usize>>,
+    /// The literals that stand for the promises that calls of `then` and so on return.
+    derived: FxHashMap<FunctionPlace, usize>,
     /// How the program can get methods to other objects, if it has functions that use `this`.
     borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
@@ -3177,6 +3183,7 @@ impl<'a> Visit<'a> for Literals<'a> {
             self.add_parsed(it.node_id.get(), declared);
         }
         self.add_made_promise(it);
+        self.add_derived(it);
         walk::walk_call_expression(self, it);
     }
 
@@ -3547,6 +3554,10 @@ struct Walker<'w, 'c, 'a> {
     promised: Vec<(FunctionPlace, usize)>,
     /// The `new Promise(…)`s that make no objects, with the kinds of what they make.
     settlers: Vec<(FunctionPlace, Settler<usize>)>,
+    /// The calls of `then` and so on of promises that need no object.
+    derived: Vec<(FunctionPlace, Derived<usize>)>,
+    /// What goes from one field to another without being in the source.
+    passing: Vec<deriving::Passing>,
     /// Those that use `this`, with the kind of literal that it is.
     receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
@@ -3731,6 +3742,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             settling: Vec::new(),
             promised: Vec::new(),
             settlers: Vec::new(),
+            derived: Vec::new(),
+            passing: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
@@ -5369,6 +5382,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.finish_settling(&ids, found);
         self.finish_promises(&ids, found);
         self.finish_settlers(&ids, found);
+        self.finish_derived(&ids, all, found);
         for &((module, function), of) in &self.receivers {
             let of = ids[&self.kind(of)];
             found[module].0.receivers.insert(function, of);
@@ -6901,7 +6915,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(node) = made.or_else(|| Some(self.late_mapped_all(it)?.node_id.get())) {
             return self.made(node).map_or(Ty::MADE, Ty::instance);
         }
-        if let Some(ty) = self.ty_of_made_promise(it) {
+        if let Some(ty) = self
+            .ty_of_made_promise(it)
+            .or_else(|| self.ty_of_derived(it))
+        {
             return ty;
         }
         if self.async_result(it).is_some() {
@@ -7209,7 +7226,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::CallExpression(it) if let Some(result) = self.joined_result(it) => {
                 self.walk_awaited(it, result);
             }
-            Expression::CallExpression(it) if self.walk_made_promise(it) => {}
+            Expression::CallExpression(it)
+                if self.walk_made_promise(it) || self.walk_derived(it) => {}
             Expression::CallExpression(it) => {
                 self.make_promise(it);
                 self.note_frozen(it);

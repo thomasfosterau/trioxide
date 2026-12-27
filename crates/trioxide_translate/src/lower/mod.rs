@@ -11,6 +11,7 @@ mod closures;
 mod collections;
 mod constants;
 mod dates;
+mod deriving;
 mod expression;
 mod faces;
 mod function;
