@@ -530,6 +530,29 @@ fn named_function(
     named_callbacks::parameters(&graph.0[home], symbol, (home == place).then_some(id))
 }
 
+/// How many arguments a function of the language uses that a call gives to a method of arrays by
+/// name, such as `Boolean` in `list.filter(Boolean)`.
+fn global_function(
+    module: &Module<'_>,
+    own_methods: &FxHashSet<String>,
+    call: &CallExpression<'_>,
+    id: &IdentifierReference<'_>,
+) -> Option<usize> {
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return None;
+    };
+    // The program's own methods can do anything with it.
+    if module.is_library || own_methods.contains(member.property.name.as_str()) {
+        return None;
+    }
+    let is_known = matches!(
+        id.name.as_str(),
+        "BigInt" | "Boolean" | "Number" | "String" | "parseFloat"
+    );
+    let reference = module.scoping.get_reference(id.reference_id.get()?);
+    (is_known && reference.symbol_id().is_none()).then_some(1)
+}
+
 /// How many arguments the function passes on that is made for a parameter that a call gives to a
 /// method of arrays by name. That method passes `most` of them besides the array.
 fn relayed_parameter(
@@ -939,7 +962,8 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
                 matches!(function, Expression::Identifier(id)
                     if named_function(self.graph, self.links, self.place, id)
                         .is_some_and(|count| count <= most)
-                        || relayed_parameter(self.module, self.own_methods, it, id, most).is_some())
+                        || relayed_parameter(self.module, self.own_methods, it, id, most).is_some()
+                        || global_function(self.module, self.own_methods, it, id).is_some())
             });
         if it.optional || !self.visit_member(&it.callee, true) {
             walk::walk_call_expression(self, it);
@@ -1174,16 +1198,14 @@ impl<'a> Mover<'_, 'a> {
             return None;
         }
         let (function, most) = named_callbacks::argument(call)?;
-        if let Expression::Identifier(id) = function
-            && let Some(count) = relayed_parameter(
-                &self.graph.0[self.place],
-                &self.statics.own_methods,
-                call,
-                id,
-                most,
-            )
-        {
-            return Some(count);
+        if let Expression::Identifier(id) = function {
+            let module = &self.graph.0[self.place];
+            let own_methods = &self.statics.own_methods;
+            let count = relayed_parameter(module, own_methods, call, id, most);
+            let count = count.or_else(|| global_function(module, own_methods, call, id));
+            if count.is_some() {
+                return count;
+            }
         }
         let count = match (function, member(function)) {
             (Expression::Identifier(id), _) => {

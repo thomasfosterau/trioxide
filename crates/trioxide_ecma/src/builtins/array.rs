@@ -330,7 +330,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             if index < 0.0 || index >= length_to_number(length) {
                 return Err(error::range_error(&format!(
                     "Invalid index : {}",
-                    crate::number_to_string(relative)
+                    to_string(call.borrowed(0))?
                 )));
             }
             check_array_length(length)?;
@@ -671,7 +671,7 @@ pub(super) fn present(object: &Object, index: usize) -> Completion<Option<Value>
     }
 }
 
-pub(super) fn for_each_present(
+pub(crate) fn for_each_present(
     object: &Object,
     length: usize,
     mut visit: impl FnMut(usize, Value) -> Completion<()>,

@@ -411,6 +411,8 @@ impl<'a> Walker<'_, '_, 'a> {
             method,
             ListMethod::Concat
                 | ListMethod::Filter
+                | ListMethod::Flat
+                | ListMethod::FlatMap
                 | ListMethod::Map
                 | ListMethod::Slice
                 | ListMethod::Splice
@@ -429,7 +431,8 @@ impl<'a> Walker<'_, '_, 'a> {
             return;
         };
         let made = match method {
-            ListMethod::Map => self.made(it.node_id.get()),
+            ListMethod::Map | ListMethod::FlatMap => self.made(it.node_id.get()),
+            ListMethod::Flat => self.flattened(list),
             _ => Some(list),
         };
         let (candidates, families) = (&self.context.candidates, &self.context.families);
