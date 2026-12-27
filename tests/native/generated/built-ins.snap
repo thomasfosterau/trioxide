@@ -151,8 +151,7 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
                 js::Part::ascii(" "),
                 js::Part::text(
                     &js::owned_to_string(
-                        js::Method::member(&names, js::site!("join"))?
-                            .call(&[], "names.join")?,
+                        js::call_method(&names, js::site!("join"), &[], &"names.join")?,
                     )?,
                 ),
             ],

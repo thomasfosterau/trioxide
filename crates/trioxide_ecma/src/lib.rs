@@ -48,6 +48,7 @@ mod instance;
 #[cfg(feature = "interpret")]
 mod interpret;
 mod items;
+mod js_value;
 mod json;
 mod keeping;
 mod key;
@@ -93,6 +94,7 @@ pub use html_dda::emulate_undefined;
 pub use interpret::{evaluate_in_scopes, evaluate_script, share_script_scope};
 pub use trioxide_rt::math;
 
+pub use self::js_value::{JsObject, JsValue};
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
@@ -110,7 +112,9 @@ pub use self::{
         },
         events,
         global::{parse_float, parse_int},
+        iterator::PairIterators,
         json::constants,
+        known_date::Date,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
         regexp::{
@@ -141,9 +145,9 @@ pub use self::{
     context::{async_context, bind_async_context, enter_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct, copy_elements},
     coroutine::{
-        Called, Coroutine, Generation, Yields, async_function_run, async_function_start,
-        async_generator, async_generator_start, generated, generated_as, generator,
-        generator_start,
+        AsyncGeneration, Called, Coroutine, Generation, Yields, async_function_run,
+        async_function_start, async_generator, async_generator_start, generated, generated_as,
+        generator, generator_start,
     },
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
@@ -170,8 +174,9 @@ pub use self::{
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
     host::{
         Embedder, EventSource, LoopTimes, begin_with_ticks, embed, enter, flush_output, has_events,
-        keep_running, loop_times, now, queue_background_event, queue_closing, queue_event, run,
-        run_now, run_timer, set_event_source, set_exit_action, set_process_events, write_standard,
+        keep_running, loop_times, next_tick, now, queue_background_event, queue_closing,
+        queue_event, run, run_now, run_timer, set_event_source, set_exit_action,
+        set_process_events, write_standard,
     },
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,
@@ -194,7 +199,7 @@ pub use self::{
         OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, added, array_length,
         is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
     },
-    literal::{Literal, object_literal},
+    literal::{Literal, extend_literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,

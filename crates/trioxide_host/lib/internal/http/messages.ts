@@ -195,6 +195,8 @@ export class OutgoingState {
   errored = null;
   keepAliveTimeout = 0;
   maxRequestsPerSocket = 0;
+  /** What a server's response is for. */
+  connection = null;
 
   constructor(highWaterMark) {
     this.highWaterMark = Number(highWaterMark);
@@ -689,14 +691,17 @@ inherit(OutgoingMessage, Stream, {
     const state: OutgoingState = this._state;
     const { socket } = this;
     if (!socket?.writable) return;
-    const waiting = state.waiting.splice(0);
-    this.outputSize = 0;
-    socket.cork();
     let hasRoom = true;
-    for (let i = 0; i < waiting.length; i += 3) {
-      hasRoom = socket.write(waiting[i], waiting[i + 1] || undefined, waiting[i + 2] || undefined);
+    if (state.waiting.length > 0) {
+      const { waiting } = state;
+      state.waiting = [];
+      this.outputSize = 0;
+      socket.cork();
+      for (let i = 0; i < waiting.length; i += 3) {
+        hasRoom = socket.write(waiting[i], waiting[i + 1] || undefined, waiting[i + 2] || undefined);
+      }
+      socket.uncork();
     }
-    socket.uncork();
     if (this.finished) this._finish();
     else if (hasRoom && state.needsDrain) {
       state.needsDrain = false;

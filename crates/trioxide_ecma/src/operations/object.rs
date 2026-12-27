@@ -659,6 +659,39 @@ impl<'v> Method<'v> {
     }
 }
 
+/// `value.key(…)`, where nothing could notice that the arguments are there before the method is
+/// looked up: [`Method::member`] and [`Method::call`] in one. `source` is the callee's source text,
+/// in one pointer because a call can pass no more in registers.
+#[inline(never)]
+pub fn call_method(
+    value: &Value,
+    site: &'static Site,
+    arguments: &[Value],
+    source: &&str,
+) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(method) = object
+            .known_method(site)
+            .or_else(|| object.own_method(site))
+    {
+        // The call may replace the method.
+        let method = method.clone();
+        return method.evaluate_call(value, arguments, source);
+    }
+    call_other_method(value, site, arguments, source)
+}
+
+/// The same for objects of another kind than the access expects first.
+#[inline(never)]
+fn call_other_method(
+    value: &Value,
+    site: &'static Site,
+    arguments: &[Value],
+    source: &&str,
+) -> Completion {
+    Method::of(site::get_v_elsewhere(value, site)?, value).call(arguments, source)
+}
+
 /// The function of a `value.push(…)`.
 #[derive(Debug)]
 pub enum Push<'v> {

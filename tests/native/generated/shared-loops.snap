@@ -179,15 +179,16 @@ fn add_direct(counts: &js::Value, indexes: &js::Value) -> js::Completion<f64> {
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let pixels = js::Method::member(
-            &js::evaluate_new(
-                &js::global_at(js::site!("Float32Array"))?,
-                &[js::Value::number(12.0)],
-                "Float32Array",
-            )?,
-            js::site!("fill"),
-        )?
-        .call(&[js::Value::number(0.5)], "(intermediate value).fill")?;
+    let pixels = js::call_method(
+        &js::evaluate_new(
+            &js::global_at(js::site!("Float32Array"))?,
+            &[js::Value::number(12.0)],
+            "Float32Array",
+        )?,
+        js::site!("fill"),
+        &[js::Value::number(0.5)],
+        &"(intermediate value).fill",
+    )?;
     self::brighten_direct(&pixels, &pixels, 4_i64, 3_i64, 2_i64)?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
@@ -214,7 +215,7 @@ pub fn evaluate() -> js::Completion<()> {
                         )?,
                     )?,
                 ),
-                js::Method::member(&pixels, js::site!("join"))?.call(&[], "pixels.join")?,
+                js::call_method(&pixels, js::site!("join"), &[], &"pixels.join")?,
             ],
             "console.log",
         )?;

@@ -9,6 +9,7 @@ mod class;
 mod closures;
 mod collections;
 mod constants;
+mod dates;
 mod expression;
 mod faces;
 mod function;
@@ -956,7 +957,8 @@ struct Lowerer<'g, 'a> {
     /// Whether there are globals only the library can use.
     has_hidden_globals: bool,
     frame: FrameId,
-    /// Concatenations that the function returns, and the variable that each starts with.
+    /// Concatenations that the function returns, and the variable that each starts with; and
+    /// uses of variables as what it returns.
     consumed: Vec<(NodeId, SymbolId)>,
     body: Body,
     jumps: Vec<Jump>,
@@ -1349,7 +1351,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         match analysis.type_of(scoping, expression) {
             // They are kept as any value.
-            Type::Numbers(_) => Type::Any,
+            Type::Numbers(_) | Type::BuiltIn(_) => Type::Any,
             ty => ty,
         }
     }

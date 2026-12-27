@@ -963,8 +963,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   default values.
 - A parameter that such a function only calls, or passes on to one that does, gets a function
   expression without an object: a Rust closure on the stack of the caller, which borrows what it
-  uses (`trioxide_translate`'s `analysis/passed.rs`). The parameter is a `&dyn Fn` where the types of
-  the function are known, else a `&dyn js::Callable`, which values are too. Numbers and booleans
+  uses (`trioxide_translate`'s `analysis/passed.rs`). The parameter is an `&impl Fn` where the types
+  of the function are known, else an `&impl js::Callable`, which values are too. So `rustc` makes a
+  copy of the function for each closure, where it can make the closure part of the loop that calls
+  it. If a function passes closures of its own to itself, also through others, there would be no end
+  to those copies, and the parameter is `&dyn` instead. Numbers and booleans
   that such functions change are in a `Cell`, and arrow functions borrow the `this` around them,
   except in constructors of derived classes. A function that is passed so can call such parameters
   of the function around it. It has an object if it is async, a generator or named, if it uses its
@@ -1109,6 +1112,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   loop's pattern then takes them apart as a declaration would. Other values that a generator yields
   are any value on their way. A program that can reach
   what generators inherit (`Changes::generators`) makes the objects.
+- `for await` over a call of an async generator does the same (`js::AsyncGeneration`). The
+  generator's code suspends with the coroutine of the loop, so what it awaits, the loop's function
+  awaits. A value it yields is awaited first, so only instances without a `then` go as they are.
+  `yield* walk(node)` in an async generator runs that code as part of it as well
+  (`js::Coroutine::async_delegate_to`).
+- `yield*` of a list, `Map` or `Set` that is a struct goes through it without an iterator, and what
+  it holds gets to the loop as it is (`yield_items`, `async_yield_items`). In async generators,
+  arrays are gone through without `%AsyncFromSyncIteratorPrototype%`.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
   the class has that and it returns a String, Number or Boolean.
@@ -1129,12 +1140,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   does (`trioxide_translate::copies`). `Queue<Job>` and `Queue<string>` are then two structs with
   fields of one type each, and the jobs don't have to be objects. The JS passes have removed the
   types by then, so only the names of what has type parameters are taken from the source
-  (`trioxide::generics`). Each call, `new` or `extends` of those gets a copy of its own at first, a
+  (`trioxide::generics`). Nothing says what is generic in JavaScript, so there every class, and
+  every function with parameters, counts as that. Each call, `new` or `extends` of those gets a copy of its own at first, a
   class or function called `02.Queue`. Copies whose fields, parameters and results have the same
   types after an analysis become one again, and so do those whose instances meet in a variable or
   are seen by untyped code. Then the analysis runs again. If a class would stop being a struct,
   its modules get no copies. What the program uses in any other way, such as a class as a value,
   isn't copied, and neither is what is used in more than 24 places.
+- Finding the types of structs goes through the program until nothing changes, and again from the
+  start for each struct that turns out not to be possible. `structs/units.rs` notes which types each
+  statement and method depends on, and leaves out those for which nothing changed. It only ends
+  after going through everything once more.
 - `if (!count.ok) return count;` passes a `Result<number>` on as a `Result<Item>`. That would make
   both one struct, with a `value` that is a number or an item. `trioxide_translate::narrowed`
   returns `{ ok: false, error: count.error }` instead, as Rust code has to. It finds the tests that
@@ -1150,6 +1166,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   doesn't know use the original. Methods are only copied if no other object can stand in for one of
   their class, functions only at the top of a module, and nothing of a module whose exports the
   program can list is copied for other modules.
+- `groupBy(rows, "city")`, where `groupBy` reads `row[key]`, calls `groupBy$key_1_city` instead, a
+  copy with `row["city"]` (`named_keys.rs` in `trioxide`). A property that is only known when the
+  program runs could be any of an object's, so the rows would have to be objects. This needs no
+  types: it is for parameters that nothing assigns, used as the name of a property or passed on to
+  such a one, and calls that pass a literal. It goes on for a few rounds, because what a copy
+  passes on is a literal as well. A function that gets more than 8 names has no copies, as it
+  probably looks something up in a dictionary. Functions that use `arguments` have none either.
+  Only messages of errors tell the difference: `row.city is not a function` instead of
+  `row[key] is not a function`.
 - `class Player extends Named(Entity)`, where all that `Named` does is return a class that extends
   its parameter, extends a class that is declared right before it instead, `Named$mixin_0`
   (`mixins.rs` in `trioxide`). Each call makes a class of its own in JavaScript too, so only its
@@ -1347,7 +1372,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   replace them. What `Object.keys` returns is a list of Strings, like that of `split`. Calls through
   variables that only ever hold such a function, as after `var isArray = Array.isArray` or
   `const { hasOwnProperty } = Object.prototype`, are the same calls (`natives.rs`).
-- `view.getInt32(…)` and the like give a Rust integer where `view` only ever holds a new `DataView`.
+- `view.getInt32(…)` and the like give a Rust integer where the program just made `view` or TypeScript
+  declares it to be a `DataView`.
+- `date.getTime()`, `date.getMonth()`, `date.toISOString()` and the like give a Number or String of
+  Rust where TypeScript declares a `Date` or the program just made one (`known_dates.rs`). They go
+  through `js::Date`, a type for a value that should be a `Date`, as `wasm_bindgen` has them for
+  JavaScript's classes. While nothing changed the object or `Date.prototype`, they call no function.
+  Anything else, such as an instance of a class that extends `Date`, has its methods called as usual.
+- Rust types for values, whether written by hand for a built-in class or generated for a
+  program's own, implement `js::JsValue`, and `js::JsObject` if all their values are objects
+  (`js_value.rs` in `trioxide_ecma`). They only become a JavaScript object once something needs one.
 - The element type of a typed array is known where the program creates it, or where TypeScript
   declares a variable, parameter or field to hold one. The array stays a JavaScript object, but
   `a[i]` and `a[i] = x` look at its bytes directly (`trioxide_ecma::builtins::typed_element`),

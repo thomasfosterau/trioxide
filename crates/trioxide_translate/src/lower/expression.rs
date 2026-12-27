@@ -31,7 +31,7 @@ use crate::{
     members::namespace_member,
     module::{DEFER, constant_specifier, requested_by},
     scripts::ScriptCall,
-    structs::{Claim, Form, InstanceType, StructId, array_test, print_console},
+    structs::{Claim, Form, InstanceType, Items, StructId, array_test, print_console},
     with_statements::{ScopedName, with_object},
 };
 
@@ -131,7 +131,8 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::Identifier(it) => match self.symbol(it) {
                 Some(symbol) => {
                     let value = self.read(symbol);
-                    self.narrowed(value, it.node_id.get())
+                    let value = self.narrowed(value, it.node_id.get());
+                    self.last_use(it.node_id.get(), value)
                 }
                 None => self.read_global(&it.name),
             },
@@ -1154,6 +1155,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.bigint_call(it) {
             return call;
         }
+        if let Some(call) = self.date_call(it) {
+            return call;
+        }
         if let Some(call) = self.global_call(it) {
             return call;
         }
@@ -1232,6 +1236,21 @@ impl<'a> Lowerer<'_, 'a> {
                 .map(|(_, call)| call);
             let own = common.or_else(|| view_method(it));
             let call = own.unwrap_or(if is_call { "call_as" } else { "call" });
+            // Whatever runs code of the program can throw. Making a function does neither.
+            let is_quiet = it.arguments.iter().all(|it| {
+                it.as_expression().is_some_and(|it| {
+                    self.is_out_of_reach(it) && (it.is_function() || !arguments.contains('?'))
+                })
+            });
+            if is_quiet
+                && call == "call"
+                && let Some(member) = method.strip_prefix("js::Method::member(")
+                && let Some(member) = member.strip_suffix(")?")
+            {
+                return Ex::value(format!(
+                    "js::call_method({member}, {arguments}, &{source})?"
+                ));
+            }
             return Ex::value(format!("{method}.{call}({arguments}, {source})?"));
         }
         let mut callee = self.callee(&it.callee);
@@ -1844,6 +1863,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(new) = self.direct_new(it) {
             return new;
         }
+        if let Some(date) = self.new_date(it) {
+            return date;
+        }
         let source = quote(&self.describe(&it.callee));
         let mut constructor = self.expression(&it.callee);
         self.keep(&mut constructor, &argument_expressions(&it.arguments));
@@ -2001,7 +2023,29 @@ impl<'a> Lowerer<'_, 'a> {
         let object = self.temporary("object");
         let key_name = self.temporary("key");
         let mut code = format!("{{ let {object} = {start};");
+        // Those with known names, which only add to the object, are added together.
+        let (mut keys, mut values) = (String::new(), String::new());
+        let flush = |code: &mut String, keys: &mut String, values: &mut String| {
+            if !keys.is_empty() {
+                let _ = write!(
+                    code,
+                    "js::extend_literal(&{object}, js::literal![{keys}], [{values}]);"
+                );
+                keys.clear();
+                values.clear();
+            }
+        };
         for property in rest {
+            if let ObjectPropertyKind::ObjectProperty(property) = property
+                && let Some(key) = Self::static_key(&property.key)
+                && !is_proto(&property.key, property.shorthand)
+            {
+                let value = self.named(&property.value, &key).owned();
+                let _ = write!(keys, "{key},");
+                let _ = write!(values, "{value},");
+                continue;
+            }
+            flush(&mut code, &mut keys, &mut values);
             let _ = match property {
                 ObjectPropertyKind::SpreadProperty(spread) => {
                     let source = self.expression(&spread.argument).by_ref();
@@ -2014,17 +2058,12 @@ impl<'a> Lowerer<'_, 'a> {
                     write!(code, "js::set_literal_prototype(&{object}, {value})?;")
                 }
                 ObjectPropertyKind::ObjectProperty(property) => {
-                    if let Some(key) = Self::static_key(&property.key) {
-                        let value = self.named(&property.value, &key).owned();
-                        write!(code, "{object}.literal_property({key}, {value});")
-                    } else {
-                        let key = self.key(&property.key);
-                        let value = self.named(&property.value, &key_name).owned();
-                        write!(
-                            code,
-                            "{{ let {key_name} = {key}; let value = {value}; {object}.literal_property({key_name}, value); }}"
-                        )
-                    }
+                    let key = self.key(&property.key);
+                    let value = self.named(&property.value, &key_name).owned();
+                    write!(
+                        code,
+                        "{{ let {key_name} = {key}; let value = {value}; {object}.literal_property({key_name}, value); }}"
+                    )
                 }
                 ObjectPropertyKind::MethodProperty(method) if self.is_plain_method(method) => {
                     let key = self.key(&method.key);
@@ -2069,6 +2108,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             };
         }
+        flush(&mut code, &mut keys, &mut values);
         let _ = write!(code, "js::Value::Object({object}) }}");
         Ex::value(code)
     }
@@ -2807,13 +2847,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn yield_expression(&mut self, it: &YieldExpression<'a>) -> Ex {
-        let delegated = it
-            .argument
-            .as_ref()
-            .filter(|_| it.delegate && !self.body.is_async);
-        let body = delegated.and_then(|it| self.generating(it, None));
-        if let Some((body, _)) = body {
-            return self.resumed(format!("coroutine.delegate_to({body}).await"));
+        let delegated = it.argument.as_ref().filter(|_| it.delegate);
+        if let Some(resumed) = delegated.and_then(|values| self.delegated(it, values)) {
+            return self.resumed(resumed + ".await");
         }
         if let Some(ty) = self.body.yields {
             let value = match &it.argument {
@@ -2821,7 +2857,14 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Ex::undefined(),
             };
             let value = value.represented_as(ty);
-            return self.resumed(format!("coroutine.yield_into(&yields, {value}).await"));
+            let mut resumed = if self.body.is_async {
+                let yielded = format!("coroutine.async_yield_into(&yields, {value})");
+                self.keeping(it.node_id.get(), &yielded)
+            } else {
+                format!("coroutine.yield_into(&yields, {value})")
+            };
+            resumed.push_str(".await");
+            return self.resumed(resumed);
         }
         let value = match &it.argument {
             Some(argument) if it.delegate => self.iterable(argument, self.body.is_async).owned(),
@@ -2840,6 +2883,32 @@ impl<'a> Lowerer<'_, 'a> {
             resumed = self.keeping(it.node_id.get(), &resumed);
         }
         self.resumed(resumed + ".await")
+    }
+
+    /// Lowers `yield*` of a call of a generator that needs no object, or of the items of a list or
+    /// collection, to a future.
+    fn delegated(&mut self, it: &YieldExpression<'a>, values: &Expression<'a>) -> Option<String> {
+        let is_async = self.body.is_async;
+        let prefix = if is_async { "async_" } else { "" };
+        let future = if let Some((body, _)) = self.generating(values, is_async, None) {
+            format!("coroutine.{prefix}delegate_to({body})")
+        } else {
+            let (.., items) = self.module.analysis.iterated(values)?;
+            if items == Items::Entries {
+                return None;
+            }
+            let ty = self.body.yields;
+            let items = self.iteration_of(values, ty.unwrap_or(Type::Any))?;
+            match ty {
+                Some(_) => format!("coroutine.{prefix}yield_items(&yields, {items})"),
+                None => format!("coroutine.{prefix}yield_values({items})"),
+            }
+        };
+        Some(if is_async {
+            self.keeping(it.node_id.get(), &future)
+        } else {
+            future
+        })
     }
 
     /// The value that a generator goes on with, given how it was resumed.

@@ -66,6 +66,8 @@ mod reactor;
 pub mod roots;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(feature = "streams")]
+pub mod streams;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(feature = "threads")]

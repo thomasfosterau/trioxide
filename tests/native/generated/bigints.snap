@@ -110,30 +110,26 @@ fn main_direct() -> js::Completion {
                 js::Value::from(
                     js::BigInt::from(
                         self::fold_direct(
-                            &js::Method::member(
-                                    &js::global_at(js::site!("BigUint64Array"))?,
-                                    js::site!("of"),
-                                )?
-                                .call(
-                                    &[
-                                        js::Value::from(js::BigInt::from(5_i64)),
-                                        js::Value::from(js::BigInt::from(7_i64)),
-                                    ],
-                                    "BigUint64Array.of",
-                                )?,
+                            &js::call_method(
+                                &js::global_at(js::site!("BigUint64Array"))?,
+                                js::site!("of"),
+                                &[
+                                    js::Value::from(js::BigInt::from(5_i64)),
+                                    js::Value::from(js::BigInt::from(7_i64)),
+                                ],
+                                &"BigUint64Array.of",
+                            )?,
                         )?,
                     ),
                 ),
                 js::Value::number(
                     self::adler_direct(
-                        &js::Method::member(
-                                &js::global_at(js::site!("Uint8Array"))?,
-                                js::site!("of"),
-                            )?
-                            .call(
-                                &[js::Value::number(1.0), js::Value::number(2.0)],
-                                "Uint8Array.of",
-                            )?,
+                        &js::call_method(
+                            &js::global_at(js::site!("Uint8Array"))?,
+                            js::site!("of"),
+                            &[js::Value::number(1.0), js::Value::number(2.0)],
+                            &"Uint8Array.of",
+                        )?,
                     )?,
                 ),
             ],

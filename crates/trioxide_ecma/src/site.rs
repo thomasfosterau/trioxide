@@ -7,7 +7,7 @@ use std::cell::{Cell, OnceCell};
 
 use crate::{
     Attributes, Completion, Holder, Object, PropertyKey, Value,
-    builtins::typed_array::numeric_index,
+    builtins::{Slots, typed_array::numeric_index},
     get_v, has_property, key, known_number,
     object::{Data, Special},
     operations::prototype_of_primitive,
@@ -78,6 +78,8 @@ struct Entry {
     writable: Cell<usize>,
     /// The same if an object in the prototype chain has the property instead.
     inherited: Cell<usize>,
+    /// The same if the assignment adds the property.
+    added: Cell<usize>,
     kind: Cell<Kind>,
     position: Cell<usize>,
     chain: Cell<Chain>,
@@ -102,10 +104,11 @@ impl Default for Entry {
             own: Cell::new(0),
             writable: Cell::new(0),
             inherited: Cell::new(0),
+            added: Cell::new(0),
             kind: Cell::new(Kind::Missing),
             position: Cell::new(0),
             chain: Cell::new(Chain {
-                first: std::ptr::null(),
+                first: 0,
                 version: 0,
             }),
             holder: Cell::new(std::ptr::null()),
@@ -173,17 +176,20 @@ impl Entry {
         })
     }
 
-    fn set(&self, layout: Layout, place: Place) {
+    /// `special` are the kinds of keys that the access's own is among.
+    fn set(&self, layout: Layout, place: Place, special: Special) {
         self.layout.set(Some(layout));
         let shape = layout.shape_address().unwrap_or(0);
-        let (own, writable, inherited) = match place {
-            Place::Own { is_writable, .. } => (shape, if is_writable { shape } else { 0 }, 0),
-            Place::Inherited { .. } => (0, 0, shape),
-            Place::Missing(_) | Place::Added { .. } => (0, 0, 0),
+        let (own, writable, inherited, added) = match place {
+            Place::Own { is_writable, .. } => (shape, if is_writable { shape } else { 0 }, 0, 0),
+            Place::Inherited { .. } if !special.is_of_some_objects() => (0, 0, shape, 0),
+            Place::Added { .. } => (0, 0, 0, shape),
+            _ => (0, 0, 0, 0),
         };
         self.own.set(own);
         self.writable.set(writable);
         self.inherited.set(inherited);
+        self.added.set(added);
         self.kind.set(match place {
             Place::Own {
                 is_writable: true, ..
@@ -214,6 +220,7 @@ impl Entry {
         self.own.set(other.own.get());
         self.writable.set(other.writable.get());
         self.inherited.set(other.inherited.get());
+        self.added.set(other.added.get());
         self.kind.set(other.kind.get());
         self.position.set(other.position.get());
         self.chain.set(other.chain.get());
@@ -268,8 +275,8 @@ pub(crate) enum Known {
 /// What a prototype chain was like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Chain {
-    /// The object's prototype.
-    pub(crate) first: *const Data,
+    /// The object's prototype, as a number that no other has while this one lives.
+    pub(crate) first: usize,
     /// How often any chain that an access looked at had changed.
     pub(crate) version: u64,
 }
@@ -372,6 +379,21 @@ impl Site {
         is_it.then(|| (first.holder.get(), first.position.get()))
     }
 
+    /// The shape of the object with the property, if objects like this one didn't have it and the
+    /// assignment added it.
+    #[inline]
+    pub(crate) fn first_added(
+        &self,
+        properties: &Properties,
+        chain: impl Fn() -> Chain,
+    ) -> Option<&'static Shape> {
+        let first = &self.first;
+        if !properties.is_in(first.added.get()) || first.chain.get() != chain() {
+            return None;
+        }
+        first.shape.get()
+    }
+
     /// What the property holds that the access found first, if that was the own one of an object
     /// of the same shape.
     #[inline]
@@ -454,27 +476,34 @@ impl Site {
         let next = self.next.get();
         self.next.set((next + 1) % MORE);
         more[next].copy(&self.first);
-        self.first.set(layout, place);
+        self.first.set(layout, place, self.special);
     }
 
-    fn shared(&self, layout: Layout) -> Option<(&'static Shared, usize)> {
-        let key = self.key.address()?;
-        let place = layout.number().wrapping_mul(31).wrapping_add(key) / 16 % SHARED;
+    /// Assignments find other places than reads do where the object lacks the property.
+    fn shared(&self, layout: Layout, is_read: bool) -> Option<(&'static Shared, usize)> {
+        let key = self.key.address()? + usize::from(is_read);
+        let place = (layout.number().wrapping_mul(31).wrapping_add(key) / 16 % SHARED)
+            ^ usize::from(is_read);
         Some((&FOUND.with(|found| *found)[place], key))
     }
 
     /// The same as [`find`](Self::find), of what any crowded access to this key found.
-    pub(crate) fn find_shared(&self, layout: Layout, chain: impl Fn() -> Chain) -> Option<Place> {
-        let (shared, key) = self.shared(layout)?;
+    pub(crate) fn find_shared(
+        &self,
+        layout: Layout,
+        chain: impl Fn() -> Chain,
+        is_read: bool,
+    ) -> Option<Place> {
+        let (shared, key) = self.shared(layout, is_read)?;
         let is_it = shared.key.get() == key && shared.entry.is_of(layout, &chain);
         is_it.then(|| shared.entry.place())?
     }
 
     /// Remembers what a crowded access found.
-    pub(crate) fn note_shared(&self, layout: Layout, place: Place) {
-        if let Some((shared, key)) = self.shared(layout) {
+    pub(crate) fn note_shared(&self, layout: Layout, place: Place, is_read: bool) {
+        if let Some((shared, key)) = self.shared(layout, is_read) {
             shared.key.set(key);
-            shared.entry.set(layout, place);
+            shared.entry.set(layout, place, self.special);
         }
     }
 
@@ -492,7 +521,7 @@ impl Site {
                 &more[next]
             })
         };
-        entry.set(layout, place);
+        entry.set(layout, place, self.special);
     }
 }
 
@@ -575,7 +604,7 @@ fn get_other_length(value: &Value) -> Completion {
 
 /// The rest of [`get_v_at`]: methods, most often, which a prototype has.
 #[inline(never)]
-fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
+pub(crate) fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value
         && let Some(found) = object.get_known(site, value)
     {
@@ -588,6 +617,11 @@ fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
 #[inline(never)]
 fn get_v_further(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
+        if let Slots::Namespace(namespace) = object.slots()
+            && let Some(found) = namespace.read(&site.key)
+        {
+            return Ok(found);
+        }
         object.share_keys(site);
         if let Some(found) = object.get_at(site, value) {
             return found;
@@ -670,7 +704,7 @@ impl<const N: usize> Run<N> {
         self.failures.set(0);
         let next = self.next.get();
         self.next.set((next + 1) % self.entries.len());
-        self.entries[next].set(layout, Place::Added { chain, shape });
+        self.entries[next].set(layout, Place::Added { chain, shape }, Special::NONE);
         last
     }
 }

@@ -353,7 +353,8 @@ class Connection {
     res.shouldKeepAlive = res.shouldKeepAlive ? keepsAlive : keepsAlive && minor === 0;
     if (socket._httpMessage) this.waiting.push(res);
     else res.assignSocket(socket);
-    res.on('finish', () => this.onResponseEnd(req, res));
+    state.connection = this;
+    res.on('finish', onFinish);
     this.dispatch(req, res, minor, hasHost, events[at + 8]);
   }
 
@@ -427,10 +428,10 @@ class Connection {
     } else socket.destroy();
   }
 
-  onResponseEnd(req, res) {
+  onResponseEnd(res) {
     const { server, socket } = this;
-    this.requests.shift();
-    if (!req._isConsumed) req._dump();
+    const req = this.requests.shift();
+    if (req !== undefined && !req._isConsumed) req._dump();
     res.detachSocket(socket);
     process.nextTick(emitClose, res);
     const state: OutgoingState = res._state;
@@ -509,6 +510,13 @@ class Connection {
     this.startedAt = 0;
     this.fail(codedError(Error, 'ERR_HTTP_REQUEST_TIMEOUT', 'Request timeout'));
   }
+}
+
+/** Not a closure, as one that has the response would keep that until the next collection. */
+function onFinish() {
+  const state: OutgoingState = this._state;
+  const connection: Connection = state.connection;
+  connection.onResponseEnd(this);
 }
 
 function integerOption(options, name, otherwise) {

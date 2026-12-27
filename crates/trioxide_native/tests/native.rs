@@ -104,6 +104,7 @@ fn translated_programs() {
         "list-methods",
         "built-ins",
         "callbacks",
+        "passed",
         "nested",
         "spread",
         "shared-loops",
@@ -129,28 +130,20 @@ fn untyped_servers() {
     assert_eq!(
         program.host,
         [
-            "buffer", "events", "global", "held", "http", "tcp", "url", "util"
+            "buffer", "events", "global", "held", "http", "streams", "tcp", "url", "util"
         ]
     );
     diagnostics(&dir, program.untyped_because);
 }
 
-/// What Node's streams and messages keep for themselves is in structs, as their modules declare
+/// What Node's messages and connections keep for themselves is in structs, as their module declares
 /// its types. No output shows whether it is.
 #[test]
-fn states_of_streams() {
+fn states_of_messages() {
     let dir = repo().join("tests/native/unsupported");
     let program = compile(&dir.join("server.ts")).unwrap();
     let text = program_text(&program);
     let fields = [
-        (
-            "ReadableState",
-            ["length: f64", "ended: bool", "destroyed: bool"],
-        ),
-        (
-            "WritableState",
-            ["length: f64", "ended: bool", "destroyed: bool"],
-        ),
         (
             "OutgoingState",
             ["corked: f64", "is_last: bool", "has_body: bool"],
@@ -216,6 +209,21 @@ fn collections_of_opened_literals() {
         "struct Object {",
         "table: js::Table<js::Value, js::OptionalNumber>,",
         "table: js::Table<js::Value, ()>,",
+    ] {
+        assert!(text.contains(expected), "{expected}");
+    }
+}
+
+/// Methods of values that a program declares as `Date` are called without looking for them, and
+/// return Rust types. Output only shows that they are right.
+#[test]
+fn methods_of_dates() {
+    let dir = repo().join("tests/native/fixtures/dates-typed");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for expected in [
+        "(js::Date::of(missing).get_full_year(\"missing.getFullYear\")?) * 2.0",
+        "js::Date::of(d).to_iso_string(\"d.toISOString\")?",
+        "js::Date::create(",
     ] {
         assert!(text.contains(expected), "{expected}");
     }
@@ -309,7 +317,7 @@ fn functions_with_unknown_ones() {
         let (_, function) = text.split_once(&format!("fn {name}_direct(")).unwrap();
         let (parameters, _) = function.split_once('{').unwrap();
         assert!(
-            parameters.contains("fn_: &dyn Fn(&js::Instance<Sheet>)"),
+            parameters.contains("fn_: &impl Fn(&js::Instance<Sheet>)"),
             "{name} takes any function: {text}"
         );
     }
@@ -344,6 +352,30 @@ fn bundled_code() {
     let code = function("globals-direct-held", "asked");
     for direct in ["is_array(", "has_own_property(", "object_keys("] {
         assert!(code.contains(direct), "no {direct} in {code}");
+    }
+}
+
+/// Functions that get the name of a property read it like any other, which no output shows.
+#[test]
+fn names_of_properties() {
+    let dir = repo().join("tests/native/fixtures/structs-named-keys-typed");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    let (_, code) = text.split_once("fn main_direct").unwrap();
+    assert!(code.contains(".city"), "{code}");
+    assert!(!code.contains("js::get_element("), "{code}");
+}
+
+/// Helpers without types have a copy for each type they are used with, which no output shows.
+#[test]
+fn copies_of_untyped_functions() {
+    let dir = repo().join("tests/native/fixtures/structs-untyped-copies");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    let copies = |name: &str| {
+        let lines = text.lines().filter(|it| it.contains("fn "));
+        lines.filter(|it| it.contains(name)).count()
+    };
+    for name in ["lasts_direct(", "chunk_direct(", "twice_direct("] {
+        assert!(copies(name) > 1, "one {name} in {text}");
     }
 }
 

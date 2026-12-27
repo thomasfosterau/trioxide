@@ -1,1 +1,3 @@
 doc-valid-idents = ["SvelteKit", ".."]
+# A symbol is hashed by its address and not by what it remembers.
+ignore-interior-mutability = ["..", "trioxide_ecma::name::Name"]

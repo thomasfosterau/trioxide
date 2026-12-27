@@ -24,7 +24,7 @@ use crate::{
     heap::{self, Header},
     key,
     operations::exact_index,
-    properties::{Layout, Properties, Shape, Slot},
+    properties::{Extended, Layout, Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
     site::{Chain, InstanceSite, Known, Place, Run, Site},
@@ -73,6 +73,19 @@ impl Special {
         }
     }
 
+    /// Whether such an object can have something else under a key than what its [`Properties`] have
+    /// there or inherit, other than under `length` or a number.
+    #[inline]
+    const fn is_apart(self) -> bool {
+        self.0 & Self::ANY.0 != 0
+    }
+
+    /// Whether what such a key finds in the prototype chain of one object says nothing of others
+    /// with the same shape and prototype.
+    pub(crate) const fn is_of_some_objects(self) -> bool {
+        self.0 & (Self::LENGTH.0 | Self::NUMERIC.0) != 0
+    }
+
     /// Those that a key can be among.
     pub(crate) const fn of_key(is_length: bool, is_numeric: bool) -> Self {
         let length = if is_length { Self::LENGTH.0 } else { 0 };
@@ -112,6 +125,24 @@ impl Data {
     const fn is_extensible(&self) -> bool {
         self.header.special.get().0 & Special::FIXED.0 == 0
     }
+
+    /// The properties, for the shortest paths. Nothing but the few steps of a change borrows them
+    /// for longer than it looks at them, and those run no code of the program and read nothing by
+    /// a [`Site`], so this needn't ask whether one is under way.
+    ///
+    /// # Safety
+    ///
+    /// Nothing may change them while the reference is used.
+    #[inline]
+    unsafe fn properties_now(&self) -> &Properties {
+        // SAFETY: only for the check, which looks at nothing else.
+        debug_assert!(
+            unsafe { self.properties.try_borrow_unguarded() }.is_ok(),
+            "nothing reads properties while they change"
+        );
+        // SAFETY: nothing is changing them, and the caller sees to it that nothing will.
+        unsafe { &*self.properties.as_ptr() }
+    }
 }
 
 /// Objects are the most common allocation, so what every one has should stay small: 128 bytes with
@@ -147,6 +178,15 @@ impl Prototype {
         // SAFETY: comparing objects only looks at pointers.
         let own = unsafe { self.look() };
         own == Some(object)
+    }
+
+    /// A number that only this object has, to compare. Unlike its address, there is nothing to
+    /// calculate.
+    #[inline]
+    fn identity(&self) -> usize {
+        const { assert!(size_of::<Option<Object>>() == size_of::<usize>()) };
+        // SAFETY: an object is a pointer, whose bits this copies without counting a reference.
+        unsafe { self.0.get().cast::<*const ()>().read() }.addr()
     }
 
     /// The object's address, or 0.
@@ -510,10 +550,14 @@ impl Object {
     }
 
     fn allocate(prototype: Option<Self>, slots: Slots, special: Special) -> Self {
+        let mut properties = Properties::new();
+        if special.is_apart() {
+            properties.set_apart(true);
+        }
         Self(Rc::new(Data {
             header: Header::of_object(special),
             prototype: Prototype::new(prototype),
-            properties: RefCell::new(Properties::new()),
+            properties: RefCell::new(properties),
             rare: OnceCell::new(),
             slots: Kept::new(slots),
         }))
@@ -554,33 +598,34 @@ impl Object {
         run: &'static Run<N>,
         values: [Value; N],
     ) -> Completion<Self> {
+        let prototype = Prototype::new(Some(prototype));
         let chain = || Chain {
-            first: Rc::as_ptr(&prototype.0),
+            first: prototype.identity(),
             version: VERSION.get(),
         };
         // The object is newer than its values, so it can't be what closes a cycle.
-        if heap::is_started()
-            && let Some(shape) = run.find(Layout::of(Shape::empty()), chain)
+        if let Some(start) = Shape::start()
+            && let Some(shape) = run.find(Layout::of(start), chain)
         {
             return Ok(Self(Rc::new(Data {
                 header: Header::new(),
-                prototype: Prototype::new(Some(prototype)),
+                prototype,
                 properties: RefCell::new(Properties::starting(shape, values)),
                 rare: OnceCell::new(),
                 slots: Kept::new(Slots::Ordinary),
             })));
         }
-        Self::assigned(prototype, run, values)
+        Self::assigned(prototype.0.into_inner(), run, values)
     }
 
     /// The same with one assignment after the other.
     #[inline(never)]
     fn assigned<const N: usize>(
-        prototype: Self,
+        prototype: Option<Self>,
         run: &'static Run<N>,
         values: [Value; N],
     ) -> Completion<Self> {
-        let object = Value::Object(Self::create(Some(prototype)));
+        let object = Value::Object(Self::create(prototype));
         crate::put_values_at(&object, run, values)?;
         let Value::Object(object) = object else {
             unreachable!("it was just made");
@@ -589,7 +634,6 @@ impl Object {
     }
 
     /// The same for values whose number isn't known when the program is compiled.
-    #[cfg(feature = "interpret")]
     pub(crate) fn with_values(shape: &'static Shape, values: impl Iterator<Item = Value>) -> Self {
         let prototype = intrinsics().object_prototype.clone();
         Self::instance(prototype, shape, values, None)
@@ -632,7 +676,8 @@ impl Object {
         let face = Self::with_slots(Some(prototype), slots);
         let mut properties = face.0.properties.borrow_mut();
         if let Some(shape) = shape {
-            *properties = Properties::with_values(shape, vec![Value::Undefined; fields.len()]);
+            let values = vec![Value::Undefined; fields.len()];
+            properties.replace(Properties::with_values(shape, values));
         } else {
             for key in fields {
                 properties.insert(key, Property::data(Value::Undefined, Attributes::ALL));
@@ -662,7 +707,9 @@ impl Object {
     /// Makes an ordinary object the face of an instance, which has the values of the properties
     /// `fields` from now on.
     pub(crate) fn become_face(&self, slots: Slots, fields: &[PropertyKey]) {
-        self.0.header.special.set(Special::of(&slots));
+        let special = Special::of(&slots);
+        self.0.header.special.set(special);
+        self.0.properties.borrow_mut().set_apart(special.is_apart());
         self.0.slots.fill(slots);
         for key in fields {
             // Nothing reads it there.
@@ -1156,34 +1203,47 @@ impl Object {
         if !matches!(source.slots(), Slots::Ordinary) || !matches!(self.slots(), Slots::Ordinary) {
             return false;
         }
-        let copies = {
-            let Some((shape, values)) = source.0.properties.borrow().copied() else {
-                return false;
-            };
-            let is_empty = self.shape_with(0).is_some();
-            let is_whole = is_empty
-                && excluded.is_empty()
-                && shape.entries().iter().all(|(_, it)| *it == Attributes::ALL);
-            if is_whole {
+        if excluded.is_empty() && self.shape_with(0).is_some() {
+            let copy = source.0.properties.borrow().duplicate();
+            if let Some(copy) = copy {
                 if self.strong_count() == 1 {
                     // Nothing else can refer to the literal yet.
                     self.0.header.renew();
                 } else {
-                    for value in &values {
+                    for value in copy.values() {
                         self.will_hold(value);
                     }
                 }
-                *self.0.properties.borrow_mut() = Properties::with_values(shape, values);
+                *self.0.properties.borrow_mut() = copy;
                 return true;
             }
-            let entries = shape.entries().iter().zip(values);
-            entries
-                .filter(|((key, it), _)| it.enumerable && !excluded.contains(key))
-                .map(|((key, _), value)| (key, value))
-                .collect::<Vec<_>>()
+        }
+        // Only where nothing else can refer to the literal yet.
+        let before = if excluded.is_empty() {
+            self.literal_shape()
+        } else {
+            None
         };
-        for (key, value) in copies {
-            self.literal_property(key.clone(), value);
+        if before.is_some() {
+            let mut own = self.0.properties.borrow_mut();
+            let replaced = own.merge(&source.0.properties.borrow());
+            // Freeing the old values can run into this object again.
+            drop(own);
+            if replaced.is_some() {
+                self.0.header.renew();
+                return true;
+            }
+        }
+        let Some((shape, values)) = source.0.properties.borrow().copied() else {
+            return false;
+        };
+        for ((key, attributes), value) in shape.entries().iter().zip(values) {
+            if attributes.enumerable && !excluded.contains(key) {
+                self.literal_property(key.clone(), value);
+            }
+        }
+        if let Some(before) = before {
+            self.0.properties.borrow().remember_merged(before, shape);
         }
         true
     }
@@ -1258,6 +1318,24 @@ impl Object {
         self.define(key, value, Attributes::ALL);
     }
 
+    /// The shape of what an object literal makes, if nothing else refers to it yet.
+    #[inline]
+    pub(crate) fn literal_shape(&self) -> Option<&'static Shape> {
+        if self.strong_count() != 1 {
+            return None;
+        }
+        self.0.properties.borrow().shape()
+    }
+
+    /// Adds properties an object literal declares to an object with a
+    /// [`literal_shape`](Self::literal_shape).
+    #[inline]
+    pub(crate) fn extend_literal<const N: usize>(&self, known: &Extended, mut values: [Value; N]) {
+        // Newer than the values, it can't be what closes a cycle.
+        self.0.header.renew();
+        self.0.properties.borrow_mut().extend(known, &mut values);
+    }
+
     /// Adds a getter an object literal declares, which doesn't use `super`: it doesn't know its
     /// object, with which it would be a cycle.
     pub fn literal_getter(&self, key: &PropertyKey, getter: Object) {
@@ -1316,6 +1394,26 @@ impl Object {
     pub(crate) fn define_on_map(&self, key: &PropertyKey, property: Property) {
         self.will_hold_property(&property);
         self.insert(key, property);
+    }
+
+    /// Gives a function that has no properties yet its first two.
+    pub(crate) fn define_length_and_name(&self, length: impl Into<Value>, name: JsString) {
+        thread_local!(static SHAPE: Cell<Option<&'static Shape>> = const { Cell::new(None) });
+        let (length, name) = (length.into(), Value::from(name));
+        let is_empty = self.shape_with(0).is_some();
+        if is_empty && let Some(shape) = SHAPE.get() {
+            *self.0.properties.borrow_mut() = Properties::with_shape(shape, [length, name]);
+            self.changed();
+            return;
+        }
+        let define = |key, value| {
+            self.define_on_map(&key, Property::data(value, Attributes::CONFIGURABLE));
+        };
+        define(key!("length"), length);
+        define(key!("name"), name);
+        if is_empty {
+            SHAPE.set(self.shape_with(2));
+        }
     }
 
     pub(crate) fn weak_entry(&self, map: u64) -> Option<Value> {
@@ -2088,6 +2186,11 @@ impl Object {
         self.0.header.special.get().0 & site.special.0 == 0 || self.becomes_plain(site)
     }
 
+    /// Whether the object may have something else under the site's key than [`Properties`] say.
+    fn is_special(&self, site: &Site) -> bool {
+        self.0.header.special.get().0 & site.special.0 != 0
+    }
+
     #[cold]
     fn becomes_plain(&self, site: &Site) -> bool {
         let is_final = match self.slots() {
@@ -2116,6 +2219,7 @@ impl Object {
         if is_final {
             let special = self.0.header.special.get().0 & Special::FIXED.0;
             self.0.header.special.set(Special(special));
+            self.0.properties.borrow_mut().set_apart(false);
         }
         true
     }
@@ -2216,16 +2320,9 @@ impl Object {
     #[inline]
     fn chain(&self) -> Chain {
         Chain {
-            first: self.first_ancestor(),
+            first: self.0.prototype.identity(),
             version: VERSION.get(),
         }
-    }
-
-    #[inline]
-    fn first_ancestor(&self) -> *const Data {
-        // SAFETY: this only looks at the pointer.
-        let prototype = unsafe { self.0.prototype.look() };
-        prototype.map_or(std::ptr::null(), |it| Rc::as_ptr(&it.0))
     }
 
     /// Has to be called when the object gets other properties than it had, or another prototype.
@@ -2381,16 +2478,14 @@ impl Object {
     /// Nothing here can panic, so that its caller needs no stack.
     #[inline]
     pub(crate) fn known_method(&self, site: &Site) -> Option<&Self> {
-        if self.0.header.special.get().0 & site.special.0 != 0 {
-            return None;
-        }
         // SAFETY: as in `known_value`.
-        let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
+        let properties = unsafe { self.0.properties_now() };
         let (holder, position) = site.first_method(properties, || self.chain())?;
+        debug_assert!(!self.is_special(site), "set apart");
         // SAFETY: as in `known_plain`.
         let holder = unsafe { &*holder };
         // SAFETY: as in `known_value`.
-        let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+        let properties = unsafe { holder.properties_now() };
         match properties.slot_at(position)? {
             Slot::Data(Value::Object(method)) => Some(method),
             _ => None,
@@ -2561,7 +2656,9 @@ impl Object {
     /// Looks for the property itself, and notes where it is.
     fn find_at(&self, site: &Site, properties: &Properties) -> Option<Place> {
         let is_crowded = site.is_crowded();
-        if is_crowded && let Some(place) = site.find_shared(properties.layout(), || self.chain()) {
+        if is_crowded
+            && let Some(place) = site.find_shared(properties.layout(), || self.chain(), true)
+        {
             site.note_repeated(properties.layout(), place);
             return Some(place);
         }
@@ -2573,7 +2670,7 @@ impl Object {
             None => self.find_inherited(site)?,
         };
         if is_crowded {
-            site.note_shared(properties.layout(), place);
+            site.note_shared(properties.layout(), place, true);
         } else {
             site.note(properties.layout(), place);
         }
@@ -2623,15 +2720,20 @@ impl Object {
     /// while the reference is used. Nothing here can panic, so that callers need no stack for it.
     #[inline]
     pub(crate) fn peek_own(&self, site: &Site) -> Option<&Value> {
-        if self.0.header.special.get().0 & site.special.0 != 0 {
-            return None;
-        }
         // SAFETY: as in `known_value`.
-        let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
-        match site.first_slot(properties)? {
+        let properties = unsafe { self.0.properties_now() };
+        let slot = site.first_slot(properties)?;
+        debug_assert!(!self.is_special(site), "set apart");
+        match slot {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
         }
+    }
+
+    /// The same if it is an object.
+    #[inline]
+    pub(crate) fn own_method(&self, site: &Site) -> Option<&Self> {
+        self.peek_own(site)?.as_object()
     }
 
     /// Whether the property is the object's own.
@@ -2846,8 +2948,29 @@ impl Object {
         Ok(Ok(()))
     }
 
+    /// Adds the property if `site` expects that, or calls [`set_elsewhere`](Self::set_elsewhere).
     #[inline(never)]
     fn set_further(
+        &self,
+        site: &Site,
+        value: Value,
+        receiver: &Value,
+    ) -> Result<Completion<()>, Value> {
+        if matches!(self.slots(), Slots::Ordinary)
+            && self.0.is_extensible()
+            && !self.0.header.is_watched.get()
+            // SAFETY: as in `known_value`.
+            && let Some(shape) = site.first_added(unsafe { self.properties() }, || self.chain())
+        {
+            self.will_hold(&value);
+            self.0.properties.borrow_mut().add(shape, value);
+            return Ok(Ok(()));
+        }
+        self.set_elsewhere(site, value, receiver)
+    }
+
+    #[inline(never)]
+    fn set_elsewhere(
         &self,
         site: &Site,
         value: Value,
@@ -2936,6 +3059,12 @@ impl Object {
 
     /// Looks for where an assignment goes, and notes it.
     fn find_target_at(&self, site: &Site, properties: &Properties) -> Option<Place> {
+        let layout = properties.layout();
+        let is_crowded = site.is_crowded();
+        if is_crowded && let Some(place) = site.find_shared(layout, || self.chain(), false) {
+            site.note_repeated(layout, place);
+            return Some(place);
+        }
         let place = match properties.position(&site.key) {
             Some(position) => Place::Own {
                 position,
@@ -2965,7 +3094,11 @@ impl Object {
                 _ => return None,
             },
         };
-        site.note(properties.layout(), place);
+        if is_crowded {
+            site.note_shared(layout, place, false);
+        } else {
+            site.note(layout, place);
+        }
         Some(place)
     }
 
@@ -3313,6 +3446,18 @@ impl Namespace {
     /// that is resolved with the namespace looks for `then`, which must not run the module.
     fn has_ordinary(&self, key: &PropertyKey) -> bool {
         key.is_symbol() || self.deferred.is_some() && *key == key!("then")
+    }
+
+    /// What a read of the property gives, if that needs nothing to run.
+    pub(crate) fn read(&self, key: &PropertyKey) -> Option<Value> {
+        if self.has_ordinary(key) || self.deferred.is_some() {
+            return None;
+        }
+        match self.exports.get(key) {
+            Some(binding) => binding.initialized(),
+            // It inherits from nothing.
+            None => Some(Value::Undefined),
+        }
     }
 
     /// `GetModuleExportsList`.

@@ -134,16 +134,12 @@ fn search_direct(
                         Ok(())
                     })();
                     {
-                        js::Method::member(
-                                &js::global_at(js::site!("console"))?,
-                                js::site!("log"),
-                            )?
-                            .call(
-                                &[
-                                    js::Value::String(cell.text(&crate::TAGS).known_string()),
-                                ],
-                                "console.log",
-                            )?;
+                        js::call_method(
+                            &js::global_at(js::site!("console"))?,
+                            js::site!("log"),
+                            &[js::Value::String(cell.text(&crate::TAGS).known_string())],
+                            &"console.log",
+                        )?;
                     }
                     match completion {
                         Ok(()) => {}
@@ -214,26 +210,29 @@ pub fn evaluate() -> js::Completion<()> {
                 2
             };
             if case <= 0 {
-                js::Method::member(
-                        &js::global_at(js::site!("console"))?,
-                        js::site!("log"),
-                    )?
-                    .call(&[js::string!("one")], "console.log")?;
+                js::call_method(
+                    &js::global_at(js::site!("console"))?,
+                    js::site!("log"),
+                    &[js::string!("one")],
+                    &"console.log",
+                )?;
             }
             if case <= 1 {
-                js::Method::member(
-                        &js::global_at(js::site!("console"))?,
-                        js::site!("log"),
-                    )?
-                    .call(&[js::string!("two")], "console.log")?;
+                js::call_method(
+                    &js::global_at(js::site!("console"))?,
+                    js::site!("log"),
+                    &[js::string!("two")],
+                    &"console.log",
+                )?;
                 break 's1;
             }
             if case <= 2 {
-                js::Method::member(
-                        &js::global_at(js::site!("console"))?,
-                        js::site!("log"),
-                    )?
-                    .call(&[js::string!("none")], "console.log")?;
+                js::call_method(
+                    &js::global_at(js::site!("console"))?,
+                    js::site!("log"),
+                    &[js::string!("none")],
+                    &"console.log",
+                )?;
             }
         }
     }

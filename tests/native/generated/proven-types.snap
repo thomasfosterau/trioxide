@@ -115,11 +115,12 @@ pub fn evaluate() -> js::Completion<()> {
             self::account_visit_direct(account_2)?;
         }
     }
-    let lied = js::Method::member(
-            &js::global_at(js::site!("JSON"))?,
-            js::site!("parse"),
-        )?
-        .call(&[js::string!("\"1\"")], "JSON.parse")?;
+    let lied = js::call_method(
+        &js::global_at(js::site!("JSON"))?,
+        js::site!("parse"),
+        &[js::string!("\"1\"")],
+        &"JSON.parse",
+    )?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[

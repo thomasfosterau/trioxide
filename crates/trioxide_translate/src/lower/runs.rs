@@ -22,7 +22,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use crate::analysis::Capture;
+use crate::analysis::{Capture, Storage};
 
 use super::{Lowerer, Maker, assign::Place, quote};
 
@@ -286,6 +286,47 @@ impl<'a> Lowerer<'_, 'a> {
                     if it.key.as_expression().is_none() && self.is_settled(&it.value))
             }),
             _ => false,
+        }
+    }
+
+    /// Whether other code of the program, such as a getter, can't change what an expression gives
+    /// if it runs before it.
+    pub(super) fn is_out_of_reach(&self, it: &Expression<'a>) -> bool {
+        let it = it.without_parentheses();
+        match it {
+            Expression::Identifier(id) => {
+                self.is_settled(it)
+                    || self
+                        .symbol(id)
+                        .and_then(|symbol| self.variable(symbol))
+                        .is_some_and(|it| it.storage == Storage::Local && it.frame == self.frame)
+            }
+            Expression::UnaryExpression(it) => self.is_out_of_reach(&it.argument),
+            Expression::BinaryExpression(it) => {
+                self.is_out_of_reach(&it.left) && self.is_out_of_reach(&it.right)
+            }
+            Expression::LogicalExpression(it) => {
+                self.is_out_of_reach(&it.left) && self.is_out_of_reach(&it.right)
+            }
+            Expression::ConditionalExpression(it) => [&it.test, &it.consequent, &it.alternate]
+                .into_iter()
+                .all(|it| self.is_out_of_reach(it)),
+            Expression::TemplateLiteral(it) => {
+                it.expressions.iter().all(|it| self.is_out_of_reach(it))
+            }
+            Expression::ArrayExpression(it) => it.elements.iter().all(|it| {
+                it.is_elision()
+                    || it
+                        .as_expression()
+                        .is_some_and(|it| self.is_out_of_reach(it))
+            }),
+            Expression::ObjectExpression(it) => it.properties.iter().all(|property| {
+                matches!(property, ObjectPropertyKind::ObjectProperty(it)
+                    if it.key.as_expression().is_none() && self.is_out_of_reach(&it.value))
+            }),
+            it => {
+                it.is_literal() || it.is_function() || matches!(it, Expression::ThisExpression(_))
+            }
         }
     }
 }
