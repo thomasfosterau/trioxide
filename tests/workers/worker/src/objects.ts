@@ -138,7 +138,9 @@ export const objects: Record<string, Route> = {
     const list: unknown[] = [shared, shared];
     list.push(list);
     const views = [new Uint8Array([1, 2]), new Float64Array([0.5]), new DataView(new ArrayBuffer(3)), new BigInt64Array([-1n])];
-    const own: Copied = await counter(env, "a").echo({
+    // The declared types of stubs can't follow values of any type.
+    const stub = counter(env, "a") as unknown as { echo(value: Copied): Promise<Copied> };
+    const own = await stub.echo({
       list,
       views,
       buffer: Uint8Array.of(7, 8).buffer,
