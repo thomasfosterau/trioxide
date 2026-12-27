@@ -25,7 +25,7 @@ use crate::{
     helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys, omitted,
     one_or_many,
     originals::Originals,
-    own_iterators,
+    own_iterators, own_prototypes,
     pipeline::{ModuleCompiler, ModuleSource},
     plainer,
     report::ModuleReport,
@@ -539,6 +539,8 @@ impl Project {
         let mut workers = project.graph.add_entries(&paths).ok()?;
         let entry = workers.remove(0);
         project.built_from_entries = true;
+        let objects = own_prototypes::declare(project.graph.modules());
+        project.replace_sources(objects);
         let classes = mixins::declare(project.graph.modules());
         project.replace_sources(classes);
         let functions = groups::declare(project.graph.modules());
