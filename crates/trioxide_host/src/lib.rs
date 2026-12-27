@@ -145,6 +145,12 @@ pub mod http1;
 pub mod http1_client;
 #[cfg(feature = "http2")]
 pub mod http2;
+#[cfg(feature = "http2_client")]
+pub mod http2_client;
+#[cfg(feature = "http2_files")]
+pub mod http2_files;
+#[cfg(feature = "http2_secure")]
+pub mod http2_secure;
 #[cfg(feature = "https")]
 pub mod https;
 #[cfg(feature = "ipc")]

@@ -549,6 +549,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "list/lent.rs",
         include_str!("../../trioxide_ecma/src/list/lent.rs"),
     ),
+    (
+        "list/local.rs",
+        include_str!("../../trioxide_ecma/src/list/local.rs"),
+    ),
     ("key.rs", include_str!("../../trioxide_ecma/src/key.rs")),
     ("name.rs", include_str!("../../trioxide_ecma/src/name.rs")),
     ("lib.rs", include_str!("../../trioxide_ecma/src/lib.rs")),
@@ -620,6 +624,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ("proxy.rs", include_str!("../../trioxide_ecma/src/proxy.rs")),
     ("realm.rs", include_str!("../../trioxide_ecma/src/realm.rs")),
     ("site.rs", include_str!("../../trioxide_ecma/src/site.rs")),
+    ("small.rs", include_str!("../../trioxide_ecma/src/small.rs")),
     (
         "string.rs",
         include_str!("../../trioxide_ecma/src/string.rs"),
@@ -627,6 +632,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "string/block.rs",
         include_str!("../../trioxide_ecma/src/string/block.rs"),
+    ),
+    (
+        "string/utf8.rs",
+        include_str!("../../trioxide_ecma/src/string/utf8.rs"),
     ),
     ("tag.rs", include_str!("../../trioxide_ecma/src/tag.rs")),
     ("task.rs", include_str!("../../trioxide_ecma/src/task.rs")),
@@ -1392,40 +1401,100 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ("https.rs", include_str!("../../trioxide_host/src/https.rs")),
     ("http2.rs", include_str!("../../trioxide_host/src/http2.rs")),
     (
-        "http2/frame.rs",
-        include_str!("../../trioxide_host/src/http2/frame.rs"),
+        "http2/compat.rs",
+        include_str!("../../trioxide_host/src/http2/compat.rs"),
     ),
     (
-        "http2/hpack.rs",
-        include_str!("../../trioxide_host/src/http2/hpack.rs"),
+        "http2/connection.rs",
+        include_str!("../../trioxide_host/src/http2/connection.rs"),
     ),
     (
-        "http2/huffman.rs",
-        include_str!("../../trioxide_host/src/http2/huffman.rs"),
+        "http2/constants.rs",
+        include_str!("../../trioxide_host/src/http2/constants.rs"),
     ),
     (
-        "http2/messaging.rs",
-        include_str!("../../trioxide_host/src/http2/messaging.rs"),
+        "http2/errors.rs",
+        include_str!("../../trioxide_host/src/http2/errors.rs"),
+    ),
+    (
+        "http2/headers.rs",
+        include_str!("../../trioxide_host/src/http2/headers.rs"),
+    ),
+    (
+        "http2/protocol.rs",
+        include_str!("../../trioxide_host/src/http2/protocol.rs"),
+    ),
+    (
+        "http2/protocol/frame.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/frame.rs"),
+    ),
+    (
+        "http2/protocol/hpack.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/hpack.rs"),
+    ),
+    (
+        "http2/protocol/huffman.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/huffman.rs"),
+    ),
+    (
+        "http2/protocol/messaging.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/messaging.rs"),
+    ),
+    (
+        "http2/protocol/session.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/session.rs"),
+    ),
+    (
+        "http2/protocol/session/receive.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/session/receive.rs"),
+    ),
+    (
+        "http2/protocol/session/send.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/session/send.rs"),
+    ),
+    (
+        "http2/protocol/session/tests.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/session/tests.rs"),
+    ),
+    (
+        "http2/protocol/stream.rs",
+        include_str!("../../trioxide_host/src/http2/protocol/stream.rs"),
+    ),
+    (
+        "http2/server.rs",
+        include_str!("../../trioxide_host/src/http2/server.rs"),
     ),
     (
         "http2/session.rs",
         include_str!("../../trioxide_host/src/http2/session.rs"),
     ),
     (
-        "http2/session/receive.rs",
-        include_str!("../../trioxide_host/src/http2/session/receive.rs"),
+        "http2/settings.rs",
+        include_str!("../../trioxide_host/src/http2/settings.rs"),
     ),
     (
-        "http2/session/send.rs",
-        include_str!("../../trioxide_host/src/http2/session/send.rs"),
-    ),
-    (
-        "http2/session/tests.rs",
-        include_str!("../../trioxide_host/src/http2/session/tests.rs"),
+        "http2/state.rs",
+        include_str!("../../trioxide_host/src/http2/state.rs"),
     ),
     (
         "http2/stream.rs",
         include_str!("../../trioxide_host/src/http2/stream.rs"),
+    ),
+    (
+        "http2/timeout.rs",
+        include_str!("../../trioxide_host/src/http2/timeout.rs"),
+    ),
+    (
+        "http2_client.rs",
+        include_str!("../../trioxide_host/src/http2_client.rs"),
+    ),
+    (
+        "http2_files.rs",
+        include_str!("../../trioxide_host/src/http2_files.rs"),
+    ),
+    (
+        "http2_secure.rs",
+        include_str!("../../trioxide_host/src/http2_secure.rs"),
     ),
     ("lib.rs", include_str!("../../trioxide_host/src/lib.rs")),
     (

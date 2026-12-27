@@ -3,3 +3,5 @@ NaN
 1!
 TypeError: Found 0, where the program's types say a boolean
 4
+TypeError: Found null, where the program's types say a string
+TypeError: Found 1, where the program's types say a string

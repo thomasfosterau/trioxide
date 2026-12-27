@@ -148,12 +148,6 @@ pub(crate) fn start(server: &Value, options: &Value) -> Completion<()> {
     Ok(())
 }
 
-/// `initialize(server, options)`, for the servers of `node:http2`.
-pub(super) fn initialize(call: &Call<'_>) -> Completion {
-    start(call.borrowed(0), call.borrowed(1))?;
-    Ok(Value::Undefined)
-}
-
 fn set_secure_context(call: &Call<'_>) -> Completion {
     let (server, options) = (call.this, call.borrowed(0));
     let state = listener_of!(server);

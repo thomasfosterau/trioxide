@@ -71,19 +71,19 @@ fn list_new_3<const N: usize>(
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_4 {
-    elements: js::Elements<js::Nullable<Point>>,
+    elements: js::Elements<js::NullableSmall<Point>>,
 }
 impl js::List for List_4 {
-    type Element = js::Nullable<Point>;
-    fn holding(elements: js::Elements<js::Nullable<Point>>) -> Self {
+    type Element = js::NullableSmall<Point>;
+    fn holding(elements: js::Elements<js::NullableSmall<Point>>) -> Self {
         List_4 { elements }
     }
-    fn elements(&self) -> &js::Elements<js::Nullable<Point>> {
+    fn elements(&self) -> &js::Elements<js::NullableSmall<Point>> {
         &self.elements
     }
 }
 fn list_new_4<const N: usize>(
-    elements: [js::Nullable<Point>; N],
+    elements: [js::NullableSmall<Point>; N],
 ) -> js::Instance<List_4> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
@@ -187,17 +187,18 @@ fn cube_direct(size: i64) -> js::Completion<js::Instance<List_3>> {
     }
     return Ok(all.clone());
 }
+#[derive(Clone)]
 struct Point {
     x: ::std::cell::Cell<i64>,
     y: ::std::cell::Cell<i64>,
 }
-fn point_constructor_direct(this: &js::Instance<Point>, x: i64, y: i64) -> js::Value {
+fn point_constructor_direct(this: &js::Small<Point>, x: i64, y: i64) -> js::Value {
     (this).x.set(x);
     (this).y.set(y);
     js::Value::Undefined
 }
-fn point_new_2(argument_0: i64, argument_1: i64) -> js::Instance<Point> {
-    let this = js::Instance::new(Point {
+fn point_new_2(argument_0: i64, argument_1: i64) -> js::Small<Point> {
+    let this = js::Small::new(Point {
         x: ::std::default::Default::default(),
         y: ::std::default::Default::default(),
     });
@@ -209,9 +210,9 @@ pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
     let points = self::list_new_4([
-        js::Nullable::of(self::point_new_2(1_i64, 2_i64)),
-        js::Nullable::of(self::point_new_2(-3_i64, 4_i64)),
-        js::Nullable::of(self::point_new_2(5_i64, 6_i64)),
+        js::NullableSmall::of(self::point_new_2(1_i64, 2_i64)),
+        js::NullableSmall::of(self::point_new_2(-3_i64, 4_i64)),
+        js::NullableSmall::of(self::point_new_2(5_i64, 6_i64)),
     ]);
     let found = self::heights_direct(&points)?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?

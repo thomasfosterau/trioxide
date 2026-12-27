@@ -2043,6 +2043,12 @@ fn first_read(expression: &Expression<'_>, scoping: &Scoping) -> Option<SymbolId
         Expression::TSNonNullExpression(e) => first_read(&e.expression, scoping),
         Expression::StaticMemberExpression(member) => first_read(&member.object, scoping),
         Expression::ComputedMemberExpression(member) => first_read(&member.object, scoping),
+        // Only says what type a value has, the second argument.
+        Expression::CallExpression(call)
+            if call.callee.is_specific_id("trioxide$declared") && call.arguments.len() == 3 =>
+        {
+            first_read(call.arguments[1].as_expression()?, scoping)
+        }
         // A name called directly would bind `this` differently once it is a member.
         Expression::CallExpression(call) if !matches!(call.callee, Expression::Identifier(_)) => {
             first_read(&call.callee, scoping)

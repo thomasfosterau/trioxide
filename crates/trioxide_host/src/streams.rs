@@ -32,7 +32,6 @@ pub(crate) use self::classes::{Class, constructed_by};
 pub(crate) use self::classes::{start_writable_side, writable_class};
 #[cfg(not(feature = "http1"))]
 use self::state::ReadableState;
-use self::state::WritableState;
 #[cfg(feature = "net")]
 pub(crate) use self::{
     classes::{duplex, start_duplex},
@@ -65,7 +64,7 @@ macro_rules! readable_of {
 /// The state of the writable side of a stream, if it has one of ours.
 macro_rules! writable_of {
     ($stream:expr) => {
-        js::instance_behind::<$crate::streams::state::WritableState>(&js::get_v_at(
+        js::instance_behind::<$crate::streams::WritableState>(&js::get_v_at(
             $stream,
             js::site!("_writableState"),
         )?)
@@ -112,6 +111,10 @@ macro_rules! unlisten {
 
 #[cfg(feature = "http1_client")]
 pub(crate) use self::finished::{off_abort_of, on_abort_of};
+#[cfg(not(feature = "http2"))]
+use self::state::WritableState;
+#[cfg(feature = "http2")]
+pub(crate) use self::state::WritableState;
 #[cfg(feature = "http1")]
 pub(crate) use self::{
     classes::{readable_class, start_readable, stream_class},
@@ -120,7 +123,11 @@ pub(crate) use self::{
 };
 pub(crate) use emit;
 pub(crate) use readable_of;
-use {has_listeners, listen, unlisten, writable_of};
+#[cfg(not(feature = "http2"))]
+use writable_of;
+#[cfg(feature = "http2")]
+pub(crate) use writable_of;
+use {has_listeners, listen, unlisten};
 
 /// What still waits to be written to a stream, as chunks and their encodings.
 #[cfg(feature = "net")]

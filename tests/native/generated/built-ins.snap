@@ -172,10 +172,12 @@ fn sum_direct(bytes: &js::Value) -> js::Completion<i64> {
     let mut total = 0_i64;
     {
         let mut index = 0_i64;
-        while js::is_less_than_or_equal(
-            (js::rounded_integer(index + 4_i64) as f64),
-            &*js::passing(js::get_v_at(bytes, js::site!("byteLength"))?),
-        )? {
+        while (js::rounded_integer(index + 4_i64) as f64)
+            <= js::OptionalNumber::declared(
+                    &*js::passing(js::get_v_at(bytes, js::site!("byteLength"))?),
+                )?
+                .number()
+        {
             {
                 total = i64::from(
                     ((total
