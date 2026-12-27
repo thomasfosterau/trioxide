@@ -265,11 +265,16 @@ impl<'a> Lowerer<'_, 'a> {
             .map(|it| it.0)
             .collect();
         let count = functions.last().map_or(0, |it| 1 + usize::from(it.1));
-        let given = [settler.resolve, settler.reject].map(|of| {
-            Type::Instance(InstanceType {
-                of,
-                is_nullable: false,
-            })
+        // What a parameter that isn't used gets doesn't matter.
+        let given = [(settler.resolve, false), (settler.reject, true)].map(|it| {
+            if functions.contains(&it) {
+                Type::Instance(InstanceType {
+                    of: it.0,
+                    is_nullable: false,
+                })
+            } else {
+                Type::Any
+            }
         });
         let promise = self.temporary("promise");
         let made: Vec<String> = [(settler.resolve, false), (settler.reject, true)][..count]
@@ -278,8 +283,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if functions.contains(&(of, is_reject)) {
                     self.settling_function(of, settler.promise, &promise, is_reject)
                 } else {
-                    // Its parameter isn't used.
-                    String::from("()")
+                    "js::Value::Undefined".to_owned()
                 }
             })
             .collect();

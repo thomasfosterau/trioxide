@@ -953,7 +953,7 @@ impl<'a> Lowerer<'_, 'a> {
 }
 
 /// The `null` or `undefined` that the nullable promise `task` is, for an instance.
-fn nullish_instance(ty: InstanceType, task: &str) -> String {
+pub(super) fn nullish_instance(ty: InstanceType, task: &str) -> String {
     format!("{}::from_nullish(&{task}.nullish())", ty.of.nullable())
 }
 

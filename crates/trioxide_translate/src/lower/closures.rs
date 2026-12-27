@@ -285,7 +285,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether calls of a kind of function give a `js::Called` or `js::CalledAs`.
-    fn gives_called(&self, of: StructId) -> bool {
+    pub(super) fn gives_called(&self, of: StructId) -> bool {
         self.structure(of).0.settles || self.names.async_kinds.contains(&of)
     }
 
@@ -298,7 +298,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The type of what the promises are for that a kind of function returns.
-    fn settled_type(&self, of: StructId) -> Type {
+    pub(super) fn settled_type(&self, of: StructId) -> Type {
         match self.structure(of).0.fields[0].ty {
             Type::Unknown | Type::Undefined => Type::Any,
             ty => ty,
@@ -307,7 +307,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The value of a call of a kind of function for code that sees its promise, given the code of
     /// the call.
-    fn seen_from(&self, of: StructId, call: String) -> Ex {
+    pub(super) fn seen_from(&self, of: StructId, call: String) -> Ex {
         if !self.gives_called(of) {
             return returned(self.structure(of).0.fields[0].ty, call);
         }
@@ -1191,7 +1191,7 @@ fn started(code: &str, mut kept: String, borrowed: &[String], called: Option<&st
 }
 
 /// An argument for a parameter of type `ty` of a function that has no object.
-fn passed_as(argument: &Ex, ty: Type) -> String {
+pub(super) fn passed_as(argument: &Ex, ty: Type) -> String {
     match (ty, argument.ty) {
         (ty, _) if ty.is_copied() => argument.represented_as(ty),
         (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),

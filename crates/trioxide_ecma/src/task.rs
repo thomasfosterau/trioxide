@@ -504,10 +504,18 @@ impl<T: 'static> Task<T> {
 
     /// Has something settle together with this.
     fn follow(&self, follower: impl Follow + 'static) {
-        self.0.settlement.react(Reaction::new(
-            Handler::Object(Box::new(follower)),
-            async_context(),
-        ));
+        self.follow_with(Handler::Object(Box::new(follower)));
+    }
+
+    /// The same in a job of its own.
+    fn follow_later(&self, follower: impl Follow + 'static) {
+        self.follow_with(Handler::Job(Box::new(follower)));
+    }
+
+    fn follow_with(&self, handler: Handler) {
+        self.0
+            .settlement
+            .react(Reaction::new(handler, async_context()));
         if self.0.settlement.is_pending() {
             // What follows it leads back to it.
             heap::add_candidate(Reference::instance(&self.0));
@@ -557,6 +565,165 @@ impl<T: 'static> Task<T> {
             to: Task(to.0.clone()),
         });
         to
+    }
+}
+
+/// Gives a promise what a settled one is for, which is the value if that can be anything.
+pub type Pass<T, U> = fn(&Task<T>, &Promised<U>, Value) -> Completion<()>;
+
+/// What a call of `then` and so on does once the promise that it is a method of is settled: calls
+/// one of the functions `F`, if any, and settles the promise that the call returned.
+pub type Derive<T, U, F> = fn(&F, &Task<T>, &Instance<Promised<U>>, Completion) -> Completion<()>;
+
+impl<T: 'static> Task<T> {
+    /// The same promise once more.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    /// `promise.then(…)`, `catch(…)` or `finally(…)`, with a function or two that need no objects.
+    pub fn derive<U: 'static, F: 'static>(
+        self,
+        reports: Option<Reports<U>>,
+        (functions, function_reports): (F, Reports<F>),
+        run: Derive<T, U, F>,
+    ) -> Instance<Promised<U>> {
+        let to = Task::of(State::default(), None);
+        to.0.reports.set(reports);
+        let from = self.share();
+        self.follow_later(Derivation {
+            from,
+            to: to.share(),
+            functions,
+            reports: function_reports,
+            run,
+        });
+        to.promise()
+    }
+}
+
+impl<U: 'static> Promised<U> {
+    /// What `resolve` does with another promise.
+    pub fn adopt<T: 'static>(to: &Instance<Self>, from: Task<T>, pass: Pass<T, U>) {
+        let to = Task(to.clone());
+        promise::enqueue_job(move || {
+            let follower = Adopting {
+                from: from.share(),
+                to,
+                pass,
+            };
+            from.follow_later(follower);
+        });
+    }
+}
+
+impl<U: Clone + 'static> Promised<U> {
+    /// The end of a `from.finally(…)` whose function returned the promise `waited`. `outcome` is
+    /// that of `from`.
+    pub fn adopt_after<W: 'static, T: 'static>(
+        to: &Instance<Self>,
+        waited: &Task<W>,
+        from: Task<T>,
+        outcome: Completion,
+        pass: Pass<T, U>,
+    ) {
+        let given = Task::of(State::default(), None);
+        waited.follow_later(After {
+            from,
+            outcome,
+            to: given.share(),
+            pass,
+        });
+        Self::adopt(to, given, |from, to, value| {
+            let result = from.0.result.take();
+            from.0.result.set(result.clone());
+            to.result.set(result);
+            to.settlement.settle(Ok(value));
+            Ok(())
+        });
+    }
+}
+
+struct Derivation<T: 'static, U: 'static, F> {
+    from: Task<T>,
+    to: Task<U>,
+    functions: F,
+    reports: Reports<F>,
+    run: Derive<T, U, F>,
+}
+
+impl<T, U, F> Trace for Derivation<T, U, F> {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.instance(&self.from.0);
+        tracer.instance(&self.to.0);
+        (self.reports)(&self.functions, &mut Links::new(tracer));
+    }
+}
+
+impl<T, U, F> Follow for Derivation<T, U, F> {
+    fn settle(self: Box<Self>, outcome: Completion) {
+        let run = (self.run)(&self.functions, &self.from, &self.to.0, outcome);
+        if let Err(throw) = run {
+            self.to.0.reject(throw.into_value());
+        }
+    }
+}
+
+struct Adopting<T: 'static, U: 'static> {
+    from: Task<T>,
+    to: Task<U>,
+    pass: Pass<T, U>,
+}
+
+impl<T, U> Trace for Adopting<T, U> {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.instance(&self.from.0);
+        tracer.instance(&self.to.0);
+    }
+}
+
+impl<T, U> Follow for Adopting<T, U> {
+    fn settle(self: Box<Self>, outcome: Completion) {
+        let passed = outcome.and_then(|value| (self.pass)(&self.from, &self.to.0, value));
+        if let Err(throw) = passed {
+            self.to.0.reject(throw.into_value());
+        }
+    }
+}
+
+struct After<T: 'static, U: 'static> {
+    from: Task<T>,
+    outcome: Completion,
+    to: Task<U>,
+    pass: Pass<T, U>,
+}
+
+impl<T, U> Trace for After<T, U> {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.instance(&self.from.0);
+        tracer.instance(&self.to.0);
+        match &self.outcome {
+            Ok(value) => value.trace(tracer),
+            Err(throw) => throw.value().trace(tracer),
+        }
+    }
+}
+
+impl<T, U> Follow for After<T, U> {
+    fn settle(self: Box<Self>, waited: Completion) {
+        let Self {
+            from,
+            outcome,
+            to,
+            pass,
+        } = *self;
+        let passed = waited
+            .and(outcome)
+            .and_then(|value| pass(&from, &to.0, value));
+        if let Err(throw) = passed {
+            to.0.reject(throw.into_value());
+        }
     }
 }
 

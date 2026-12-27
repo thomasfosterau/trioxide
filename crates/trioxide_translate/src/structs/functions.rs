@@ -292,7 +292,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Something of this type is passed to a kind of function.
-    fn pass_known(&mut self, kind: usize, index: usize, ty: Ty) {
+    pub(super) fn pass_known(&mut self, kind: usize, index: usize, ty: Ty) {
         let field = parameter_field(index);
         let slot = Slot::Field(self.kind(kind), field);
         self.join(slot, ty);
@@ -305,7 +305,7 @@ impl<'a> Walker<'_, '_, 'a> {
         self.value(self.kind(kind), field, value);
     }
 
-    fn note_kind_called(&mut self, kind: usize) {
+    pub(super) fn note_kind_called(&mut self, kind: usize) {
         self.join(Slot::Called(self.kind(kind)), Ty::UNDEFINED);
     }
 

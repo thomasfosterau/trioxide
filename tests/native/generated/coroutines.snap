@@ -64,9 +64,52 @@ struct Function_3 {
         ::std::option::Option<&js::Coroutine>,
     ) -> js::Completion<js::CalledAs<js::Instance<List>>>,
 }
+struct Function_4 {
+    header: js::Header,
+    captures: js::Captures,
+    code: fn(&js::Captures, f64) -> js::Completion<js::OptionalString>,
+}
+impl js::Cyclic for Function_4 {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.captures(&self.captures);
+    }
+}
+struct Function_5 {
+    header: js::Header,
+    captures: js::Captures,
+    code: fn(&js::Captures) -> js::Completion<js::JsString>,
+}
+impl js::Cyclic for Function_5 {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.captures(&self.captures);
+    }
+}
+struct Function_6 {
+    header: js::Header,
+    captures: js::Captures,
+    code: fn(&js::Captures) -> js::Completion<f64>,
+}
+impl js::Cyclic for Function_6 {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.captures(&self.captures);
+    }
+}
 type Promise = js::Promised<f64>;
 type Promise_2 = js::Promised<f64>;
-type Promise_3 = js::Promised<js::Instance<List>>;
+type Promise_3 = js::Promised<js::OptionalString>;
+type Promise_4 = js::Promised<js::OptionalString>;
+type Promise_5 = js::Promised<js::OptionalString>;
+type Promise_6 = js::Promised<js::Instance<List>>;
+type Promise_7 = js::Promised<f64>;
 struct List {
     elements: js::Elements<js::OptionalNumber>,
 }
@@ -707,66 +750,135 @@ fn waits_direct(delay: f64) -> js::Completion<js::Instance<Promise_2>> {
         ),
     );
 }
-fn named_direct(value: i64, names: &js::Instance<List_8>) -> js::Completion {
+fn named_direct(
+    value: i64,
+    names: &js::Instance<List_8>,
+) -> js::Completion<js::Instance<Promise_3>> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::Method::member(
-                &js::Method::member(
-                        &js::Method::member(
-                                &self::half_direct_start(value)?,
-                                js::site!("then"),
-                            )?
-                            .then(
-                                js::later(
-                                    js::FunctionKind::Method,
-                                    &js::key!(""),
-                                    1,
-                                    js::captured(
-                                        [],
-                                        [],
-                                        [js::Kept::of::<List_8>(names.as_nullable())],
+        js::Task::of_promise(
+                js::Task::of_promise(
+                        js::Task::of_promise(self::half_direct_task(value)?.promise())
+                            .derive::<
+                                js::OptionalString,
+                                (js::Instance<Function_4>,),
+                            >(
+                                ::std::option::Option::None,
+                                (
+                                    (
+                                        js::Instance::new(Function_4 {
+                                            header: js::Header::new(),
+                                            captures: js::Captures::new(
+                                                [],
+                                                [],
+                                                [js::Kept::of::<List_8>(names.as_nullable())],
+                                            ),
+                                            code: |call, it: f64| {
+                                                let _depth = js::Depth::enter()?;
+                                                let [names] = call.instances();
+                                                let names = &*names.instance::<List_8>();
+                                                Ok(names.at(it).text(&crate::TAGS))
+                                            },
+                                        }),
                                     ),
-                                    |call| {
-                                        let [names] = call.instances();
-                                        let names = &*names.instance::<List_8>();
-                                        let it = js::OptionalNumber::declared(call.borrowed(0))?;
-                                        Ok(names.at(it).text(&crate::TAGS).value())
+                                    |functions, links| {
+                                        (js::reports!(
+                                            js::Instance < Function_4 >
+                                        ))(&functions.0, links);
                                     },
                                 ),
-                                "half(...).then",
-                            )?,
-                        js::site!("catch"),
-                    )?
-                    .catch(
-                        js::later(
-                            js::FunctionKind::Method,
-                            &js::key!(""),
-                            0,
-                            [],
-                            |call| { Ok(js::string!("none")) },
-                        ),
-                        "half(...).then(...).catch",
-                    )?,
-                js::site!("finally"),
-            )?
-            .finally(
-                js::later(
-                    js::FunctionKind::Method,
-                    &js::key!(""),
-                    0,
-                    js::captured([], [], [js::Kept::of::<List_8>(names.as_nullable())]),
-                    |call| {
-                        let [names] = call.instances();
-                        let names = &*names.instance::<List_8>();
-                        Ok(
-                            js::Value::number(
-                                names.push(const { js::Tag::of(&crate::TAGS, "done") })?,
+                                |functions, from, to, outcome| {
+                                    let value = outcome?;
+                                    to.resolve(
+                                        (functions
+                                            .0
+                                            .code)(&functions.0.captures, from.shared_result())?,
+                                    );
+                                    Ok(())
+                                },
                             ),
-                        )
+                    )
+                    .derive::<
+                        js::OptionalString,
+                        (js::Instance<Function_5>,),
+                    >(
+                        ::std::option::Option::None,
+                        (
+                            (
+                                js::Instance::new(Function_5 {
+                                    header: js::Header::new(),
+                                    captures: js::Captures::new([], [], []),
+                                    code: |call| {
+                                        let _depth = js::Depth::enter()?;
+                                        Ok(js::text!("none"))
+                                    },
+                                }),
+                            ),
+                            |functions, links| {
+                                (js::reports!(
+                                    js::Instance < Function_5 >
+                                ))(&functions.0, links);
+                            },
+                        ),
+                        |functions, from, to, outcome| {
+                            match outcome {
+                                Ok(value) => {
+                                    let _ = value;
+                                    to.resolve(from.shared_result());
+                                    Ok(())
+                                }
+                                Err(throw) => {
+                                    to.resolve(
+                                        js::OptionalString::from(
+                                            (functions.0.code)(&functions.0.captures)?,
+                                        ),
+                                    );
+                                    Ok(())
+                                }
+                            }
+                        },
+                    ),
+            )
+            .derive::<
+                js::OptionalString,
+                (js::Instance<Function_6>,),
+            >(
+                ::std::option::Option::None,
+                (
+                    (
+                        js::Instance::new(Function_6 {
+                            header: js::Header::new(),
+                            captures: js::Captures::new(
+                                [],
+                                [],
+                                [js::Kept::of::<List_8>(names.as_nullable())],
+                            ),
+                            code: |call| {
+                                let _depth = js::Depth::enter()?;
+                                let [names] = call.instances();
+                                let names = &*names.instance::<List_8>();
+                                Ok(names.push(const { js::Tag::of(&crate::TAGS, "done") })?)
+                            },
+                        }),
+                    ),
+                    |functions, links| {
+                        (js::reports!(js::Instance < Function_6 >))(&functions.0, links);
                     },
                 ),
-                "half(...).then(...).catch(...).finally",
-            )?,
+                |functions, from, to, outcome| {
+                    let _ = (functions.0.code)(&functions.0.captures)?;
+                    js::Promised::adopt(
+                        to,
+                        from.share(),
+                        |from, to, value| {
+                            let _ = value;
+                            to.resolve(from.shared_result());
+                            Ok(())
+                        },
+                    );
+                    Ok(())
+                },
+            ),
     );
 }
 fn both_direct(value: i64) -> js::Completion<js::Task<js::Instance<List_6>>> {
@@ -956,20 +1068,23 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                             .await?
                     }),
                     {
-                        let awaited = self::named_direct(
-                            2_i64,
-                            &self::list_new_8([
-                                const { js::Tag::of(&crate::TAGS, "a") },
-                                const { js::Tag::of(&crate::TAGS, "b") },
-                            ]),
-                        )?;
+                        let task_2 = js::Task::of_promise(
+                            self::named_direct(
+                                2_i64,
+                                &self::list_new_8([
+                                    const { js::Tag::of(&crate::TAGS, "a") },
+                                    const { js::Tag::of(&crate::TAGS, "b") },
+                                ]),
+                            )?,
+                        );
                         js::keeping(
                                 &coroutine,
-                                coroutine.await_value(awaited),
-                                js::variables![collect],
+                                coroutine.task(&task_2),
+                                js::variables![task_2, collect],
                             )
                             .await?
-                    },
+                    }
+                        .value(),
                     copies
                         .copy(
                             &js::Nullable::of(
