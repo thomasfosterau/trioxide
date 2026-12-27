@@ -390,6 +390,8 @@ fn methods_of_lists_keep_instances_typed() {
         ("structs-given-functions", "Item"),
         ("structs-named-fields", "Named"),
         ("structs-join", "Money"),
+        ("structs-one-or-many-typed", "Rule"),
+        ("structs-one-or-many-typed", "Engine"),
     ] {
         let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
         let start = format!("struct {class} {{");

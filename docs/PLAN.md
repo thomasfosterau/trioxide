@@ -1140,6 +1140,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   pass them. If those have different properties, it asks for their tag. It leaves objects alone that
   the program changes, compares with `===`, uses as keys or shows to untyped code, for which a new
   object would be another one, and undoes everything if that makes no more structs.
+- `add(items: Item | Item[])` that asks `Array.isArray(items)` gets a copy for calls that pass an
+  array and one for those that pass anything else, `add$array_l` and `add$array_o`, in which the
+  test is `true` or `false` (`one_or_many.rs` in `trioxide`). So `items` has one type in each, and
+  the items can be structs. That happens before the JS passes, while TypeScript still knows what
+  each call passes, and also for functions that pass such a parameter on. Calls for which it
+  doesn't know use the original. Methods are only copied if no other object can stand in for one of
+  their class, functions only at the top of a module, and nothing of a module whose exports the
+  program can list is copied for other modules.
 - `new this.constructor(…)` makes structs. The classes that the object can be of are then
   constructed with any arguments, which are checked (`structs/class_values.rs`).
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
