@@ -7,6 +7,7 @@
 
 mod borrows;
 mod data_views;
+mod first_runs;
 mod math_names;
 mod only_called;
 mod passed;
@@ -16,6 +17,7 @@ mod tags;
 mod variants;
 
 pub use data_views::ViewRead;
+use first_runs::{FirstRuns, first_runs};
 use std::{
     cell::{Cell, RefCell},
     collections::hash_map::Entry,
@@ -846,6 +848,10 @@ pub(crate) struct Collector<'s, 'a> {
     only_for_structs: Vec<NodeId>,
     /// The ordinals before and after each top-level statement that calls nothing.
     quiet: Vec<(u32, u32)>,
+    /// The ordinals before all top-level statements, with their indices.
+    top_level: Vec<(u32, usize)>,
+    /// How many top-level statements it has gone through.
+    statements: usize,
 }
 
 /// A function that isn't async and returns the value of a call.
@@ -1554,6 +1560,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         {
             return;
         }
+        self.top_level.push((start, self.statements));
+        self.statements += 1;
         if is_quiet(self.scoping, it) {
             self.quiet.push((start, self.ordinal));
         } else {
@@ -2566,6 +2574,8 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         constructors: FxHashMap::default(),
         only_for_structs: Vec::new(),
         quiet: Vec::new(),
+        top_level: Vec::new(),
+        statements: 0,
     };
     collector.visit_program(module.program);
     collector.held = structs::held(scoping, nodes, &mut collector.together, &collector.late);
@@ -2729,6 +2739,9 @@ struct Draft<'s, 'a> {
     variables: FxHashMap<SymbolId, Variable>,
     /// The uses of variables that calls of functions inside others imply.
     passed: Vec<Reference>,
+    first_runs: FirstRuns,
+    /// The functions that frames are of.
+    function_of: FxHashMap<FrameId, NodeId>,
 }
 
 /// What types are inferred from, and what is only needed after that.
@@ -2763,7 +2776,14 @@ impl<'s, 'a> Draft<'s, 'a> {
                 direct.insert(function, it);
             }
         }
+        let nodes = collector.nodes;
+        let first_runs = first_runs(collector.scoping, nodes, &collector.top_level);
+        let functions = collector.frame_of.iter();
+        let functions = functions.filter(|(node, _)| nodes.kind(**node).is_function_like());
+        let function_of = functions.map(|(node, frame)| (*frame, *node)).collect();
         Self {
+            first_runs,
+            function_of,
             collector,
             links,
             known,
@@ -3053,6 +3073,11 @@ impl<'s, 'a> Draft<'s, 'a> {
         };
         let (first_use, first_run) = first_uses(is_cyclic);
         let without_cycle = is_cyclic.then(|| first_uses(false));
+        // Other modules can call the functions of a cyclic one before.
+        let starts = |frame: FrameId, runs: u32| {
+            let node = self.function_of.get(&frame);
+            node.map_or(runs, |it| runs.max(self.first_runs.of(*it)))
+        };
 
         let mut variables: FxHashMap<SymbolId, Variable> = scoping
             .symbol_ids()
@@ -3163,6 +3188,12 @@ impl<'s, 'a> Draft<'s, 'a> {
                     function.created
                 }
             };
+            let runner = outermost(frames, from, variable.frame);
+            let runs = if is_cyclic || variable.frame != PROGRAM {
+                runs
+            } else {
+                starts(runner, runs)
+            };
             variable.is_read_early |= is_variable && runs < variable.declared;
             if has_dead_zone && (runs < variable.declared || !reference.is_ordered) {
                 let is_only_in_cycle = reference.is_ordered
@@ -3173,7 +3204,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                             let hoisted = function.hoisted.and_then(|it| first_use.get(&it));
                             let runs =
                                 hoisted.map_or_else(|| first_run(function.created), |it| *it);
-                            runs >= variable.declared
+                            starts(runner, runs) >= variable.declared
                         });
                 variable.is_only_early_in_cycle =
                     is_only_in_cycle && (!variable.is_checked || variable.is_only_early_in_cycle);
@@ -4018,9 +4049,11 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
         .filter(|reference| {
             let flags = scoping.symbol_flags(reference.symbol);
             flags.intersects(SymbolFlags::FunctionScopedVariable)
-                && variables
-                    .get(&reference.symbol)
-                    .is_some_and(|variable| reference.ordinal < variable.declared)
+                && variables.get(&reference.symbol).is_some_and(|variable| {
+                    // Those of a module are only read early if a function runs early.
+                    reference.ordinal < variable.declared
+                        && (variable.frame != PROGRAM || variable.is_read_early)
+                })
         })
         .map(|reference| reference.symbol)
         .collect();
@@ -4625,6 +4658,12 @@ impl Direct {
     pub fn constant(&self) -> Option<SymbolId> {
         self.symbol
             .filter(|_| self.is_constant && (self.needs_object || self.is_called_early))
+    }
+
+    /// Whether calls that know it get what it returns with its type, also if it has an object
+    /// that anything can call.
+    pub fn has_known_result(&self) -> bool {
+        !self.is_async && !self.is_generator && self.passes.is_none()
     }
 
     /// The type of what the Rust function returns.

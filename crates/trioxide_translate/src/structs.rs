@@ -4993,6 +4993,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.this = None;
     }
 
+    /// Notes that code that isn't known can call a function of the module with anything.
+    fn expose_parameters(&mut self, direct: &Direct) {
+        let rest = direct.made_rest();
+        if let Some(list) = rest.and_then(|it| self.made_in(self.module, it.list)) {
+            self.join(Slot::Element(list), Ty::OTHER);
+        }
+        for parameter in direct.parameters() {
+            self.join(Slot::Variable((self.module, *parameter)), Ty::OTHER);
+        }
+    }
+
     /// Goes through a function's body.
     fn enter(&mut self, function: &Function<'a>) {
         let id = function.node_id.get();
@@ -5000,14 +5011,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let direct = self.here().direct.get(&id);
         // Methods of other classes are called through their objects.
         let known = direct
-            .filter(|it| self.this.is_some() || !it.needs_object)
+            .filter(|it| self.this.is_some() || !it.needs_object || it.has_known_result())
             .filter(|it| !it.is_value());
+        let is_exposed = self.this.is_none() && direct.is_some_and(|it| it.needs_object);
         if let Some(direct) = direct
-            && known.is_none()
+            && (known.is_none() || is_exposed)
         {
-            for parameter in direct.parameters() {
-                self.join(Slot::Variable((self.module, *parameter)), Ty::OTHER);
-            }
+            self.expose_parameters(direct);
         }
         let outer = std::mem::replace(&mut self.function, known.map(|_| id));
         let results = std::mem::replace(&mut self.results, Results::Value);
@@ -5027,6 +5037,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.visit_formal_parameters(&function.params);
         if let Some(body) = &function.body {
             self.visit_function_body(body);
+        }
+        if is_exposed && known.is_some() && self.is_checking {
+            self.hand_out(self.slot(Slot::Result(place)));
         }
         self.function = outer;
         self.results = results;
@@ -6543,7 +6556,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             None => *here.imported_calls.get(&call)?,
         };
         let direct = self.direct(function)?;
-        (!direct.needs_object).then_some((function, direct))
+        (!direct.needs_object || direct.has_known_result()).then_some((function, direct))
     }
 
     /// Whether the constructor of a candidate can be passed these arguments directly.
@@ -9724,11 +9737,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         let direct = self.here().direct.get(&id);
         if let Some(direct) = direct.filter(|it| it.is_value() || it.needs_object) {
             // It has an object, which anything can call.
-            for parameter in direct.parameters() {
-                self.join(Slot::Variable((self.module, *parameter)), Ty::OTHER);
-            }
+            self.expose_parameters(direct);
         }
-        let direct = direct.filter(|it| !it.is_callback() && !it.is_value() && !it.needs_object);
+        let direct = direct
+            .filter(|it| !it.is_callback() && !it.is_value())
+            .filter(|it| !it.needs_object || it.has_known_result());
         let function = std::mem::replace(&mut self.function, direct.map(|_| id));
         let results = std::mem::replace(&mut self.results, Results::Value);
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);
@@ -9739,6 +9752,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         match &it.body {
             ArrowFunctionBody::FunctionBody(body) => self.visit_function_body(body),
             body => self.returned(Some(body.to_expression())),
+        }
+        if self.is_checking && direct.is_some_and(|it| it.needs_object) {
+            self.hand_out(self.slot(Slot::Result((self.module, id))));
         }
         self.function = function;
         self.results = results;

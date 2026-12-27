@@ -204,6 +204,23 @@ fn yielded_instances() {
     }
 }
 
+/// Untyped functions give instances with their type, also if they are values, keep them in a cache
+/// or return constants that are declared later. No output shows that.
+#[test]
+fn instances_from_untyped_functions() {
+    for (fixture, function, ty) in [
+        ("structs-function-values", "from_number_direct", "Pair"),
+        ("block-variables-empty", "cached_direct", "Point"),
+        ("module-constants-first-runs", "from_direct", "Amount"),
+    ] {
+        let dir = repo().join("tests/native/fixtures").join(fixture);
+        let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+        let start = text.find(&format!("fn {function}(")).unwrap();
+        let (header, _) = text[start..].split_once('{').unwrap();
+        assert!(header.contains(&format!("<{ty}>")), "{header}");
+    }
+}
+
 /// Methods get their rest parameters as typed lists, which no output shows.
 #[test]
 fn rest_parameters_of_methods() {

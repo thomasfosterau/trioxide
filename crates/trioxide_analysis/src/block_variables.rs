@@ -73,7 +73,7 @@ struct Block {
 }
 
 impl Block {
-    /// The one of a declaration, if that always gives the variable a value.
+    /// The one of a declaration, if that gives the variable a value each time, or runs once.
     fn of(
         scoping: &Scoping,
         nodes: &AstNodes<'_>,
@@ -91,8 +91,9 @@ impl Block {
             AstKind::ForInStatement(_) | AstKind::ForOfStatement(_) => (true, true),
             _ => return None,
         };
-        // Without a value it keeps that of the iteration before.
-        if it.init.is_none() && !is_item {
+        // Without a value it keeps that of the iteration before, or of another declaration.
+        let is_only = scoping.symbol_redeclarations(symbol).is_empty();
+        if it.init.is_none() && !is_item && (!is_only || is_loop || is_repeated(nodes, node)) {
             return None;
         }
         // It could be the variable of a `catch` around it that the declaration assigns.
