@@ -58,32 +58,32 @@ fn list_new_2<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_2> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_3 {
-    elements: js::Elements<js::Nullable<User>>,
+    elements: js::Elements<js::NullableSmall<User>>,
 }
 impl js::List for List_3 {
-    type Element = js::Nullable<User>;
-    fn holding(elements: js::Elements<js::Nullable<User>>) -> Self {
+    type Element = js::NullableSmall<User>;
+    fn holding(elements: js::Elements<js::NullableSmall<User>>) -> Self {
         List_3 { elements }
     }
-    fn elements(&self) -> &js::Elements<js::Nullable<User>> {
+    fn elements(&self) -> &js::Elements<js::NullableSmall<User>> {
         &self.elements
     }
 }
 fn list_new_3<const N: usize>(
-    elements: [js::Nullable<User>; N],
+    elements: [js::NullableSmall<User>; N],
 ) -> js::Instance<List_3> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct Map {
-    table: js::Table<js::OptionalNumber, js::Nullable<User>>,
+    table: js::Table<js::OptionalNumber, js::NullableSmall<User>>,
 }
 impl js::Collection for Map {
     type Key = js::OptionalNumber;
-    type Value = js::Nullable<User>;
-    fn holding(table: js::Table<js::OptionalNumber, js::Nullable<User>>) -> Self {
+    type Value = js::NullableSmall<User>;
+    fn holding(table: js::Table<js::OptionalNumber, js::NullableSmall<User>>) -> Self {
         Map { table }
     }
-    fn table(&self) -> &js::Table<js::OptionalNumber, js::Nullable<User>> {
+    fn table(&self) -> &js::Table<js::OptionalNumber, js::NullableSmall<User>> {
         &self.table
     }
 }
@@ -184,7 +184,7 @@ fn called_f1_direct(users: &js::Instance<Map>) -> js::Completion<js::Instance<Li
     }
     return Ok(list_i12.clone());
 }
-fn first_direct(users: &js::Instance<Map>) -> js::Completion<js::Nullable<User>> {
+fn first_direct(users: &js::Instance<Map>) -> js::Completion<js::NullableSmall<User>> {
     let source = self::called_f1_direct(users)?;
     let first = source.at(0_f64);
     return Ok(first.clone());
@@ -216,13 +216,14 @@ fn sum_direct(stack: &js::Instance<Stack>) -> js::Completion<f64> {
     }
     return Ok(sum);
 }
+#[derive(Clone)]
 struct User {
     name: ::std::cell::Cell<js::Tag>,
     age: ::std::cell::Cell<i64>,
     active: ::std::cell::Cell<bool>,
 }
 fn user_constructor_direct(
-    this: &js::Instance<User>,
+    this: &js::Small<User>,
     name: js::Tag,
     age: i64,
     active: bool,
@@ -236,8 +237,8 @@ fn user_new_2(
     argument_0: js::Tag,
     argument_1: i64,
     argument_2: bool,
-) -> js::Instance<User> {
-    let this = js::Instance::new(User {
+) -> js::Small<User> {
+    let this = js::Small::new(User {
         name: ::std::default::Default::default(),
         age: ::std::default::Default::default(),
         active: ::std::default::Default::default(),
@@ -296,13 +297,13 @@ pub fn evaluate() -> js::Completion<()> {
     >::with_entries([
         (
             js::OptionalNumber::from(1.0),
-            js::Nullable::of(
+            js::NullableSmall::of(
                 self::user_new_2(const { js::Tag::of(&crate::TAGS, "a") }, 2_i64, true),
             ),
         ),
         (
             js::OptionalNumber::from(2.0),
-            js::Nullable::of(
+            js::NullableSmall::of(
                 self::user_new_2(const { js::Tag::of(&crate::TAGS, "b") }, 3_i64, false),
             ),
         ),

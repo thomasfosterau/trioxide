@@ -72,10 +72,10 @@ pub fn set_apart<'a>(
 ) -> Option<Apart<'a>> {
     let all = &analyses.first()?.structs.all;
     let mut can_split: FxHashSet<StructId> = (0..all.len())
-        .map(StructId)
-        .filter(|id| {
-            can_be_new(&all[id.0]) && all[id.0].fields.iter().any(|it| is_mixed(all, it.ty))
+        .filter(|index| {
+            can_be_new(&all[*index]) && all[*index].fields.iter().any(|it| is_mixed(all, it.ty))
         })
+        .map(|index| all[index].id(index))
         .collect();
     if can_split.is_empty() {
         return None;

@@ -242,8 +242,7 @@ pub struct Statics {
     modules: FxHashSet<usize>,
     /// The statements of each module that are the [first values](Initial) of fields.
     initial: FxHashMap<(usize, NodeId), (Variable, String)>,
-    /// See [`own_methods`].
-    own_methods: FxHashSet<String>,
+    own_methods: OwnMethods,
 }
 
 /// The variable of a class that code refers to by a name or `this`.
@@ -390,7 +389,7 @@ impl Statics {
         let mut changed = FxHashSet::default();
         let mut has_constructors = false;
         let mut has_descriptors = false;
-        let own_methods = own_methods(graph);
+        let own_methods = OwnMethods::of(graph);
         for (place, module) in graph.0.iter().enumerate() {
             let mut finder = Finder::new(graph, links, place, &classes, &initial, &own_methods);
             finder.visit_program(module.program);
@@ -545,7 +544,7 @@ fn named_function(
 /// name, such as `Boolean` in `list.filter(Boolean)`.
 fn global_function(
     module: &Module<'_>,
-    own_methods: &FxHashSet<String>,
+    own_methods: &OwnMethods,
     call: &CallExpression<'_>,
     id: &IdentifierReference<'_>,
 ) -> Option<usize> {
@@ -553,7 +552,7 @@ fn global_function(
         return None;
     };
     // The program's own methods can do anything with it.
-    if module.is_library || own_methods.contains(member.property.name.as_str()) {
+    if module.is_library || own_methods.all.contains(member.property.name.as_str()) {
         return None;
     }
     let is_known = matches!(
@@ -568,7 +567,7 @@ fn global_function(
 /// method of arrays by name. That method passes `most` of them besides the array.
 fn relayed_parameter(
     module: &Module<'_>,
-    own_methods: &FxHashSet<String>,
+    own_methods: &OwnMethods,
     call: &CallExpression<'_>,
     id: &IdentifierReference<'_>,
     most: usize,
@@ -578,7 +577,7 @@ fn relayed_parameter(
     };
     let name = member.property.name.as_str();
     // `sort` can be given `undefined`, and the program's own methods can do anything with `id`.
-    if name == "sort" || own_methods.contains(name) || is_iterator(&member.object) {
+    if name == "sort" || own_methods.all.contains(name) || is_iterator(&member.object) {
         return None;
     }
     let symbol = module
@@ -600,6 +599,32 @@ fn is_iterator(it: &Expression<'_>) -> bool {
 
 fn is_named(it: &Expression<'_>, name: &str) -> bool {
     matches!(it, Expression::Identifier(id) if id.name == name)
+}
+
+/// The methods of the program with names that methods of arrays also have.
+#[derive(Debug, Default)]
+struct OwnMethods {
+    /// See [`own_methods`].
+    all: FxHashSet<String>,
+    /// See [`named_callbacks::telling_methods`].
+    telling: FxHashSet<String>,
+}
+
+impl OwnMethods {
+    fn of(graph: &Graph<'_>) -> Self {
+        let modules = graph.0.iter().filter(|it| !it.is_library);
+        Self {
+            all: own_methods(graph),
+            telling: named_callbacks::telling_methods(modules),
+        }
+    }
+
+    /// Whether what a call gives to a method of arrays by name could be told from another function
+    /// that calls it.
+    fn can_tell(&self, call: &CallExpression<'_>) -> bool {
+        matches!(&call.callee, Expression::StaticMemberExpression(it)
+            if self.telling.contains(it.property.name.as_str()))
+    }
 }
 
 /// The names of methods of arrays that classes and objects of the program also have. Those of Node
@@ -647,7 +672,7 @@ fn add_late(
     classes: &mut FxHashMap<Variable, ClassInfo>,
     initial: &FxHashMap<(usize, NodeId), (Variable, String)>,
 ) {
-    let own_methods = FxHashSet::default();
+    let own_methods = OwnMethods::default();
     let mut missing = FxHashSet::default();
     let mut foreign = FxHashSet::default();
     for (place, module) in graph.0.iter().enumerate() {
@@ -801,8 +826,7 @@ struct Finder<'f, 'a> {
     place: usize,
     classes: &'f FxHashMap<Variable, ClassInfo>,
     initial: &'f FxHashMap<(usize, NodeId), (Variable, String)>,
-    /// See [`own_methods`].
-    own_methods: &'f FxHashSet<String>,
+    own_methods: &'f OwnMethods,
     /// The class that `this` is.
     this: Option<Variable>,
     /// The class that has the static member that this goes through.
@@ -831,7 +855,7 @@ impl<'f, 'a> Finder<'f, 'a> {
         place: usize,
         classes: &'f FxHashMap<Variable, ClassInfo>,
         initial: &'f FxHashMap<(usize, NodeId), (Variable, String)>,
-        own_methods: &'f FxHashSet<String>,
+        own_methods: &'f OwnMethods,
     ) -> Self {
         Self {
             graph,
@@ -970,6 +994,7 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
         // Those of static members are found when they are changed.
         self.has_uses |= !self.module.is_library
             && !self.module.tracks_calls
+            && !self.own_methods.can_tell(it)
             && named_callbacks::argument(it).is_some_and(|(function, most)| {
                 matches!(function, Expression::Identifier(id)
                     if named_function(self.graph, self.links, self.place, id)
@@ -1207,6 +1232,9 @@ impl<'a> Mover<'_, 'a> {
     /// How many parameters the function has that a call gives to a method of arrays by name.
     fn named_callback(&self, call: &CallExpression<'_>) -> Option<usize> {
         if self.graph.0[self.place].tracks_calls {
+            return None;
+        }
+        if self.statics.own_methods.can_tell(call) {
             return None;
         }
         let (function, most) = named_callbacks::argument(call)?;

@@ -348,7 +348,14 @@ impl<'a> Lowerer<'_, 'a> {
             },
             Expression::NewExpression(it) => self.new_expression(it),
             Expression::ChainExpression(it) => match self.type_of(expression) {
-                ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::UNDEFINED"),
+                ty @ Type::Instance(of) => {
+                    let undefined = if of.of.is_small() {
+                        "js::NullableSmall::UNDEFINED"
+                    } else {
+                        "js::Nullable::UNDEFINED"
+                    };
+                    self.chain(it, ty, undefined)
+                }
                 ty @ Type::Mixed(_) => self.chain(it, ty, "js::Mixed::Undefined"),
                 ty if ty.is_optional() => self.chain(it, ty, super::undefined(ty)),
                 _ => self.chain(it, Type::Any, "js::Value::Undefined"),
@@ -1363,6 +1370,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let source = quote(&self.describe(&it.callee));
         let method = self.called_method(it)?;
+        let copies = self.temporary("copies");
         let operands = self.operands(&arguments).into_iter().map(|operand| {
             let Type::Instance(ty) = operand.ty else {
                 return operand.owned();
@@ -1371,11 +1379,11 @@ impl<'a> Lowerer<'_, 'a> {
                 is_nullable: true,
                 ..ty
             };
-            format!("copies.copy(&{})", operand.as_instance(nullable))
+            format!("{copies}.copy(&{})", operand.as_instance(nullable))
         });
         let operands = operands.collect::<Vec<_>>().join(", ");
         Some(Ex::value(format!(
-            "{method}.call(&{{ let mut copies = js::Copies::default(); let values = [{operands}]; copies.finish(values) }}, {source})?"
+            "{method}.call(&{{ let mut {copies} = js::Copies::default(); let values = [{operands}]; {copies}.finish(values) }}, {source})?"
         )))
     }
 

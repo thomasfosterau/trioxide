@@ -27,15 +27,15 @@ impl js::ToJsonStruct for Object {
     }
 }
 pub fn format_direct(
-    parameter0: &js::Instance<crate::input::Object>,
+    parameter0: &js::Small<crate::input::Object>,
     default1: js::OptionalNumber,
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let source = parameter0.clone();
     let mut amount = source.amount;
-    let currency = source.read_currency();
+    let currency = source.currency;
     let note = {
-        let value = source.read_note();
+        let value = source.note;
         if value.is_undefined() {
             const { js::Tag::of(&crate::TAGS, "none") }
         } else {
@@ -195,41 +195,45 @@ pub fn named_key_0_d_direct(key: js::Tag) -> js::Completion<js::OptionalString> 
 pub fn search_key_0_a_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::OptionalString::declared(
-            if ({
-                let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
-                if left.is_nullish() { js::Value::Null } else { left }
-            })
-                .is_null()
+        if ({
+            let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
+            if left.is_nullish() { js::Value::Null } else { left }
+        })
+            .is_null()
+        {
+            js::OptionalString::from(js::text!("nobody"))
+        } else {
             {
-                js::string!("nobody")
-            } else {
-                {
-                    let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
-                    if left.is_nullish() { js::Value::Null } else { left }
+                let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
+                if left.is_nullish() {
+                    js::OptionalString::declared(js::Value::Null)?
+                } else {
+                    js::OptionalString::declared(left)?
                 }
-            },
-        )?,
+            }
+        },
     );
 }
 pub fn search_key_0_e_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::OptionalString::declared(
-            if ({
-                let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
-                if left.is_nullish() { js::Value::Null } else { left }
-            })
-                .is_null()
+        if ({
+            let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
+            if left.is_nullish() { js::Value::Null } else { left }
+        })
+            .is_null()
+        {
+            js::OptionalString::from(js::text!("nobody"))
+        } else {
             {
-                js::string!("nobody")
-            } else {
-                {
-                    let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
-                    if left.is_nullish() { js::Value::Null } else { left }
+                let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
+                if left.is_nullish() {
+                    js::OptionalString::declared(js::Value::Null)?
+                } else {
+                    js::OptionalString::declared(left)?
                 }
-            },
-        )?,
+            }
+        },
     );
 }
 pub fn source_direct() -> js::Completion<js::JsString> {
@@ -291,7 +295,7 @@ pub fn n05_plus_direct(default0: &js::Value, default1: bool) -> js::Completion {
     return Ok(js::add(&sum, &sum)?);
 }
 pub fn welcome_direct(
-    user: &js::Instance<crate::input::Object_3>,
+    user: &js::Small<crate::input::Object_3>,
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     return Ok(

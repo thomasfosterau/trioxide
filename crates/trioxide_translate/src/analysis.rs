@@ -642,6 +642,8 @@ pub struct Analysis {
     pub patterns: FxHashMap<SymbolId, Pattern>,
     /// The constants whose array can be on the stack.
     pub arrays: FxHashSet<SymbolId>,
+    /// The constants whose array changes, but which only the function that made it uses.
+    pub local_lists: FxHashSet<SymbolId>,
     /// The rest parameters that need no array, which are references to the arguments.
     pub slices: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
@@ -3356,6 +3358,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             has_ranges: false,
             patterns: FxHashMap::default(),
             arrays: stack::arrays(&collector),
+            local_lists: stack::lists(&collector),
             slices: std::mem::take(&mut collector.slices),
             argument_counts: collector.lasting_argument_counts(),
             argument_reads: collector.lasting_argument_reads(),
@@ -3687,7 +3690,7 @@ fn find_structs<'a>(
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
             program: module.program,
-            written: &module.written,
+            written: &module.said.written,
             is_library: module.is_library,
             vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
@@ -3743,15 +3746,15 @@ fn find_structs<'a>(
                 if matches!(expression, Expression::CallExpression(it)
                     if math_call(is_intrinsic, &names, collector.scoping, it).is_some())
                 {
-                    return Some(Primitive::Number);
+                    return Some((Primitive::Number, false));
                 }
                 if let Expression::CallExpression(it) = expression
                     && let Some(function) = globals::global_call(&changes, collector.scoping, it)
                 {
                     return match function.returns() {
-                        Type::Number => Some(Primitive::Number),
-                        Type::Boolean => Some(Primitive::Boolean),
-                        Type::String => Some(Primitive::String),
+                        Type::Number => Some((Primitive::Number, false)),
+                        Type::Boolean => Some((Primitive::Boolean, false)),
+                        Type::String => Some((Primitive::String, false)),
                         _ => None,
                     };
                 }
@@ -4527,7 +4530,7 @@ fn declared_type(scoping: &Scoping, symbol: SymbolId) -> Option<Type> {
 }
 
 /// The type of a primitive value or `undefined`.
-fn optional(it: Primitive) -> Type {
+pub fn optional(it: Primitive) -> Type {
     match it {
         Primitive::Number => Type::OptionalNumber,
         Primitive::Boolean => Type::OptionalBoolean,
@@ -4857,7 +4860,7 @@ impl Analysis {
                 variable.ty = match self.known.symbol(*symbol) {
                     Type::Any => Type::Unknown,
                     // Perhaps it never is `undefined`.
-                    ty if variable.is_set_first && ty.is_optional() => Type::Unknown,
+                    ty if ty.is_optional() => Type::Unknown,
                     ty => ty,
                 };
             }

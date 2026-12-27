@@ -252,6 +252,8 @@ pub static BUILTINS: &[Builtin] = &[
     function("isFinite", Ret::Boolean, PURE),
     function("parseInt", number(N::IntOrNaN), PURE),
     function("parseFloat", number(N::Any), PURE),
+    // What native programs mark a value with whose type only a declaration says.
+    function("trioxide$declared", Ret::Unknown, PURE),
     function("String", Ret::String, PURE),
     function("Number", number(N::Any), PURE),
     function("Boolean", Ret::Boolean, PURE),

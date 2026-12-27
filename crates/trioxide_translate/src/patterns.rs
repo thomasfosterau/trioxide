@@ -9,18 +9,19 @@
 //! `(a, b = 1) => …` likewise becomes `(a, it) => { let b = it === void 0 ? 1 : it; … }`.
 //!
 //! `[a, b] = [b, a];` also becomes `{ const x = b; const y = a; a = x; b = y; }`,
+//! `let [a, b] = [0, 1];` becomes `let a = 0, b = 1;`,
 //! and `Array.from({ length: 3 }, (_, i) => i)` becomes `new Array(3).fill(0).map((_, i) => i)`.
 
 use oxc_allocator::{Allocator, ArenaVec, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
     ast::{
         Argument, ArrayAssignmentTarget, ArrayAssignmentTargetElement, ArrayExpression,
-        ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression, AssignmentTarget,
-        BindingIdentifier, BindingPattern, BindingProperty, Declaration, ExportDeclaration,
-        Expression, ForOfStatement, ForStatementLeft, FormalParameter, FormalParameters, Function,
-        FunctionBody, IdentifierName, IdentifierReference, ObjectPattern, ObjectPropertyKind,
-        Program, PropertyKey, Statement, VariableDeclaration, VariableDeclarationKind,
-        VariableDeclarator,
+        ArrayExpressionElement, ArrayPatternElement, ArrowFunctionBody, ArrowFunctionExpression,
+        AssignmentTarget, BindingIdentifier, BindingPattern, BindingProperty, Declaration,
+        ExportDeclaration, Expression, ForOfStatement, ForStatementLeft, FormalParameter,
+        FormalParameters, Function, FunctionBody, IdentifierName, IdentifierReference,
+        ObjectPattern, ObjectPropertyKind, Program, PropertyKey, Statement, VariableDeclaration,
+        VariableDeclarationKind, VariableDeclarator,
     },
     builder::AstBuilder,
 };
@@ -158,19 +159,99 @@ fn swap<'e, 'a>(
         let target = target.as_assignment_target();
         target.is_some_and(AssignmentTarget::is_simple_assignment_target)
     };
-    let is_value = |value: &ArrayExpressionElement<'_>| {
-        // A variable would give a function its name.
-        let value = value.as_expression();
-        value.is_some_and(|it| !it.is_anonymous_function_definition())
-    };
     let is_swap = targets.rest.is_none()
         && targets.elements.len() == values.elements.len()
         && targets.elements.iter().all(is_target)
-        && values.elements.iter().all(is_value);
+        && values.elements.iter().all(is_nameless);
     is_swap.then_some((targets, values))
 }
 
+/// Whether a declarator makes an array only to give its elements to as many variables.
+fn is_apart(it: &VariableDeclarator<'_>) -> bool {
+    let (BindingPattern::ArrayPattern(variables), Some(Expression::ArrayExpression(values))) =
+        (&it.id, &it.init)
+    else {
+        return false;
+    };
+    let is_variable = |it: &ArrayPatternElement<'_>| {
+        let it = it.as_binding_pattern();
+        it.is_some_and(BindingPattern::is_binding_identifier)
+    };
+    variables.rest.is_none()
+        && variables.elements.len() == values.elements.len()
+        && variables.elements.iter().all(is_variable)
+        && values.elements.iter().all(is_nameless)
+}
+
+/// Whether an element of an array is a value that a variable wouldn't give a name.
+fn is_nameless(it: &ArrayExpressionElement<'_>) -> bool {
+    let value = it.as_expression();
+    value.is_some_and(|it| !it.is_anonymous_function_definition())
+}
+
+/// Whether evaluating an expression runs no code that could read a variable.
+fn is_still(it: &Expression<'_>) -> bool {
+    match it {
+        Expression::Identifier(_) => true,
+        Expression::UnaryExpression(it) => it.argument.is_literal(),
+        it => it.is_literal(),
+    }
+}
+
 impl<'a> Lowering<'a> {
+    /// Appends declarators for the variables that [`is_apart`] tells of. All values come before the
+    /// variables if they could see one.
+    fn take_apart(&mut self, it: VariableDeclarator<'a>, into: &mut Vec<VariableDeclarator<'a>>) {
+        let VariableDeclarator { id, init, .. } = it;
+        let (
+            BindingPattern::ArrayPattern(mut variables),
+            Some(Expression::ArrayExpression(mut values)),
+        ) = (id, init)
+        else {
+            return;
+        };
+        let mut names: FxHashSet<&str> = FxHashSet::default();
+        for it in &variables.elements {
+            let it = it.as_binding_pattern();
+            names.extend(
+                it.and_then(BindingPattern::get_binding_identifier)
+                    .map(|it| it.name.as_str()),
+            );
+        }
+        let mut mentions = Mentions {
+            names: &names,
+            found: false,
+        };
+        for it in &values.elements {
+            mentions.visit_array_expression_element(it);
+        }
+        let mut others = values
+            .elements
+            .iter()
+            .skip(1)
+            .filter_map(|it| it.as_expression());
+        let is_seen = mentions.found || !others.all(is_still);
+        let variables = variables.elements.take_in(&self.ast).into_iter();
+        let values = values.elements.take_in(&self.ast);
+        let mut first = Vec::new();
+        let mut last = Vec::new();
+        for (variable, value) in variables.zip(values) {
+            let variable = variable.into_binding_pattern();
+            let value = value.into_expression();
+            if !is_seen || value.is_literal() {
+                last.push((variable, value));
+                continue;
+            }
+            let (element, name) = self.step(SWAPPED);
+            first.push((element, value));
+            last.push((variable, Expression::new_identifier(SPAN, name, &self.ast)));
+        }
+        first.append(&mut last);
+        into.extend(first.into_iter().map(|(variable, value)| {
+            VariableDeclarator::new(SPAN, variable, None, Some(value), false, &self.ast)
+        }));
+    }
+
     /// The statements that evaluate all `values` and then assign them to the `targets`.
     fn swapped(
         &mut self,
@@ -185,9 +266,11 @@ impl<'a> Lowering<'a> {
             let name = self.name(&format!("{SWAPPED}{index}"));
             let variable = BindingPattern::new_binding_identifier(SPAN, name, &self.ast);
             let kind = VariableDeclarationKind::Const;
-            let value = value.into_expression();
-            statements.push(self.declaration(kind, variable, value));
-            let value = Expression::new_identifier(SPAN, name, &self.ast);
+            let mut value = value.into_expression();
+            if !value.is_literal() {
+                statements.push(self.declaration(kind, variable, value));
+                value = Expression::new_identifier(SPAN, name, &self.ast);
+            }
             let target = target.into_assignment_target();
             let operator = AssignmentOperator::Assign;
             let assignment =
@@ -607,12 +690,19 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
             matches!(&it.id, BindingPattern::ObjectPattern(pattern) if can_split(pattern))
                 && it.init.is_some()
         });
-        if !has_nested {
+        let has_arrays =
+            self.can_swap && !it.kind.is_using() && it.declarations.iter().any(is_apart);
+        if !has_nested && !has_arrays {
             return;
         }
         let mut declarators = Vec::new();
         for declarator in it.declarations.take_in(&self.ast) {
-            self.split(declarator, &mut declarators);
+            if has_arrays && is_apart(&declarator) {
+                self.take_apart(declarator, &mut declarators);
+                self.has_swapped = true;
+            } else {
+                self.split(declarator, &mut declarators);
+            }
         }
         it.declarations = ArenaVec::from_iter_in(declarators, &self.ast);
     }

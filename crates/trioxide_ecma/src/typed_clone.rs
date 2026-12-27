@@ -12,6 +12,7 @@ use crate::{
     Value,
     instance::{Instance, Nullable},
     list::{List, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString},
+    small::{NullableSmall, Small},
     string::JsString,
     table::Collection,
     tag::Tag,
@@ -88,6 +89,21 @@ impl<T: CloneStruct> TypedClone for Nullable<T> {
             Some(instance) => Self::of(instance.typed_clone(clones)),
             None => self.clone(),
         }
+    }
+}
+
+/// A value that nothing can tell from its copy, and which only holds such values.
+impl<T: Clone> TypedClone for Small<T> {
+    #[inline]
+    fn typed_clone(&self, _: &mut Clones) -> Self {
+        self.clone()
+    }
+}
+
+impl<T: Clone> TypedClone for NullableSmall<T> {
+    #[inline]
+    fn typed_clone(&self, _: &mut Clones) -> Self {
+        self.clone()
     }
 }
 

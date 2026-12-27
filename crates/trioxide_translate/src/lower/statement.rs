@@ -421,10 +421,13 @@ impl<'a> Lowerer<'_, 'a> {
                     ..Ex::value(resource)
                 };
             }
-            if let Some(init) = &declarator.init
-                && !patterns::is_nested(init)
-            {
-                self.destructured = Destructured::Named(self.describe(init));
+            if let Some(init) = &declarator.init {
+                // Not every pattern before this one took its name.
+                self.destructured = if patterns::is_nested(init) {
+                    Destructured::Nested
+                } else {
+                    Destructured::Named(self.describe(init))
+                };
             }
             self.bind(&declarator.id, &value, out);
         }

@@ -72,6 +72,7 @@ mod realm;
 mod record;
 mod replicas;
 mod site;
+mod small;
 mod string;
 mod table;
 mod tag;
@@ -212,10 +213,10 @@ pub use self::{
         prototype_for, set_error_code, shared_symbol,
     },
     list::{
-        Elements, JoinedText, List, ListIteration, ListKey, ListPart, ListView, OptionalBigInt,
-        OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed, added,
-        array_length, is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value,
-        limit_below, limit_up_to, spread_into,
+        Elements, JoinedText, List, ListIteration, ListKey, ListPart, ListView, Local,
+        OptionalBigInt, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed,
+        added, array_length, is_at_least, is_at_most, is_greater, is_less, is_newer,
+        is_newer_value, limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
     loop_body::{Iterations, LoopBody, delegated, run_all, run_values},
@@ -243,6 +244,7 @@ pub use self::{
         InstanceSite, Run, Site, get_length, get_number_at, get_numbers_length, get_v_at,
         has_property_at, put_number_at, put_value_at, put_values_at,
     },
+    small::{NullableSmall, Small, SmallVariable},
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
