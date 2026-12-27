@@ -646,6 +646,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/string/block.rs"),
     ),
     (
+        "string/repeated.rs",
+        include_str!("../../trioxide_ecma/src/string/repeated.rs"),
+    ),
+    (
         "string/utf8.rs",
         include_str!("../../trioxide_ecma/src/string/utf8.rs"),
     ),

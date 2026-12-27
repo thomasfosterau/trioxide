@@ -1563,6 +1563,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A `Part` of a concatenation borrows its text, so `a + b.slice(i, j) + 'c'` makes one string. `text += …` appends in
   place if nothing else holds the string (`trioxide_ecma::text`). `toFixed` works on integers where the exact
   result fits (`builtins/number.rs`).
+- Strings of up to 32 bytes that `JSON.parse` makes share memory with one of the last 256 different ones, if they are the
+  same (`trioxide_ecma/src/string/repeated.rs`), as many values in rows of data are. Where strings of a length turn
+  out to be new each time, as dates are, it stops looking for those.
 - A String literal of ASCII characters is a pointer to a static with its text and hash (`js::text!`), told apart from
   a counted string by the lowest bit, so copying, comparing and dropping one touches no counter.
   So are the empty string and those of one code unit up to U+00FF.
