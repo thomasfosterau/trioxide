@@ -5348,6 +5348,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 Slot::Yield((module, function)) => {
                     use_in(*module, of, all);
+                    // Loops in other modules name it, though nothing there may keep it.
+                    all[of.0].is_shared |= self.context.modules.len() > 1;
                     found[*module].0.yields.insert(*function, ty);
                 }
                 Slot::Field(..)

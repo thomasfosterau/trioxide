@@ -151,6 +151,25 @@ impl<L: List> Instance<L> {
         Ok(f64::from(self.length()))
     }
 
+    /// The same for the elements of a list, without another in between.
+    pub fn push_list<M>(&self, items: &Instance<M>) -> Completion<f64>
+    where
+        M: List<Element = L::Element>,
+    {
+        let own = std::ptr::from_ref(self.elements()).cast::<()>();
+        if std::ptr::eq(own, std::ptr::from_ref(items.elements()).cast()) {
+            return self.push_items(items.clone().iterate().collect());
+        }
+        let count = items.elements().count();
+        if count > 1 {
+            self.elements().change().dense.reserve(count);
+        }
+        for item in items.clone().iterate() {
+            self.push(item)?;
+        }
+        Ok(f64::from(self.length()))
+    }
+
     /// `list.concat(…parts)`.
     pub fn concat<const N: usize>(&self, parts: [ListPart<L>; N]) -> Completion<Self> {
         let mut expanded = Vec::with_capacity(N);
