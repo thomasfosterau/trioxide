@@ -231,8 +231,15 @@ pub(crate) enum Handler {
     Element(Instance<All>, usize),
     /// The runtime continues with the outcome.
     Native(Box<dyn FnOnce(Completion)>),
+    /// The object of a promise that had none settles right away, without a job.
+    Object(Box<dyn Follow>),
     /// Another promise of `%Promise%` was resolved to this one, and settles in the same way.
     Adopt(Object),
+}
+
+/// An object that settles together with a promise which has none.
+pub(crate) trait Follow: Trace {
+    fn settle(self: Box<Self>, outcome: Completion);
 }
 
 /// A function that a job calls.
@@ -311,6 +318,7 @@ impl Trace for Reaction {
             Handler::Adopt(object) | Handler::Generator(object) => object.trace(tracer),
             Handler::Await(waiting) => waiting.trace(tracer),
             Handler::Element(all, _) => tracer.instance(all),
+            Handler::Object(object) => object.trace(tracer),
             Handler::Native(_) => {}
         }
     }
@@ -703,7 +711,11 @@ pub(crate) fn enqueue_handler(handler: Handler, outcome: Completion) {
 }
 
 pub(crate) fn enqueue_reaction(reaction: Box<Reaction>, outcome: Completion) {
-    enqueue(Job::Reaction(reaction, outcome));
+    if let Handler::Object(object) = reaction.handler {
+        object.settle(outcome);
+    } else {
+        enqueue(Job::Reaction(reaction, outcome));
+    }
 }
 
 impl Handler {
@@ -714,6 +726,7 @@ impl Handler {
             Self::Generator(object) => async_generator_go_on(&object, outcome),
             Self::Element(all, index) => all.element_settled(index, outcome),
             Self::Native(handler) => handler(outcome),
+            Self::Object(object) => object.settle(outcome),
             Self::Adopt(promise) => match outcome {
                 Ok(value) => resolve_promise(&promise, value),
                 Err(throw) => reject_promise(&promise, throw.into_value()),

@@ -1496,6 +1496,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   function captures (`async_closure` in `lower/closures.rs`).
   A constant whose value is such a call holds the task, if only `await`s and awaited literals in the
   same function use it (`held` in `structs/awaiting.rs`, `Coroutine::task`).
+  An async function that returns the promise of such a call, or of a `Promise.all(…)`, waits for it
+  in the same way, one job later, unless a `finally` or an iterator still has to run (`late` in
+  `analysis.rs`, `Coroutine::task_late` and `all_late`).
+  A function or method that isn't async, but always returns such a promise, is a Rust function that
+  returns the `js::Task` (`find_passing` in `analysis.rs`, `Direct::passes`). A `Promise.all(…)` in it
+  is a task that settles with its last element (`Task::all`). Where something else than an `await`
+  gets the promise, an object follows the task without a job in between (`Task::object`).
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - The function in `new Promise((resolve, reject) => …)` is a Rust closure (`js::promise_with`,

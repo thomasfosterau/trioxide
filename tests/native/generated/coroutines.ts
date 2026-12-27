@@ -71,4 +71,23 @@ function named(value: number, names: string[]) {
   return half(value).then((it) => names[it]).catch(() => 'none').finally(() => names.push('done'));
 }
 
-console.log(await waits(1), await named(2, ['a', 'b']), await collect(), await together(), await halves([1, 2]), await later(), await boxes());
+function both(value: number) {
+  return Promise.all([half(value), half(value + 1)]);
+}
+
+function again(value: number) {
+  const same = () => value;
+  return half(same());
+}
+
+async function returned(values: number[]) {
+  if (values.length > 1) return Promise.all(values.map((value) => half(value)));
+  return both(1);
+}
+
+async function passed() {
+  const [first] = await both(1);
+  return first + (await again(2)) + (await returned([1, 2])).length;
+}
+
+console.log(await passed(), await waits(1), await named(2, ['a', 'b']), await collect(), await together(), await halves([1, 2]), await later(), await boxes());

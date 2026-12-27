@@ -1279,6 +1279,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             returns: function.result(),
             is_async: function.is_async() || function.is_async_generator(),
             is_generator: function.is_generator(),
+            gives_task: function.passes().is_some(),
             yields: function.yields(),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
@@ -1352,6 +1353,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         });
         let name = self.names.direct[self.place][&id].clone();
         let returns = match function.result() {
+            _ if function.passes().is_some() => {
+                let ty = self.task_type((self.place, id));
+                format!("<js::Task<{}>>", self.representation(ty))
+            }
             Type::Any | Type::Unknown => String::new(),
             ty => format!("<{}>", self.representation(ty)),
         };
@@ -1377,6 +1382,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let suspends = code.contains("coroutine");
             self.starting_function(id, &name, public, &types, function, suspends);
             return;
+        }
+        if function.passes().is_some() {
+            self.object_function((self.place, id), &name, public, &types);
         }
         let depth = if is_leaf(&code) {
             ""
@@ -1441,7 +1449,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.push(self.passed_from_call(self.place, function, index));
         }
         let arguments = arguments.join(", ");
-        if function.is_coroutine() {
+        if function.is_coroutine() || function.passes().is_some() {
             return format!("self::{name}_start({arguments})");
         }
         let call = format!("self::{name}({arguments})");
@@ -1544,7 +1552,7 @@ pub(super) fn direct_names(
     let (mut direct, mut new) = (FxHashMap::default(), FxHashMap::default());
     for (id, function) in functions {
         let name = names.variable(&format!("{}_direct", function.name));
-        if function.is_coroutine() {
+        if function.is_coroutine() || function.passes().is_some() {
             names.variable(&format!("{name}_start"));
         }
         direct.insert(*id, name);
