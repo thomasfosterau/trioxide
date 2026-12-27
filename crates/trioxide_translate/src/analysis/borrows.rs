@@ -527,6 +527,10 @@ impl Program {
         {
             // The nodes of a callback that is right there are in this one.
             if let Some((of, method)) = analysis.list_call(it) {
+                // It calls a function that isn't there, which can do anything.
+                if analysis.given_function(it).is_some() {
+                    return Some(Effect::Suspend);
+                }
                 let list = analysis.list(&member.object);
                 let has_primitives =
                     list.is_some_and(|(_, element)| !matches!(element, Type::Any | Type::Unknown));
