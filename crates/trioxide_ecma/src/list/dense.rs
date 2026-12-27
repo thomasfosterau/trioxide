@@ -53,6 +53,11 @@ impl<T: Default> Dense<T> {
         self.places.get_mut(self.start + index as usize)
     }
 
+    /// Makes room for more elements.
+    pub(super) fn reserve(&mut self, count: usize) {
+        self.places.reserve(count);
+    }
+
     #[inline]
     pub(super) fn push(&mut self, value: T) {
         self.places.push(value);

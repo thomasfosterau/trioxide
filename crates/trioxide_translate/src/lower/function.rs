@@ -743,7 +743,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             };
             let _ = writeln!(out, "let this = js::{kind}();");
         }
-        if frame.uses_argument_count {
+        if frame.uses_argument_count && !self.body.is_counted {
             out.push_str("let argument_count = call.argument_count();\n");
         }
         out.push_str(&self.own_this());

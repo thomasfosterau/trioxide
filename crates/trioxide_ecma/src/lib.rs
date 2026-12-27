@@ -82,6 +82,7 @@ mod tag;
 mod task;
 mod text;
 mod text_writer;
+mod texts;
 mod thin;
 mod thread;
 mod trace;
@@ -272,6 +273,7 @@ pub use self::{
         surround, to_text, unit_of,
     },
     text_writer::{TextWriter, append_written},
+    texts::{ObjectNames, Parts, Texts, names_of},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
         start_worker,

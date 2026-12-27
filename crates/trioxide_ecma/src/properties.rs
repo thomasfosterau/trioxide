@@ -279,6 +279,27 @@ impl Shape {
     }
 }
 
+/// The enumerable keys of a shape that are Strings.
+#[derive(Debug)]
+pub(crate) struct Names(std::slice::Iter<'static, (PropertyKey, Attributes)>);
+
+impl Iterator for Names {
+    type Item = JsString;
+
+    #[inline]
+    fn next(&mut self) -> Option<JsString> {
+        self.0.find_map(|(key, attributes)| match key {
+            PropertyKey::String(name) if attributes.enumerable => Some(name.text()),
+            _ => None,
+        })
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, self.0.size_hint().1)
+    }
+}
+
 /// Where the properties go that a literal adds to objects of one shape.
 #[derive(Debug)]
 pub(crate) struct Extended {
@@ -609,6 +630,16 @@ impl Properties {
             }
         }
         Some(names)
+    }
+
+    /// The same names one after the other, if the object has its keys from a shape.
+    #[inline]
+    pub(crate) fn shared_names(&self) -> Option<Names> {
+        let Either::Shared(shape) = self.keys.get() else {
+            return None;
+        };
+        let is_index = |(key, _): &(PropertyKey, Attributes)| matches!(key, PropertyKey::Index(_));
+        (!shape.keys.iter().any(is_index)).then(|| Names(shape.keys.iter()))
     }
 
     /// How many enumerable keys are Strings or array indices.

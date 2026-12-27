@@ -206,6 +206,9 @@ pub struct Struct {
     /// Whether what each function of this kind returns is a promise. The field for that is of the
     /// type that the promise is for.
     pub settles: bool,
+    /// Whether calls of functions of this kind say how many arguments they pass, for
+    /// `arguments.length`.
+    pub counts_arguments: bool,
     /// Whether other objects can become such objects of a literal, as untyped code can call their
     /// methods on those.
     pub is_adopting: bool,
@@ -257,6 +260,7 @@ impl Struct {
             is_searched: false,
             called: None,
             settles: false,
+            counts_arguments: false,
             has_captures: false,
             boxing: None,
             is_small: false,
@@ -2911,6 +2915,8 @@ struct Literals<'a> {
     counts: Vec<usize>,
     /// Whether each function uses `this`.
     uses_this: Vec<bool>,
+    /// Whether it is a function that uses `arguments.length`.
+    counts_arguments: Vec<bool>,
     /// Whether each function returns something else than a promise, as far as is known.
     plain: Vec<bool>,
     /// The calls whose value is all that a function without an object returns, with that function.
@@ -2965,6 +2971,7 @@ impl<'a> Literals<'a> {
         self.texts.push(Vec::new());
         self.counts.push(0);
         self.uses_this.push(false);
+        self.counts_arguments.push(false);
         self.plain.push(true);
         self.turns.push(None);
     }
@@ -3410,6 +3417,8 @@ struct Walker<'w, 'c, 'a> {
     counts: RefCell<Vec<usize>>,
     /// Whether one of the functions uses `this`, for each kind of function.
     uses_this: RefCell<Vec<bool>>,
+    /// The same for `arguments.length`.
+    counts_arguments: RefCell<Vec<bool>>,
     /// Whether some function of a kind returns something else than a promise.
     plain: RefCell<Vec<bool>>,
     /// Whether kinds turned out to be the same.
@@ -3702,6 +3711,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             records: RefCell::new(literals.records.clone()),
             counts: RefCell::new(literals.counts.clone()),
             uses_this: RefCell::new(literals.uses_this.clone()),
+            counts_arguments: RefCell::new(literals.counts_arguments.clone()),
             plain: RefCell::new(literals.plain.clone()),
             has_merged: Cell::new(false),
             known: RefCell::default(),
@@ -4888,6 +4898,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             counts[to - count] = counts[to - count].max(counts[from - count]);
             let mut uses_this = self.uses_this.borrow_mut();
             uses_this[to - count] |= uses_this[from - count];
+            let mut counting = self.counts_arguments.borrow_mut();
+            counting[to - count] |= counting[from - count];
             let mut plain = self.plain.borrow_mut();
             plain[to - count] |= plain[from - count];
             self.kinds.borrow_mut()[from - count] = to - count;
@@ -5369,6 +5381,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 Slot::Yield((module, function)) => {
                     use_in(*module, of, all);
+                    // Loops in other modules name it, though nothing there may keep it.
+                    all[of.0].is_shared |= self.context.modules.len() > 1;
                     found[*module].0.yields.insert(*function, ty);
                 }
                 Slot::Field(..)
@@ -5583,6 +5597,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_opened: self.opened.contains(&root),
             is_foreign: false,
             settles: false,
+            counts_arguments: false,
             is_adopting: false,
             first_names: Vec::new(),
             is_numbered: false,
@@ -5678,6 +5693,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_opened: self.is_opened(kind),
             is_foreign: false,
             settles: form == Form::Function && self.settles(kind),
+            counts_arguments: form == Form::Function && self.counts_arguments(kind),
             is_adopting: self.is_adopting(kind),
             reassigned: names
                 .iter()
