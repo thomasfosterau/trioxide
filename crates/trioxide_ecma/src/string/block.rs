@@ -1689,9 +1689,7 @@ impl StringBuilder {
         if text.is_ascii() {
             self.push_bytes(&[text.as_bytes()]);
         } else {
-            for unit in text.encode_utf16() {
-                self.push_unit(unit);
-            }
+            self.push(&JsString::from(text));
         }
     }
 

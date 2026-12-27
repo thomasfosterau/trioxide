@@ -16,6 +16,7 @@ pub(crate) use self::block::Piece;
 pub use self::block::{StackText, StringBuilder};
 
 mod block;
+mod utf8;
 
 /// A JavaScript string.
 ///
@@ -414,7 +415,7 @@ impl From<&str> for JsString {
         if text.is_ascii() {
             Self::from_latin1(&[text.as_bytes()])
         } else {
-            Self::from_utf16(&text.encode_utf16().collect::<Vec<_>>())
+            Self::from_utf8(text)
         }
     }
 }
@@ -460,7 +461,12 @@ impl PartialEq<str> for JsString {
     fn eq(&self, other: &str) -> bool {
         match self.as_ascii() {
             Some(text) => text == other,
-            None => other.encode_utf16().eq(self.to_units()),
+            None => match self.units() {
+                Units::Latin1(units) => other
+                    .encode_utf16()
+                    .eq(units.iter().copied().map(u16::from)),
+                Units::Utf16(units) => other.encode_utf16().eq(units.iter().copied()),
+            },
         }
     }
 }
@@ -498,10 +504,7 @@ impl Hash for JsString {
 /// Unpaired surrogates print as U+FFFD.
 impl fmt::Display for JsString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.as_ascii() {
-            Some(text) => f.pad(text),
-            None => f.pad(&String::from_utf16_lossy(&self.to_units())),
-        }
+        f.pad(str::from_utf8(&self.to_utf8()).unwrap_or_default())
     }
 }
 
