@@ -130,6 +130,13 @@ impl Array {
         Err(value)
     }
 
+    /// Whether its elements are here and there is none at `index`.
+    pub(crate) fn lacks(&self, index: u32) -> bool {
+        let elements = self.elements.borrow();
+        let elements = elements.here();
+        elements.is_some_and(|it| !matches!(it.get(index as usize), Some(Some(_))))
+    }
+
     /// Stores an element, or gives it back if it can't be kept here.
     pub(crate) fn store(&self, index: u32, value: Value) -> Result<(), Value> {
         let Elements::Dense(elements) = &mut *self.elements.borrow_mut() else {

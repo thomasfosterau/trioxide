@@ -196,10 +196,15 @@ impl VisitedArray<'_> {
     /// The element at `index`, if there is one.
     #[inline]
     fn present(&self, index: usize) -> Completion<Option<Value>> {
-        match u32::try_from(index).ok().and_then(|it| self.array.get(it)) {
-            Some(value) => Ok(Some(value)),
-            None => array::present(self.object, index),
+        match u32::try_from(index).ok().and_then(|it| self.array.peek(it)) {
+            Some(value) => Ok(Some(value.clone())),
+            None => self.present_elsewhere(index),
         }
+    }
+
+    #[cold]
+    fn present_elsewhere(&self, index: usize) -> Completion<Option<Value>> {
+        array::present(self.object, index)
     }
 }
 
