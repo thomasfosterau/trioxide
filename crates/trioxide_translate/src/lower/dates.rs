@@ -1,0 +1,41 @@
+//! `Date`s, through the runtime's `js::Date`.
+
+use oxc_ast::ast::{CallExpression, NewExpression};
+
+use super::{Ex, Lowerer, quote};
+use crate::{analysis::Type, known_dates::is_new_date};
+
+impl<'a> Lowerer<'_, 'a> {
+    /// `date.getTime()` and the like.
+    pub(super) fn date_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let call = self.module.analysis.date_call(&self.module.scoping, it)?;
+        if call.returns == Type::Unknown {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let date = self.expression(call.date).by_ref();
+        let code = format!("js::Date::of({date}).{}({source})?", call.method);
+        Some(match call.returns {
+            Type::String => Ex::string(code),
+            _ => Ex::number(code),
+        })
+    }
+
+    /// `new Date(time)` with a Number.
+    pub(super) fn new_date(&mut self, it: &NewExpression<'a>) -> Option<Ex> {
+        let [time] = &it.arguments[..] else {
+            return None;
+        };
+        let time = time.as_expression()?;
+        if !is_new_date(&self.module.scoping, it) || self.type_of(time) != Type::Number {
+            return None;
+        }
+        let mut constructor = self.expression(&it.callee);
+        self.keep(&mut constructor, &[time]);
+        let constructor = constructor.by_ref();
+        let time = self.expression(time).to_number();
+        Some(Ex::value(format!(
+            "js::Date::create({constructor}, {time})?"
+        )))
+    }
+}

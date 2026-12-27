@@ -1348,6 +1348,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables that only ever hold such a function, as after `var isArray = Array.isArray` or
   `const { hasOwnProperty } = Object.prototype`, are the same calls (`natives.rs`).
 - `view.getInt32(…)` and the like give a Rust integer where `view` only ever holds a new `DataView`.
+- `date.getTime()`, `date.getMonth()`, `date.toISOString()` and the like give a Number or String of
+  Rust where TypeScript declares a `Date` or the program just made one (`known_dates.rs`). They go
+  through `js::Date`, a type for a value that should be a `Date`, as `wasm_bindgen` has them for
+  JavaScript's classes. While nothing changed the object or `Date.prototype`, they call no function.
+  Anything else, such as an instance of a class that extends `Date`, has its methods called as usual.
 - The element type of a typed array is known where the program creates it, or where TypeScript
   declares a variable, parameter or field to hold one. The array stays a JavaScript object, but
   `a[i]` and `a[i] = x` look at its bytes directly (`trioxide_ecma::builtins::typed_element`),

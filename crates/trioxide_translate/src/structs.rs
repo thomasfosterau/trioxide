@@ -98,7 +98,7 @@ use self::{
 };
 pub use self::{kept::is_plain, named_writes::NamedWrites};
 use crate::{
-    analysis::{Direct, Elements, FunctionPlace, Rest, Type, is_decorated},
+    analysis::{Direct, FunctionPlace, Rest, Type, is_decorated},
     bigints::Width,
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
@@ -865,8 +865,8 @@ pub struct Field {
     pub is_nested: bool,
     /// What it can be if it is an `i64`.
     pub range: Option<Range>,
-    /// The elements of what it holds, if that is always a typed array of Numbers.
-    pub numbers: Option<Elements>,
+    /// What it holds, if that is always one of what is kept as any value but has a type.
+    pub kept: Option<Type>,
     /// What the program declares it to be, besides `undefined`. That is its type if what it is
     /// given could be anything.
     pub declared: Option<Primitive>,
@@ -876,7 +876,7 @@ pub struct Field {
 impl Field {
     /// The type of its values.
     pub fn known(&self) -> Type {
-        self.numbers.map_or(self.ty, Type::Numbers)
+        self.kept.unwrap_or(self.ty)
     }
 
     /// The number of the struct whose instances it holds.
@@ -4725,7 +4725,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_lasting: false,
                 is_nested: false,
                 range: None,
-                numbers: None,
+                kept: None,
                 declared: self
                     .declared_field(root, *key)
                     .and_then(|(_, name)| declared_primitive(name))
@@ -4836,7 +4836,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_lasting: false,
             is_nested: false,
             range: None,
-            numbers: None,
+            kept: None,
             declared: None,
             place: Place::Struct,
         };
@@ -9163,7 +9163,9 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let target = |field: &Field| match field.ty {
         _ if field.place == Place::Called => None,
         Type::Instance(InstanceType { of, .. }) | Type::Mixed(of) => Some(of.0),
-        Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => Some(values),
+        Type::Any | Type::Numbers(_) | Type::BuiltIn(_) | Type::Unknown | Type::Undefined => {
+            Some(values)
+        }
         Type::Number
         | Type::OptionalNumber
         | Type::Boolean
