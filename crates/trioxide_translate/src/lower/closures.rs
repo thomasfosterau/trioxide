@@ -768,18 +768,20 @@ impl<'a> Lowerer<'_, 'a> {
         let is_kept = matches!(callee.kind, Kind::Variable(_) | Kind::Reference) && callee.is_pure;
         let function = if is_kept && !(is_nullable && it.optional) {
             callee.code
-        } else if callee.kind == Kind::Reference && self.stays_in_field(&it.callee) {
-            let name = self.temporary("callee");
-            let _ = write!(code, "let {name} = {};", callee.code);
-            name
         } else {
+            let stays = callee.kind == Kind::Reference && self.stays_in_field(&it.callee);
+            let (value, known) = if stays {
+                (callee.code, "known_ref")
+            } else {
+                (callee.owned(), "known")
+            };
             let name = self.temporary("callee");
-            let _ = write!(code, "let {name} = {};", callee.owned());
+            let _ = write!(code, "let {name} = {value};");
             if is_nullable && it.optional {
                 let stop = self.stop_chain();
                 let _ = write!(
                     code,
-                    "if {name}.is_nullish() {{ {stop} }} let {name} = {name}.known();"
+                    "if {name}.is_nullish() {{ {stop} }} let {name} = {name}.{known}();"
                 );
                 is_nullable = false;
             }

@@ -2,11 +2,12 @@
 //!
 //! `list = [...list, value]` and `return { ...counts, [key]: value }` copy what they start with
 //! for the sake of others that have it. Where the compiler knows that the variable or field is done
-//! with the old value, only a second reference to it needs a copy.
+//! with the old value, only a second reference to it needs a copy. In the same way,
+//! `this.items = []` can empty the list that the field has.
 
 use crate::{
     Completion,
-    instance::Instance,
+    instance::{Field, Instance, Nullable},
     list::{List, ListElement},
     record::Name,
     table::Collection,
@@ -26,6 +27,18 @@ impl<L: List> Instance<L> {
 
     fn copied_list(&self) -> Self {
         Self::collected(self.clone().iterate().collect())
+    }
+}
+
+/// Empties the list in a field, if nothing else has it. Otherwise the field needs a new one.
+#[inline]
+pub fn empties<L: List>(field: &Field<Nullable<L>>) -> bool {
+    match field.peek().object() {
+        Some(list) if list.is_only() => {
+            list.elements().empty();
+            true
+        }
+        _ => false,
     }
 }
 

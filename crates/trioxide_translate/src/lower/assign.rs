@@ -762,6 +762,16 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = writeln!(out, "{{ {code} {added} }}");
             return;
         }
+        if let Place::Field(object, field) = &place
+            && it.operator == AssignmentOperator::Assign
+            && let Expression::ArrayExpression(list) = it.right.without_parentheses()
+            && list.elements.is_empty()
+            && let value = self.expression(&it.right)
+            && let Some(emptied) = field.empty(object, &value)
+        {
+            let _ = writeln!(out, "{{ {code} {emptied} }}");
+            return;
+        }
         let is_renewed = it.operator == AssignmentOperator::Assign && self.renew_assigned(it);
         let value = self.assigned_value(it, target, &place);
         if is_renewed {

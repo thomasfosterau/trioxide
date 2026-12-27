@@ -192,6 +192,18 @@ impl<T: ListElement> Elements<T> {
     pub(crate) fn clear(&self) -> Contents<T> {
         mem::take(&mut *self.change())
     }
+
+    /// Drops all of them, and keeps the room if that isn't much.
+    pub(crate) fn empty(&self) {
+        if self.count.get() == 0 && self.is_dense() {
+            return;
+        }
+        // The elements are dropped when the list can be used again.
+        let mut contents = self.clear();
+        if let Some(room) = contents.dense.emptied() {
+            self.change().dense = room;
+        }
+    }
 }
 
 impl<T: ListElement> Default for Elements<T> {

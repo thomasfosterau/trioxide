@@ -61,7 +61,7 @@ impl<'a> Lowerer<'_, 'a> {
             .map(|field| self.representation(stored_element(field.ty)))
             .collect();
         if it.is_numbered {
-            types[0] = "js::IndexKey".to_owned();
+            "js::IndexKey".clone_into(&mut types[0]);
         }
         let (key, value) = (&types[0], types.get(1).map_or("()", |it| it));
         let mut out = String::new();
