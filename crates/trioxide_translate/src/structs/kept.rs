@@ -12,7 +12,9 @@ use oxc_ast::ast::{
 use oxc_ast_visit::Visit as _;
 use oxc_syntax::{node::NodeId, operator::BinaryOperator};
 
-use super::{Candidate, Families, FieldSource, Form, Key, ListMethod, Primitive, Slot, Ty, Walker};
+use super::{
+    Candidate, Families, FieldSource, Form, INDEXES, Key, ListMethod, Primitive, Slot, Ty, Walker,
+};
 
 /// The name of the field, which no property of a struct has.
 pub(super) const FIELD: &str = "[[Data]]";
@@ -307,6 +309,10 @@ impl<'a> Walker<'_, '_, 'a> {
         {
             if self.kept_kind(class).is_some() {
                 self.kept.push((node.0, node.1, name.to_owned()));
+            } else if INDEXES.contains(&name) {
+                self.indexed.insert(class);
+            } else {
+                self.listed.insert(class);
             }
             if is_super {
                 self.types.insert(node, Ty::instance(class));

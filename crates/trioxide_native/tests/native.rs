@@ -204,7 +204,7 @@ fn exports_read_from_namespaces() {
     let text = program_text(&compile(&dir.join("input.ts")).unwrap());
     for expected in [
         "fn half_direct(side: i64)",
-        "fn size_direct(it: &js::Instance<",
+        "fn size_direct(it: &js::Small<",
     ] {
         assert!(text.contains(expected), "{expected}");
     }

@@ -642,6 +642,8 @@ pub struct Analysis {
     pub patterns: FxHashMap<SymbolId, Pattern>,
     /// The constants whose array can be on the stack.
     pub arrays: FxHashSet<SymbolId>,
+    /// The constants whose array changes, but which only the function that made it uses.
+    pub local_lists: FxHashSet<SymbolId>,
     /// The rest parameters that need no array, which are references to the arguments.
     pub slices: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
@@ -3356,6 +3358,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             has_ranges: false,
             patterns: FxHashMap::default(),
             arrays: stack::arrays(&collector),
+            local_lists: stack::lists(&collector),
             slices: std::mem::take(&mut collector.slices),
             argument_counts: collector.lasting_argument_counts(),
             argument_reads: collector.lasting_argument_reads(),
@@ -4849,7 +4852,7 @@ impl Analysis {
                 variable.ty = match self.known.symbol(*symbol) {
                     Type::Any => Type::Unknown,
                     // Perhaps it never is `undefined`.
-                    ty if variable.is_set_first && ty.is_optional() => Type::Unknown,
+                    ty if ty.is_optional() => Type::Unknown,
                     ty => ty,
                 };
             }

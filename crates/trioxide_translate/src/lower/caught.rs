@@ -31,9 +31,9 @@ impl<'a> Lowerer<'_, 'a> {
         if it.optional || object.ty != Type::Any || !self.is_caught(self.symbol(id)?) {
             return None;
         }
-        let structs = self.module.analysis.structs.all.iter().enumerate();
-        let found: Vec<(String, String)> = structs
-            .filter_map(|(id, _)| self.caught_field(StructId(id), &it.property.name))
+        let structs = &self.module.analysis.structs;
+        let found: Vec<(String, String)> = (0..structs.all.len())
+            .filter_map(|id| self.caught_field(structs.all[id].id(id), &it.property.name))
             .collect();
         if found.is_empty() || found.len() > MOST {
             return None;
@@ -51,7 +51,9 @@ impl<'a> Lowerer<'_, 'a> {
     fn caught_field(&self, id: StructId, name: &str) -> Option<(String, String)> {
         let structure = self.structure(id).0;
         structure.boxing.as_ref()?;
-        if structure.module != self.place && !structure.is_shared {
+        // Copies are no objects that an `unboxed` one could be.
+        let is_reachable = structure.module == self.place || structure.is_shared;
+        if id.is_small() || !is_reachable {
             return None;
         }
         let index = structure.fields.iter().position(|it| it.name == name)?;

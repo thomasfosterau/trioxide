@@ -1,6 +1,9 @@
 //! What needs neither the heap nor a check of the stack.
 
-use oxc_ast::{AstKind, ast::Expression};
+use oxc_ast::{
+    AstKind,
+    ast::{Argument, Expression},
+};
 use oxc_semantic::AstNodes;
 use oxc_span::GetSpan as _;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
@@ -11,6 +14,34 @@ use crate::analysis::Collector;
 /// The variables that always hold an array literal of which the program only reads the length and
 /// elements, so nothing can change it or keep it. That's what `for (const x of [a, b])` becomes.
 pub(crate) fn arrays(collector: &Collector<'_, '_>) -> FxHashSet<SymbolId> {
+    own_arrays(collector, |node| is_read(collector.nodes, node))
+}
+
+/// The variables that always hold the array of a literal which the program only reads and changes
+/// through them, without giving it to anything. `const stack = []` in a function often is one.
+pub(crate) fn lists(collector: &Collector<'_, '_>) -> FxHashSet<SymbolId> {
+    let nodes = collector.nodes;
+    let mut lists = own_arrays(collector, |node| {
+        is_read(nodes, node) || is_change(nodes, node)
+    });
+    // The collector asks what the variables of a body that waits refer to.
+    lists.retain(|symbol| {
+        let declaration = collector.scoping.symbol_declaration(*symbol);
+        code_of(nodes, declaration).is_none_or(|code| match nodes.kind(code) {
+            AstKind::Function(it) => !it.r#async && !it.generator,
+            AstKind::ArrowFunctionExpression(it) => !it.r#async,
+            _ => true,
+        })
+    });
+    lists
+}
+
+/// The variables that always hold the array of one literal, with only such uses, all in the
+/// function that made it.
+fn own_arrays(
+    collector: &Collector<'_, '_>,
+    is_allowed: impl Fn(NodeId) -> bool,
+) -> FxHashSet<SymbolId> {
     let nodes = collector.nodes;
     let is_literal = |symbol: SymbolId| {
         let declaration = collector.scoping.symbol_declaration(symbol);
@@ -30,9 +61,35 @@ pub(crate) fn arrays(collector: &Collector<'_, '_>) -> FxHashSet<SymbolId> {
         .filter(|symbol| {
             let mut references = collector.scoping.get_resolved_references(*symbol);
             let own = code_of(nodes, collector.scoping.symbol_declaration(*symbol));
-            references.all(|it| is_read(nodes, it.node_id()) && code_of(nodes, it.node_id()) == own)
+            references.all(|it| is_allowed(it.node_id()) && code_of(nodes, it.node_id()) == own)
         })
         .collect()
+}
+
+/// Whether a use of a variable assigns an element of the array that it holds, or calls a method
+/// that a list on the stack has.
+fn is_change(nodes: &AstNodes<'_>, node: NodeId) -> bool {
+    let id = nodes.kind(node).span();
+    let member = nodes.parent_node(node);
+    let parent = nodes.parent_kind(member.id());
+    match (member.kind(), parent) {
+        (AstKind::ComputedMemberExpression(it), AstKind::AssignmentExpression(to)) => {
+            !it.optional && it.object.span() == id && to.left.span() == it.span
+        }
+        (AstKind::StaticMemberExpression(it), AstKind::CallExpression(call)) => {
+            !it.optional
+                && !call.optional
+                && call.callee.span() == it.span
+                && !call.arguments.iter().any(Argument::is_spread)
+                && match it.property.name.as_str() {
+                    "push" => !call.arguments.is_empty(),
+                    "pop" | "shift" => call.arguments.is_empty(),
+                    "join" => call.arguments.len() < 2,
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 /// Whether a use of a variable only reads the length or an element of what it holds.
@@ -89,11 +146,13 @@ const QUIET: &[&str] = &[
     "Link",
     "List",
     "Nullable",
+    "NullableSmall",
     "OptionalBigInt",
     "OptionalBoolean",
     "OptionalInteger",
     "OptionalNumber",
     "OptionalString",
+    "Small",
     "Value",
     "Viewed",
     "JsString",

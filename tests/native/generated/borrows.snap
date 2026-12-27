@@ -22,23 +22,25 @@ js::module_environment! {
     NAMESPACE
 }
 struct List {
-    elements: js::Elements<js::Nullable<Item>>,
+    elements: js::Elements<js::NullableSmall<Item>>,
 }
 impl js::List for List {
-    type Element = js::Nullable<Item>;
-    fn holding(elements: js::Elements<js::Nullable<Item>>) -> Self {
+    type Element = js::NullableSmall<Item>;
+    fn holding(elements: js::Elements<js::NullableSmall<Item>>) -> Self {
         List { elements }
     }
-    fn elements(&self) -> &js::Elements<js::Nullable<Item>> {
+    fn elements(&self) -> &js::Elements<js::NullableSmall<Item>> {
         &self.elements
     }
 }
-fn list_new<const N: usize>(elements: [js::Nullable<Item>; N]) -> js::Instance<List> {
+fn list_new<const N: usize>(
+    elements: [js::NullableSmall<Item>; N],
+) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn heavier_direct(
-    a: &js::Nullable<Item>,
-    b: &js::Nullable<Item>,
+    a: &js::NullableSmall<Item>,
+    b: &js::NullableSmall<Item>,
 ) -> js::Completion<bool> {
     return Ok(a.reading("weight")?.weight.get() > b.reading("weight")?.weight.get());
 }
@@ -109,12 +111,13 @@ fn weigh_direct(count: &js::Value) -> js::Completion<js::JsString> {
         )?,
     );
 }
+#[derive(Clone)]
 struct Item {
     name: js::Field<js::OptionalString>,
     weight: ::std::cell::Cell<i64>,
 }
 fn item_constructor_direct(
-    this: &js::Instance<Item>,
+    this: &js::Small<Item>,
     name: &js::JsString,
     weight: i64,
 ) -> js::Value {
@@ -122,8 +125,8 @@ fn item_constructor_direct(
     (this).weight.set(weight);
     js::Value::Undefined
 }
-fn item_new_2(argument_0: &js::JsString, argument_1: i64) -> js::Instance<Item> {
-    let this = js::Instance::new(Item {
+fn item_new_2(argument_0: &js::JsString, argument_1: i64) -> js::Small<Item> {
+    let this = js::Small::new(Item {
         name: ::std::default::Default::default(),
         weight: ::std::default::Default::default(),
     });
@@ -132,17 +135,17 @@ fn item_new_2(argument_0: &js::JsString, argument_1: i64) -> js::Instance<Item> 
 }
 struct Bag {
     items: js::Field<js::Nullable<List>>,
-    heaviest: js::Field<js::Nullable<Item>>,
+    heaviest: js::Field<js::NullableSmall<Item>>,
 }
-fn bag_add_direct(
-    this: &js::Instance<Bag>,
-    item: &js::Instance<Item>,
-) -> js::Completion {
-    this.items.get().known().push(js::Nullable::of(item.clone()))?;
+fn bag_add_direct(this: &js::Instance<Bag>, item: &js::Small<Item>) -> js::Completion {
+    this.items.get().known().push(js::NullableSmall::of(item.clone()))?;
     if (!this.heaviest.get().is_object())
-        || self::heavier_direct(item.as_nullable(), this.heaviest.peek())?
+        || self::heavier_direct(
+            &js::NullableSmall::of(item.clone()),
+            this.heaviest.peek(),
+        )?
     {
-        (this).heaviest.set(js::Nullable::of(item.clone()));
+        (this).heaviest.set(js::NullableSmall::of(item.clone()));
     }
     Ok(js::Value::Undefined)
 }
@@ -157,7 +160,7 @@ fn bag_total_direct(this: &js::Instance<Bag>) -> js::Completion<f64> {
                 initial,
                 |
                     argument_0: f64,
-                    argument_1: &js::Nullable<Item>,
+                    argument_1: &js::NullableSmall<Item>,
                     _: f64,
                 | -> js::Completion<f64> {
                     let sum = argument_0;
@@ -184,9 +187,9 @@ fn bag_is_sorted_direct(this: &js::Instance<Bag>) -> js::Completion<bool> {
     }
     return Ok(true);
 }
-fn bag_forget_direct(this: &js::Instance<Bag>) -> js::Nullable<Item> {
+fn bag_forget_direct(this: &js::Instance<Bag>) -> js::NullableSmall<Item> {
     let heaviest = this.heaviest.get();
-    (this).heaviest.set(js::Nullable::NULL);
+    (this).heaviest.set(js::NullableSmall::NULL);
     return heaviest.clone();
 }
 fn bag_double_direct(this: &js::Instance<Bag>) -> js::Completion {
@@ -195,7 +198,7 @@ fn bag_double_direct(this: &js::Instance<Bag>) -> js::Completion {
             .peek()
             .known_ref()
             .for_each(|
-                argument_0: js::Nullable<Item>,
+                argument_0: js::NullableSmall<Item>,
                 _: f64,
             | -> js::Completion<js::Value> {
                 let item = argument_0.known();
@@ -216,7 +219,7 @@ fn bag_new() -> js::Instance<Bag> {
         heaviest: ::std::default::Default::default(),
     });
     this.items.set(js::Nullable::of(self::list_new([])));
-    this.heaviest.set(js::Nullable::NULL);
+    this.heaviest.set(js::NullableSmall::NULL);
     this
 }
 /// Creates the module's functions.

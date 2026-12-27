@@ -549,6 +549,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "list/lent.rs",
         include_str!("../../trioxide_ecma/src/list/lent.rs"),
     ),
+    (
+        "list/local.rs",
+        include_str!("../../trioxide_ecma/src/list/local.rs"),
+    ),
     ("key.rs", include_str!("../../trioxide_ecma/src/key.rs")),
     ("name.rs", include_str!("../../trioxide_ecma/src/name.rs")),
     ("lib.rs", include_str!("../../trioxide_ecma/src/lib.rs")),
@@ -620,6 +624,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ("proxy.rs", include_str!("../../trioxide_ecma/src/proxy.rs")),
     ("realm.rs", include_str!("../../trioxide_ecma/src/realm.rs")),
     ("site.rs", include_str!("../../trioxide_ecma/src/site.rs")),
+    ("small.rs", include_str!("../../trioxide_ecma/src/small.rs")),
     (
         "string.rs",
         include_str!("../../trioxide_ecma/src/string.rs"),
