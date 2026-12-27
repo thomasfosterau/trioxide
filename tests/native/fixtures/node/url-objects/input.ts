@@ -104,6 +104,8 @@ export function main(): void {
   attempt(() => loose(URL).parse());
   attempt(() => loose(URL)('http://a/'));
   attempt(() => new URLSearchParams(loose([['a', '1'], ['b']])));
+  attempt(() => structuredClone(url));
+  attempt(() => structuredClone(params));
   console.log(URL.parse('nonsense'), URL.parse('/x', 'http://a')?.href, URL.canParse('http://a'), URL.length, Object.keys(URL).join());
   console.log(Object.keys(URL.prototype).join(), Object.keys(Object.getPrototypeOf(params.keys())).join());
   console.log(new URLSearchParams(loose({ a: 1, b: null })).toString());
