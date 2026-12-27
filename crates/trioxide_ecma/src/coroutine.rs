@@ -260,6 +260,37 @@ impl Coroutine {
         }
     }
 
+    /// [`call`](Self::call) for a function that may call itself. Only the innermost of its bodies
+    /// runs when they go on, however many there are.
+    pub fn call_recursive<'c, T: 'c, F>(
+        &'c self,
+        body: F,
+    ) -> impl Future<Output = Completion<T>> + use<'c, T, F>
+    where
+        F: Future<Output = Completion<T>> + 'c,
+    {
+        Apart::new(
+            self,
+            body,
+            |result, value| {
+                result.set(Some(value));
+                Value::Undefined
+            },
+            |result, _| result.take().unwrap_or_else(|| unreachable!("it ended")),
+        )
+    }
+
+    /// [`call_any`](Self::call_any) for a function that may call itself.
+    pub fn call_any_recursive<'c, F>(
+        &'c self,
+        body: F,
+    ) -> impl Future<Output = Completion> + use<'c, F>
+    where
+        F: Future<Output = Completion> + 'c,
+    {
+        Apart::new(self, body, |_, value| value, |_, value| value)
+    }
+
     /// Awaits a call of a function that is a value and may be async.
     pub async fn call_value(&self, called: Called) -> Completion {
         match called.0 {
@@ -719,6 +750,90 @@ impl<T, F: Future<Output = Completion<T>>> Future for Calling<'_, T, F> {
     }
 }
 
+/// A call whose body isn't part of the caller's but the next of its [`Calls`].
+struct Apart<'c, T, F> {
+    caller: &'c Coroutine,
+    /// Until it starts.
+    body: Option<Pin<Box<Ending<T, F>>>>,
+    /// Where the body puts what it returns.
+    result: Cell<Option<T>>,
+    returned: fn(&Cell<Option<T>>, Value) -> T,
+}
+
+/// Such a body.
+struct Ending<T, F> {
+    body: F,
+    /// The caller's, once this starts.
+    result: Option<NonNull<Cell<Option<T>>>>,
+    /// Leaves the result there, or gives it to be awaited if that could be a promise.
+    leave: fn(&Cell<Option<T>>, T) -> Value,
+}
+
+impl<'c, T: 'c, F: Future<Output = Completion<T>> + 'c> Apart<'c, T, F> {
+    fn new(
+        caller: &'c Coroutine,
+        body: F,
+        leave: fn(&Cell<Option<T>>, T) -> Value,
+        returned: fn(&Cell<Option<T>>, Value) -> T,
+    ) -> Self {
+        Self {
+            caller,
+            body: Some(Box::pin(Ending {
+                body,
+                result: None,
+                leave,
+            })),
+            result: Cell::new(None),
+            returned,
+        }
+    }
+}
+
+impl<'c, T: 'c, F: Future<Output = Completion<T>> + 'c> Future for Apart<'c, T, F> {
+    type Output = Completion<T>;
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Completion<T>> {
+        // SAFETY: the box can move, and nothing moves the result, which the body refers to.
+        let this = unsafe { self.get_unchecked_mut() };
+        let channel = &*this.caller.0;
+        let Some(mut body) = this.body.take() else {
+            if channel.is_traced() {
+                return Poll::Pending;
+            }
+            let resumed = function_result(this.caller.resumed());
+            return Poll::Ready(resumed.map(|value| (this.returned)(&this.result, value)));
+        };
+        // SAFETY: this doesn't move the body.
+        unsafe { body.as_mut().get_unchecked_mut() }.result = Some(NonNull::from(&this.result));
+        let body: Pin<Box<dyn Future<Output = StatementCompletion<Value>> + 'c>> = body;
+        // SAFETY: the body borrows from its caller, which stays where it is until the body is
+        // dropped: it goes on only when the body has ended, and [`Calls`] and what has them drop
+        // each body before its caller.
+        let body =
+            unsafe { std::mem::transmute::<Pin<Box<dyn Future<Output = _> + 'c>>, Body>(body) };
+        channel.called.set(Some(here(body)));
+        Poll::Pending
+    }
+}
+
+impl<T, F: Future<Output = Completion<T>>> Future for Ending<T, F> {
+    type Output = StatementCompletion<Value>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: nothing moves the body, which stays pinned with this.
+        let (body, result, leave) = unsafe {
+            let this = self.get_unchecked_mut();
+            (Pin::new_unchecked(&mut this.body), this.result, this.leave)
+        };
+        let value = task::ready!(body.poll(cx))?;
+        let Some(result) = result else {
+            unreachable!("the caller sets it first");
+        };
+        // SAFETY: the caller waits where it is until this has ended.
+        Poll::Ready(Ok(leave(unsafe { result.as_ref() }, value)))
+    }
+}
+
 /// What a call of a function without an object gives, if some functions of its kind are async. The
 /// caller awaits it or makes a promise of it at once.
 pub struct Called(Outcome);
@@ -857,6 +972,16 @@ fn in_realm(
     }))
 }
 
+/// A body that goes on in the realm that it starts in.
+fn here(body: Body) -> Body {
+    let realm = intrinsics();
+    if realm.is_first() {
+        body
+    } else {
+        in_realm(realm, body)
+    }
+}
+
 type Body = Pin<Box<dyn Future<Output = StatementCompletion<Value>>>>;
 
 /// Puts a body on the heap.
@@ -925,8 +1050,9 @@ impl Trace for Suspended {
         channel.tracer.set(None);
         if let Some(calls) = &calls {
             for frame in &calls.frames {
-                let start = frame.context.start.as_ref();
-                start.iter().for_each(|(context, _)| context.trace(tracer));
+                if let Some((context, _)) = &frame.context.start {
+                    context.trace(tracer);
+                }
                 frame.context.known.trace(tracer);
             }
             calls.result.trace(tracer);
@@ -943,6 +1069,13 @@ struct Calls {
     frames: Vec<Frame>,
     /// How the last one ended, for its caller when that goes on.
     result: Option<Completion>,
+}
+
+impl Drop for Calls {
+    fn drop(&mut self) {
+        // Each can borrow from the one before.
+        while self.frames.pop().is_some() {}
+    }
 }
 
 /// The body of an async function that runs in place of its caller, which awaits it.

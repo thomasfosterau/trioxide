@@ -84,15 +84,14 @@ impl<'a> Lowerer<'_, 'a> {
         if function.is_generator() || !self.awaited.contains(&call) {
             return Ex::value(format!("{path}_start({arguments})?"));
         }
-        let mut body = format!("{path}(&coroutine, {arguments})");
-        if self.names.recursive.contains(&place) {
-            body = format!("::std::boxed::Box::pin({body})");
-        }
-        let method = match function.returns {
-            Type::Any => "call_any",
-            _ => "call",
+        let method = match (function.returns, self.names.recursive.contains(&place)) {
+            (Type::Any, false) => "call_any",
+            (Type::Any, true) => "call_any_recursive",
+            (_, false) => "call",
+            (_, true) => "call_recursive",
         };
-        let body = self.keeping(call, &format!("coroutine.{method}({body})"));
+        let body = format!("coroutine.{method}({path}(&coroutine, {arguments}))");
+        let body = self.keeping(call, &body);
         returned(function.result(), format!("{body}.await?"))
     }
 
