@@ -5,7 +5,7 @@ use oxc_ast::ast::{Expression, ForOfStatement};
 use oxc_ast_visit::Visit as _;
 use oxc_syntax::node::NodeId;
 
-use super::{Assigned, LoopVariables, Slot, Ty, Walker, implied_call, loop_elements};
+use super::{Assigned, LoopVariables, Slot, Ty, Walker, implied_call, item_slot, loop_elements};
 use crate::analysis::{Direct, FunctionPlace};
 
 impl<'a> Walker<'_, '_, 'a> {
@@ -89,14 +89,7 @@ impl<'a> Walker<'_, '_, 'a> {
         match (self.yielded(), value) {
             (Some(slot), Some(value)) => {
                 self.flow(value, slot);
-                let class = self.slot(slot).class;
-                if self.is_async_generator
-                    && self.is_checking
-                    && class.is_some_and(|class| self.has_then(class))
-                {
-                    // An async one awaits what it yields.
-                    self.drop_class(class);
-                }
+                self.check_awaited(slot);
             }
             (Some(slot), None) => self.join(slot, Ty::UNDEFINED),
             (None, Some(value)) => self.visit_expression(value),
@@ -104,19 +97,39 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// Async generators await what they yield, which `slot` holds.
+    fn check_awaited(&mut self, slot: Slot) {
+        let class = self.slot(slot).class;
+        if self.is_async_generator
+            && self.is_checking
+            && class.is_some_and(|class| self.has_then(class))
+        {
+            self.drop_class(class);
+        }
+    }
+
     /// Goes through `yield* values`.
     pub(super) fn walk_delegated(&mut self, values: &Expression<'a>) {
-        if self.is_async_generator {
-            // That prefers async iterators.
-            if let Some(own) = self.yielded() {
-                self.join(own, Ty::OTHER);
+        // An async one prefers async iterators.
+        let is_async = self.is_async_generator;
+        let inner = self.generated(values, is_async);
+        let own = self.yielded();
+        if inner.is_none()
+            && let Some((kind, object, items)) = self.iterated(values)
+            && let Some(item) = item_slot(kind, items)
+        {
+            let item = self.slot(item);
+            self.walk_keeper(object);
+            if let Some(own) = own {
+                self.join(own, item);
+                self.check_fits(item, own, true);
+                self.check_awaited(own);
+            } else {
+                self.check_fits_in(item, Ty::OTHER);
             }
-            self.visit_iterable(values, true);
             return;
         }
         // Both yield to the same loop, so what they yield is of one type.
-        let inner = self.generated(values, false);
-        let own = self.yielded();
         if let (Some(own), Some(inner)) = (own, inner) {
             self.join(own, self.slot(inner));
         } else if let Some(own) = own {
@@ -130,7 +143,7 @@ impl<'a> Walker<'_, '_, 'a> {
         if let Some(inner) = inner {
             self.join(inner, own.map_or(Ty::OTHER, |it| self.slot(it)));
         }
-        self.visit_iterable(values, false);
+        self.visit_iterable(values, is_async);
     }
 
     /// Whether nothing is known so far of the value of `it`, or of the object whose method it calls.

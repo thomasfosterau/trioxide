@@ -31,7 +31,7 @@ use crate::{
     members::namespace_member,
     module::{DEFER, constant_specifier, requested_by},
     scripts::ScriptCall,
-    structs::{Claim, Form, InstanceType, StructId, array_test, print_console},
+    structs::{Claim, Form, InstanceType, Items, StructId, array_test, print_console},
     with_statements::{ScopedName, with_object},
 };
 
@@ -2807,13 +2807,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn yield_expression(&mut self, it: &YieldExpression<'a>) -> Ex {
-        let delegated = it
-            .argument
-            .as_ref()
-            .filter(|_| it.delegate && !self.body.is_async);
-        let body = delegated.and_then(|it| self.generating(it, false, None));
-        if let Some((body, _)) = body {
-            return self.resumed(format!("coroutine.delegate_to({body}).await"));
+        let delegated = it.argument.as_ref().filter(|_| it.delegate);
+        if let Some(resumed) = delegated.and_then(|values| self.delegated(it, values)) {
+            return self.resumed(resumed + ".await");
         }
         if let Some(ty) = self.body.yields {
             let value = match &it.argument {
@@ -2847,6 +2843,32 @@ impl<'a> Lowerer<'_, 'a> {
             resumed = self.keeping(it.node_id.get(), &resumed);
         }
         self.resumed(resumed + ".await")
+    }
+
+    /// Lowers `yield*` of a call of a generator that needs no object, or of the items of a list or
+    /// collection, to a future.
+    fn delegated(&mut self, it: &YieldExpression<'a>, values: &Expression<'a>) -> Option<String> {
+        let is_async = self.body.is_async;
+        let prefix = if is_async { "async_" } else { "" };
+        let future = if let Some((body, _)) = self.generating(values, is_async, None) {
+            format!("coroutine.{prefix}delegate_to({body})")
+        } else {
+            let (.., items) = self.module.analysis.iterated(values)?;
+            if items == Items::Entries {
+                return None;
+            }
+            let ty = self.body.yields;
+            let items = self.iteration_of(values, ty.unwrap_or(Type::Any))?;
+            match ty {
+                Some(_) => format!("coroutine.{prefix}yield_items(&yields, {items})"),
+                None => format!("coroutine.{prefix}yield_values({items})"),
+            }
+        };
+        Some(if is_async {
+            self.keeping(it.node_id.get(), &future)
+        } else {
+            future
+        })
     }
 
     /// The value that a generator goes on with, given how it was resumed.

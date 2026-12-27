@@ -208,6 +208,51 @@ pub fn get_async_iterator(value: &Value, name: &str) -> Completion<Iterator> {
 
 /// The same, or `None` for a value without the methods that iterable ones have.
 pub(crate) fn get_async_iterator_if_any(value: &Value) -> Completion<Option<Iterator>> {
+    match find_async_iterator(value)? {
+        Some(Found::Iterator(iterator)) => Ok(Some(iterator)),
+        Some(Found::SyncMethod(method)) => wrap_sync_iterator(value, &method).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// What `yield*` goes through in an async generator.
+pub(crate) enum AsyncIterable {
+    Iterator(Iterator),
+    /// The sync iterator of an array, which has no object and needn't be wrapped in one.
+    Array(Iterator),
+}
+
+/// `GetIterator` with kind async for `yield*`.
+pub(crate) fn get_async_iterable(value: &Value) -> Completion<AsyncIterable> {
+    let found = if value.is_nullish() {
+        None
+    } else {
+        find_async_iterator(value)?
+    };
+    match (found, value) {
+        (Some(Found::Iterator(iterator)), _) => Ok(AsyncIterable::Iterator(iterator)),
+        (Some(Found::SyncMethod(Value::Object(method))), Value::Object(object))
+            if object.as_array().is_some()
+                && intrinsics().is_unpatched_array_iteration(&method) =>
+        {
+            let steps = Steps::Array(object.clone(), 0);
+            Ok(AsyncIterable::Array(Iterator::without_object(steps)))
+        }
+        (Some(Found::SyncMethod(method)), _) => {
+            wrap_sync_iterator(value, &method).map(AsyncIterable::Iterator)
+        }
+        (None, _) => Err(not_async_iterable(value, "")),
+    }
+}
+
+enum Found {
+    /// What the method for async iterators gave.
+    Iterator(Iterator),
+    /// The method for sync ones, if there is no other.
+    SyncMethod(Value),
+}
+
+fn find_async_iterator(value: &Value) -> Completion<Option<Found>> {
     let method = get_method_at(value, symbol_site!(async_iterator))?;
     if !method.is_undefined() {
         let iterator = call(&method, value, &[])?;
@@ -216,15 +261,16 @@ pub(crate) fn get_async_iterator_if_any(value: &Value) -> Completion<Option<Iter
                 "Result of the Symbol.asyncIterator method is not an object",
             ));
         }
-        return get_iterator_direct(iterator).map(Some);
+        return get_iterator_direct(iterator).map(|it| Some(Found::Iterator(it)));
     }
     let method = get_method_at(value, symbol_site!(iterator))?;
-    if method.is_undefined() {
-        return Ok(None);
-    }
-    let sync = get_iterator_from_method(value, &method)?;
+    Ok((!method.is_undefined()).then_some(Found::SyncMethod(method)))
+}
+
+fn wrap_sync_iterator(value: &Value, method: &Value) -> Completion<Iterator> {
+    let sync = get_iterator_from_method(value, method)?;
     let sync = crate::builtins::async_iterator::create_async_from_sync_iterator(&sync);
-    get_iterator_direct(sync).map(Some)
+    get_iterator_direct(sync)
 }
 
 fn not_async_iterable(value: &Value, name: &str) -> Throw {
