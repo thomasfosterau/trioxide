@@ -33,6 +33,7 @@ mod dictionaries;
 mod emitters;
 mod errors;
 mod families;
+mod foreign;
 mod functions;
 mod generators;
 mod iterables;
@@ -162,6 +163,8 @@ pub struct Struct {
     /// Whether code that doesn't know its class can get its instances, as objects that stand for
     /// them.
     pub is_opened: bool,
+    /// Whether functions that nothing is known of become ones of this kind.
+    pub is_foreign: bool,
     /// Whether other objects can become such objects of a literal, as untyped code can call their
     /// methods on those.
     pub is_adopting: bool,
@@ -1017,6 +1020,8 @@ pub struct ModuleContext<'c, 'a> {
     pub imports: FxHashMap<SymbolId, Variable>,
     /// The variables whose every value is in the source, where this sees it.
     pub tracked: Box<dyn Fn(SymbolId) -> bool + 'c>,
+    /// The parameters that nothing but calls and other such parameters use.
+    pub only_called: FxHashSet<SymbolId>,
     /// Those that code could read before they have a value, which throws. Only a variable for
     /// instances of one kind knows that it has none yet.
     pub needs_instance: Box<dyn Fn(SymbolId) -> bool + 'c>,
@@ -2265,6 +2270,7 @@ fn find_in<'a>(
             narrowed.variables.extend(unions.variables);
             narrowed.fields.extend(unions.fields);
             narrowed.thrown.extend(unions.thrown);
+            narrowed.inexact.extend(unions.inexact);
             (dropped, doubted, opened) = before;
             continue;
         }
@@ -2515,6 +2521,13 @@ impl<'a> Visit<'a> for Literals<'a> {
         walk::walk_static_member_expression(self, it);
     }
 
+    fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+        if let PropertyKey::StaticIdentifier(name) = &it.key {
+            self.number(name.name.as_str());
+        }
+        walk::walk_binding_property(self, it);
+    }
+
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         if is_new_array(it) {
             self.add(it.node_id.get(), Form::List);
@@ -2667,11 +2680,17 @@ struct Narrowed {
     fields: FxHashSet<(usize, usize)>,
     /// The candidates whose instances the program throws.
     thrown: FxHashSet<usize>,
+    /// The parameters that get functions which nothing is known of, and which calls could pass
+    /// other arguments than those they have.
+    inexact: FxHashSet<Variable>,
 }
 
 impl Narrowed {
     fn is_empty(&self) -> bool {
-        self.variables.is_empty() && self.fields.is_empty() && self.thrown.is_empty()
+        self.variables.is_empty()
+            && self.fields.is_empty()
+            && self.thrown.is_empty()
+            && self.inexact.is_empty()
     }
 }
 
@@ -2746,6 +2765,8 @@ struct Walker<'w, 'c, 'a> {
     faced: FxHashSet<(usize, NodeId)>,
     /// What code that doesn't know the object assigns to properties, by their names.
     written_names: FxHashMap<&'a str, Ty>,
+    /// Those that may be given something that stands for a method.
+    replacing_names: FxHashSet<&'a str>,
     /// The names that Node's modules assign, which may be of a program's objects.
     library_names: FxHashSet<&'a str>,
     /// Whether such code may assign any property.
@@ -2784,6 +2805,10 @@ struct Walker<'w, 'c, 'a> {
     clashes: RefCell<Vec<usize>>,
     by_symbol: FxHashMap<Variable, usize>,
     narrowed: Narrowed,
+    /// What [`Narrowed::inexact`] lacks.
+    inexact: FxHashSet<Variable>,
+    /// The parameters that may be ones that [`Walker::foreign`] finds.
+    foreign: BTreeSet<Variable>,
     slots: FxHashMap<Slot, Ty>,
     /// The candidates that are constructed, those that they extend too, and their methods that
     /// are called, in order.
@@ -2931,6 +2956,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             loose: BTreeSet::new(),
             faced: FxHashSet::default(),
             written_names: FxHashMap::default(),
+            replacing_names: FxHashSet::default(),
             library_names: FxHashSet::default(),
             writes_any: false,
             writes_others: false,
@@ -2950,6 +2976,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             clashes: RefCell::default(),
             by_symbol,
             narrowed: Narrowed::default(),
+            inexact: FxHashSet::default(),
+            foreign: BTreeSet::new(),
             slots: FxHashMap::default(),
             constructed: Vec::new(),
             used: Vec::new(),
@@ -3078,7 +3106,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The variables and properties that can hold an instance or something else, if the program
     /// finds out which, except for those that are known already.
     fn tested_unions(&self) -> Narrowed {
-        let mut unions = Narrowed::default();
+        let mut unions = Narrowed {
+            inexact: self.inexact.clone(),
+            ..Narrowed::default()
+        };
         for (slot, ty) in &self.slots {
             if ty.class.is_none() || !ty.has_others() {
                 continue;
@@ -4010,6 +4041,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.run(class, method);
         }
         self.expose();
+        self.walk_foreign();
     }
 
     /// Goes through a method or constructor.
@@ -4063,6 +4095,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Adds the structs to `all`, and what each module has of them to `found`.
     fn finish(mut self, all: &mut Vec<Struct>, found: &mut [(Structs, FieldValues<'a>)]) {
+        let foreign = self.foreign();
+        for (variable, _) in &foreign {
+            let slot = Slot::Variable(*variable);
+            self.slots.insert(slot, self.slot(slot));
+        }
         let mut ids: FxHashMap<usize, StructId> = FxHashMap::default();
         self.evaluated.sort_unstable();
         self.evaluated.dedup();
@@ -4266,6 +4303,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 };
                 it.name = format!("{class}_{name}");
             }
+            it.is_foreign = foreign.iter().any(|it| it.1 == kind);
             all.push(it);
         }
         for &class in self.by_symbol.values() {
@@ -4510,6 +4548,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             given: Vec::new(),
             late: None,
             is_opened: self.opened.contains(&root),
+            is_foreign: false,
             is_adopting: false,
             reassigned: self
                 .reassigned
@@ -4593,6 +4632,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             given: Vec::new(),
             late,
             is_opened: self.is_opened(kind),
+            is_foreign: false,
             is_adopting: self.is_adopting(kind),
             reassigned: names
                 .iter()
@@ -4895,6 +4935,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn slot(&self, slot: Slot) -> Ty {
+        self.converted(slot, self.unconverted(slot))
+    }
+
+    /// The type of the values that go to a slot, before that converts them.
+    fn unconverted(&self, slot: Slot) -> Ty {
         self.canonical(self.slots.get(&slot).copied().unwrap_or_default())
     }
 
@@ -5017,7 +5062,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The same, but `undefined` stands for not having the property.
     fn widen_lacking(&mut self, slot: Slot, ty: Ty) {
-        let current = self.slot(slot);
+        let current = self.unconverted(slot);
         // What it is held to has to come first, so that types only ever get wider.
         let mut joined = self.either(current, self.held(slot, ty));
         if let Slot::Variable((module, symbol)) = slot
@@ -5032,6 +5077,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if joined != current {
             self.has_changed = true;
             self.slots.insert(slot, joined);
+            self.note_foreign(slot, joined);
             self.known.borrow_mut().clear();
         }
     }
@@ -7980,6 +8026,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 object,
                 key: Key::Public(it.name),
             };
+            self.note_property(property);
             if let Some((class, field)) = self.field(property) {
                 let mut value = self.slot(Slot::Field(class, field));
                 if it.default.is_some() && self.is_checking && !value.undefined {

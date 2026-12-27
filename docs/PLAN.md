@@ -1006,7 +1006,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that would be lost, such as an added property. All other code uses the struct. Public methods can then
   be called with any arguments, and public fields can be assigned wherever the program assigns a
   property of that name to an object it knows nothing of. A method with such a name can be replaced for one instance too, by a
-  property of the object, so calls of it go through the object. Assigning a value that doesn't fit the
+  property of the object, so calls of it go through the object. That isn't so if the program only
+  assigns new objects and instances to that name, as those are for a field of something else. Assigning a value that doesn't fit the
   field's type, deleting a field or replacing any other method throws. A
   class and those that extend it share a struct, and have this together or not at all. An instance
   notes the order in which it gets the public fields that a method assigns first, or that
@@ -1363,6 +1364,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`js::Called`), which runs in place of the caller until it ends, and the microtask queue takes the
   same turns. Bodies that await each other are a stack of which only the last is resumed. A
   function that only returns such a call, as `() => next()` does, passes the body on.
+  A parameter that a function only calls, or passes on to one that does, can also get functions
+  that the program knows nothing of: those become such a struct, whose code calls the value
+  (`structs/foreign.rs`).
 - `await f(…)` of an async function that can be called directly runs its body as part of the
   caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
   that the promise would take. So there is no promise and no second coroutine, and other code runs

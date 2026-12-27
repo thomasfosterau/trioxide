@@ -11,6 +11,8 @@
 //!   those are all fields.
 //! - It gives an instance a property instead of a method with a name that the program assigns to
 //!   such an object. Code that knows the class then looks for that before it calls the method.
+//!   Names that only ever get instances or new objects don't count: those are for other objects,
+//!   with a field of that name. Should one go to such an instance after all, assigning it throws.
 //!
 //! The same goes for objects that literals make, as long as each literal says for good which
 //! properties its objects have. Their prototype is `Object.prototype`. As they cost more than
@@ -20,13 +22,15 @@
 use std::collections::BTreeSet;
 
 use oxc_ast::ast::{
-    CallExpression, Expression, Function, ObjectPropertyKind, PrivateFieldExpression,
-    PrivateIdentifier, PropertyKey, SimpleAssignmentTarget, StaticMemberExpression,
-    UnaryExpression,
+    AssignmentExpression, AssignmentTarget, CallExpression, Expression, Function,
+    ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier, PropertyKey,
+    SimpleAssignmentTarget, StaticMemberExpression, UnaryExpression,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
 use oxc_syntax::node::NodeId;
 use oxc_syntax::operator::UnaryOperator;
+use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashSet;
 
 use super::{Assigned, Context, Direct, Form, Key, Kinds, Property, Shown, Slot, Ty, Walker};
@@ -413,9 +417,20 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Whether code that doesn't know a class may give an instance a property that takes the place
     /// of a method. Then only the object that stands for the instance knows what a call runs.
     pub(super) fn may_replace(&self, class: usize, key: Key<'_>) -> bool {
-        matches!(key, Key::Public(name) if self.written_names.contains_key(name))
-            && self.is_opened(class)
-            && !self.is_vouched_for(class)
+        let Key::Public(name) = key else {
+            return false;
+        };
+        self.replacing_names.contains(name) && self.is_opened(class) && !self.is_vouched_for(class)
+    }
+
+    /// Whether code can give an object something of a type instead of a method, or to have none.
+    /// An instance of a class or an object that a literal makes is meant for some other object that
+    /// has a field with that name.
+    fn may_stand_for_method(&self, given: Ty) -> bool {
+        let is_object = given
+            .only()
+            .is_some_and(|kind| self.form(kind) != Form::Function);
+        given != Ty::default() && (given.undefined || given.null || !is_object)
     }
 
     /// The names of all methods of an instance for which that holds.
@@ -582,6 +597,12 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Something of type `ty` is assigned to `name` of an object that this doesn't know.
     pub(super) fn note_written(&mut self, name: &str, ty: Ty) {
+        let may_replace = self.may_stand_for_method(ty);
+        self.note_write(name, ty, may_replace);
+    }
+
+    /// The same, with whether that can stand for a method.
+    fn note_write(&mut self, name: &str, ty: Ty, may_replace: bool) {
         // Only those of classes and literals matter, whose names live as long as the program.
         let candidates = self.context.candidates.iter();
         let mut keys = candidates.flat_map(|it| {
@@ -604,6 +625,7 @@ impl<'a> Walker<'_, '_, 'a> {
             self.written_names.insert(name, joined);
             self.has_changed = true;
         }
+        self.has_changed |= may_replace && self.replacing_names.insert(name);
     }
 
     fn may_write_any(&mut self) {
@@ -688,6 +710,9 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn add_writes(&mut self, writes: &Writes<'a>) {
         for name in &writes.assigned {
             self.note_written(name, Ty::OTHER);
+        }
+        for name in &writes.given_objects {
+            self.note_write(name, Ty::OTHER, false);
         }
         self.deleted
             .extend(writes.deleted.iter().map(|it| (*it).to_owned()));
@@ -822,6 +847,10 @@ pub(super) struct Writes<'a> {
     /// Assignments in the module that this is at which can't be ones of a member.
     named: FxHashSet<NodeId>,
     assigned: FxHashSet<&'a str>,
+    /// Those that it only gives new objects, which don't stand for methods.
+    given_objects: FxHashSet<&'a str>,
+    /// Assignments in the module that this is at which do that.
+    objects: FxHashSet<NodeId>,
     deleted: FxHashSet<&'a str>,
     /// It assigns some whose names it calculates.
     any: bool,
@@ -846,6 +875,17 @@ impl<'a> Writes<'a> {
                 let named = context.named_writes.targets.iter();
                 let named = named.filter(|(module, _)| *module == place);
                 writes.named = named.map(|(_, node)| *node).collect();
+                let classes = context.candidates.iter();
+                let mut objects = GivenObjects {
+                    scoping: module.scoping,
+                    classes: classes
+                        .filter(|it| it.module == place)
+                        .map(|it| it.symbol)
+                        .collect(),
+                    targets: FxHashSet::default(),
+                };
+                objects.visit_program(module.program);
+                writes.objects = objects.targets;
                 writes.visit_program(module.program);
             } else if !inside.contains(&place) {
                 let mut library = LibraryWrites(&mut writes.by_library);
@@ -853,6 +893,32 @@ impl<'a> Writes<'a> {
             }
         }
         writes
+    }
+}
+
+/// Collects the properties that get a new instance of a class of the module or what an object
+/// literal makes.
+struct GivenObjects<'c> {
+    scoping: &'c Scoping,
+    classes: FxHashSet<SymbolId>,
+    targets: FxHashSet<NodeId>,
+}
+
+impl<'a> Visit<'a> for GivenObjects<'_> {
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        let is_object = match &it.right {
+            Expression::ObjectExpression(_) => true,
+            Expression::NewExpression(it) => matches!(&it.callee, Expression::Identifier(id)
+                if self.scoping.get_reference(id.reference_id()).symbol_id()
+                    .is_some_and(|it| self.classes.contains(&it))),
+            _ => false,
+        };
+        if let AssignmentTarget::StaticMemberExpression(target) = &it.left
+            && is_object
+        {
+            self.targets.insert(target.node_id.get());
+        }
+        walk::walk_assignment_expression(self, it);
     }
 }
 
@@ -874,7 +940,13 @@ impl<'a> Visit<'a> for Writes<'a> {
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
         match it {
             SimpleAssignmentTarget::StaticMemberExpression(it) => {
-                self.assigned.insert(it.property.name.as_str());
+                let is_object = self.objects.contains(&it.node_id.get());
+                let names = if is_object {
+                    &mut self.given_objects
+                } else {
+                    &mut self.assigned
+                };
+                names.insert(it.property.name.as_str());
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it)
                 if self.named.contains(&it.node_id.get()) => {}

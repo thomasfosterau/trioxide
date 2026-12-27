@@ -270,6 +270,30 @@ fn rest_parameters_of_methods() {
     }
 }
 
+/// Closures stay structs where unknown functions go too, and so do options that lack a property,
+/// which no output shows.
+#[test]
+fn functions_with_unknown_ones() {
+    let dir = repo().join("tests/native/fixtures");
+    let source = dir.join("structs-functions-foreign").join("input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    for name in ["writer_child", "writer_later", "once", "counting"] {
+        let is_converted = text
+            .match_indices(&format!("{name}_direct("))
+            .any(|(at, _)| {
+                let call = text[at..].lines().take(3).collect::<String>();
+                call.contains("::foreign(")
+            });
+        assert!(is_converted, "{name} takes any value: {text}");
+    }
+    let text = program_text(&compile(&dir.join("structs-options/input.ts")).unwrap());
+    let constructor = "fn tree_new_2(argument_0: &js::Instance<";
+    assert!(
+        text.contains(constructor),
+        "the options are any value: {text}"
+    );
+}
+
 /// Classes that extend `Map` and `Set` are structs, and those that extend `Array` leave others alone,
 /// which no output shows.
 #[test]

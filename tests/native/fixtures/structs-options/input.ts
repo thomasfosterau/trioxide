@@ -68,7 +68,40 @@ function parsed(text: string): string {
   return `${value.id} ${(value as Parsed & { extra?: string }).extra}`;
 }
 
+// Only the patterns name what no caller gives.
+class Leaf {
+  below: Leaf | undefined;
+  constructor(readonly value: number) {}
+}
+class Tree {
+  root: Leaf;
+  onChange: (count: number) => string;
+  constructor({ root, onChange = (count: number) => `changed ${count}` }: {
+    root: Leaf;
+    onChange?: (count: number) => string;
+  }) {
+    this.root = root;
+    this.onChange = onChange;
+  }
+}
+function opened({ depth, indent = depth * 2, toString: text }: {
+  depth: number;
+  indent?: number;
+  toString?: () => string;
+}): string {
+  return `${depth} ${indent} ${typeof text}`;
+}
+function grown(size: number): string {
+  const tree = new Tree({ root: new Leaf(0) });
+  let current = tree.root;
+  for (let i = 1; i < size; i++) current = current.below = new Leaf(i);
+  let sum = 0;
+  for (let it: Leaf | undefined = tree.root; it; it = it.below) sum += it.value;
+  return `${sum} ${tree.onChange(size)}`;
+}
+
 export function main(): void {
+  console.log(grown(4), opened({ depth: 1 }));
   const first = new Client();
   const second = new Client({ name: "second" });
   console.log(first.name, second.name, first.add("a"), first.add("b"), second.add("c"), first.size());
