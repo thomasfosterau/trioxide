@@ -410,6 +410,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/host/embedded.rs"),
     ),
     (
+        "library.rs",
+        include_str!("../../trioxide_ecma/src/library.rs"),
+    ),
+    (
         "module.rs",
         include_str!("../../trioxide_ecma/src/module.rs"),
     ),
@@ -681,6 +685,23 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "buffer.rs",
         include_str!("../../trioxide_host/src/buffer.rs"),
     ),
+    (
+        "buffer/encoding.rs",
+        include_str!("../../trioxide_host/src/buffer/encoding.rs"),
+    ),
+    (
+        "buffer/make.rs",
+        include_str!("../../trioxide_host/src/buffer/make.rs"),
+    ),
+    (
+        "buffer/methods.rs",
+        include_str!("../../trioxide_host/src/buffer/methods.rs"),
+    ),
+    (
+        "buffer/numbers.rs",
+        include_str!("../../trioxide_host/src/buffer/numbers.rs"),
+    ),
+    ("bytes.rs", include_str!("../../trioxide_host/src/bytes.rs")),
     ("child.rs", include_str!("../../trioxide_host/src/child.rs")),
     ("codec.rs", include_str!("../../trioxide_host/src/codec.rs")),
     (
@@ -702,6 +723,52 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "decode.rs",
         include_str!("../../trioxide_host/src/decode.rs"),
+    ),
+    (
+        "errors.rs",
+        include_str!("../../trioxide_host/src/errors.rs"),
+    ),
+    (
+        "file_url.rs",
+        include_str!("../../trioxide_host/src/file_url.rs"),
+    ),
+    ("glob.rs", include_str!("../../trioxide_host/src/glob.rs")),
+    (
+        "optional.rs",
+        include_str!("../../trioxide_host/src/optional.rs"),
+    ),
+    ("path.rs", include_str!("../../trioxide_host/src/path.rs")),
+    (
+        "path/posix.rs",
+        include_str!("../../trioxide_host/src/path/posix.rs"),
+    ),
+    (
+        "path/win32.rs",
+        include_str!("../../trioxide_host/src/path/win32.rs"),
+    ),
+    (
+        "punycode.rs",
+        include_str!("../../trioxide_host/src/punycode.rs"),
+    ),
+    (
+        "querystring.rs",
+        include_str!("../../trioxide_host/src/querystring.rs"),
+    ),
+    (
+        "string_decoder.rs",
+        include_str!("../../trioxide_host/src/string_decoder.rs"),
+    ),
+    (
+        "url/functions.rs",
+        include_str!("../../trioxide_host/src/url/functions.rs"),
+    ),
+    (
+        "url/legacy.rs",
+        include_str!("../../trioxide_host/src/url/legacy.rs"),
+    ),
+    (
+        "warning.rs",
+        include_str!("../../trioxide_host/src/warning.rs"),
     ),
     (
         "websocket.rs",

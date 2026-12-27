@@ -1,12 +1,10 @@
 // node:url, and the globals URL and URLSearchParams.
 
-import { checkString, codedError, invalidArgumentType } from 'internal/errors';
-import { pathOf } from 'internal/file_url';
-import { provided, required } from 'internal/optional';
-import { format } from 'internal/url_format';
+import { codedError, invalidArgumentType } from 'internal/errors';
+import { required } from 'internal/optional';
 import { define_global } from 'native:global';
 import { inspect as show, set_clone_steps } from 'native:util';
-import { parse, parse_query, serialize_query, update } from 'native:url';
+import { functions, parse, parse_query, serialize_query, update } from 'native:url';
 
 const custom = Symbol.for('nodejs.util.inspect.custom');
 
@@ -348,57 +346,26 @@ for (const name of ['append', 'delete', 'get', 'getAll', 'has', 'set', 'sort', '
   Object.defineProperty(URLSearchParams.prototype, name, { enumerable: true });
 }
 
-export function fileURLToPath(value) {
-  const url = typeof value === 'string' ? new URL(value) : value;
-  return pathOf(url);
-}
-
-export function fileURLToPathBuffer(value) {
-  const url = typeof value === 'string' ? new URL(value) : value;
-  return required('url/bytes', '`fileURLToPathBuffer`')(url);
-}
-
-export function pathToFileURL(path) {
-  checkString(path, 'path');
-  const absolute = path.startsWith('/') ? path : `${process.cwd()}/${path}`;
-  const url = new URL('file:///');
-  url.pathname = absolute.replace(/[%\\\n\r\t?#]/g, (it) => encodeURIComponent(it));
-  return url;
-}
-
 for (const [name, value] of Object.entries({ URL, URLSearchParams })) {
   define_global(name, value);
   set_clone_steps(value.prototype, null);
 }
 
-/** The options that `http.request` takes for a URL. */
-export function urlToHttpOptions(url) {
-  const { hostname, pathname, port, username, password, search } = url;
-  const options = {
-    __proto__: null,
-    ...url,
-    protocol: url.protocol,
-    hostname: hostname?.startsWith('[') ? hostname.slice(1, -1) : hostname,
-    hash: url.hash,
-    search,
-    pathname,
-    path: `${pathname || ''}${search || ''}`,
-    href: url.href,
-  };
-  if (port !== '') options.port = Number(port);
-  if (username || password) {
-    options.auth = `${decodeURIComponent(username)}:${decodeURIComponent(password)}`;
-  }
-  return options;
-}
-
-export const domainToASCII = (domain) => required('url/domains', '`domainToASCII`').domainToASCII(`${domain}`);
-export const domainToUnicode = (domain) => required('url/domains', '`domainToUnicode`').domainToUnicode(`${domain}`);
-
-// These are only there if the program takes them from this module (`OPTIONAL_EXPORTS`).
-export const { Url, parse: legacyParse, resolve, resolveObject } = provided('url/legacy') ?? {};
-
-export { format, legacyParse as parse };
+const own = functions();
+const { parse: legacyParse } = own;
+export const {
+  Url,
+  domainToASCII,
+  domainToUnicode,
+  fileURLToPath,
+  fileURLToPathBuffer,
+  format,
+  pathToFileURL,
+  resolve,
+  resolveObject,
+  urlToHttpOptions,
+} = own;
+export { legacyParse as parse };
 export default {
   URL,
   URLSearchParams,

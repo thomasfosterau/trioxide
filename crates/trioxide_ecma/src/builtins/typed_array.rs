@@ -837,6 +837,40 @@ fn of_bytes(element: Element, bytes: Vec<u8>, prototype: Object) -> Object {
     )
 }
 
+/// `%Uint8Array%`.
+pub fn uint8_array_constructor() -> Object {
+    kind(Element::Uint8).1
+}
+
+/// Whether a value is a `Uint8Array`, or of a class that extends it.
+#[inline]
+pub fn is_uint8_array(value: &Value) -> bool {
+    matches!(value, Value::Object(object)
+        if matches!(object.slots(), Slots::TypedArray(array) if array.is_bytes()))
+}
+
+/// The `ArrayBuffer` or `SharedArrayBuffer` that a view is of, where it starts there and how many
+/// bytes it shows. `None` for other values.
+pub fn viewed_part(value: &Value) -> Option<(Object, usize, usize)> {
+    let view = view_of(value.as_object()?.slots())?;
+    Some((
+        view.buffer.clone(),
+        view.offset,
+        view.byte_length().unwrap_or(0),
+    ))
+}
+
+/// A `Uint8Array` of a part of an `ArrayBuffer` or a `SharedArrayBuffer`, which has to be in
+/// bounds, with another prototype.
+pub fn uint8_view(of: Object, offset: usize, length: usize, prototype: Object) -> Object {
+    let view = View {
+        buffer: of,
+        offset,
+        length: Some(length),
+    };
+    Object::with_slots(Some(prototype), TypedArray::slots(Element::Uint8, view))
+}
+
 /// The buffer behind an `ArrayBuffer` or a view, and the part of it that shows.
 fn byte_range(value: &Value) -> Option<(&Buffer, Range<usize>)> {
     Some(match value.as_object()?.slots() {

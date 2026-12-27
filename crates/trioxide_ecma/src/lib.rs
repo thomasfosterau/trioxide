@@ -53,6 +53,7 @@ mod json;
 mod keeping;
 mod key;
 mod lasting;
+mod library;
 mod list;
 mod literal;
 mod mixed;
@@ -111,7 +112,7 @@ pub use self::{
             object_prototype_of, object_tag, object_to_string, object_values,
         },
         events,
-        global::{parse_float, parse_int},
+        global::{decode_uri_component, encode_uri_component, parse_float, parse_int},
         iterator::PairIterators,
         json::constants,
         known_date::Date,
@@ -124,8 +125,9 @@ pub use self::{
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
-            ViewBytes, ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes,
-            view_number, with_bytes, with_bytes_mut,
+            ViewBytes, ViewMethod, from_bytes as create_uint8_array, is_uint8_array, uint8_array,
+            uint8_array_constructor, uint8_view, view_bytes, view_number, viewed_part, with_bytes,
+            with_bytes_mut,
         },
         typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
@@ -191,6 +193,10 @@ pub use self::{
     keeping::{Report, ReportNothing, Variable, keeping},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
+    library::{
+        ErrorKind, coded_error, error_object, native_class, native_method, prototype_for,
+        set_error_code, shared_symbol,
+    },
     list::{
         Elements, JoinedText, List, ListIteration, ListKey, ListPart, OptionalBigInt,
         OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, added, array_length,

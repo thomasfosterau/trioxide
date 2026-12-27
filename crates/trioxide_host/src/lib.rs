@@ -1,9 +1,9 @@
 //! What Node's modules are built on, for programs trioxide compiles.
 //!
-//! The modules themselves (`node:http`, say) are JavaScript in this crate's `lib` directory,
-//! which `trioxide_translate` translates with the program, much as Node's own are JavaScript
-//! over a layer of C++. This is that layer: functions with the signature of a built-in one,
-//! which a module imports from `native:<module>`.
+//! Many of the modules themselves (`node:http`, say) are JavaScript in this crate's `lib`
+//! directory, which `trioxide_translate` translates with the program, much as Node's own are
+//! JavaScript over a layer of C++. This is that layer: functions with the signature of a built-in
+//! one, which a module imports from `native:<module>`. Other modules (`node:path`) are all here.
 //!
 //! Sockets are on Tokio, which also has threads for what blocks (files, say). The program, its
 //! event loop and Tokio share one thread: when the event loop has nothing to do it lets Tokio run
@@ -16,6 +16,8 @@ pub mod async_context;
 #[cfg(feature = "brotli")]
 pub mod brotli;
 pub mod buffer;
+#[cfg(any(feature = "path", feature = "url"))]
+mod bytes;
 #[cfg(feature = "child")]
 pub mod child;
 #[cfg(feature = "codec")]
@@ -32,12 +34,17 @@ pub mod deflate;
 pub mod digest;
 #[cfg(feature = "dns")]
 pub mod dns;
+pub mod errors;
 #[cfg(feature = "events")]
 pub mod events;
 #[cfg(any(feature = "tcp", feature = "udp"))]
 mod failure;
+#[cfg(feature = "file_url")]
+pub mod file_url;
 #[cfg(feature = "fs")]
 pub mod fs;
+#[cfg(feature = "glob")]
+pub mod glob;
 #[cfg(feature = "global")]
 pub mod global;
 #[cfg(feature = "held")]
@@ -52,20 +59,29 @@ pub mod http2;
 pub mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+pub mod optional;
 #[cfg(feature = "os")]
 pub mod os;
+#[cfg(feature = "path")]
+pub mod path;
 #[cfg(feature = "performance")]
 pub mod performance;
 #[cfg(feature = "primes")]
 pub mod primes;
 #[cfg(feature = "process")]
 pub mod process;
+#[cfg(feature = "punycode")]
+pub mod punycode;
+#[cfg(feature = "querystring")]
+pub mod querystring;
 #[cfg(feature = "reactor")]
 mod reactor;
 #[cfg(feature = "roots")]
 pub mod roots;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(feature = "string_decoder")]
+pub mod string_decoder;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(feature = "threads")]
@@ -82,6 +98,8 @@ pub mod url;
 pub mod usage;
 #[cfg(feature = "util")]
 pub mod util;
+#[cfg(feature = "warning")]
+pub mod warning;
 #[cfg(feature = "watch")]
 pub mod watch;
 #[cfg(feature = "websocket")]
@@ -96,6 +114,24 @@ pub mod zlib;
 pub mod zstd;
 
 use trioxide_ecma as js;
+
+/// The exports of a module that is all Rust, which each thread makes once.
+macro_rules! exports {
+    ($($make:tt)*) => {{
+        ::std::thread_local!(
+            static EXPORTS: ::std::cell::OnceCell<::trioxide_ecma::Object> =
+                const { ::std::cell::OnceCell::new() }
+        );
+        match EXPORTS.with(|own| own.get().cloned()) {
+            Some(own) => own,
+            None => {
+                let made = $($make)*;
+                EXPORTS.with(|own| own.get_or_init(|| made).clone())
+            }
+        }
+    }};
+}
+use exports;
 
 /// An argument as text, or empty.
 fn text(call: &js::Call<'_>, index: usize) -> js::Completion<js::JsString> {
