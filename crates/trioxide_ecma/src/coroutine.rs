@@ -100,13 +100,13 @@ thread_local! {
 /// makes no difference if it goes on at once, except to hooks, which hear of the promises. Once code
 /// changed the async context for what comes after, which one it suspends in matters too.
 #[inline]
-fn would_go_on() -> bool {
+pub(crate) fn would_go_on() -> bool {
     IS_ALL_OF_JOB.get() && promise::is_idle() && context::is_scoped() && !hooks::hears_promises()
 }
 
 /// Goes on at once instead of suspending.
 #[inline]
-fn skip() {
+pub(crate) fn skip() {
     SKIPPED.set(SKIPPED.get().wrapping_add(1));
 }
 
@@ -166,7 +166,7 @@ impl Future for Suspend<'_> {
 }
 
 impl Coroutine {
-    async fn suspend(&self, with: Suspension) -> StatementCompletion<Value> {
+    pub(crate) async fn suspend(&self, with: Suspension) -> StatementCompletion<Value> {
         self.will_suspend(with);
         self.pause().await;
         self.resumed()

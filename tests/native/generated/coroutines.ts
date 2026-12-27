@@ -34,4 +34,10 @@ async function halves(values: number[]) {
   return sums.length;
 }
 
-console.log(await collect(), await together(), await halves([1, 2]));
+async function later() {
+  const first = half(3);
+  const second = half(4);
+  return (await first) + (await second);
+}
+
+console.log(await collect(), await together(), await halves([1, 2]), await later());

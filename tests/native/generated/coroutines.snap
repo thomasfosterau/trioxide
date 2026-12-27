@@ -307,6 +307,26 @@ fn halves_direct_start(argument_0: &js::Instance<List_3>) -> js::Completion {
         )
     })
 }
+async fn later_direct(coroutine: &js::Coroutine) -> js::Completion<f64> {
+    let first = self::half_direct_task(3_i64)?;
+    let second = self::half_direct_task(4_i64)?;
+    return Ok(
+        js::keeping(&coroutine, coroutine.task(&first), js::variables![first, second])
+            .await?
+            + js::keeping(
+                    &coroutine,
+                    coroutine.task(&second),
+                    js::variables![first, second],
+                )
+                .await?,
+    );
+}
+fn later_direct_start() -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::async_function_start(move |coroutine| async move {
+        Ok(js::Value::number(self::later_direct(&coroutine).await?))
+    })
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -396,6 +416,14 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                         ]),
                                     ),
                                 ),
+                            js::variables![collect],
+                        )
+                        .await?,
+                ),
+                js::Value::number(
+                    js::keeping(
+                            &coroutine,
+                            coroutine.call(self::later_direct(&coroutine)),
                             js::variables![collect],
                         )
                         .await?,

@@ -1456,6 +1456,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the closure returns tasks (`js::Tasks`), and what they are for goes into a list of its own type.
   An async arrow function there is a coroutine for each element, which has a copy of what the
   function captures (`async_closure` in `lower/closures.rs`).
+  A constant whose value is such a call holds the task, if only `await`s and awaited literals in the
+  same function use it (`held` in `structs/awaiting.rs`, `Coroutine::task`).
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
