@@ -1679,6 +1679,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - On Linux, the allocator asks for pages of 2 MiB, as programs follow references all over their
   memory and the processor remembers the addresses of few pages. The first 4 MiB have small pages
   until a program needs more, because clearing large ones takes longer than a small program does.
+- Memory that a program is done with goes back to the system in regions of 2 MiB, on Linux. All threads together
+  keep as many empty pages as half of what is in use, and at least 8 MiB, as many programs soon need them again.
 - A class field whose initialiser is a literal is defined from its value. Others are methods, as in
   the specification, called for every instance. Fields of the first kind that come before
   any other are part of the shape instances are made with, in one step.
