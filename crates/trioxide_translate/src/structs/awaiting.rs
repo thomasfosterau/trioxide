@@ -407,7 +407,9 @@ impl<'a> Walker<'_, '_, 'a> {
         for (place, function) in &self.literals.forwards {
             let structs = &mut found[place.0].0;
             let kind = self.made_in(place.0, *function);
-            if structs.settling.contains_key(&place.1) && kind.is_some_and(|it| self.settles(it)) {
+            let is_known =
+                structs.settling.contains_key(&place.1) || self.passed_on.contains(place);
+            if is_known && kind.is_some_and(|it| self.settles(it)) {
                 structs.forwarded.insert(place.1);
             }
         }

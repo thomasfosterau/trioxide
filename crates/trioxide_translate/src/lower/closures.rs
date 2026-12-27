@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// The type of the parameter for the coroutine that awaits a call.
-const CALLER: &str = "::std::option::Option<&js::Coroutine>";
+pub(super) const CALLER: &str = "::std::option::Option<&js::Coroutine>";
 
 /// A variable that an object of a literal holds for its functions, which are Rust functions.
 #[derive(Debug)]
@@ -342,8 +342,13 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Which of these.
     fn called_type(&self, of: StructId) -> String {
-        match self.settled_type(of) {
-            Type::Any => "js::Called".to_owned(),
+        self.called_as(self.settled_type(of))
+    }
+
+    /// The same for functions that return this.
+    pub(super) fn called_as(&self, returns: Type) -> String {
+        match returns {
+            Type::Any | Type::Unknown | Type::Undefined => "js::Called".to_owned(),
             ty => format!("js::CalledAs::<{}>", self.representation(ty)),
         }
     }
@@ -382,9 +387,39 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 self.call(call)
             }
-            _ => self.passed_task(value),
+            _ => {
+                if let Some(call) = self.called_last(value, ty) {
+                    let outer = self.passed_on.replace(call.node_id.get());
+                    let called = self.call(call);
+                    self.passed_on = outer;
+                    return called.code;
+                }
+                self.passed_task(value)
+            }
         };
         format!("{name}::task({}{})", task.code, self.turned(task.ty, ty))
+    }
+
+    /// The call that `value` is, if that calls an async function directly whose promise is for a value
+    /// of type `ty`. The caller of the function that returns it can await that.
+    fn called_last<'e>(
+        &self,
+        value: &'e Expression<'a>,
+        ty: Type,
+    ) -> Option<&'e CallExpression<'a>> {
+        let Expression::CallExpression(it) = value.get_inner_expression() else {
+            return None;
+        };
+        let (analysis, id) = (&self.module.analysis, it.node_id.get());
+        let (place, function) = analysis.called(self.place, id)?;
+        let direct = &self.graph.0[place].analysis.direct[&function];
+        let is_async = direct.is_async() && !direct.is_generator() && !direct.is_value();
+        let is_same = match direct.result() {
+            Type::Unknown | Type::Undefined => ty == Type::Any,
+            result => result == ty,
+        };
+        let is_known = analysis.gives_task(id) && self.names.passed_on.contains(&(place, function));
+        (is_async && is_same && is_known).then_some(it)
     }
 
     /// Code after that for a `js::Task` for something of type `from`, which makes it one for what is

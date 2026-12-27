@@ -13,6 +13,7 @@ use oxc_ast::{
 use oxc_syntax::{node::NodeId, scope::ScopeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::closures::CALLER;
 use super::{
     Ex, Lowerer,
     expression::returned,
@@ -591,6 +592,11 @@ impl<'a> Lowerer<'_, 'a> {
                 body
             });
         }
+        if self.passed_on == Some(call) {
+            let passed = passed.iter().map(String::as_str).chain(["caller"]);
+            let passed: Vec<&str> = passed.collect();
+            return Ex::value(format!("{path}_called({})?", passed.join(", ")));
+        }
         if self.module.analysis.is_joined(call) {
             let ty = match function.result() {
                 Type::Unknown | Type::Undefined => Type::Any,
@@ -710,6 +716,9 @@ impl<'a> Lowerer<'_, 'a> {
         let returns = function.result();
         if self.names.joined.contains(&(self.place, id)) {
             self.task_function(name, public, types, function, suspends);
+        }
+        if self.names.passed_on.contains(&(self.place, id)) {
+            self.called_function(name, public, types, function, suspends);
         }
         // Otherwise a promise can't be for an instance.
         let is_opened = |of: StructId| self.module.analysis.structs.all[of.0].is_opened;
@@ -834,6 +843,46 @@ impl<'a> Lowerer<'_, 'a> {
         let _ = write!(
             self.items,
             "\n{public}fn {name}_task({signature}) -> js::Completion<js::Task<{ty}>> {{
+                let _depth = js::Depth::enter()?; {body}
+            }}\n"
+        );
+    }
+
+    /// The function that calls an async one for the caller of another, which awaits it as part of
+    /// itself or makes a promise.
+    fn called_function(
+        &mut self,
+        name: &str,
+        public: &str,
+        types: &[String],
+        function: &Direct,
+        suspends: bool,
+    ) {
+        let Passing {
+            signature,
+            kept,
+            passed,
+            owned,
+        } = Passing::of(types);
+        let called = self.called_as(function.result());
+        let body = if suspends {
+            let mut body = format!("self::{name}(&coroutine{passed})");
+            if !owned.is_empty() {
+                body = keeping(&body, &owned);
+            }
+            format!(
+                "{kept} Ok({called}::suspends(caller, move |coroutine| async move {{ Ok({body}.await?) }}))"
+            )
+        } else {
+            let passed = passed.replace("&argument_", "argument_");
+            format!(
+                "let coroutine = js::Coroutine::idle();
+                Ok({called}::run(self::{name}(&coroutine{passed})))"
+            )
+        };
+        let _ = write!(
+            self.items,
+            "\n{public}fn {name}_called({signature} caller: {CALLER}) -> js::Completion<{called}> {{
                 let _depth = js::Depth::enter()?; {body}
             }}\n"
         );
@@ -986,6 +1035,17 @@ pub(super) fn joined(graph: &Graph<'_>) -> FxHashSet<FunctionPlace> {
         let calls = calls
             .chain(analysis.structs.promises.keys())
             .filter(|it| analysis.is_joined(**it));
+        found.extend(calls.filter_map(|it| analysis.called(place, *it)));
+    }
+    found
+}
+
+/// The async functions whose promise is all that a function of a kind returns that settles.
+pub(super) fn called_last(graph: &Graph<'_>) -> FxHashSet<FunctionPlace> {
+    let mut found = FxHashSet::default();
+    for (place, module) in graph.0.iter().enumerate() {
+        let analysis = &module.analysis;
+        let calls = analysis.late.iter().chain(&analysis.structs.forwarded);
         found.extend(calls.filter_map(|it| analysis.called(place, *it)));
     }
     found

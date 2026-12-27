@@ -375,6 +375,22 @@ fn half_direct_task(argument_0: i64) -> js::Completion<js::Task<f64>> {
         }),
     )
 }
+fn half_direct_called(
+    argument_0: i64,
+    caller: ::std::option::Option<&js::Coroutine>,
+) -> js::Completion<js::CalledAs<f64>> {
+    let _depth = js::Depth::enter()?;
+    Ok(
+        js::CalledAs::<
+            f64,
+        >::suspends(
+            caller,
+            move |coroutine| async move {
+                Ok(self::half_direct(&coroutine, argument_0).await?)
+            },
+        ),
+    )
+}
 fn half_direct_start(argument_0: i64) -> js::Completion {
     let _depth = js::Depth::enter()?;
     js::async_function_start(move |coroutine| async move {
