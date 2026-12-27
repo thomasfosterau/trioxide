@@ -344,7 +344,14 @@ impl<'a> Lowerer<'_, 'a> {
             },
             Expression::NewExpression(it) => self.new_expression(it),
             Expression::ChainExpression(it) => match self.type_of(expression) {
-                ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::UNDEFINED"),
+                ty @ Type::Instance(of) => {
+                    let undefined = if of.of.is_small() {
+                        "js::NullableSmall::UNDEFINED"
+                    } else {
+                        "js::Nullable::UNDEFINED"
+                    };
+                    self.chain(it, ty, undefined)
+                }
                 ty @ Type::Mixed(_) => self.chain(it, ty, "js::Mixed::Undefined"),
                 ty if ty.is_optional() => self.chain(it, ty, super::undefined(ty)),
                 _ => self.chain(it, Type::Any, "js::Value::Undefined"),

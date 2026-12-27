@@ -11,6 +11,7 @@ mod copies;
 mod dense;
 mod integer;
 mod lent;
+mod local;
 mod view;
 
 use std::{any::Any, mem, ops::Range, rc::Rc};
@@ -23,6 +24,7 @@ pub use self::{
     callbacks::JoinedText,
     changes::ListPart,
     integer::{OptionalInteger, is_at_least, is_at_most, is_greater, is_less},
+    local::Local,
     view::Elements,
 };
 
@@ -1327,26 +1329,37 @@ impl<L: List> Instance<L> {
         separator: &(impl Separator + ?Sized),
         text_of: impl Fn(&L::Element) -> Completion<Option<JsString>>,
     ) -> Completion<JsString> {
-        let length = self.length();
-        // Holes past the elements that are stored can be many.
-        let expected = self.elements().borrow().dense.len() * (separator.length() + 4);
-        let mut text = StringBuilder::with_capacity(expected);
-        let mut total = 0;
-        for index in 0..length {
-            if index > 0 {
-                separator.add_to(&mut text);
-                total += separator.length();
-            }
-            // `toString` can change the list.
-            let value = self.at(f64::from(index));
-            if let Some(shown) = text_of(&value)? {
-                total += shown.len();
-                text.push(&shown);
-            }
-            check_length(total)?;
-        }
-        Ok(text.finish())
+        let stored = self.elements().borrow().dense.len();
+        let at = |index| self.at(f64::from(index));
+        join_all((self.length(), stored), at, separator, text_of)
     }
+}
+
+/// The text of a list's elements, which `at` reads, with separators in between. The list has a
+/// length, and stores some elements next to each other.
+fn join_all<T>(
+    (length, stored): (u32, usize),
+    at: impl Fn(u32) -> T,
+    separator: &(impl Separator + ?Sized),
+    text_of: impl Fn(&T) -> Completion<Option<JsString>>,
+) -> Completion<JsString> {
+    // Holes past the elements that are stored can be many.
+    let mut text = StringBuilder::with_capacity(stored * (separator.length() + 4));
+    let mut total = 0;
+    for index in 0..length {
+        if index > 0 {
+            separator.add_to(&mut text);
+            total += separator.length();
+        }
+        // `toString` can change the list.
+        let value = at(index);
+        if let Some(shown) = text_of(&value)? {
+            total += shown.len();
+            text.push(&shown);
+        }
+        check_length(total)?;
+    }
+    Ok(text.finish())
 }
 
 /// What the module does with a list that can be `null` or `undefined`.

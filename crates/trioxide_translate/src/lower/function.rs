@@ -539,7 +539,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     && ty.is_nullable
                 {
                     if !is_left {
-                        run.push_str("Ok(js::Nullable::UNDEFINED)");
+                        let _ = write!(run, "Ok({}::UNDEFINED)", ty.of.nullable());
                     }
                 } else if matches!(self.body.returns, Type::Mixed(_)) {
                     if !is_left {
@@ -1191,7 +1191,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
                 (Type::Mixed(to), Type::Mixed(from)) if to == from => argument.by_ref(),
                 (Type::BuiltIn(to), Type::BuiltIn(from)) if to == from => argument.own_ref(),
-                (Type::Instance(to), Type::Instance(_)) if argument.kind != Kind::Owned => {
+                (Type::Instance(to), Type::Instance(_))
+                    if argument.kind != Kind::Owned && !(to.is_nullable && to.of.is_small()) =>
+                {
                     let convert = if to.is_nullable {
                         "as_nullable"
                     } else {
