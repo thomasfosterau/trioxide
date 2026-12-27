@@ -201,8 +201,9 @@ fn is_only_awaited(
         })
 }
 
-/// The `Promise` and the only argument of a `Promise.all(…)`.
-fn given_to_all<'e, 'a>(
+/// The `Promise` and the only argument of a `Promise.all(…)`. If that is a variable, then this is no
+/// such thing.
+pub fn given_to_all<'e, 'a>(
     call: &'e CallExpression<'a>,
 ) -> Option<(&'e IdentifierReference<'a>, &'e Expression<'a>)> {
     let Expression::StaticMemberExpression(member) = &call.callee else {
@@ -235,7 +236,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// The functions that a call can run, if any of them is async.
-    fn async_functions(&self, it: &CallExpression<'a>) -> Option<Vec<FunctionPlace>> {
+    pub(super) fn async_functions(&self, it: &CallExpression<'a>) -> Option<Vec<FunctionPlace>> {
         let functions = match self.methods(it) {
             Some(targets) => {
                 let places = targets.iter().map(|it| self.place(it.owner, it.function));
@@ -380,10 +381,12 @@ impl<'a> Walker<'_, '_, 'a> {
         kind.is_some_and(|it| self.settles(it))
     }
 
-    /// Something sees the promise that a call makes, if it does. What that is for is then any
-    /// value.
-    pub(super) fn hand_out_result(&mut self, it: &CallExpression<'a>) {
-        if self.is_checking
+    /// Something sees the promise that a call makes, if it does. If that has to be an object, then
+    /// what it is for is any value.
+    pub(super) fn make_promise(&mut self, it: &CallExpression<'a>) {
+        if let Some(kind) = self.promise_of(it) {
+            self.walk_promise(it, kind);
+        } else if self.is_checking
             && let Some(result) = self.async_result(it)
         {
             self.hand_out(result);
@@ -423,7 +426,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Whether what a call of a method runs depends on the instance.
-    fn is_dispatched(&self, it: &CallExpression<'a>) -> bool {
+    pub(super) fn is_dispatched(&self, it: &CallExpression<'a>) -> bool {
         let Some(targets) = self.methods(it) else {
             return false;
         };
@@ -518,7 +521,7 @@ impl<'a> Walker<'_, '_, 'a> {
                     .any(|it| candidates[it].field(key).is_some() || candidates[it].has_code(key));
         }
         let is_then = |name: &usize| self.literals.names[*name] == "then";
-        self.form(class) == Form::Record
+        matches!(self.form(class), Form::Record | Form::Promise)
             || self
                 .names(class)
                 .is_some_and(|names| names.iter().any(is_then))

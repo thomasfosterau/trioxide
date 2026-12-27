@@ -450,6 +450,11 @@ pub(crate) fn is_pending(promise: &Object) -> bool {
     matches!(&*slots(promise).state.borrow(), State::Pending(_))
 }
 
+/// Whether a promise is rejected.
+pub(crate) fn is_rejected(promise: &Object) -> bool {
+    matches!(&*slots(promise).state.borrow(), State::Rejected(_))
+}
+
 fn settle(promise: &Object, outcome: Completion) {
     hooks::tell_settled(promise);
     let slots = slots(promise);

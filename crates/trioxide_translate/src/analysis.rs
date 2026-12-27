@@ -5015,14 +5015,18 @@ impl Analysis {
                     function.returns != Type::Any && function.returns.structure().is_none()
                 })
                 .map(|(id, function)| {
+                    let value = |it: &Expression<'_>| {
+                        let ty = self.type_of(scoping, it);
+                        // An async function waits for a promise that it returns.
+                        let promised = self.promised(ty).filter(|_| function.is_async);
+                        promised.unwrap_or(ty)
+                    };
                     let ty = |node: &NodeId| match nodes.kind(*node) {
-                        AstKind::ReturnStatement(statement) => statement
-                            .argument
-                            .as_ref()
-                            .map_or(Type::Undefined, |it| self.type_of(scoping, it)),
+                        AstKind::ReturnStatement(statement) => {
+                            statement.argument.as_ref().map_or(Type::Undefined, value)
+                        }
                         AstKind::ArrowFunctionExpression(it) => {
-                            let value = it.body.as_expression();
-                            value.map_or(Type::Any, |it| self.type_of(scoping, it))
+                            it.body.as_expression().map_or(Type::Any, value)
                         }
                         _ => Type::Any,
                     };
@@ -5383,7 +5387,7 @@ impl Analysis {
     /// Whether this is the function given to `map` in such an `await`.
     pub fn gives_tasks(&self, function: &Expression<'_>) -> bool {
         structs::Maker::of(function).is_some_and(|it| match it {
-            structs::Maker::Call(it) => self.is_joined(it.node_id.get()),
+            structs::Maker::Call(it) => self.gives_task(it.node_id.get()),
             structs::Maker::Function(it) => self
                 .direct
                 .get(&it.node_id.get())
@@ -5395,6 +5399,12 @@ impl Analysis {
     pub fn is_joined(&self, call: NodeId) -> bool {
         let is_kept = self.together.contains(&call) && !self.dispatches.contains_key(&call);
         (is_kept || self.structs.forwarded.contains(&call)) && self.is_async_call(call)
+            || self.structs.promises.contains_key(&call)
+    }
+
+    /// The same, unless the promise is a value of the program.
+    pub fn gives_task(&self, call: NodeId) -> bool {
+        self.is_joined(call) && !self.structs.promises.contains_key(&call)
     }
 
     /// Whether a call calls an async function directly.
@@ -5495,6 +5505,7 @@ impl Analysis {
                     let function = self.called_function(call);
                     function.map_or(Type::Any, |(returns, _)| returns)
                 }
+                None if let Some(result) = self.promised(ty(&it.argument)) => result,
                 // Awaiting a primitive value gives that.
                 None => match ty(&it.argument) {
                     Type::Instance(_) | Type::Mixed(_) => Type::Any,
@@ -5525,6 +5536,26 @@ impl Analysis {
             }
             _ => Type::Any,
         }
+    }
+
+    /// The type of what awaiting a promise without an object gives, if `ty` is that of one.
+    pub fn promised(&self, ty: Type) -> Option<Type> {
+        let Type::Instance(ty) = ty else {
+            return None;
+        };
+        let promise = &self.structs.all[ty.of.0];
+        let result = promise.fields.first().map(|it| it.ty);
+        let result = result.filter(|_| promise.form == Form::Promise)?;
+        Some(match result {
+            Type::Unknown => Type::Unknown,
+            Type::Instance(result) => Type::Instance(InstanceType {
+                is_nullable: result.is_nullable || ty.is_nullable,
+                ..result
+            }),
+            Type::Undefined => Type::Any,
+            _ if ty.is_nullable => Type::Any,
+            result => result,
+        })
     }
 
     /// The type of what a call returns.

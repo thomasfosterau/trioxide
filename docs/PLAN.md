@@ -1510,6 +1510,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   is a task that settles with its last element (`Task::all`). Where something else than an `await`
   gets the promise, an object follows the task without a job in between (`Task::object`).
   The collector sees what a settled task still holds through `js::reports!` (`Task::tracing`).
+  Promises that programs keep in variables, fields, lists and `Map`s, or that several `return`s give,
+  are of a kind, as what object literals make is (`structs/promised.rs`, `Form::Promise`). If the
+  program only awaits and compares those of a kind, also with `Promise.all(list)`, then each is a
+  `js::Promised<T>`, the same as a task but shared. `Promise.resolve(value)` makes one too. Anything
+  else, such as `.then(…)`, gives the kind up, and its promises are objects.
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - The function in `new Promise((resolve, reject) => …)` is a Rust closure (`js::promise_with`,

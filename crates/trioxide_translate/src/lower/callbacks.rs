@@ -352,7 +352,7 @@ impl<'a> Lowerer<'_, 'a> {
                     self.closure_body(&body.statements, out);
                 }
                 body if let Expression::CallExpression(call) = body.to_expression()
-                    && self.module.analysis.is_joined(call.node_id.get()) =>
+                    && self.module.analysis.gives_task(call.node_id.get()) =>
                 {
                     task = Some(self.expression(body.to_expression()));
                 }
@@ -444,7 +444,12 @@ impl<'a> Lowerer<'_, 'a> {
                     self.consumed.truncate(consumed);
                     return code;
                 }
-                let value = self.expression(value);
+                let value =
+                    if self.body.is_async && !self.body.is_generator && !self.is_in_boundary() {
+                        self.late_value(value)
+                    } else {
+                        self.expression(value)
+                    };
                 self.consumed.truncate(consumed);
                 if !self.is_in_boundary() {
                     value.represented_as(self.body.returns)

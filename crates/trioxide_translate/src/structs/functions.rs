@@ -354,6 +354,9 @@ impl<'a> Walker<'_, '_, 'a> {
             }
         }
         self.join(Slot::Field(self.kind(kind), RETURNS), result);
+        if settles {
+            self.give_promise_of(kind, place);
+        }
         let kind = self.kind(kind);
         if settles && !self.fits(result, self.returned_by(kind)) {
             // It hands out what it returns, as that is any value for its callers.

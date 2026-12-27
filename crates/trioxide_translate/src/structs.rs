@@ -42,6 +42,7 @@ mod kept;
 mod named_writes;
 mod narrowing;
 mod opened;
+mod promised;
 mod split;
 mod units;
 
@@ -79,7 +80,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_types::Written;
 
 pub use self::{
-    awaiting::{Maker, MappedAll, all_of, awaited_all, awaited_call, held},
+    awaiting::{Maker, MappedAll, all_of, awaited_all, awaited_call, given_to_all, held},
     claims::{Claim, Uses},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, from_entries, is_bare_object, match_call,
@@ -93,6 +94,7 @@ pub use self::{
         implied_call, implied_call_at, symbol_function, symbol_in_errors, symbol_key, symbol_name,
     },
     narrowing::Narrowing,
+    promised::MadePromise,
     split::{Splits, property_name},
 };
 use self::{
@@ -440,6 +442,8 @@ pub enum Form {
     Set,
     /// What function expressions make. The fields are for what it returns and is passed.
     Function,
+    /// What calls of async functions make. The field is for what that returns.
+    Promise,
 }
 
 /// The methods of `Map`s and `Set`s, except for those that make iterators.
@@ -498,7 +502,12 @@ impl Items {
             Form::List => Some(Self::Elements),
             Form::Map => Some(Self::Entries),
             Form::Set => Some(Self::Keys),
-            Form::Class | Form::Object | Form::Tuple | Form::Record | Form::Function => None,
+            Form::Class
+            | Form::Object
+            | Form::Tuple
+            | Form::Record
+            | Form::Function
+            | Form::Promise => None,
         }
     }
 
@@ -1060,6 +1069,8 @@ pub struct Structs {
     pub plain: FxHashSet<NodeId>,
     /// The calls of kinds of functions whose calls all [give promises](Struct::settles).
     pub settling: FxHashMap<NodeId, StructId>,
+    /// The calls that make a promise without an object, with its kind.
+    pub promises: FxHashMap<NodeId, StructId>,
     /// Those whose promise is what a function of such a kind returns.
     pub forwarded: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
@@ -2562,6 +2573,9 @@ impl<'a> State<'a> {
             literals.module = module;
             literals.add_functions(context.modules[module].direct);
             literals.set_passing(context.modules[module].direct);
+            if !context.changes.promises {
+                literals.add_promises(context.modules[module].direct);
+            }
         }
         if !used_this && literals.uses_this.contains(&true) {
             for module in &context.modules {
@@ -2753,6 +2767,12 @@ struct Literals<'a> {
     plain: Vec<bool>,
     /// The calls whose value is all that a function without an object returns, with that function.
     forwards: FxHashMap<FunctionPlace, NodeId>,
+    /// The literals that stand for the promises that functions return.
+    promises: FxHashMap<FunctionPlace, usize>,
+    /// The same by the literal of a function that is a value.
+    promise_of: FxHashMap<usize, usize>,
+    /// The same by the calls of functions of `Promise`.
+    made_promises: FxHashMap<FunctionPlace, usize>,
     /// How the program can get methods to other objects, if it has functions that use `this`.
     borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
@@ -3024,6 +3044,7 @@ impl<'a> Visit<'a> for Literals<'a> {
         } else if let Some((_, declared)) = json_parse(it) {
             self.add_parsed(it.node_id.get(), declared);
         }
+        self.add_made_promise(it);
         walk::walk_call_expression(self, it);
     }
 
@@ -3376,6 +3397,8 @@ struct Walker<'w, 'c, 'a> {
     functions: Vec<FunctionPlace>,
     /// The calls of kinds of functions that return promises, with those.
     settling: Vec<(FunctionPlace, usize)>,
+    /// The calls that make promises of a kind, with that.
+    promised: Vec<(FunctionPlace, usize)>,
     /// Those that use `this`, with the kind of literal that it is.
     receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
@@ -3549,6 +3572,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             callees: FxHashSet::default(),
             functions: Vec::new(),
             settling: Vec::new(),
+            promised: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
@@ -4481,6 +4505,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if !self.has_changed && !self.has_widened && self.fills_functions {
             self.fill_functions();
+            self.fill_promises();
         }
         self.has_changed || self.has_widened
     }
@@ -4589,7 +4614,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// What holds the elements, keys and values of a kind of list or collection.
     fn item_slots(&self, kind: usize) -> Vec<Slot> {
         match self.form(kind) {
-            Form::Class | Form::Object | Form::Tuple | Form::Function => Vec::new(),
+            Form::Class | Form::Object | Form::Tuple | Form::Function | Form::Promise => Vec::new(),
             Form::List => vec![Slot::Element(kind)],
             Form::Map | Form::Record => vec![Slot::Key(kind), Slot::Element(kind)],
             Form::Set => vec![Slot::Key(kind)],
@@ -5087,6 +5112,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             found[module].0.functions.insert(function);
         }
         self.finish_settling(&ids, found);
+        self.finish_promises(&ids, found);
         for &((module, function), of) in &self.receivers {
             let of = ids[&self.kind(of)];
             found[module].0.receivers.insert(function, of);
@@ -5257,6 +5283,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 field(&self.literals.field_name(name), slot, Type::Unknown)
             };
             names.iter().map(property).collect()
+        } else if form == Form::Promise {
+            vec![field("", Slot::Field(kind, 0), Type::Unknown)]
         } else if form == Form::Function {
             let slots = self.function_slots(kind);
             slots.map(|slot| field("", slot, Type::Unknown)).collect()
@@ -6418,6 +6446,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 // Awaiting a primitive value gives that.
                 let ty = self.ty(&it.argument);
+                if let Some(result) = self.awaited_promise(ty) {
+                    return result;
+                }
                 let is_primitive = ty.class.is_none() && !ty.others.has(Kinds::UNKNOWN);
                 if is_primitive { ty } else { Ty::OTHER }
             }
@@ -6605,8 +6636,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(node) = made.or_else(|| Some(self.late_mapped_all(it)?.node_id.get())) {
             return self.made(node).map_or(Ty::MADE, Ty::instance);
         }
+        if let Some(ty) = self.ty_of_made_promise(it) {
+            return ty;
+        }
         if self.async_result(it).is_some() {
-            return self.joined_result(it).unwrap_or(Ty::OTHER);
+            return self.joined_result(it).unwrap_or_else(|| {
+                let promise = self.promise_of(it);
+                promise.map_or(Ty::OTHER, Ty::instance)
+            });
         }
         if let Some(targets) = self.methods(it) {
             let property = self.property(&it.callee);
@@ -6888,8 +6925,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::CallExpression(it) if let Some(result) = self.joined_result(it) => {
                 self.walk_awaited(it, result);
             }
+            Expression::CallExpression(it) if self.walk_made_promise(it) => {}
             Expression::CallExpression(it) => {
-                self.hand_out_result(it);
+                self.make_promise(it);
                 self.note_frozen(it);
                 let outer = self.note_given(it);
                 self.walk_call(it);
@@ -6909,6 +6947,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             // Going through the call did all there is.
             Expression::AwaitExpression(it) if self.held_result(&it.argument).is_some() => {}
+            Expression::AwaitExpression(it)
+                if let Some(result) = self.awaited_promise(self.ty(&it.argument)) =>
+            {
+                self.walk_promised(&it.argument, result);
+            }
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
@@ -6920,7 +6963,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ChainElement::PrivateFieldExpression(it) => self.walk_private(it),
                 ChainElement::ComputedMemberExpression(it) => self.walk_element(it),
                 ChainElement::CallExpression(it) => {
-                    self.hand_out_result(it);
+                    self.make_promise(it);
                     self.walk_call(it);
                 }
                 ChainElement::TSNonNullExpression(_) => walk::walk_expression(self, expression),
@@ -8237,6 +8280,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             !self.is_guarded || direct.is_some_and(Direct::keeps_result)
         });
         match (function, argument) {
+            (Some(function), Some(argument))
+                if !self.is_guarded
+                    && self.direct(function).is_some_and(Direct::is_async)
+                    && let Some(result) = self.awaited_promise(self.ty(argument)) =>
+            {
+                // It waits for the promise.
+                self.widen(Slot::Result(function), result);
+                self.walk_promised(argument, result);
+                self.check_fits(result, Slot::Result(function), true);
+            }
             (Some(function), Some(argument)) => self.flow(argument, Slot::Result(function)),
             (Some(function), None) => self.join(Slot::Result(function), Ty::UNDEFINED),
             (None, argument) => {
@@ -9679,7 +9732,9 @@ pub fn find_cycles(structs: &mut [Struct]) {
         .map(|it| {
             // What a function holds is what it captured, and objects that stand for instances can
             // have other properties.
-            let holds_any = it.form == Form::Function || it.is_opened || it.has_captures;
+            let holds_any = matches!(it.form, Form::Function | Form::Promise)
+                || it.is_opened
+                || it.has_captures;
             let any = holds_any.then_some(values);
             it.fields.iter().filter_map(target).chain(any).collect()
         })
@@ -9703,7 +9758,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
     // From where to where something leads that can change, if that is part of a cycle of kinds.
     let mut changing = Vec::new();
     for (from, targets) in targets.iter().enumerate() {
-        let of = structs.get(from).filter(|it| it.form != Form::Function);
+        let of = structs.get(from);
+        let of = of.filter(|it| !matches!(it.form, Form::Function | Form::Promise));
         let changes = |to: &usize| {
             of.is_none_or(|it| {
                 let mut fields = it.fields.iter();
@@ -9721,8 +9777,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let are_cyclic: Vec<bool> = (0..structs.len()).map(is_in_cycle).collect();
     for (index, it) in structs.iter_mut().enumerate() {
         // The object that stands for an instance refers to it, and it can refer to that.
-        it.is_cyclic = are_cyclic[index] || it.is_opened;
-        if it.form == Form::Function {
+        it.is_cyclic = are_cyclic[index] || it.is_opened || it.form == Form::Promise;
+        if matches!(it.form, Form::Function | Form::Promise) {
             continue;
         }
         for field in &mut it.fields {

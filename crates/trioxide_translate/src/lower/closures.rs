@@ -333,20 +333,25 @@ impl<'a> Lowerer<'_, 'a> {
             }
             _ => self.passed_task(value),
         };
-        let from = match task.ty {
+        format!("{name}::task({}{})", task.code, self.turned(task.ty, ty))
+    }
+
+    /// Code after that for a `js::Task` for something of type `from`, which makes it one for what is
+    /// of type `ty`.
+    pub(super) fn turned(&self, from: Type, ty: Type) -> String {
+        let from = match from {
             Type::Unknown | Type::Undefined => Type::Any,
             ty => ty,
         };
         let value = returned(from, "value".to_owned());
-        let turn = match ty {
+        match ty {
             _ if from == ty => String::new(),
             Type::Any => format!(".turned_any(|value| Ok({}))", value.handed().owned()),
             ty => {
                 let value = value.represented_as(ty);
                 format!(".turned(|value| Ok({value})){}", self.tracing(ty))
             }
-        };
-        format!("{name}::task({}{turn})", task.code)
+        }
     }
 
     /// The Rust type of a parameter whose functions stay on the stack: one of its own for each
