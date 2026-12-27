@@ -1,10 +1,11 @@
-//! The classes and functions of a program that have type parameters, or no types at all.
+//! The classes and functions of a program that have type parameters, take values of any type, or
+//! have no types at all.
 
 use oxc_allocator::Allocator;
 use oxc_ast::StaticPropertyName;
 use oxc_ast::ast::{
     Class, Expression, FormalParameters, Function, MethodDefinition, PropertyDefinition,
-    VariableDeclarator,
+    TSAnyKeyword, TSType, TSUnknownKeyword, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -49,7 +50,33 @@ impl Finder {
     }
 
     fn takes_any(&self, it: &FormalParameters<'_>) -> bool {
-        self.is_untyped && it.parameters_count() > 0
+        if self.is_untyped {
+            return it.parameters_count() > 0;
+        }
+        let mut parameters = it.items.iter();
+        parameters.any(|it| {
+            let ty = it.type_annotation.as_ref();
+            ty.is_some_and(|it| has_any(&it.type_annotation))
+        })
+    }
+}
+
+/// Whether a type has `any` or `unknown` in it.
+pub(crate) fn has_any(it: &TSType<'_>) -> bool {
+    let mut finder = AnyFinder(false);
+    finder.visit_ts_type(it);
+    finder.0
+}
+
+struct AnyFinder(bool);
+
+impl<'a> Visit<'a> for AnyFinder {
+    fn visit_ts_any_keyword(&mut self, _: &TSAnyKeyword) {
+        self.0 = true;
+    }
+
+    fn visit_ts_unknown_keyword(&mut self, _: &TSUnknownKeyword) {
+        self.0 = true;
     }
 }
 

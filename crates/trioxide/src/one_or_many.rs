@@ -1,5 +1,5 @@
-//! A copy of functions that take one value or an array of them for each of both, and of methods that
-//! take the name of a property for each name.
+//! A copy of functions that take one value or an array of them for each of both, of methods that
+//! take the name of a property for each name, and of functions that take anything for each type.
 //!
 //! ```ts
 //! add(items: Item | Item[]) {
@@ -23,11 +23,20 @@
 //! `this.listeners["move"]`. So the listeners of each event keep the type of theirs. That is only
 //! done if all calls say a name.
 //!
+//! ```ts
+//! send(data: unknown) {
+//!     this.body = JSON.stringify(data);
+//! }
+//! ```
+//!
+//! `reply.send(orders)` and `reply.send(user)` call a copy each, `send$array_t0` and
+//! `send$array_t1`. Otherwise `data` could be either, and all orders and users would be objects.
+//!
 //! A function that only passes a parameter on to such a function is copied too.
 //!
 //! A method is only copied if no other object can stand in for one of its class.
 
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use oxc_allocator::Allocator;
 use oxc_ast::{
@@ -51,24 +60,28 @@ use trioxide_common::ModuleId;
 use trioxide_project::{ImportTarget, Module};
 use trioxide_types::{ClassId, Type, TypeOracle};
 
+use crate::generics::has_any;
 use crate::text_edits::{Edit, apply};
 
 /// What separates the name of a function from what its copy is for: `l` for an array and `o` for
-/// anything else, for each parameter that is tested, `n` and its length before a name, or `_` if
-/// that isn't known.
+/// anything else, for each parameter that is tested, `n` and its length before a name, `t` before
+/// the number of a type, or `_` if that isn't known.
 const COPY: &str = "$array_";
 
 /// How many names a method can be copied for. More are probably no events.
 const MOST_NAMES: usize = 24;
+
+/// How many types a function can be copied for.
+const MOST_TYPES: usize = 24;
 
 /// How large all copies can be together.
 const MOST_TEXT: usize = 200_000;
 
 /// The sources of the modules that change, by their places.
 pub(crate) fn split(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usize, String)> {
+    let words = ["isArray", "keyof", "unknown", "any"];
     let is_known = modules.iter().any(|it| {
-        it.source_type.is_typescript()
-            && (it.source.contains("isArray") || it.source.contains("keyof"))
+        it.source_type.is_typescript() && words.iter().any(|word| it.source.contains(word))
     });
     if !is_known || modules.iter().any(|it| it.source.contains(COPY)) {
         return Vec::new();
@@ -78,7 +91,17 @@ pub(crate) fn split(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usi
         program.read(place, module);
     }
     program.leave_out();
-    program.plan(oracle, modules)
+    let calls = program.resolve(oracle, modules);
+    program.leave_out_names(&calls);
+    program
+        .plan(oracle, modules, &calls)
+        .or_else(|| {
+            // Without copies for types they may be small enough.
+            let parameters = program.tested.iter_mut().flat_map(|it| &mut it.parameters);
+            parameters.for_each(|it| it.is_loose = false);
+            program.plan(oracle, modules, &calls)
+        })
+        .unwrap_or_default()
 }
 
 /// Where the name of a function or class is declared.
@@ -112,6 +135,8 @@ struct Parameter {
     /// a property.
     is_tested: bool,
     is_name: bool,
+    /// Whether it is declared to be or hold anything.
+    is_loose: bool,
 }
 
 /// A call of something with a name.
@@ -130,6 +155,8 @@ enum Kind {
     Array,
     Other,
     Name(String),
+    /// One of [`Program::types`].
+    Type(usize),
     Unknown,
 }
 
@@ -139,6 +166,7 @@ impl std::fmt::Display for Kind {
             Self::Array => f.write_str("l"),
             Self::Other => f.write_str("o"),
             Self::Name(name) => write!(f, "n{}{name}", name.len()),
+            Self::Type(number) => write!(f, "t{number}"),
             Self::Unknown => f.write_str("_"),
         }
     }
@@ -155,13 +183,14 @@ fn suffix(kinds: &[Kind]) -> String {
 
 impl Parameter {
     fn matters(&self) -> bool {
-        self.is_tested || self.is_name
+        self.is_tested || self.is_name || self.is_loose
     }
 }
 
 #[derive(Debug, Clone)]
 enum Passed {
-    Array,
+    /// An array literal.
+    Array(Span),
     /// A String that could be the name of a variable.
     Name(String),
     /// It is or comes after `...values`.
@@ -196,6 +225,8 @@ struct Program {
     namespaces: Vec<(usize, Span)>,
     /// `export * from "…"`.
     stars: Vec<(usize, Span)>,
+    /// The types that functions have copies for.
+    types: RefCell<Vec<Type>>,
 }
 
 impl Program {
@@ -363,7 +394,7 @@ impl Program {
                 for (call, callee) in &found {
                     let call = &self.calls[*call];
                     let parameters = self.tested[*callee].parameters.iter();
-                    for it in parameters.filter(|it| it.matters()) {
+                    for it in parameters.filter(|it| it.is_tested || it.is_name) {
                         if let Some(Passed::At(_, Some(symbol))) = call.arguments.get(it.index) {
                             *passed.entry((call.place, *symbol)).or_default() |= it.is_tested;
                         }
@@ -377,7 +408,7 @@ impl Program {
                                 it.is_tested = true;
                                 it.is_name = false;
                             }
-                            Some(false) if !it.matters() => it.is_name = true,
+                            Some(false) if !it.is_tested && !it.is_name => it.is_name = true,
                             _ => continue,
                         }
                         has_more = true;
@@ -427,6 +458,30 @@ impl Program {
         }
     }
 
+    /// The number of a type that objects have, if a copy for it is of use.
+    fn number(&self, ty: &Type) -> Option<usize> {
+        let ty = match ty {
+            Type::Union(all) => {
+                let is_there = |it: &&Type| !matches!(it, Type::Null | Type::Undefined);
+                let mut all = all.iter().filter(is_there);
+                all.next().filter(|_| all.next().is_none())?
+            }
+            ty => ty,
+        };
+        if !matches!(
+            ty,
+            Type::Array(_) | Type::Tuple(_) | Type::Object(_) | Type::Instance(_)
+        ) {
+            return None;
+        }
+        let mut types = self.types.borrow_mut();
+        let known = types.iter().position(|it| it == ty);
+        Some(known.unwrap_or_else(|| {
+            types.push(ty.clone());
+            types.len() - 1
+        }))
+    }
+
     /// What a call passes for each parameter that matters, where `known` says it for variables.
     fn kind(
         &self,
@@ -450,14 +505,34 @@ impl Program {
                 });
                 continue;
             }
+            if !it.is_tested {
+                let (span, symbol) = match passed {
+                    Some(Passed::At(span, symbol)) => (span, *symbol),
+                    Some(Passed::Array(span)) => (span, None),
+                    _ => {
+                        kinds.push(Kind::Unknown);
+                        continue;
+                    }
+                };
+                let known = symbol.and_then(|it| known.get(&it));
+                let number = |ty: Type| self.number(&ty).map(Kind::Type);
+                let found = known.cloned();
+                let found = found.or_else(|| oracle.type_at(module, *span).and_then(number));
+                kinds.push(found.unwrap_or(Kind::Unknown));
+                continue;
+            }
             let is_array = match passed {
-                Some(Passed::Array) => Some(true),
+                Some(Passed::Array(_)) => Some(true),
                 Some(Passed::Name(_)) => Some(false),
                 Some(Passed::At(span, symbol)) => {
                     let ty = oracle.type_at(module, *span);
                     let is_array = ty.and_then(|it| self.is_array(oracle, &it));
                     let known = symbol.and_then(|it| known.get(&it));
-                    is_array.or(known.map(|it| *it == Kind::Array))
+                    let known = known.and_then(|it| match it {
+                        Kind::Type(number) => self.is_array(oracle, &self.types.borrow()[*number]),
+                        it => Some(*it == Kind::Array),
+                    });
+                    is_array.or(known)
                 }
                 None if call
                     .arguments
@@ -507,13 +582,17 @@ impl Program {
             || !self.namespaces.is_empty() && self.stars.iter().any(leads_to)
     }
 
-    fn plan(&mut self, oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usize, String)> {
-        let calls = self.resolve(oracle, modules);
-        self.leave_out_names(&calls);
+    /// The sources of the modules that change, unless the copies are too large.
+    fn plan(
+        &self,
+        oracle: &mut dyn TypeOracle,
+        modules: &[Module],
+        calls: &[(usize, usize)],
+    ) -> Option<Vec<(usize, String)>> {
         let mut plan = Plan::default();
         // What the calls become, in the program and in the copies that say nothing else of them.
         let mut plain: Vec<(usize, Edit)> = Vec::new();
-        for &(index, callee) in &calls {
+        for &(index, callee) in calls {
             let call = &self.calls[index];
             let module = modules[call.place].id;
             if let Some(kind) = self.kind(oracle, module, call, callee, &FxHashMap::default())
@@ -534,7 +613,7 @@ impl Program {
             let tested = &self.tested[function];
             size += tested.whole.size() as usize;
             if size > MOST_TEXT {
-                return Vec::new();
+                return None;
             }
             let is_inside =
                 |it: &Call| it.place == tested.place && tested.whole.contains_inclusive(it.callee);
@@ -549,7 +628,7 @@ impl Program {
                 .iter()
                 .map(|(it, kind)| (it.symbol, (*kind).clone()))
                 .collect();
-            for &(index, callee) in &calls {
+            for &(index, callee) in calls {
                 let call = &self.calls[index];
                 if is_inside(call)
                     && let Some(kind) =
@@ -567,6 +646,9 @@ impl Program {
                         span: *it,
                         text: format!("\"{name}\""),
                     }));
+                    continue;
+                }
+                if let Kind::Type(_) = kind {
                     continue;
                 }
                 let (utility, test) = if *kind == Kind::Array {
@@ -603,7 +685,7 @@ impl Program {
             let whole = Span::new(0, u32::try_from(source.len()).unwrap_or(u32::MAX));
             (place, apply(source, whole, edits))
         });
-        changed.collect()
+        Some(changed.collect())
     }
 }
 
@@ -630,6 +712,13 @@ impl Plan {
         kinds: &[Kind],
     ) -> Option<Edit> {
         let copy = (callee, kinds.to_vec());
+        let is_of_type = kinds.iter().any(|it| matches!(it, Kind::Type(_)));
+        if is_of_type && !self.copies.contains(&copy) {
+            let count = self.copies.iter().filter(|it| it.0 == callee).count();
+            if count >= MOST_TYPES {
+                return None;
+            }
+        }
         let suffix = suffix(kinds);
         if program.tested[callee].place != call.place && !call.is_method {
             let specifier = program.import(modules, call, callee)?;
@@ -820,6 +909,7 @@ impl Reader<'_, '_> {
                     names: Vec::new(),
                     is_tested: false,
                     is_name: false,
+                    is_loose: ty.is_some_and(|it| has_any(&it.type_annotation)),
                 });
             }
         }
@@ -1066,7 +1156,7 @@ impl<'a> Visit<'a> for Reader<'_, '_> {
                 is_spread |= it.is_spread();
                 match it {
                     _ if is_spread => Passed::Unknown,
-                    Argument::ArrayExpression(_) => Passed::Array,
+                    Argument::ArrayExpression(it) => Passed::Array(it.span),
                     Argument::StringLiteral(it) => match it.value.as_str() {
                         Some(name) if can_be_name(name) => Passed::Name(name.to_owned()),
                         _ => Passed::At(it.span, None),
