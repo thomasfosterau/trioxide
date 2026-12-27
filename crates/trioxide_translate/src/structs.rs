@@ -1188,6 +1188,8 @@ pub struct Structs {
     pub exposed: FxHashSet<NodeId>,
     /// The Strings whose characters go to a list or `Set`, as in `[...text]`.
     pub characters: FxHashSet<NodeId>,
+    /// What gives a `Map` or `Set` its entries, of which nothing is known but how to go through it.
+    pub any_entries: FxHashSet<NodeId>,
     /// The functions that are values without objects.
     pub functions: FxHashSet<NodeId>,
     /// Those of them that nothing calls.
@@ -3619,6 +3621,8 @@ struct Walker<'w, 'c, 'a> {
     mapped: Vec<(usize, NodeId)>,
     /// See [`Structs::characters`].
     characters: Vec<(usize, NodeId)>,
+    /// See [`Structs::any_entries`].
+    any_entries: Vec<(usize, NodeId)>,
     /// The callees of calls of functions in fields.
     callees: FxHashSet<(usize, NodeId)>,
     /// Those that are values without objects.
@@ -3825,6 +3829,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             refused: Vec::new(),
             mapped: Vec::new(),
             characters: Vec::new(),
+            any_entries: Vec::new(),
             callees: FxHashSet::default(),
             functions: Vec::new(),
             uncalled: Vec::new(),
@@ -5480,6 +5485,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         for &(module, node) in &self.characters {
             found[module].0.characters.insert(node);
+        }
+        for &(module, node) in &self.any_entries {
+            found[module].0.any_entries.insert(node);
         }
         for &(module, function) in &self.functions {
             found[module].0.functions.insert(function);
@@ -7866,6 +7874,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     ) {
         match from {
             None => {}
+            Some(from) if self.gives_any_entries(from) => {
+                self.visit_expression(from);
+                self.join_any(Slot::Key(kind));
+                if form == Form::Map {
+                    self.join_any(Slot::Element(self.kind(kind)));
+                }
+                if self.is_checking {
+                    self.any_entries.push((self.module, from.node_id()));
+                }
+            }
             Some(from) if form == Form::Set => {
                 self.walk_items(node, from, Slot::Key(kind));
                 self.check_entries(from, kind);
@@ -7901,6 +7919,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if self.is_checking {
             self.check_items(self.kind(kind));
         }
+    }
+
+    /// Whether the constructor of a collection gets something that is no instance and that only the
+    /// runtime can go through.
+    fn gives_any_entries(&self, from: &Expression<'a>) -> bool {
+        self.ty(from).is_value() && !self.gives_characters(from) && self.iterated(from).is_none()
+    }
+
+    /// Any value goes to a slot.
+    fn join_any(&mut self, to: Slot) {
+        self.join(to, Ty::OTHER);
+        self.check_fits(Ty::OTHER, to, true);
     }
 
     /// Things of these types become the keys and values of a kind of `Map`.

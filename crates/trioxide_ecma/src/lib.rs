@@ -112,7 +112,7 @@ pub use self::{
         known_unboxed, unboxed,
     },
     builtins::{
-        collections::{map_delete, map_get, map_with},
+        collections::{map_delete, map_from, map_get, map_with, set_from},
         common::CommonMethod,
         direct::{
             call_has_own_property, count_object_names, has_own_property, is_object_of,

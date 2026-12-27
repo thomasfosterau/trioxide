@@ -4,9 +4,9 @@ use oxc_ast::{
     AstKind,
     ast::{
         ArrayExpressionElement, AssignmentTarget, AssignmentTargetMaybeDefault,
-        AssignmentTargetProperty, BinaryExpression, Class, ClassElement, Expression,
-        MemberExpression, ObjectMethodKind, ObjectPropertyKind, SimpleAssignmentTarget, Statement,
-        TemplateLiteral, UnaryExpression, UpdateExpression,
+        AssignmentTargetProperty, BinaryExpression, CallExpression, Class, ClassElement,
+        Expression, MemberExpression, ObjectMethodKind, ObjectPropertyKind, SimpleAssignmentTarget,
+        Statement, TemplateLiteral, UnaryExpression, UpdateExpression,
     },
 };
 use oxc_span::GetSpan;
@@ -96,6 +96,23 @@ impl Key {
     }
 }
 
+/// The value in a call that only says something about it: `trioxide` writes `trioxide$declared` and
+/// `trioxide$writes` into native programs, where the second argument is the value.
+fn marked<'e, 'a>(call: &'e CallExpression<'a>) -> Option<&'e Expression<'a>> {
+    let is_mark = ["trioxide$declared", "trioxide$writes"]
+        .iter()
+        .any(|name| call.callee.is_specific_id(*name));
+    is_mark.then(|| call.arguments.get(1)?.as_expression())?
+}
+
+/// An expression without parentheses and such calls around it.
+pub fn unmarked<'e, 'a>(expression: &'e Expression<'a>) -> &'e Expression<'a> {
+    match expression.without_parentheses() {
+        Expression::CallExpression(call) => marked(call).map_or(expression, unmarked),
+        expression => expression,
+    }
+}
+
 impl<'a> Cx<'_, '_, 'a> {
     /// Evaluates an expression and records its value.
     pub fn expr(&mut self, expression: &'a Expression<'a>) -> Val {
@@ -170,7 +187,13 @@ impl<'a> Cx<'_, '_, 'a> {
             Expression::AssignmentExpression(assign) => self.assignment(assign),
             Expression::UpdateExpression(update) => self.update(update),
             Expression::CallExpression(call) => {
-                let value = self.call(call);
+                let value = match marked(call) {
+                    Some(value) => {
+                        self.record_node(call.callee.node_id(), &Val::unknown());
+                        self.expr(value)
+                    }
+                    None => self.call(call),
+                };
                 self.or_declared(value, call.node_id.get(), call.span)
             }
             Expression::NewExpression(new) => {
@@ -1614,7 +1637,7 @@ impl<'a> Cx<'_, '_, 'a> {
 
     /// The value of a string literal, or of a `const` bound to one.
     pub fn constant_string(&self, expression: &Expression<'_>) -> Option<String> {
-        match expression.without_parentheses() {
+        match unmarked(expression) {
             Expression::StringLiteral(literal) => literal.value.as_str().map(str::to_owned),
             Expression::Identifier(ident) => {
                 let scoping = self.module.semantic.scoping();

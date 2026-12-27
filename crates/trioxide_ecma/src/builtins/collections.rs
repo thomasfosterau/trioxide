@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    Attributes, Call, Completion, Object, Symbol, Throw, Value,
+    Attributes, Call, Completion, Instance, Object, Symbol, Throw, Value,
     builtins::{
         Slots, callback, create_from_constructor, iterator, iterator::Items, object::group_by,
     },
@@ -19,7 +19,7 @@ use crate::{
     object::WeakObject,
     realm::{Intrinsics, intrinsics},
     same_value, same_value_zero, site,
-    table::{self, Position, TableKey},
+    table::{self, Collection, Position, TableKey},
     to_integer_or_infinity, to_number,
     trace::{Trace, Tracer},
 };
@@ -215,6 +215,39 @@ fn fill(collection: &Object, items: &Value, adder: &str, entries: bool) -> Compl
         }
     }
     Ok(this)
+}
+
+/// `new Set(items)` for a kind of `Set`. `convert` makes a key of what `items` gives.
+pub fn set_from<C: Collection<Value = ()>>(
+    items: &Value,
+    convert: impl Fn(Value) -> Completion<C::Key>,
+) -> Completion<Instance<C>> {
+    let table = crate::Table::default();
+    if !items.is_nullish() {
+        let mut iterator = get_iterator(items, "")?;
+        while let Some(value) = iterator.step_value()? {
+            let key = convert(value).map_err(|throw| iterator.close_after_throw(throw))?;
+            table.set(key, ());
+        }
+    }
+    Ok(Instance::new(C::holding(table)))
+}
+
+/// `new Map(items)` for a kind of `Map`. `convert` makes an entry of the first two elements of what
+/// `items` gives.
+pub fn map_from<C: Collection>(
+    items: &Value,
+    convert: impl Fn(Value, Value) -> Completion<(C::Key, C::Value)>,
+) -> Completion<Instance<C>> {
+    let table = crate::Table::default();
+    if !items.is_nullish() {
+        super::object::add_entries(items, |key, value| {
+            let (key, value) = convert(key, value)?;
+            table.set(key, value);
+            Ok(())
+        })?;
+    }
+    Ok(Instance::new(C::holding(table)))
 }
 
 pub(super) fn set_up(realm: &Intrinsics) {

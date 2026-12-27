@@ -1,0 +1,42 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/analysis/marked-keys
+input_file: tests/fixtures/analysis/marked-keys/input.ts
+---
+//- input.ts
+// What `trioxide` writes into native programs: the calls are their second argument.
+import "./marks.js";
+function siftDown(size) {
+	const heap = [];
+	for (let k = size; k > 0; k--) heap.push(k);
+	let i = 0;
+	for (;;) {
+		const child = 2 * i + 1;
+		if (child >= heap.length) break;
+		heap[trioxide$writes("#", i)] = heap[child];
+		i = child;
+	}
+	const counts = [
+		3,
+		1,
+		2
+	];
+	let sum = 0;
+	for (let j = 0; j < 3; j++) {
+		counts[trioxide$writes("#", j)] = j;
+		sum += counts[j];
+	}
+	return trioxide$declared("n", sum + heap[0], "trioxide$end");
+}
+export function main() {
+	console.log(siftDown(9), siftDown(2));
+}
+
+//- marks.ts
+// Native programs don't have these functions, as the compiler takes out the calls. The analysis
+// knows them too, so they are no functions of the program here.
+const second = new Function("_", "value", "return value");
+Object.assign(globalThis, {
+	trioxide$writes: second,
+	trioxide$declared: second
+});
