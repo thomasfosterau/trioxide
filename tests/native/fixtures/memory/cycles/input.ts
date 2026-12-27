@@ -8,6 +8,31 @@ class Tree {
   }
 }
 
+class Group {
+  members: Member[] = [];
+  first?: Member;
+}
+
+/** Its constructor gives it new instances before and after others refer to it. */
+class Member {
+  notes: Note[] = [];
+  own: Note;
+  last?: Note;
+  constructor(readonly group: Group, isKnown: boolean) {
+    const own = new Note();
+    // It refers to an older instance, which then gets it.
+    if (isKnown) own.about = this;
+    this.own = own;
+    if (isKnown) group.members.push(this);
+    this.last = new Note();
+    this.notes = [this.last];
+  }
+}
+
+class Note {
+  about?: Member;
+}
+
 const cycles: Record<string, () => object> = {
   objects() {
     const first: { next?: object } = {};
@@ -18,6 +43,31 @@ const cycles: Record<string, () => object> = {
     const root = new Tree();
     new Tree(new Tree(root));
     return root;
+  },
+  member() {
+    const member = new Member(new Group(), true);
+    return member.group;
+  },
+  'member of its own note'() {
+    const member = new Member(new Group(), false);
+    member.own.about = member;
+    return member;
+  },
+  'member of its last note'() {
+    const member = new Member(new Group(), true);
+    member.group.members.length = 0;
+    member.notes[0].about = member;
+    return member;
+  },
+  'member that its note knew first'() {
+    const member = new Member(new Group(), true);
+    member.group.members = [];
+    return member;
+  },
+  'first of a group'() {
+    const group = new Group();
+    group.first = new Member(group, false);
+    return group;
   },
   closure() {
     const self = { me: () => self };

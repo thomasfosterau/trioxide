@@ -48,8 +48,16 @@ macro_rules! sources {
 
 /// Each module: its name, its specifier and its source.
 const MODULES: &[Source] = sources![
-    "assert",
-    "assert/strict",
+    "assert" = assert::exports [
+        Assert AssertionError CallTracker deepEqual deepStrictEqual doesNotMatch doesNotReject doesNotThrow equal fail ifError match
+        notDeepEqual notDeepStrictEqual notEqual notStrictEqual ok partialDeepStrictEqual rejects
+        strict strictEqual throws
+    ],
+    "assert/strict" = assert::strict [
+        Assert AssertionError deepEqual deepStrictEqual doesNotMatch doesNotReject doesNotThrow equal fail ifError match
+        notDeepEqual notDeepStrictEqual notEqual notStrictEqual ok partialDeepStrictEqual rejects
+        strict strictEqual throws
+    ],
     "async_hooks",
     "buffer" = buffer::exports [
         Blob Buffer File INSPECT_MAX_BYTES SlowBuffer atob btoa constants isAscii isUtf8
@@ -77,8 +85,6 @@ const MODULES: &[Source] = sources![
     "https",
     "inspector",
     "inspector/promises",
-    "internal/assert/call_tracker",
-    "internal/assert/error",
     "internal/async_hooks",
     "internal/blob",
     "internal/blocklist",
@@ -110,7 +116,11 @@ const MODULES: &[Source] = sources![
     "internal/dns/errors",
     "internal/dns/lookup",
     "internal/dns/resolver",
-    "internal/errors",
+    "internal/errors" = errors::exports [
+        AbortError SystemError checkArray checkBoolean checkFunction checkInteger checkNumber
+        checkObject checkString codedError describeSystemError describedError fileError
+        invalidArgumentType invalidArgumentValue outOfRange received systemError
+    ],
     "internal/events/async_resource",
     "internal/fetch",
     "internal/fetch/body" ts,
@@ -215,19 +225,14 @@ const MODULES: &[Source] = sources![
     "internal/tls/roots",
     "internal/tls/server",
     "internal/tls/socket",
-    "internal/util/color_depth",
-    "internal/util/colors",
-    "internal/util/comparisons",
-    "internal/util/debuglog",
-    "internal/util/deprecate",
-    "internal/util/diff",
-    "internal/util/legacy",
-    "internal/util/mime",
-    "internal/util/parse_args",
-    "internal/util/parse_env",
-    "internal/util/style",
-    "internal/util/system_errors",
-    "internal/util/types",
+    "internal/util/color_depth" = util::color_depths [getColorDepth hasColors],
+    "internal/util/colors" = util::colors [hasColors palette],
+    "internal/util/comparisons" = util::comparisons [
+        isDeepEqual isDeepStrictEqual isPartialStrictEqual
+    ],
+    "internal/util/deprecate" = util::deprecates [deprecate],
+    "internal/util/parse_env" = util::parse_envs [parseEnv],
+    "internal/util/types" = util::types [types],
     "internal/v8/serdes",
     "internal/websocket",
     "internal/websocket/events",
@@ -240,7 +245,6 @@ const MODULES: &[Source] = sources![
     "internal/workers/fetch",
     "internal/workers/globals",
     "internal/workers/module",
-    "internal/workers/os",
     "internal/workers/process",
     "internal/x509",
     "internal/zlib/base",
@@ -254,7 +258,11 @@ const MODULES: &[Source] = sources![
         getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6
         setDefaultAutoSelectFamily setDefaultAutoSelectFamilyAttemptTimeout
     ],
-    "os",
+    "os" = os::exports [
+        EOL arch availableParallelism constants cpus devNull endianness freemem getPriority homedir
+        hostname loadavg machine networkInterfaces platform release setPriority tmpdir totalmem
+        type userInfo uptime version
+    ],
     "path" = path::exports [
         _makeLong basename delimiter dirname extname format isAbsolute join matchesGlob
         normalize parse posix relative resolve sep toNamespacedPath win32
@@ -290,8 +298,10 @@ const MODULES: &[Source] = sources![
     "sys",
     "test",
     "test/reporters",
-    "timers",
-    "timers/promises",
+    "timers" = timers::exports [
+        clearImmediate clearInterval clearTimeout promises setImmediate setInterval setTimeout
+    ],
+    "timers/promises" = timers::promises [scheduler setImmediate setInterval setTimeout],
     "tls",
     "trace_events",
     "tty",
@@ -299,8 +309,24 @@ const MODULES: &[Source] = sources![
         URL URLSearchParams Url domainToASCII domainToUnicode fileURLToPath fileURLToPathBuffer
         format parse pathToFileURL resolve resolveObject urlToHttpOptions
     ],
-    "util",
-    "util/types",
+    "util" = util::exports [
+        MIMEParams MIMEType TextDecoder TextEncoder _extend aborted callbackify debug debuglog
+        deprecate diff format formatWithOptions getSystemErrorMap getSystemErrorMessage
+        getSystemErrorName inherits inspect isArray isBoolean isBuffer isDate isDeepStrictEqual
+        isError isFunction isNull isNullOrUndefined isNumber isObject isPrimitive isRegExp
+        isString isSymbol isUndefined log parseArgs parseEnv promisify setTraceSigInt
+        stripVTControlCharacters styleText toUSVString types
+    ],
+    "util/types" = util::all_types [
+        isAnyArrayBuffer isArgumentsObject isArrayBuffer isArrayBufferView isAsyncFunction
+        isBigInt64Array isBigIntObject isBigUint64Array isBooleanObject isBoxedPrimitive
+        isCryptoKey isDataView isDate isExternal isFloat16Array isFloat32Array isFloat64Array
+        isGeneratorFunction isGeneratorObject isInt16Array isInt32Array isInt8Array isKeyObject
+        isMap isMapIterator isModuleNamespaceObject isNativeError isNumberObject isPromise
+        isProxy isRegExp isSet isSetIterator isSharedArrayBuffer isStringObject isSymbolObject
+        isTypedArray isUint16Array isUint32Array isUint8Array isUint8ClampedArray isWeakMap
+        isWeakSet
+    ],
     "v8",
     "worker_threads",
     "zlib",
@@ -326,7 +352,6 @@ const BLOB_NAMES: &[&str] = &["Blob", "File"];
 /// Modules that another one only needs if the program names something of theirs anywhere, since
 /// they take long to compile. What isn't there says so when it's called.
 const OPTIONAL: &[(&str, &str, &[&str])] = &[
-    ("assert", "internal/assert/call_tracker", &["CallTracker"]),
     (
         "async_hooks",
         "internal/async_hooks",
@@ -459,12 +484,6 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/streams/duplexify",
         &["Duplex", "compose"],
     ),
-    // Its colours are those of `util.inspect` too.
-    (
-        "util",
-        "internal/util/style",
-        &["colors", "styleText", "styles"],
-    ),
     // A worker needs the classes of the objects it's sent, whatever it names itself.
     (
         "url",
@@ -536,22 +555,6 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
         "internal/tls/server",
         &["Server", "TLSSocket", "createServer"],
     ),
-    ("util", "internal/util/comparisons", &["isDeepStrictEqual"]),
-    ("util", "internal/util/debuglog", &["debug", "debuglog"]),
-    ("util", "internal/util/diff", &["diff"]),
-    ("util", "internal/util/legacy", LEGACY),
-    ("util", "internal/util/mime", &["MIMEParams", "MIMEType"]),
-    ("util", "internal/util/parse_args", &["parseArgs"]),
-    ("util", "internal/util/parse_env", &["parseEnv"]),
-    (
-        "util",
-        "internal/util/system_errors",
-        &[
-            "getSystemErrorMap",
-            "getSystemErrorMessage",
-            "getSystemErrorName",
-        ],
-    ),
     (
         "zlib",
         "internal/zlib/brotli",
@@ -582,25 +585,18 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-/// The functions of `node:util` that are deprecated.
-const LEGACY: &[&str] = &[
-    "_extend",
-    "isArray",
-    "isBoolean",
-    "isBuffer",
-    "isDate",
-    "isError",
-    "isFunction",
-    "isNull",
-    "isNullOrUndefined",
-    "isNumber",
-    "isObject",
-    "isPrimitive",
-    "isRegExp",
-    "isString",
-    "isSymbol",
-    "isUndefined",
-    "log",
+/// What the modules in Rust assign that may be properties of a program's objects: the states of
+/// streams of other libraries, errors and sockets.
+pub(crate) const ASSIGNED: &[&str] = &[
+    "_httpMessage",
+    "code",
+    "errorEmitted",
+    "errored",
+    "host",
+    "hostname",
+    "message",
+    "port",
+    "server",
 ];
 /// What tells more of the certificates of a TLS connection.
 const CERTIFICATES: &[&str] = &[

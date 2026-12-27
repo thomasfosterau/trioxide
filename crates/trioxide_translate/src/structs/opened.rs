@@ -1038,6 +1038,7 @@ impl<'c, 'a> Writes<'c, 'a> {
     pub(super) fn outside(context: &Context<'c, 'a>, inside: &[usize]) -> Self {
         let modules = &context.modules;
         let mut writes = Self::default();
+        writes.by_library.extend(crate::library::ASSIGNED);
         let is_own = inside.iter().any(|it| modules[*it].is_library);
         for (place, module) in modules.iter().enumerate() {
             if !inside.contains(&place) && (is_own || !module.is_library) {
