@@ -843,6 +843,13 @@ impl<'a> Uses<'_, 'a> {
                 AstKind::NewExpression(it) if source.analysis.calls_directly(id) => {
                     self.arguments(&it.arguments, (id, source.end(id)));
                 }
+                AstKind::AssignmentExpression(it) => {
+                    if let AssignmentTarget::ComputedMemberExpression(target) = &it.left
+                        && source.analysis.list(&target.object).is_some()
+                    {
+                        self.path(&target.object, (id, source.end(id)));
+                    }
+                }
                 _ => {}
             }
         }

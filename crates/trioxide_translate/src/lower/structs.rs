@@ -864,13 +864,14 @@ impl<'a> Lowerer<'_, 'a> {
         let [first, second, one, other] = &it.body[..] else {
             return None;
         };
-        let value = |it: &Statement<'a>| match it {
+        let value = |it: &'e Statement<'a>| match it {
             Statement::VariableDeclaration(it) => match &it.declarations[..] {
-                [it] if patterns::is_swapped(&it.id) => it
-                    .init
-                    .as_ref()?
-                    .as_member_expression()
-                    .map(oxc_span::GetSpan::span),
+                [it] if patterns::is_swapped(&it.id) => {
+                    match it.init.as_ref()?.get_inner_expression() {
+                        Expression::ComputedMemberExpression(it) => Some(&**it),
+                        _ => None,
+                    }
+                }
                 _ => None,
             },
             _ => None,
@@ -886,8 +887,14 @@ impl<'a> Lowerer<'_, 'a> {
             _ => None,
         };
         let (one, other) = (assigned(one)?, assigned(other)?);
-        let is_swap = self.text(value(first)?) == self.text(other.span)
-            && self.text(value(second)?) == self.text(one.span)
+        // An assigned element has a mark around its index, which only the text of the whole has.
+        let is_same = |value: &ComputedMemberExpression<'a>,
+                       target: &ComputedMemberExpression<'a>| {
+            self.text(value.object.span()) == self.text(target.object.span())
+                && self.text(value.expression.span()) == self.text(target.expression.span())
+        };
+        let is_swap = is_same(value(first)?, other)
+            && is_same(value(second)?, one)
             && self.text(one.object.span()) == self.text(other.object.span());
         let (list, _) = self.module.analysis.list(&one.object)?;
         if !is_swap
