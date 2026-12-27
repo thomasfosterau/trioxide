@@ -1522,7 +1522,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   can see through.
 - The function in `new Promise((resolve, reject) => …)` is a Rust closure (`js::promise_with`,
   `walk_executor` in `structs.rs`), as those written in calls of `map` are: what it uses of the code
-  around it needs no bindings. `reject` is only made if the function has it. What timers do is in
+  around it needs no bindings. `reject` is only made if the function has it. If the promise needs no
+  object, and `resolve` and `reject` are only called, wherever the program keeps them, then those are
+  functions of a kind that settle a `js::Promised<T>`, where `T` is what the calls of `resolve` pass
+  (`structs/settlers.rs`, `Promised::executed`). What timers do is in
   Rust structs in their objects, not in properties (`trioxide_ecma/src/host/timers.rs`).
 - A function written in `promise.then(…)`, `catch(…)` or `finally(…)` gets no object if the promise has
   the language's methods: the reaction holds its code and what it captured (`js::Later`,
