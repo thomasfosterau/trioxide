@@ -435,6 +435,24 @@ impl OptionalString {
         self.0.as_ref().ok_or_else(|| no_property(key))
     }
 
+    /// The code unit that `this[index]` is made of. Throws as [`Self::reading`] does.
+    #[inline]
+    pub fn reading_unit(&self, index: impl ListKey) -> Completion<Option<u16>> {
+        Ok(self.reading_at(index)?.unit(index))
+    }
+
+    /// `this[index]`. Throws as [`Self::reading`] does.
+    #[inline]
+    pub fn reading_element(&self, index: impl ListKey) -> Completion<Self> {
+        Ok(self.reading_at(index)?.element(index))
+    }
+
+    #[inline]
+    fn reading_at(&self, index: impl ListKey) -> Completion<&JsString> {
+        let text = self.0.as_ref();
+        text.ok_or_else(|| no_property(&key_of(index)))
+    }
+
     pub(crate) fn text(&self) -> Option<&JsString> {
         self.0.as_ref()
     }
@@ -1402,7 +1420,17 @@ impl<L: List> Nullable<L> {
 
 #[cold]
 fn not_iterable<T>(nullish: &Nullable<T>, name: &str) -> Throw {
-    match iterate(&nullish.nullish(), name) {
+    nullish_not_iterable(&nullish.nullish(), name)
+}
+
+/// What a `for`-`of` loop over the expression `name`, whose value is `undefined`, throws.
+#[cold]
+pub(crate) fn undefined_not_iterable(name: &str) -> Throw {
+    nullish_not_iterable(&Value::Undefined, name)
+}
+
+fn nullish_not_iterable(nullish: &Value, name: &str) -> Throw {
+    match iterate(nullish, name) {
         Err(error) => error,
         Ok(_) => unreachable!("null and undefined aren't iterable"),
     }
