@@ -47,8 +47,11 @@ impl Set {
             merged
         };
         let mut has = Box::new([false; 256]);
-        for (unit, has) in (0..).zip(has.iter_mut()) {
-            *has = ranges.iter().any(|&(from, to)| (from..=to).contains(&unit));
+        for &(from, to) in &ranges {
+            let end = usize::from(to).min(has.len() - 1);
+            if let Some(units) = has.get_mut(usize::from(from)..=end) {
+                units.fill(true);
+            }
         }
         Self { ranges, has }
     }
