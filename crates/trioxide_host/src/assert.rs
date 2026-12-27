@@ -808,7 +808,7 @@ fn make_exports() -> Completion<Object> {
     Ok(own.clone())
 }
 
-fn exports_object() -> Completion<Object> {
+pub(crate) fn exports_object() -> Completion<Object> {
     Ok(crate::exports!(make_exports()?))
 }
 

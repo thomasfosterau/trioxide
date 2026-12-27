@@ -77,7 +77,7 @@ const MODULES: &[Source] = sources![
         Console assert clear count countReset debug dir dirxml error group groupCollapsed groupEnd
         info log table time timeEnd timeLog trace warn
     ],
-    "constants",
+    "constants" = constants::exports [],
     "crypto" = crypto::exports [
         Cipheriv Decipheriv DiffieHellman DiffieHellmanGroup ECDH Hash Hmac KeyObject Sign Verify
         X509Certificate checkPrime checkPrimeSync constants createCipheriv createDecipheriv
@@ -121,7 +121,9 @@ const MODULES: &[Source] = sources![
     "fs" = fs::exports [
         Dir Dirent F_OK FileReadStream FileWriteStream R_OK ReadStream Stats W_OK WriteStream X_OK _toUnixTimestamp access accessSync appendFile appendFileSync chmod chmodSync chown chownSync close closeSync constants copyFile copyFileSync cp cpSync createReadStream createWriteStream exists existsSync fchmod fchmodSync fchown fchownSync fdatasync fdatasyncSync fstat fstatSync fsync fsyncSync ftruncate ftruncateSync futimes futimesSync glob globSync lchown lchownSync link linkSync lstat lstatSync lutimes lutimesSync mkdir mkdirSync mkdtemp mkdtempSync open openAsBlob openSync opendir opendirSync promises read readFile readFileSync readSync readdir readdirSync readlink readlinkSync readv readvSync realpath realpathSync rename renameSync rm rmSync rmdir rmdirSync stat statSync statfs statfsSync symlink symlinkSync truncate truncateSync unlink unlinkSync unwatchFile utimes utimesSync watch watchFile write writeFile writeFileSync writeSync writev writevSync
     ],
-    "fs/promises",
+    "fs/promises" = fs_promises::exports [
+        access appendFile chmod chown constants copyFile cp glob lchmod lchown link lstat lutimes mkdir mkdtemp open opendir readFile readdir readlink realpath rename rm rmdir stat statfs symlink truncate unlink utimes watch writeFile
+    ],
     "http" = http1::exports [
         Agent ClientRequest CloseEvent IncomingMessage METHODS MessageEvent OutgoingMessage
         STATUS_CODES Server ServerResponse WebSocket _connectionListener createServer get globalAgent maxHeaderSize
@@ -133,13 +135,17 @@ const MODULES: &[Source] = sources![
         sensitiveHeaders
     ],
     "https" = https::exports [Agent Server createServer get globalAgent request],
-    "inspector",
-    "inspector/promises",
+    "inspector" = inspector::exports [
+        Network NetworkResources Session close console open url waitForDebugger
+    ],
+    "inspector/promises" = inspector::promises [
+        Network NetworkResources Session close console open url waitForDebugger
+    ],
     "internal/async_hooks" = async_hooks::hooks [],
-    "internal/blob",
+    "internal/blob" = blob::exports [Blob File blobOf createBlob],
     "internal/blocklist" = blocklist::exports [BlockList SocketAddress],
     "internal/broadcast" = broadcast::exports [BroadcastChannel],
-    "internal/commonjs",
+    "internal/commonjs" = commonjs::exports [define enter evaluate link pick],
     "internal/crypto/asymmetric" = asymmetric::exports [
         ECDH Sign Verify createECDH createPrivateKey createPublicKey createSign createVerify
         diffieHellman generateKeyPair generateKeyPairSync privateDecrypt privateEncrypt
@@ -158,7 +164,7 @@ const MODULES: &[Source] = sources![
     "internal/crypto/primes" = primes::exports [
         checkPrime checkPrimeSync generatePrime generatePrimeSync
     ],
-    "internal/crypto/streams",
+    "internal/crypto/streams" = crypto_streams::exports [],
     "internal/crypto/subtle" = web_crypto::exports [SubtleCrypto subtle],
     "internal/crypto/web" = crypto::globals [Crypto crypto],
     "internal/crypto/web_keys" = web_keys::exports [],
@@ -180,11 +186,11 @@ const MODULES: &[Source] = sources![
     "internal/fetch/response" ts,
     "internal/fetch/webidl",
     "internal/file_url" = file_url::exports [checkFileUrl isUrl pathOf],
-    "internal/fs/blob",
+    "internal/fs/blob" = fs_blob::exports [],
     "internal/fs/operations" = fs::operations [checkDescriptor checkOptions checkPath],
-    "internal/fs/stats" = fs::stats [Dirent Stats constants emptyStats],
-    "internal/fs/streams",
-    "internal/fs/watch",
+    "internal/fs/stats" = fs::stats [Dirent Stats constants],
+    "internal/fs/streams" = fs_streams::exports [],
+    "internal/fs/watch" = watch::exports [],
     "internal/handles" = handles::exports [NativeHandle],
     "internal/http/agent" = http1_client::agent_exports [Agent],
     "internal/http/client" = http1_client::exports [
@@ -196,9 +202,9 @@ const MODULES: &[Source] = sources![
     "internal/ipc/handles" = ipc_handles::exports [],
     "internal/messaging" = messaging::exports [MessageChannel MessagePort setPortsWithin],
     "internal/navigator" = navigator::exports [],
-    "internal/object_urls",
+    "internal/object_urls" = object_urls::exports [],
     "internal/optional" = optional::exports [builtInModules provide provided required],
-    "internal/package_json",
+    "internal/package_json" = package_json::exports [],
     "internal/performance" = performance::exports [
         Performance PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver
         PerformanceObserverEntryList PerformanceResourceTiming performance
@@ -213,7 +219,7 @@ const MODULES: &[Source] = sources![
     "internal/process/system" = process_system::exports [],
     "internal/process/usage" = usage::exports [],
     "internal/process/warning" = warning::exports [emitWarning],
-    "internal/source_map",
+    "internal/source_map" = source_map::exports [],
     "internal/streams/adapters" = web_adapters::exports [],
     "internal/streams/common" ts,
     "internal/streams/duplexify" = duplexify::exports [],
@@ -224,23 +230,7 @@ const MODULES: &[Source] = sources![
     "internal/streams/transfer" = web_transfer::exports [],
     "internal/streams/transform" = web_streams::transform_exports [TransformStream],
     "internal/streams/writable" = web_streams::writable_exports [WritableStream],
-    "internal/test/assertions",
-    "internal/test/context",
-    "internal/test/failure",
-    "internal/test/harness",
-    "internal/test/mock",
-    "internal/test/options",
-    "internal/test/reporters/dot",
-    "internal/test/reporters/format",
-    "internal/test/reporters/junit",
-    "internal/test/reporters/lcov",
-    "internal/test/reporters/spec",
-    "internal/test/reporters/tap",
-    "internal/test/scope",
-    "internal/test/snapshot",
-    "internal/test/stream",
-    "internal/test/test",
-    "internal/test/timers",
+    "internal/test/timers" = test_timers::exports [],
     "internal/tls/certificates",
     "internal/tls/client" = tls::client_exports [connect],
     "internal/tls/options" = tls::option_exports [held],
@@ -265,7 +255,9 @@ const MODULES: &[Source] = sources![
     "internal/workers/module",
     "internal/workers/process",
     "internal/x509" = x509::exports [canonicalIp fromPem isIssuedBy read toLegacy toPem],
-    "module",
+    "module" = module::exports [
+        Module SourceMap _cache _extensions _load _nodeModulePaths _resolveFilename _resolveLookupPaths builtinModules constants createRequire enableCompileCache findPackageJSON findSourceMap flushCompileCache getCompileCacheDir getSourceMapsSupport globalPaths isBuiltin wrap wrapper
+    ],
     "net" = net::exports [
         BlockList Server Socket SocketAddress Stream connect createConnection createServer
         getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6
@@ -312,7 +304,7 @@ const MODULES: &[Source] = sources![
         promises
     ],
     "readline/promises" = readline::promises [Interface Readline createInterface],
-    "sea",
+    "sea" = sea::exports [getAsset getAssetAsBlob getAssetKeys getRawAsset isSea],
     "sqlite" = sqlite::exports [DatabaseSync StatementSync backup constants],
     "stream" = streams::exports [
         Duplex PassThrough Readable Stream Transform Writable _isArrayBufferView _isUint8Array
@@ -330,9 +322,19 @@ const MODULES: &[Source] = sources![
         WritableStream WritableStreamDefaultController WritableStreamDefaultWriter
     ],
     "string_decoder" = string_decoder::exports [StringDecoder],
-    "sys",
-    "test",
-    "test/reporters",
+    "sys" = util::exports [
+        MIMEParams MIMEType TextDecoder TextEncoder _extend aborted callbackify debug debuglog
+        deprecate diff format formatWithOptions getSystemErrorMap getSystemErrorMessage
+        getSystemErrorName inherits inspect isArray isBoolean isBuffer isDate isDeepStrictEqual
+        isError isFunction isNull isNullOrUndefined isNumber isObject isPrimitive isRegExp
+        isString isSymbol isUndefined log parseArgs parseEnv promisify setTraceSigInt
+        stripVTControlCharacters styleText toUSVString types
+    ],
+    "test" = test_runner::exports [
+        after afterEach assert before beforeEach describe it mock only run skip snapshot suite test
+        todo
+    ],
+    "test/reporters" = test_reporters::exports [dot junit lcov spec tap],
     "timers" = timers::exports [
         clearImmediate clearInterval clearTimeout promises setImmediate setInterval setTimeout
     ],
@@ -416,6 +418,9 @@ const NEEDED: &[(&str, &str)] = &[
     ("domain", "process"),
     ("internal/broadcast", "internal/websocket/events"),
     ("internal/messaging", "internal/websocket/events"),
+    ("test", "internal/fs/streams"),
+    ("test", "process"),
+    ("test/reporters", "process"),
     ("worker_threads", "internal/websocket/events"),
     ("worker_threads", "process"),
 ];
@@ -480,7 +485,7 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("fs/promises", "stream/web", &["readableWebStream"]),
     ("module", "internal/package_json", &["findPackageJSON"]),
     ("module", "internal/source_map", &["SourceMap"]),
-    ("internal/test/mock", "internal/test/timers", &["timers"]),
+    ("test", "internal/test/timers", &["timers"]),
     (
         "internal/tls/certificates",
         "internal/crypto/x509",

@@ -41,7 +41,13 @@ pub(crate) fn error_monitor() -> Value {
 }
 
 /// Calls a listener once a signal aborts, until what this returns is disposed of.
-#[cfg(any(feature = "child_process", feature = "dgram", feature = "readline"))]
+#[cfg(any(
+    feature = "child_process",
+    feature = "dgram",
+    feature = "readline",
+    feature = "test_runner",
+    feature = "test_timers"
+))]
 pub(crate) fn on_abort(signal: &Value, listener: Value) -> Completion {
     let class = class()?.into();
     js::Method::member(&class, js::site!("addAbortListener"))?
@@ -49,7 +55,13 @@ pub(crate) fn on_abort(signal: &Value, listener: Value) -> Completion {
 }
 
 /// `value[Symbol.dispose]()`.
-#[cfg(any(feature = "child_process", feature = "dgram", feature = "readline"))]
+#[cfg(any(
+    feature = "child_process",
+    feature = "dgram",
+    feature = "readline",
+    feature = "test_runner",
+    feature = "test_timers"
+))]
 pub(crate) fn dispose(value: &Value) -> Completion {
     let dispose = js::get_v(value, &Symbol::dispose().into())?;
     js::call(&dispose, value, &[])

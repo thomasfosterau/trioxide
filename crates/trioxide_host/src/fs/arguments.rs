@@ -1,6 +1,6 @@
 //! What the functions of `node:fs` take, and what is wrong with what they get.
 
-use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, JsString, Object, Value};
+use trioxide_ecma::{self as js, Attributes, Completion, ErrorKind, JsString, Object, Value};
 
 use super::{
     failure::shown,
@@ -147,17 +147,13 @@ pub(super) fn check_signal(signal: &Value, may_be_null: bool) -> Completion<()> 
     Err(invalid_type("options.signal", expected, signal))
 }
 
-/// `checkOptions(options, otherwise)` for the modules in JavaScript: an object with the options.
-pub(super) fn checked_options(call: &Call<'_>) -> Completion {
-    let options = call.borrowed(0);
+/// The options of a stream or a watcher, which may be the name of an encoding.
+pub(super) fn options_object(options: &Value) -> Completion {
     let checked = Options::check(options)?;
     if !checked.own.is_undefined() {
         return Ok(checked.own);
     }
     let own = Object::new();
-    if !call.borrowed(1).is_undefined() {
-        js::copy_data_properties(&own, call.borrowed(1), &[])?;
-    }
     if !checked.encoding.is_undefined() {
         own.define_value("encoding", checked.encoding, Attributes::ALL);
     }

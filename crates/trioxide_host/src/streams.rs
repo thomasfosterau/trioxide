@@ -21,27 +21,45 @@ use trioxide_ecma::{
     self as js, Binding, Call, Completion, FunctionKind, Instance, PropertyKey, Value,
 };
 
-#[cfg(all(
-    any(feature = "process_input", feature = "worker_stdio"),
-    not(feature = "http1")
+#[cfg(any(
+    feature = "fs_streams",
+    feature = "http1",
+    feature = "process_input",
+    feature = "test_runner",
+    feature = "worker_stdio"
 ))]
 pub(crate) use self::classes::readable_class;
+#[cfg(any(feature = "fs_streams", feature = "http1", feature = "test_runner"))]
+pub(crate) use self::classes::start_readable;
+#[cfg(any(feature = "compression", feature = "test_runner"))]
+pub(crate) use self::classes::start_transform;
+#[cfg(any(feature = "fs_streams", feature = "process_output"))]
+pub(crate) use self::classes::start_writable_side;
+#[cfg(any(feature = "http1", feature = "test_runner"))]
+pub(crate) use self::classes::stream_class;
+#[cfg(any(
+    feature = "compression",
+    feature = "crypto_streams",
+    feature = "test_runner"
+))]
+pub(crate) use self::classes::transform;
+#[cfg(any(
+    feature = "crypto_streams",
+    feature = "fs_streams",
+    feature = "process_output"
+))]
+pub(crate) use self::classes::writable_class;
 #[cfg(any(feature = "compression", feature = "net"))]
 pub(crate) use self::classes::{Class, constructed_by};
 pub use self::classes::{exports, promises as promises_exports};
-#[cfg(feature = "process_output")]
-pub(crate) use self::classes::{start_writable_side, writable_class};
+#[cfg(any(feature = "compression", feature = "fs_streams"))]
+pub(crate) use self::finished::finished_any;
 #[cfg(not(feature = "http1"))]
 use self::state::ReadableState;
 #[cfg(feature = "net")]
 pub(crate) use self::{
     classes::{duplex, start_duplex},
     readable::{pause, resume},
-};
-#[cfg(feature = "compression")]
-pub(crate) use self::{
-    classes::{start_transform, transform},
-    finished::finished_any,
 };
 use crate::{
     buffer,
@@ -117,7 +135,6 @@ use self::state::WritableState;
 pub(crate) use self::state::WritableState;
 #[cfg(feature = "http1")]
 pub(crate) use self::{
-    classes::{readable_class, start_readable, stream_class},
     finished::finished_once,
     state::{Flow, ReadableState},
 };
