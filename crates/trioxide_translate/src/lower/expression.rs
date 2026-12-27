@@ -1092,7 +1092,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
-        if let Some(made) = self.made_promise(it) {
+        if let Some(made) = self.made_promise(it).or_else(|| self.derived_promise(it)) {
             return made;
         }
         let made = self.plain_call(it);

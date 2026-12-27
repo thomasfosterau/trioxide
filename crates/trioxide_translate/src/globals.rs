@@ -318,6 +318,17 @@ impl Analysis {
         (arguments.len() == count).then_some(BuiltIn { rust, returns })
     }
 
+    /// Whether this is a call of `Object.is`, which nothing changes.
+    pub fn is_same_value(&self, scoping: &Scoping, it: &CallExpression<'_>) -> bool {
+        !self.changes.globals
+            && !it.optional
+            && matches!(&it.callee, Expression::StaticMemberExpression(member)
+                if member.property.name == "is"
+                    && !member.optional
+                    && matches!(&member.object, Expression::Identifier(id)
+                        if id.name == "Object" && is_unresolved(scoping, id)))
+    }
+
     /// Whether this is `Object.prototype`, which nothing changes.
     pub fn is_object_prototype(&self, scoping: &Scoping, it: &Expression<'_>) -> bool {
         !self.changes.globals
