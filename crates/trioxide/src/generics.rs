@@ -70,7 +70,7 @@ pub(crate) fn has_any(it: &TSType<'_>) -> bool {
 
 struct AnyFinder(bool);
 
-impl<'a> Visit<'a> for AnyFinder {
+impl Visit<'_> for AnyFinder {
     fn visit_ts_any_keyword(&mut self, _: &TSAnyKeyword) {
         self.0 = true;
     }

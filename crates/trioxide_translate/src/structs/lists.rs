@@ -110,7 +110,7 @@ impl<'a> Walker<'_, '_, 'a> {
             (ty.class.is_none() || ty.class == element.class) && element.join(ty) == element
         };
         // Those of any values gain little from being lists.
-        !element.others.has(Kinds::FACE)
+        !element.others.has(Kinds::UNKNOWN)
             && !self.unknown_lists.are_restricted
             && !self.matches.iter().any(|it| self.kind(*it) == kind)
             && self.unknown_lists.given.iter().all(fits)

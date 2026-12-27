@@ -662,8 +662,11 @@ impl Project {
         if self.replace_sources(loops) {
             self.analyse();
         }
-        // Where a call says which property it is, there is nothing to choose.
-        if self.name_keys() {
+        // Where a call says which property it is, there is nothing to choose. A bundle's source map
+        // doesn't know such copies, which would lose the types that it leads to.
+        let mut sources = self.graph.modules().iter().map(|it| &it.source);
+        let has_maps = sources.any(|it| it.contains("//# sourceMappingURL="));
+        if !has_maps && self.name_keys() {
             has_any = true;
             self.analyse();
         }
