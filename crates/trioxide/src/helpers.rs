@@ -31,7 +31,7 @@ use oxc_semantic::{Reference, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::ModuleId;
+use trioxide_common::{ModuleId, sloppy::is_sloppy};
 use trioxide_project::{ImportKind, ImportTarget, Module};
 
 /// How large such a function can be. The passes inline functions of up to 40 nodes.
@@ -177,6 +177,10 @@ struct Read {
 impl Read {
     fn of(module: &Module) -> Self {
         let mut read = Self::default();
+        // How such a module starts says what it is, and it only imports what its code runs in.
+        if is_sloppy(&module.source) {
+            return read;
+        }
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
         let semantic = SemanticBuilder::new()
