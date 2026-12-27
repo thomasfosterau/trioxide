@@ -5934,6 +5934,7 @@ fn math_call(
         MathFunction::Function(_) => count == 1,
         MathFunction::Function2(_) => count == 2,
         MathFunction::List(_) => true,
+        MathFunction::Random => count == 0,
     }
     .then_some(function)
 }
@@ -5947,6 +5948,8 @@ pub enum MathFunction {
     Function2(&'static str),
     /// One that takes a slice.
     List(&'static str),
+    /// `random`, the only one that gives something else each time.
+    Random,
 }
 
 impl MathFunction {
@@ -5986,6 +5989,7 @@ impl MathFunction {
             "max" => Self::List("max_of"),
             "min" => Self::List("min_of"),
             "hypot" => Self::List("hypot"),
+            "random" => Self::Random,
             _ => return None,
         })
     }

@@ -14,14 +14,17 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use super::Stats;
+use super::stats::Stats;
 
-const O_WRONLY: u32 = 1;
-const O_RDWR: u32 = 2;
-const O_APPEND: u32 = 8;
-const O_CREAT: u32 = 0x100;
-const O_TRUNC: u32 = 0x200;
-const O_EXCL: u32 = 0x400;
+pub const O_RDONLY: u32 = 0;
+pub const O_WRONLY: u32 = 1;
+pub const O_RDWR: u32 = 2;
+pub const O_APPEND: u32 = 8;
+pub const O_CREAT: u32 = 0x100;
+pub const O_TRUNC: u32 = 0x200;
+pub const O_EXCL: u32 = 0x400;
+/// Windows has none of its own.
+pub const O_SYNC: u32 = 0;
 
 /// `FILE_FLAG_BACKUP_SEMANTICS`, without which directories don't open.
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -154,7 +157,7 @@ pub fn stats(metadata: &Metadata) -> Stats {
             since_epoch(metadata.last_access_time()),
             written,
             written,
-            super::created(metadata),
+            super::stats::created(metadata),
         ],
     }
 }

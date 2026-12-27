@@ -176,12 +176,12 @@ mod linux {
     }
 
     pub fn start(call: &Call<'_>) -> Value {
-        let path = fs::path(call, 0);
+        let path = fs::path_of(call.borrowed(0));
         let changed = js::bind_async_operation(call.argument(1), "FSEVENTWRAP", false);
         WATCHED.with(|watched| {
             watched
                 .add(&path, changed)
-                .map_or_else(|error| fs::failure(error, "watch"), Value::from)
+                .map_or_else(|error| fs::listed(&error, "watch"), Value::from)
         })
     }
 

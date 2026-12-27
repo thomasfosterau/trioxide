@@ -64,3 +64,51 @@ pub(crate) fn object<const N: usize>(properties: [(&str, Value); N]) -> Object {
     }
     object
 }
+
+/// Throws if a class is called without `new`.
+pub(crate) fn needs_new(call: &js::Call<'_>, name: &str) -> Completion<()> {
+    if call.new_target.is_some() {
+        return Ok(());
+    }
+    let message = format!("Class constructor {name} cannot be invoked without 'new'");
+    Err(js::type_error(&message))
+}
+
+/// `ERR_ILLEGAL_CONSTRUCTOR`, for the classes of the web that only the library makes objects of.
+#[cold]
+pub(crate) fn illegal_constructor() -> js::Throw {
+    let kind = js::ErrorKind::Type;
+    js::coded_error(kind, "ERR_ILLEGAL_CONSTRUCTOR", "Illegal constructor")
+}
+
+/// `ERR_INVALID_THIS`.
+#[cold]
+pub(crate) fn invalid_this(name: &str) -> js::Throw {
+    let message = format!("Value of \"this\" must be of type {name}");
+    js::coded_error(js::ErrorKind::Type, "ERR_INVALID_THIS", &message)
+}
+
+/// What `util.inspect` shows for an object of a class of the web, as its method under
+/// `nodejs.util.inspect.custom`: the name of the class and some of its properties.
+pub(crate) fn show_as(name: &str, properties: &Object, call: &js::Call<'_>) -> Completion {
+    let given = call.borrowed(1);
+    let options = Object::new();
+    js::copy_data_properties(&options, given, &[])?;
+    let depth = match js::get_v_at(given, js::site!("depth"))? {
+        depth if depth.is_nullish() => Value::Null,
+        depth => (js::to_number(&depth)? - 1.0).into(),
+    };
+    options.define_value("depth", depth, js::Attributes::ALL);
+    let shown = js::call(
+        call.borrowed(2),
+        &Value::Undefined,
+        &[properties.into(), options.into()],
+    )?;
+    Ok(format!("{name} {}", js::to_string(&shown)?).into())
+}
+
+/// Names an interface of the web.
+pub(crate) fn name_interface(prototype: &Object, name: &str) {
+    let tag = js::Symbol::to_string_tag();
+    prototype.define_value(tag, name, js::Attributes::CONFIGURABLE);
+}

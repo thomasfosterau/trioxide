@@ -618,7 +618,9 @@ fn get_other_length(value: &Value) -> Completion {
 #[inline(never)]
 pub(crate) fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value
-        && let Some(found) = object.get_known(site, value)
+        && let Some(found) = object
+            .get_first_inherited(site, value)
+            .or_else(|| object.get_known(site, value))
     {
         return found;
     }

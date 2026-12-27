@@ -13,6 +13,19 @@ fn shown(value: &Value, most: usize, kept: usize) -> String {
     format!("{}...", String::from_utf16_lossy(&units))
 }
 
+/// `ERR_INVALID_RETURN_VALUE`, for what a function of the program returned.
+#[cfg(any(feature = "assert", feature = "fs"))]
+#[cold]
+pub(crate) fn invalid_return(expected: &str, name: &str, value: &Value) -> Completion<Throw> {
+    let received = describe_received(value)?;
+    let received = received.strip_prefix(" Received").unwrap_or(&received);
+    let message = format!(
+        "Expected {expected} to be returned from the \"{name}\" function but got{received}."
+    );
+    let code = "ERR_INVALID_RETURN_VALUE";
+    Ok(js::coded_error(ErrorKind::Type, code, &message))
+}
+
 /// What an error says that a function got instead of what it takes.
 pub(crate) fn describe_received(value: &Value) -> Completion<String> {
     if value.is_nullish() {
@@ -548,27 +561,52 @@ pub(crate) fn failed_call(
 }
 
 /// `fileError([code, errno, syscall], path, dest)`: the error of an operation on a file, given
-/// what `native:fs` says went wrong.
+/// what `native:watch` says went wrong.
 fn file_error(call: &Call<'_>) -> Completion {
     let part = |index| js::get_element_at(call.borrowed(0), index);
-    let (code, errno, syscall) = (part(0)?, part(1)?, part(2)?);
     let (path, dest) = (call.argument(1), call.argument(2));
-    let name = js::to_string(&code)?.to_string();
-    let mut message = format!("{name}: {}, {}", describe(&name), js::to_string(&syscall)?);
-    if !path.is_undefined() {
-        message = format!("{message} '{}'", js::to_string(&path)?);
+    let given = |value: Value| (!value.is_undefined()).then_some(value);
+    let code = js::to_string(&part(0)?)?.to_string();
+    let syscall = js::to_string(&part(2)?)?.to_string();
+    of_operation(&code, part(1)?, &syscall, [given(path), given(dest)])
+}
+
+fn of_operation(
+    code: &str,
+    errno: Value,
+    syscall: &str,
+    [path, dest]: [Option<Value>; 2],
+) -> Completion {
+    let mut message = format!("{code}: {}, {syscall}", describe(code));
+    if let Some(path) = &path {
+        message = format!("{message} '{}'", js::to_string(path)?);
     }
-    if !dest.is_undefined() {
-        message = format!("{message} -> '{}'", js::to_string(&dest)?);
+    if let Some(dest) = &dest {
+        message = format!("{message} -> '{}'", js::to_string(dest)?);
     }
     let properties = [
         ("errno", errno),
-        ("code", code),
-        ("syscall", syscall),
-        ("path", path),
-        ("dest", dest),
+        ("code", code.into()),
+        ("syscall", syscall.into()),
+        ("path", path.unwrap_or_default()),
+        ("dest", dest.unwrap_or_default()),
     ];
     Ok(system(&message, properties))
+}
+
+/// The error of an operation on a file.
+#[cold]
+pub(crate) fn of_file(
+    code: &str,
+    errno: i32,
+    syscall: &str,
+    path: Option<Value>,
+    dest: Option<Value>,
+) -> Throw {
+    match of_operation(code, errno.into(), syscall, [path, dest]) {
+        Ok(error) => Throw::new(error),
+        Err(throw) => throw,
+    }
 }
 
 #[cfg(test)]

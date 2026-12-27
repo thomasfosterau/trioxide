@@ -153,9 +153,11 @@ fn seed() -> u64 {
     RandomState::new().hash_one(start) | 1
 }
 
-/// xorshift64*, which is plenty for `Math.random`.
+/// `Math.random()`, with xorshift64*, which is plenty for it.
+#[inline]
+#[must_use]
 #[expect(clippy::cast_precision_loss, reason = "the value has 53 bits")]
-fn random() -> f64 {
+pub fn random() -> f64 {
     let mut state = RANDOM.get();
     state ^= state >> 12;
     state ^= state << 25;

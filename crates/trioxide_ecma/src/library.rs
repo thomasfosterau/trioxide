@@ -4,7 +4,7 @@
 use crate::{
     Attributes, Call, Completion, Object, Property, PropertyKey, PropertyValue, Symbol, Throw,
     Value,
-    builtins::symbol_for,
+    builtins::{dom_exception, symbol_for},
     error,
     function::{
         Code, builtin, builtin_constructor, get_prototype_from_constructor, native_closure,
@@ -65,6 +65,12 @@ pub fn coded_error(kind: ErrorKind, code: &str, message: &str) -> Throw {
         Ok(()) => Throw::new(object.into()),
         Err(error) => error,
     }
+}
+
+/// Throws a `DOMException`.
+#[cold]
+pub fn dom_exception(name: &str, message: &str) -> Throw {
+    dom_exception::throw(name, message)
 }
 
 /// `CreateBuiltinFunction`, for the functions of a host that say how many parameters they have.

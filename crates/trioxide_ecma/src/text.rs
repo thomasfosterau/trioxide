@@ -856,12 +856,35 @@ impl JsString {
 
     /// `padStart`.
     pub fn pad_start(&self, length: f64, filler: Option<&Self>) -> Completion<Self> {
+        if let Some(padded) = self.pad_start_shortly(length, filler) {
+            return Ok(padded);
+        }
         Ok(self.padding(length, filler)?.concat(self))
     }
 
     /// `padEnd`.
     pub fn pad_end(&self, length: f64, filler: Option<&Self>) -> Completion<Self> {
         Ok(self.concat(&self.padding(length, filler)?))
+    }
+
+    /// [`pad_start`](Self::pad_start) of a short text, such as a number in a table or a date.
+    #[inline]
+    fn pad_start_shortly(&self, length: f64, filler: Option<&Self>) -> Option<Self> {
+        let length = place(length).unwrap_or(0);
+        if length <= self.len() {
+            return Some(self.clone());
+        }
+        let filler = match filler.map(Self::units) {
+            None => b' ',
+            Some(Units::Latin1(&[unit])) => unit,
+            _ => return None,
+        };
+        let Units::Latin1(units) = self.units() else {
+            return None;
+        };
+        let padding = [filler; 32];
+        let padding = padding.get(..length - units.len())?;
+        Some(Self::from_latin1(&[padding, units]))
     }
 
     /// What `StringPad` adds.

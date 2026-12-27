@@ -146,7 +146,7 @@ fn unknown_encoding(name: &JsString) -> Throw {
 }
 
 /// The encoding that an argument names, UTF-8 if it's `undefined`.
-fn checked_encoding(value: &Value) -> Completion<Encoding> {
+pub(crate) fn checked_encoding(value: &Value) -> Completion<Encoding> {
     match value {
         Value::Undefined => Ok(Encoding::Utf8),
         Value::String(name) => Encoding::named(name).ok_or_else(|| unknown_encoding(name)),

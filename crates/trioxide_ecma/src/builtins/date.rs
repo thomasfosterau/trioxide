@@ -71,102 +71,60 @@ impl Fields {
 }
 
 /// `YearFromTime`, `MonthFromTime` and the rest, for a finite time value.
-#[inline]
-pub(super) fn fields(t: f64) -> Fields {
-    split(t, find_day)
-}
-
-/// The same for one part of a date, of which the program most often needs others next.
-#[inline]
-pub(super) fn fields_again(t: f64) -> Fields {
-    split(t, calendar)
-}
-
+///
+/// Inlined, so that a caller that needs one part only pays for that.
 #[expect(
+    clippy::inline_always,
     clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
     reason = "time values are integers under 2^53"
 )]
-#[inline]
-fn split(t: f64, calendar: impl Fn(i64) -> Day) -> Fields {
+#[inline(always)]
+pub(super) fn fields(t: f64) -> Fields {
     let t = t as i64;
     let days = t.div_euclid(86_400_000);
-    let ms = t.rem_euclid(86_400_000);
-    let Day {
-        year,
-        month,
-        of_month: day,
-    } = calendar(days);
+    let ms = t.rem_euclid(86_400_000) as u32;
+    let (year, month, day) = day_of_calendar(days);
     Fields {
-        year,
-        month,
-        day,
-        hour: (ms / 3_600_000) as f64,
-        minute: (ms / 60_000 % 60) as f64,
-        second: (ms / 1000 % 60) as f64,
-        millisecond: (ms % 1000) as f64,
+        year: f64::from(year),
+        month: month as usize,
+        day: f64::from(day),
+        hour: f64::from(ms / 3_600_000),
+        minute: f64::from(ms / 60_000 % 60),
+        second: f64::from(ms / 1000 % 60),
+        millisecond: f64::from(ms % 1000),
         weekday: (days + 4).rem_euclid(7) as usize,
     }
 }
 
-/// A day of the calendar.
-#[derive(Clone, Copy)]
-struct Day {
-    year: f64,
-    month: usize,
-    of_month: f64,
-}
-
-thread_local! {
-    /// The day that was needed last, and its number. A program that reads a date's year most often
-    /// reads its month next.
-    static LAST_DAY: Cell<(i64, Day)> = const {
-        Cell::new((0, Day { year: 1970.0, month: 0, of_month: 1.0 }))
-    };
-}
-
-/// The day that is this many days after 1 January 1970.
-#[inline]
-fn calendar(days: i64) -> Day {
-    let (last, day) = LAST_DAY.get();
-    if days == last { day } else { other_day(days) }
-}
-
-#[inline(never)]
-fn other_day(days: i64) -> Day {
-    let day = find_day(days);
-    LAST_DAY.set((days, day));
-    day
-}
-
-#[inline(always)]
+/// The year, the month from 0 and the day of the month that is this many days after 1 January 1970.
+///
+/// As in Neri and Schneider's "Euclidean affine functions and their application to calendar
+/// algorithms", which finds quotients and remainders by multiplying.
 #[expect(
-    clippy::inline_always,
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "years are under 2^20, and a call takes as long as the rest"
+    reason = "days are at most 10^8 away from 1970"
 )]
-fn find_day(days: i64) -> Day {
-    // Days to a civil date: eras of 400 years from 1 March of year 0.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let month = if shifted_month < 10 {
-        shifted_month + 2
-    } else {
-        shifted_month - 10
-    };
-    let year = year_of_era + era * 400 + i64::from(month < 2);
-    Day {
-        year: year as f64,
-        month: month as usize,
-        of_month: (day_of_year - (153 * shifted_month + 2) / 5 + 1) as f64,
-    }
+#[inline]
+fn day_of_calendar(days: i64) -> (i32, u32, u32) {
+    /// How many times 400 years, all as long, to add so that nothing is negative.
+    const ERAS: u32 = 700;
+    // Days and years count from 1 March, so that a leap day is the last of its year.
+    let days = (days + i64::from(ERAS * 146_097 + 719_468)) as u32;
+    let quarters = 4 * days + 3;
+    let century = quarters / 146_097;
+    let day_of_century = quarters % 146_097 / 4;
+    let scaled = 2_939_745 * u64::from(4 * day_of_century + 3);
+    let year_of_century = (scaled >> 32) as u32;
+    let day_of_year = scaled as u32 / 2_939_745 / 4;
+    let scaled = 2141 * day_of_year + 197_913;
+    let (month, day) = (scaled >> 16, (scaled & 0xffff) / 2141 + 1);
+    let is_next_year = day_of_year >= 306;
+    let year = 100 * century + year_of_century + u32::from(is_next_year);
+    // `month` is 3 for March and 13 for January.
+    let month = if is_next_year { month - 13 } else { month - 1 };
+    (year as i32 - 400 * ERAS as i32, month, day)
 }
 
 /// `MakeTime`.
@@ -1094,6 +1052,29 @@ pub(crate) fn create(time: f64) -> Object {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_have_the_parts_that_make_them() {
+        // Every day of the years around 1970, some of all others, and the first and last ones.
+        let near = -400_000..400_000;
+        let far = (-100_000_000..=100_000_000).step_by(997);
+        let ends = [-100_000_000, 100_000_000];
+        for days in near.chain(far).chain(ends) {
+            let (year, month, day) = day_of_calendar(days);
+            assert!(month < 12 && (1..=31).contains(&day), "{days}");
+            let made = make_day(year.into(), month.into(), day.into());
+            #[expect(clippy::cast_precision_loss, reason = "under 2^53")]
+            let expected = days as f64;
+            assert!(made.to_bits() == (expected + 0.0).to_bits(), "{days}");
+            let (_, next_month, next_day) = day_of_calendar(days + 1);
+            let is_next = if next_day == 1 {
+                next_month == (month + 1) % 12
+            } else {
+                (next_month, next_day) == (month, day + 1)
+            };
+            assert!(is_next, "{days}");
+        }
+    }
 
     #[test]
     fn a_period_has_one_offset() {
