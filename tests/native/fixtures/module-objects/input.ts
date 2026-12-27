@@ -21,6 +21,14 @@ export async function main() {
   console.log((0, read.receiver).call(5), read.twice instanceof Function);
   console.log(attempt(() => ((read as any).count = 9)), attempt(() => delete (read as any).count));
   console.log(cycle.area(12), cycle.early, cycle.size({ side: 2 }), results.join('; '));
+  // As an object that nothing is known of.
+  const unknown = [read, passed, cycle] as any[];
+  for (const module of [...unknown, ...unknown]) {
+    console.log(typeof module.first, module.count, module.toString, module.constructor, module.none, module[0]);
+    for (const name of ['count', 'second', '__proto__', 'size']) console.log(name, typeof module[name], name in module);
+    console.log(module[Symbol.toStringTag], attempt(() => (module.count = 1)), attempt(() => (module.other = 1)));
+  }
+  console.log(read.bump(), unknown[0].count, cycle.unknown);
   // The object itself is used.
   console.log(Object.keys(passed).join(), passed['first'](1), passed.whole(), passed?.second?.(2));
   const { first, ...others } = passed;

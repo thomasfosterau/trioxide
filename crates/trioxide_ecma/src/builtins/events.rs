@@ -14,7 +14,7 @@ use crate::{
     },
     call as call_function, create_array_from_list, get_v, get_v_at, host,
     inspect::{Options, constructor_name, inspect_with},
-    iterable_to_list,
+    iterable_to_list, native_closure,
     object::WeakObject,
     promise,
     realm::{Intrinsics, intrinsics},
@@ -131,8 +131,10 @@ impl Trace for EventTarget {
 struct Signal {
     /// The abort reason; there is one once the signal is aborted.
     reason: RefCell<Option<Value>>,
-    /// The signals this one follows, for one made by `AbortSignal.any`.
+    /// The signals this one follows, for one made by `AbortSignal.any` or [`follow_signal`].
     sources: RefCell<Vec<Object>>,
+    /// Whether it follows by a listener, so that to others it is a signal of its own.
+    is_listener: Cell<bool>,
     /// The signals that follow this one. They only live on by themselves…
     dependents: RefCell<Vec<WeakObject>>,
     /// …or while they have listeners.
@@ -587,6 +589,36 @@ pub fn listener_count(call: &Call<'_>) -> Completion {
     Ok(own.count(&to_string(call.borrowed(1))?).into())
 }
 
+/// `target_listeners(target, type)`: a target's listeners as `getEventListeners` gives them, or
+/// `undefined` for another object.
+pub fn target_listeners(call: &Call<'_>) -> Completion {
+    let Some(own) = call.borrowed(0).as_object().and_then(target_of) else {
+        return Ok(Value::Undefined);
+    };
+    let kind = to_string(call.borrowed(1))?;
+    let found: Vec<Value> = own
+        .listeners
+        .borrow()
+        .iter()
+        .filter(|listener| listener.kind == kind)
+        .map(|listener| {
+            if !listener.is_handler {
+                return listener.callback.clone();
+            }
+            // Node calls the value of an `on…` property from a function of its own.
+            let callback = listener.callback.clone();
+            let handler = native_closure("eventHandler", move |call| {
+                call_function(&callback, call.this, call.arguments)
+            });
+            if let Some(function) = handler.as_object() {
+                function.define("handler", listener.callback.clone(), Attributes::ALL);
+            }
+            handler
+        })
+        .collect();
+    Ok(create_array_from_list(found).into())
+}
+
 /// `listener_types(target)`: the types there are listeners for.
 pub fn listener_types(call: &Call<'_>) -> Completion {
     let (_, own) = target_argument(call)?;
@@ -943,12 +975,52 @@ fn any(call: &Call<'_>) -> Completion {
     for (object, source) in sources {
         // Following what a signal follows makes the order of events that of the standard.
         let above = source.sources.borrow().clone();
-        if above.is_empty() {
+        if above.is_empty() || source.is_listener.get() {
             follow(object);
         } else {
             above.iter().for_each(&mut follow);
         }
     }
+    Ok(result.into())
+}
+
+/// `follow_signal(signal)`: a new signal that is aborted by a listener of `signal`, which isn't
+/// aborted yet, or `undefined` for another object. It lives on by itself only while something listens
+/// to it.
+pub fn follow_signal(call: &Call<'_>) -> Completion {
+    let Some(source) = call.borrowed(0).as_object() else {
+        return Ok(Value::Undefined);
+    };
+    let result = new_signal();
+    let (Some(target), Some(own)) = (target_of(source), signal_of(&result)) else {
+        return Ok(Value::Undefined);
+    };
+    if target.signal.is_none() {
+        return Ok(Value::Undefined);
+    }
+    own.sources.borrow_mut().push(source.clone());
+    own.is_listener.set(true);
+    let follower = result.downgrade();
+    let callback = native_closure("", move |call| {
+        if let Some(follower) = follower.upgrade()
+            && let Some(source) = call.this.as_object().and_then(signal_of)
+        {
+            let reason = source.reason.borrow().clone();
+            abort(&follower, &reason.unwrap_or_default());
+        }
+        Ok(Value::Undefined)
+    });
+    let listener = Listener {
+        id: 0,
+        kind: "abort".into(),
+        callback,
+        is_capture: false,
+        is_once: true,
+        is_passive: false,
+        is_handler: false,
+        takes_value: false,
+    };
+    add_listener(source, target, listener);
     Ok(result.into())
 }
 

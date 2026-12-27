@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 
 use rustc_hash::FxHashMap;
 
-use crate::{JsString, PropertyKey, Site, Symbol, lasting, operations::Operand};
+use crate::{JsString, PropertyKey, Site, lasting, operations::Operand};
 
 /// How many strings are remembered at once.
 const REMEMBERED: usize = 256;
@@ -21,23 +21,26 @@ const OFTEN: u32 = 4;
 /// How many names can have sites, which live as long as the thread.
 const MAX_SITES: usize = 2048;
 
-/// The names used last, each at a place that follows from its address.
-type Names = [Name; REMEMBERED];
+/// How often other strings have to need the place of one with sites before they get it.
+const LASTING: u32 = 16;
+
+/// The strings used last, each at a place that follows from its address.
+type Texts = [Text; REMEMBERED];
 
 #[derive(Default)]
-struct Name {
+struct Text {
     /// Kept, so that nothing else gets its address.
-    kept: RefCell<Option<Kept>>,
+    kept: RefCell<Option<JsString>>,
     address: Cell<usize>,
-    uses: Cell<u32>,
-    sites: Cell<Option<&'static Sites>>,
+    name: Name,
 }
 
-/// What a property is called.
-#[derive(Clone)]
-enum Kept {
-    Text(JsString),
-    Symbol(Symbol),
+/// What is known of a name.
+#[derive(Default)]
+pub(crate) struct Name {
+    /// How often it was used, and once it has sites, how long it still keeps its place.
+    uses: Cell<u32>,
+    sites: Cell<Option<&'static Sites>>,
 }
 
 /// What finds a property under a name. Reading and assigning it remember different things of an
@@ -48,7 +51,7 @@ pub(crate) struct Sites {
 }
 
 thread_local! {
-    static NAMES: &'static Names = lasting::keep(std::array::from_fn(|_| Name::default()));
+    static TEXTS: &'static Texts = lasting::keep(std::array::from_fn(|_| Text::default()));
     static SITES: RefCell<FxHashMap<PropertyKey, &'static Sites>> = RefCell::default();
 }
 
@@ -57,55 +60,60 @@ thread_local! {
 #[inline]
 pub(crate) fn sites_of(name: impl Operand) -> Option<&'static Sites> {
     if let Some(text) = name.text() {
-        return sites_at(text.address(), || {
-            let is_likely = text.len() <= MAX_LENGTH && !text.is_stacked();
-            is_likely.then(|| Kept::Text(text.clone()))
-        });
+        let address = text.address();
+        // Blocks are at least 16 bytes apart.
+        let place = &TEXTS.with(|texts| *texts)[(address >> 4 ^ address >> 12) % REMEMBERED];
+        if place.address.get() == address
+            && let Some(sites) = place.name.sites.get()
+        {
+            return Some(sites);
+        }
+        return place.count(address, text);
     }
     let symbol = name.symbol()?;
-    sites_at(symbol.address(), || Some(Kept::Symbol(symbol.clone())))
+    let name = symbol.name();
+    name.sites
+        .get()
+        .or_else(|| name.count(|| symbol.clone().into()))
 }
 
-/// The accesses to the property whose name is at `address`. `keep` gives the name, if it can have
-/// sites.
-#[inline]
-fn sites_at(address: usize, keep: impl FnOnce() -> Option<Kept>) -> Option<&'static Sites> {
-    // Blocks are at least 16 bytes apart.
-    let name = &NAMES.with(|names| *names)[(address >> 4 ^ address >> 12) % REMEMBERED];
-    if name.address.get() == address
-        && let Some(sites) = name.sites.get()
-    {
-        return Some(sites);
+impl Text {
+    #[inline(never)]
+    fn count(&self, address: usize, text: &JsString) -> Option<&'static Sites> {
+        if self.address.get() == address {
+            return self.name.count(|| PropertyKey::from(text));
+        }
+        if text.len() > MAX_LENGTH || text.is_stacked() {
+            return None;
+        }
+        let uses = self.name.uses.get();
+        if self.name.sites.get().is_some() && uses > 0 {
+            self.name.uses.set(uses - 1);
+            return None;
+        }
+        self.name.sites.set(None);
+        self.name.uses.set(1);
+        self.address.set(address);
+        let old = self.kept.replace(Some(text.clone()));
+        drop(old);
+        None
     }
-    name.count(address, keep)
 }
 
 impl Name {
     #[inline(never)]
-    fn count(&self, address: usize, keep: impl FnOnce() -> Option<Kept>) -> Option<&'static Sites> {
-        if self.address.get() != address {
-            let new = keep()?;
-            self.sites.set(None);
-            self.uses.set(1);
-            self.address.set(address);
-            let old = self.kept.replace(Some(new));
-            drop(old);
-            return None;
-        }
+    fn count(&self, key: impl FnOnce() -> PropertyKey) -> Option<&'static Sites> {
         let uses = self.uses.get().saturating_add(1);
         self.uses.set(uses);
         if uses == OFTEN {
-            self.sites.set(self.kept.borrow().as_ref().and_then(find));
+            self.sites.set(find(key()));
+            self.uses.set(LASTING);
         }
         self.sites.get()
     }
 }
 
-fn find(name: &Kept) -> Option<&'static Sites> {
-    let key = match name {
-        Kept::Text(text) => PropertyKey::from(text),
-        Kept::Symbol(symbol) => symbol.clone().into(),
-    };
+fn find(key: PropertyKey) -> Option<&'static Sites> {
     if matches!(key, PropertyKey::Index(_)) {
         return None;
     }
@@ -127,7 +135,7 @@ fn find(name: &Kept) -> Option<&'static Sites> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_LENGTH, OFTEN, sites_of};
+    use super::{MAX_LENGTH, OFTEN, REMEMBERED, sites_of};
     use crate::{JsString, PropertyKey, Symbol, Value};
 
     #[test]
@@ -141,6 +149,19 @@ mod tests {
         });
         assert!(std::ptr::eq(sites[0], sites[1]));
         assert_eq!(sites[0].get.key, PropertyKey::from("some name"));
+    }
+
+    #[test]
+    fn strings_that_come_and_go_leave_the_sites_of_others() {
+        crate::heap::start();
+        let text = JsString::from("a lasting name");
+        assert!((0..OFTEN).any(|_| sites_of(&text).is_some()));
+        // Only a few of them get to the same place.
+        let others: Vec<_> = (0..REMEMBERED)
+            .map(|index| JsString::from(format!("the name {index}").as_str()))
+            .collect();
+        assert!(others.iter().all(|other| sites_of(other).is_none()));
+        assert!(sites_of(&text).is_some());
     }
 
     #[test]

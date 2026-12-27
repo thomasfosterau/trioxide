@@ -269,22 +269,26 @@ pub fn list_texts(call: &Call<'_>) -> Completion {
     Ok(js::create_array_from_list(texts).into())
 }
 
-/// `next_header(list, index, part)`: what an iterator over a list's sorted headers returns: the name
-/// (0), the value (1) or both (2).
-pub fn next_header(call: &Call<'_>) -> Completion {
-    let shared = shared(call);
-    let mut sorted = shared.sorted.borrow_mut();
-    let sorted = sorted.get_or_insert_with(|| shared.list.borrow().sorted());
-    let position = js::to_uint32(call.borrowed(1))? as usize;
-    let Some([name, value]) = sorted.get(position) else {
-        return Ok(js::create_iter_result_object(Value::Undefined, true));
+/// `header_iterators(prototype, name)`: gives the prototype of the iterators of an interface over
+/// header lists its `next`, and returns the function of a list that makes one: over the names (0),
+/// the values (1) or both (2).
+pub fn header_iterators(call: &Call<'_>) -> Completion {
+    let Value::Object(prototype) = call.argument(0) else {
+        unreachable!("only the library calls this, with a prototype");
     };
-    let own = match js::to_uint32(call.borrowed(2))? {
-        0 => Value::String(name.clone()),
-        1 => Value::String(value.clone()),
-        _ => pair(name, value),
-    };
-    Ok(js::create_iter_result_object(own, false))
+    let iterators =
+        js::PairIterators::new(prototype, &js::to_string(call.borrowed(1))?.to_string());
+    Ok(js::native_closure("", move |call| {
+        let list = call.argument(0);
+        let part = js::to_uint32(call.borrowed(1))?;
+        Ok(iterators.over(part, move |index| {
+            let shared = js::host_data::<Shared>(&list)?;
+            let mut sorted = shared.sorted.borrow_mut();
+            let sorted = sorted.get_or_insert_with(|| shared.list.borrow().sorted());
+            let [name, value] = sorted.get(index)?;
+            Some((Value::String(name.clone()), Value::String(value.clone())))
+        }))
+    }))
 }
 
 /// `combine_headers(list)`: pairs in the order they were given, with the cookies combined.

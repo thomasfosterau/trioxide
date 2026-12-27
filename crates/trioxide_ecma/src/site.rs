@@ -7,7 +7,7 @@ use std::cell::{Cell, OnceCell};
 
 use crate::{
     Attributes, Completion, Holder, Object, PropertyKey, Value,
-    builtins::typed_array::numeric_index,
+    builtins::{Slots, typed_array::numeric_index},
     get_v, has_property, key, known_number,
     object::{Data, Special},
     operations::prototype_of_primitive,
@@ -617,6 +617,11 @@ fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
 #[inline(never)]
 fn get_v_further(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
+        if let Slots::Namespace(namespace) = object.slots()
+            && let Some(found) = namespace.read(&site.key)
+        {
+            return Ok(found);
+        }
         object.share_keys(site);
         if let Some(found) = object.get_at(site, value) {
             return found;

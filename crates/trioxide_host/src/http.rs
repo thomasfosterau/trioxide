@@ -14,8 +14,8 @@ use crate::buffer;
 
 pub use self::headers::{
     append_header, append_pairs, append_valid, clear_headers, combine_headers, create_headers,
-    delete_header, find_header, get_header, has_header, header_pairs, list_cookies, list_headers,
-    list_texts, next_header, set_header, set_valid,
+    delete_header, find_header, get_header, has_header, header_iterators, header_pairs,
+    list_cookies, list_headers, list_texts, set_header, set_valid,
 };
 
 /// What a parser reports, as the first of the values `node:http` gets for it.

@@ -10,4 +10,11 @@ export const early = (() => {
     return String(error);
   }
 })();
+export const unknown = [0, 1, 2, 3, 4].map(() => {
+  try {
+    return (Object(other) as { late: unknown }).late;
+  } catch (error) {
+    return String(error);
+  }
+});
 export const area = (side: number) => size({ side }) + other.late;

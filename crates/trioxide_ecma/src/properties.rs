@@ -69,6 +69,9 @@ fn search(keys: &[(PropertyKey, Attributes)], key: &PropertyKey) -> Option<usize
 #[repr(align(8))]
 pub(crate) struct Shape {
     keys: Vec<(PropertyKey, Attributes)>,
+    /// Whether one is a Symbol, or has other attributes than what an assignment adds. All others
+    /// are data.
+    is_special: bool,
     /// Positions in `keys`, once there are too many to search.
     index: OnceCell<Index>,
     next: RefCell<FxHashMap<(PropertyKey, Attributes), &'static Self>>,
@@ -125,6 +128,18 @@ impl Shape {
     /// The keys and their attributes, in the order of creation. None is an array index.
     pub(crate) fn entries(&self) -> &[(PropertyKey, Attributes)] {
         &self.keys
+    }
+
+    /// The shape of an object without properties, once objects share their keys.
+    #[inline]
+    pub(crate) fn start() -> Option<&'static Self> {
+        heap::is_started().then(Self::empty)
+    }
+
+    /// The shape that objects of this one got last, if that was by adding data under a name.
+    #[inline]
+    pub(crate) fn expected(&self) -> Option<&'static Self> {
+        self.latest.get().filter(|it| !it.is_special)
     }
 
     /// The shape with one more property, unless it isn't worth sharing.
@@ -223,6 +238,9 @@ impl Shape {
         keys.push(entry.clone());
         let shape: &'static Self = lasting::keep(Self {
             keys,
+            is_special: self.is_special
+                || attributes != Attributes::ALL
+                || !matches!(key, PropertyKey::String(_)),
             ..Self::default()
         });
         next.insert(entry, shape);
@@ -259,6 +277,64 @@ impl Shape {
             .take(MAX_SEARCH)
             .count()
     }
+}
+
+/// Where the properties go that a literal adds to objects of one shape.
+#[derive(Debug)]
+pub(crate) struct Extended {
+    before: &'static Shape,
+    /// What the objects have then.
+    shape: &'static Shape,
+    /// In the order of the literal. One past those there are by then is a new one.
+    positions: Box<[u32]>,
+}
+
+impl Extended {
+    /// Where these keys went in an object that had the shape `before`, and then `shape`.
+    pub(crate) fn find(
+        before: &'static Shape,
+        shape: &'static Shape,
+        keys: &[PropertyKey],
+    ) -> Option<Self> {
+        let positions = keys
+            .iter()
+            .map(|key| u32::try_from(shape.position(key)?).ok());
+        Some(Self {
+            before,
+            shape,
+            positions: positions.collect::<Option<_>>()?,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn is_of(&self, before: &'static Shape) -> bool {
+        std::ptr::eq(self.before, before)
+    }
+}
+
+/// How many ways to spread one object after another are remembered. A power of two.
+const MERGED: usize = 128;
+/// How many are found in all, as they live as long as the thread.
+const MOST_MERGED: usize = 1 << 12;
+
+/// Where the properties of objects of one shape go that are spread after others.
+struct Merged {
+    source: &'static Shape,
+    extended: Extended,
+}
+
+thread_local! {
+    static KNOWN: [Cell<Option<&'static Merged>>; MERGED] =
+        const { [const { Cell::new(None) }; MERGED] };
+    static FOUND: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The place in `KNOWN` for a spread of objects of the shape `source`.
+#[inline]
+fn merged_place(before: &'static Shape, source: &'static Shape) -> usize {
+    let (before, source) = (Layout::of(before).number(), Layout::of(source).number());
+    let mixed = (before >> 4) ^ (source >> 4).wrapping_mul(5);
+    (mixed ^ (mixed >> 7)) % MERGED
 }
 
 /// The attributes of a property once its object is frozen, or else sealed.
@@ -630,6 +706,85 @@ impl Properties {
     #[inline]
     pub(crate) fn is_in(&self, shape: usize) -> bool {
         self.keys.shared_address() == shape
+    }
+
+    /// A copy with room for more, if the object shares its keys, all are data and no key is a
+    /// Symbol.
+    #[inline]
+    pub(crate) fn duplicate(&self) -> Option<Self> {
+        let shape = self.shape().filter(|it| !it.is_special)?;
+        let mut slots = Vec::with_capacity(self.slots.len() + shape.likely_more());
+        for slot in &*self.slots {
+            let Slot::Data(value) = slot else {
+                return None;
+            };
+            slots.push(Slot::Data(value.clone()));
+        }
+        Some(Self {
+            keys: Keys::shared(shape, false),
+            slots: slots.into(),
+        })
+    }
+
+    /// Copies the properties of an object that is spread after these, if what they become is
+    /// remembered. Returns what those held that were there.
+    pub(crate) fn merge(&mut self, from: &Self) -> Option<Vec<Value>> {
+        let (before, source) = (self.shape()?, from.shape()?);
+        let known = KNOWN.with(|known| known[merged_place(before, source)].get())?;
+        if !known.extended.is_of(before) || !std::ptr::eq(known.source, source) {
+            return None;
+        }
+        let mut values = Vec::with_capacity(source.len());
+        values.extend(from.values().cloned());
+        if values.len() != source.len() {
+            return None;
+        }
+        self.extend(&known.extended, &mut values);
+        Some(values)
+    }
+
+    /// Remembers what a spread of an object of the shape `source` did to one that had the shape
+    /// `before`, and has these now.
+    pub(crate) fn remember_merged(&self, before: &'static Shape, source: &'static Shape) {
+        let found = FOUND.get();
+        if source.is_special || found >= MOST_MERGED {
+            return;
+        }
+        let keys: Vec<PropertyKey> = source.keys.iter().map(|(key, _)| key.clone()).collect();
+        if let Some(shape) = self.shape()
+            && let Some(extended) = Extended::find(before, shape, &keys)
+        {
+            FOUND.set(found + 1);
+            let merged = lasting::keep(Merged { source, extended });
+            KNOWN.with(|known| known[merged_place(before, source)].set(Some(merged)));
+        }
+    }
+
+    /// The values of those that are data.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Value> {
+        self.slots.iter().filter_map(|slot| match slot {
+            Slot::Data(value) => Some(value),
+            Slot::Accessor(_) => None,
+        })
+    }
+
+    /// Adds the properties of a literal to an object of the shape that `known` is of. Leaves what
+    /// those held that were there in `values`.
+    #[inline]
+    pub(crate) fn extend(&mut self, known: &Extended, values: &mut [Value]) {
+        let more = known.shape.len() - self.slots.len();
+        if self.slots.capacity() - self.slots.len() < more {
+            self.make_room(more + known.shape.likely_more());
+        }
+        for (value, position) in values.iter_mut().zip(&known.positions) {
+            match self.slots.get_mut(*position as usize) {
+                Some(Slot::Data(own)) => std::mem::swap(own, value),
+                Some(own) => *own = Slot::Data(std::mem::take(value)),
+                None => self.slots.push(Slot::Data(std::mem::take(value))),
+            }
+        }
+        self.keys = Keys::shared(known.shape, true);
+        debug_assert_eq!(self.slots.len(), known.shape.len());
     }
 
     /// Whether the property at a position can be assigned.
