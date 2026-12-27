@@ -1,0 +1,8 @@
+---
+source: crates/trioxide_js/tests/decisions.rs
+description: tests/fixtures/passes/fold/own-proto
+input_file: tests/fixtures/passes/fold/own-proto/input.ts
+---
+//- input.ts
+4:17 inline applied
+3:9 dce applied

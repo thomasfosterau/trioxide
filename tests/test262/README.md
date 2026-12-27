@@ -60,5 +60,6 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
 
 ## Results
 
-The first full run, on 2026-12-26: 81,857 of 103,970 runs pass (78.7%), or 90.5% of those tried,
-since the 13,562 for Temporal aren't. The workflow's summary has the table by directory.
+On 2026-12-27, 103,945 of 103,966 runs passed (99.98%) in the daily run, and none is left out as
+unimplemented. The 21 others (20 files) are fixed since, so `failures/` is empty. The first full run,
+a day before, passed 81,857 of 103,970 (78.7%). The workflow's summary has the table by directory.

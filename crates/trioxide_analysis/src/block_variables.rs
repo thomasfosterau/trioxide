@@ -26,10 +26,16 @@ pub fn declarators(
     {
         return None;
     }
+    let all = scoping.symbol_redeclarations(symbol);
+    let all: Vec<NodeId> = all.iter().map(|it| it.declaration).collect();
+    // `var [x, x] = …` declares it twice at once, which no `let` can.
+    if (1..all.len()).any(|it| all[..it].contains(&all[it])) {
+        return None;
+    }
     let mut declarators = vec![scoping.symbol_declaration(symbol)];
-    for it in scoping.symbol_redeclarations(symbol) {
-        if !declarators.contains(&it.declaration) {
-            declarators.push(it.declaration);
+    for it in all {
+        if !declarators.contains(&it) {
+            declarators.push(it);
         }
     }
     let mut blocks = Vec::new();

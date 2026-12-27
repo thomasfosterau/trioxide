@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 
 use crate::{
-    Attributes, Call, FunctionKind, Object, Property, Value, builtins::Slots, key,
+    Call, FunctionKind, Object, Property, Value, builtins::Slots, function::CHANGING, key,
     operations::sloppy::create_mapped_arguments_object,
 };
 
@@ -53,10 +53,12 @@ impl Drop for Activation {
     }
 }
 
-fn set(function: &Object, [arguments, caller]: [Value; 2]) {
-    function.define_on_map(
-        &key!("arguments"),
-        Property::data(arguments, Attributes::NONE),
-    );
-    function.define_on_map(&key!("caller"), Property::data(caller, Attributes::NONE));
+/// A property that the program has deleted or defined for good stays as it is.
+fn set(function: &Object, values: [Value; 2]) {
+    for (key, value) in [key!("arguments"), key!("caller")].into_iter().zip(values) {
+        let current = function.get_own_property(&key).ok().flatten();
+        if current.is_some_and(|it| it.attributes == CHANGING) {
+            function.define_on_map(&key, Property::data(value, CHANGING));
+        }
+    }
 }

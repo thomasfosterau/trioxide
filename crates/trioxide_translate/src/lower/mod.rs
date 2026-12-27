@@ -9,7 +9,7 @@ mod caught;
 mod class;
 mod closures;
 mod collections;
-mod constants;
+pub mod constants;
 mod dates;
 mod deriving;
 mod expression;
