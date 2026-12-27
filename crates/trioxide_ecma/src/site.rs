@@ -20,6 +20,10 @@ use crate::{
 const MORE: usize = 3;
 /// How often an access can replace what still holds before it uses the memory that all share.
 const CROWDED: u8 = 8;
+/// How often an access finds something in objects of other kinds than the first before the one that
+/// it sees then becomes the first, which takes least time. Objects can have their final shape only
+/// after the access has seen them.
+const PROMOTED: u8 = 32;
 /// How many places accesses remember together. A power of two.
 const SHARED: usize = 512;
 
@@ -40,6 +44,8 @@ pub struct Site {
     next: Cell<usize>,
     /// How often it replaced what still held, up to `CROWDED`.
     replaced: Cell<u8>,
+    /// How often it found something in `more` since the first entry last changed.
+    others: Cell<u8>,
     /// The layout of the last object, once it is crowded, for which it had to use what all share.
     last: Cell<Option<Layout>>,
 }
@@ -271,6 +277,7 @@ impl Site {
             more: OnceCell::new(),
             next: Cell::new(0),
             replaced: Cell::new(0),
+            others: Cell::new(0),
             last: Cell::new(None),
         }
     }
@@ -321,8 +328,7 @@ impl Site {
         if self.first.is_of(layout, &chain) {
             return self.first.place();
         }
-        let more = self.more.get()?;
-        more.iter().find(|it| it.is_of(layout, &chain))?.place()
+        self.other(layout, &chain)?.place()
     }
 
     /// What [`find`](Self::find) does, for a read.
@@ -332,8 +338,31 @@ impl Site {
         if self.first.is_of(layout, &chain) {
             return self.first.known();
         }
+        self.other(layout, &chain)?.known()
+    }
+
+    /// What the access found in an object of this kind, if that isn't of the first.
+    #[inline]
+    fn other(&self, layout: Layout, chain: &impl Fn() -> Chain) -> Option<&Entry> {
         let more = self.more.get()?;
-        more.iter().find(|it| it.is_of(layout, &chain))?.known()
+        let entry = more.iter().find(|it| it.is_of(layout, chain))?;
+        let others = self.others.get() + 1;
+        if others < PROMOTED {
+            self.others.set(others);
+            return Some(entry);
+        }
+        self.promote(entry);
+        Some(&self.first)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn promote(&self, entry: &Entry) {
+        let first = Entry::default();
+        first.copy(&self.first);
+        self.first.copy(entry);
+        entry.copy(&first);
+        self.others.set(0);
     }
 
     /// Whether the access sees so many kinds of objects that it would only forget one for another.
@@ -462,9 +491,20 @@ fn get_other_length(value: &Value) -> Completion {
     get_v_at(value, site!("length"))
 }
 
-/// The rest of [`get_v_at`].
+/// The rest of [`get_v_at`]: methods, most often, which a prototype has.
 #[inline(never)]
 fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(found) = object.get_known(site, value)
+    {
+        return found;
+    }
+    get_v_further(value, site)
+}
+
+/// What the access hasn't found before, or is special.
+#[inline(never)]
+fn get_v_further(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
         if let Some(found) = object.get_at(site, value) {
             return found;

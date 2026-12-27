@@ -547,7 +547,9 @@ impl Program {
             if let Some((_, method)) = analysis.map_call(it) {
                 return match method {
                     MapMethod::Set | MapMethod::Add | MapMethod::Delete | MapMethod::Clear => {
-                        changed()
+                        // Not the instance of a class that extends the collection.
+                        let (kept, ..) = analysis.collection(&member.object)?;
+                        Some(Effect::Change(self.place(kept.of, 0)))
                     }
                     MapMethod::Get | MapMethod::Has => None,
                     MapMethod::ForEach => (!are_inert).then_some(Effect::Suspend),

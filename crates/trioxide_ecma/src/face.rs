@@ -564,11 +564,13 @@ pub fn check_constructed(call: &Call<'_>) -> Completion<()> {
     ))
 }
 
-/// Notes that an instance has a field of its struct now, which its face may have lacked.
-#[inline]
-pub fn appear<T: Faced>(instance: &Instance<T>, field: u8) {
-    if T::late(instance).is_some_and(|late| late.note(field)) {
-        show(instance, field);
+impl<T: Faced> Instance<T> {
+    /// Notes that the instance has a field of its struct now, which its face may have lacked.
+    #[inline]
+    pub fn appear(&self, field: u8) {
+        if T::late(self).is_some_and(|late| late.note(field)) {
+            show(self, field);
+        }
     }
 }
 

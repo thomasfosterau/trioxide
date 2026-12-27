@@ -245,6 +245,9 @@ impl<'a> Lowerer<'_, 'a> {
                     return value;
                 }
                 if matches!(it.object, Expression::Super(_)) {
+                    if let Some(size) = self.collection_size(it) {
+                        return size;
+                    }
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
@@ -484,6 +487,13 @@ impl<'a> Lowerer<'_, 'a> {
                 return;
             }
             Expression::StringLiteral(_) => return,
+            Expression::CallExpression(it)
+                if self.module.analysis.map_call(it).is_some()
+                    && let Some(call) = self.map_call(it, true) =>
+            {
+                let _ = writeln!(out, "let _ = {};", call.code);
+                return;
+            }
             Expression::CallExpression(it) if let Some(code) = self.assign_fields(it, None) => {
                 out.push_str(&code);
                 return;
@@ -1043,7 +1053,7 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.list_call(it) {
             return call;
         }
-        if let Some(call) = self.map_call(it) {
+        if let Some(call) = self.map_call(it, false) {
             return call;
         }
         if let Some(first) = self.first_item(it) {
@@ -1666,6 +1676,12 @@ impl<'a> Lowerer<'_, 'a> {
         class: Option<(StructId, usize)>,
         arguments: &[oxc_ast::ast::Argument<'a>],
     ) -> Vec<String> {
+        if self.called(call).is_none()
+            && let Some((of, class)) = class
+            && self.structure(of).0.is_kept_class(class)
+        {
+            return self.given_collection(of, arguments).into_iter().collect();
+        }
         let operands = self.passed_operands(arguments);
         let Some((place, function)) = self.called(call) else {
             if class.is_some_and(|(of, class)| self.structure(of).0.is_error_class(class)) {

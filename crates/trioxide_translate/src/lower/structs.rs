@@ -63,6 +63,7 @@ enum Native {
     Nothing,
     Error,
     Emitter,
+    Collection,
 }
 
 /// The names for one of the variants of the enum in a struct.
@@ -401,9 +402,7 @@ impl FieldAccess {
                 format!("{receiver}.{}.set({value});", self.name)
             };
             if let Some(field) = self.late {
-                // What may be nullish is a reference once it is checked.
-                let start = if self.object.is_nullable { "" } else { "&" };
-                let _ = write!(code, " js::appear({start}{receiver}, {field});");
+                let _ = write!(code, " {receiver}.appear({field});");
             }
             code
         };
@@ -2196,7 +2195,7 @@ impl<'a> Lowerer<'_, 'a> {
         let faced = self.faced_struct(id);
         self.items.push_str(&faced);
         self.faced_class(it, id, 0);
-        let (signature, arguments) = self.passed_on(class, Native::Nothing);
+        let (signature, arguments) = self.passed_on(id, class, Native::Nothing);
         if let Some(constructor) = &class.constructor {
             let _ = writeln!(
                 start,
@@ -2242,10 +2241,12 @@ impl<'a> Lowerer<'_, 'a> {
             Native::Error
         } else if structure.is_emitter_class(number) {
             Native::Emitter
+        } else if structure.is_kept_class(number) {
+            Native::Collection
         } else {
             Native::Nothing
         };
-        let (signature, arguments) = self.passed_on(class, native);
+        let (signature, arguments) = self.passed_on(id, class, native);
         let constructor = class.constructor.map(|constructor| {
             let name = &self.names.direct[self.place][&constructor];
             format!("self::{name}(this{arguments})?;")
@@ -2279,9 +2280,15 @@ impl<'a> Lowerer<'_, 'a> {
             (None, None) if class.is_emitter => {
                 format!("self::{}(this, argument_0)?; {fields}", names.start)
             }
+            (None, None) if class.is_kept => {
+                self.start_collection(id, "this", Some("argument_0".to_owned())) + &fields
+            }
             // It starts with `super(…)`, which runs the initialisers too.
             (parent, Some(constructor))
-                if parent.is_some() || class.native.is_some() || class.is_emitter =>
+                if parent.is_some()
+                    || class.native.is_some()
+                    || class.is_emitter
+                    || class.is_kept =>
             {
                 if !fields.is_empty() {
                     let _ = write!(
@@ -2313,6 +2320,26 @@ impl<'a> Lowerer<'_, 'a> {
                 names.new, names.init
             );
         }
+    }
+
+    /// Code that gives an instance the collection that it is.
+    fn start_collection(&self, id: StructId, this: &str, filled: Option<String>) -> String {
+        let start = self
+            .kept_field(id)
+            .zip(filled)
+            .map(|((ty, access), it)| access.set(this, &Ex::instance(it, ty)));
+        start.unwrap_or_default()
+    }
+
+    /// The collection that such an instance gets, for the arguments of a `new` or `super(…)`.
+    pub(super) fn given_collection(
+        &mut self,
+        id: StructId,
+        arguments: &[Argument<'a>],
+    ) -> Option<String> {
+        let (ty, _) = self.kept_field(id)?;
+        let from = arguments.first().and_then(Argument::as_expression);
+        Some(self.filled(ty, from)?.owned())
     }
 
     /// Code that does what the constructor of `Error` does with a message, which is a
@@ -2366,9 +2393,14 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Parameters like those of the constructor that `new` of a class runs, and code that passes
     /// them on after another argument.
-    fn passed_on(&self, class: &StructClass, native: Native) -> (String, String) {
+    fn passed_on(&self, id: StructId, class: &StructClass, native: Native) -> (String, String) {
         if class.runs.is_none() {
             let (signature, arguments) = match native {
+                Native::Collection => {
+                    let kept = self.kept_field(id).map(|(ty, _)| Type::Instance(ty));
+                    let ty = kept.map_or_else(String::new, |ty| self.representation(ty));
+                    return (format!("argument_0: {ty},"), ", argument_0".to_owned());
+                }
                 Native::Nothing => ("", ""),
                 Native::Error => (
                     "argument_0: js::OptionalString, argument_1: js::Value,",
@@ -2475,6 +2507,9 @@ impl<'a> Lowerer<'_, 'a> {
         let class = &analysis.structs.all[id.0].classes[number];
         let expressions = it.arguments.iter();
         let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let kept = class
+            .is_kept
+            .then(|| self.given_collection(id, &it.arguments));
         let frame = &analysis.frames[self.frame.0];
         let is_held = frame.shared.contains(&Capture::This);
         let own = if is_held {
@@ -2487,6 +2522,8 @@ impl<'a> Lowerer<'_, 'a> {
             let (message, options) = Self::error_arguments(&self.operands(&expressions));
             let start = self.start_error(id, &arguments[0], &message, &format!("&{options}"));
             format!("{{ {start}")
+        } else if let Some(kept) = kept {
+            format!("{{ {}", self.start_collection(id, &arguments[0], kept))
         } else if class.is_emitter {
             let options = self.operands(&expressions).into_iter().next();
             let options = options.map_or_else(|| undefined(Type::Any).to_owned(), |it| it.owned());

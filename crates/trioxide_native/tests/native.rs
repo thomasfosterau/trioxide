@@ -286,6 +286,41 @@ fn functions_called_through_objects() {
     }
 }
 
+/// Classes that extend `Map` and `Set` are structs, and those that extend `Array` leave others alone,
+/// which no output shows.
+#[test]
+fn classes_that_extend_collections() {
+    let dir = repo().join("tests/native/fixtures");
+    let source = |name: &str| dir.join(name).join("input.ts");
+    let text = program_text(&compile(&source("structs-extends-collections")).unwrap());
+    let names = [
+        "Counter",
+        "DefaultMap",
+        "Recent",
+        "Tags",
+        "Table",
+        "Named",
+        "Maybe",
+        "Uniq",
+        "Copy",
+    ];
+    for name in names {
+        assert!(
+            text.contains(&format!("struct {name} {{")),
+            "{name} is no struct: {text}"
+        );
+    }
+    let text = program_text(&compile(&source("structs-extends-collections-super")).unwrap());
+    for name in ["M", "S", "Tree", "SelfMap"] {
+        assert!(
+            text.contains(&format!("struct {name} {{")),
+            "{name} is no struct: {text}"
+        );
+    }
+    let text = program_text(&compile(&source("arrays-extended")).unwrap());
+    assert!(text.contains("struct List"), "no list is one: {text}");
+}
+
 #[test]
 fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");
