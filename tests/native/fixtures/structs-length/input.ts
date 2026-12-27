@@ -1,7 +1,26 @@
 // Assigning the `length` of lists.
 
 class Item { constructor(public name: string, public next: Item | undefined) {} }
+
+class Encoder {
+  lines!: string[];
+  waiting?: Item[];
+  constructor(isReady: boolean) { if (isReady) this.reset(); }
+  reset() { this.lines = []; this.waiting = []; }
+  add(text: string) { this.lines.push(text); this.waiting!.push(new Item(text, undefined)); }
+  flush() { const lines = this.lines; const text = lines.join(); lines.length = 0; this.waiting!.length = lines.length + 1; return text; }
+}
+const later = (value: number) => { console.log('evaluated', value); return value; };
+
 export function main(): void {
+  const encoder = new Encoder(true); encoder.add('a'); encoder.add('b');
+  console.log(encoder.flush(), encoder.lines.length, encoder.waiting?.length, encoder.waiting?.[0]?.name);
+  encoder.waiting!.length--; console.log(encoder.waiting!.length); encoder.lines.length += 2; console.log(encoder.lines.length);
+  console.log(encoder.waiting!.length = later(3));
+  const unready = new Encoder(false);
+  for (const assign of [() => { unready.lines.length = later(1); }, () => { unready.waiting!.length = later(2); }, () => { unready.lines.length++; }]) {
+    try { assign(); } catch (error) { console.log((error as Error).message); }
+  }
   const numbers: number[] = [1, 2, 3, 4];
   numbers.length = 2; console.log(numbers.length, numbers.join('|'));
   numbers.length = 5; console.log(numbers.length, numbers.join('|'), 3 in numbers, numbers[4]);

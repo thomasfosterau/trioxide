@@ -54,8 +54,8 @@ pub(super) enum Place {
     Accessor(String, Accessor),
     /// An element of a list, by a reference to that.
     ListElement(String, ElementAccess),
-    /// The `length` of a list, by a reference to that.
-    Length(String),
+    /// The `length` of a list, by a reference to that, and whether it can be nullish instead.
+    Length(String, bool),
     /// A name that an object of a `with` may have: the variable with that object, the name, and
     /// what it is otherwise.
     Scoped(String, String, Box<Place>),
@@ -367,7 +367,9 @@ impl<'a> Lowerer<'_, 'a> {
                     return Place::ListElement(format!("({object})"), access);
                 }
                 if it.property.name == "length" && self.module.analysis.list(&it.object).is_some() {
-                    return Place::Length(format!("({object})"));
+                    let ty = self.type_of(&it.object);
+                    let is_nullable = matches!(ty, Type::Instance(of) if of.is_nullable);
+                    return Place::Length(format!("({object})"), is_nullable);
                 }
                 Place::Property(object, super::site(&it.property.name))
             }
@@ -522,7 +524,7 @@ impl<'a> Lowerer<'_, 'a> {
                 self.get_scoped(found, key, &variable)
             }
             // Only assigned.
-            Place::SuperElement(..) | Place::Length(_) | Place::Unsupported => Ex::undefined(),
+            Place::SuperElement(..) | Place::Length(..) | Place::Unsupported => Ex::undefined(),
         };
         value.known(ty)
     }
@@ -541,8 +543,14 @@ impl<'a> Lowerer<'_, 'a> {
         if let Place::Accessor(object, accessor) = place {
             return self.set_accessor(accessor, object, value);
         }
-        if let Place::Length(object) = place {
+        if let Place::Length(object, is_nullable) = place {
             let length = value.represented_as(Type::Number);
+            if *is_nullable {
+                // The value is evaluated before the list is checked.
+                return format!(
+                    "{{ let length = {length}; {object}.assigning(\"length\")?.set_length(length)?; }}"
+                );
+            }
             return format!("{object}.set_length({length})?;");
         }
         if let Place::Scoped(found, key, variable) = place {
@@ -603,7 +611,7 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(..)
             | Place::Accessor(..)
             | Place::ListElement(..)
-            | Place::Length(_)
+            | Place::Length(..)
             | Place::Scoped(..)
             | Place::Unsupported => String::new(),
         }
