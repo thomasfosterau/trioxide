@@ -30,7 +30,19 @@ impl Class {
         members: &[Member],
         inspect: Code,
     ) -> Self {
-        let Ok((constructor, prototype)) = js::native_class(name, length, None, construct) else {
+        Self::extending(None, name, length, construct, members, inspect)
+    }
+
+    /// A class that extends the one with the constructor `parent`.
+    pub(crate) fn extending(
+        parent: Option<&Object>,
+        name: &str,
+        length: u32,
+        construct: Code,
+        members: &[Member],
+        inspect: Code,
+    ) -> Self {
+        let Ok((constructor, prototype)) = js::native_class(name, length, parent, construct) else {
             unreachable!("only a parent can make it throw")
         };
         let listed = Attributes {

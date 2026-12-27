@@ -1,5 +1,5 @@
 // Values that aren't of the types which the program declares. Node goes on with them.
-import { text } from './library.js';
+import { holes, list, text } from './library.js';
 
 const parse = (text: string): any => JSON.parse(text);
 
@@ -30,4 +30,9 @@ export function main(): void {
   attempt(() => double(parse('2')));
   attempt(() => ({ name: text('null') }));
   attempt(() => [text('"a"'), text('1')]);
+  const lengths = (all: string[]) => all.map((it) => ({ length: it.length }));
+  attempt(() => lengths(list('["a"]'))[0].length);
+  attempt(() => list('null').map((it) => it.length));
+  attempt(() => list('{}').map((it) => ({ it })));
+  attempt(() => holes().map((it) => ({ it })));
 }

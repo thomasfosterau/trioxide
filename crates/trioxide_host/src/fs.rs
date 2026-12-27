@@ -11,24 +11,29 @@ mod entries;
 mod failure;
 mod files;
 mod find;
+#[cfg(feature = "fs_promises")]
 mod handle;
 mod operation;
-mod path;
+pub(crate) mod path;
 mod prepare;
-mod promises;
+#[cfg(feature = "fs_promises")]
+pub mod promises;
 mod stats;
+#[cfg(feature = "fs_streams")]
+pub mod streams;
 #[cfg(unix)]
 #[path = "fs/unix.rs"]
 mod system;
 #[cfg(windows)]
 #[path = "fs/windows.rs"]
 mod system;
+#[cfg(feature = "watch")]
+pub mod watch;
 
 use trioxide_ecma::{self as js, Attributes, Call, Completion, Object, Value};
 
-#[cfg(all(feature = "watch", any(target_os = "linux", target_os = "android")))]
-pub(crate) use failure::listed;
-pub use promises::exports as promises;
+#[cfg(feature = "constants")]
+pub(crate) use self::stats::constants as constants_object;
 pub use stats::exports as stats;
 
 use self::{
@@ -296,7 +301,7 @@ fn vectors_now(call: &Call<'_>, prepare: Vectors) -> Completion {
 
 /// `ReadStream` or `WriteStream`, which programs may replace.
 fn new_stream(call: &Call<'_>, name: &'static str, api: &str) -> Completion {
-    let class = common::get(&make().into(), name)?;
+    let class = common::get(&exports_object().into(), name)?;
     if class.is_undefined() {
         optional::required_part(&"streams".into(), api)?;
     }
@@ -323,7 +328,8 @@ macro_rules! stream_class {
     };
 }
 
-fn make() -> Object {
+/// What `node:fs` exports.
+pub(crate) fn exports_object() -> Object {
     crate::exports!({
         let own = Object::new();
         own.define_functions(FUNCTIONS);
@@ -404,7 +410,7 @@ fn extend(own: &Object) {
 
 /// `node:fs`.
 pub fn exports(_: &Call<'_>) -> Completion {
-    Ok(make().into())
+    Ok(exports_object().into())
 }
 
 /// `internal/fs/operations`: checks for the modules that are JavaScript.
@@ -416,7 +422,9 @@ pub fn operations(_: &Call<'_>) -> Completion {
                 descriptor(call.borrowed(0), "fd")?;
                 Ok(call.argument(0))
             }),
-            ("checkOptions", 1, arguments::checked_options),
+            ("checkOptions", 1, |call| {
+                arguments::options_object(call.borrowed(0))
+            }),
             ("checkPath", 1, |call| {
                 Ok(FilePath::check(call.borrowed(0), "path")?.value)
             }),
@@ -424,12 +432,4 @@ pub fn operations(_: &Call<'_>) -> Completion {
         own
     });
     Ok(exports.into())
-}
-
-/// The path that one is for the system.
-#[cfg(all(feature = "watch", any(target_os = "linux", target_os = "android")))]
-pub(crate) fn path_of(value: &Value) -> std::path::PathBuf {
-    FilePath::check(value, "path")
-        .map(|path| path.own)
-        .unwrap_or_default()
 }

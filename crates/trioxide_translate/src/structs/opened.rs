@@ -638,6 +638,22 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// Notes a call like `mock.method(object, 'name')`, which can give an object properties that a
+    /// struct can't have.
+    pub(super) fn note_mocked(&mut self, it: &CallExpression<'a>) {
+        if self.is_checking
+            && self.context.has_mocks
+            && let Expression::StaticMemberExpression(member) = &it.callee
+            && matches!(
+                member.property.name.as_str(),
+                "getter" | "method" | "property" | "setter"
+            )
+            && let Some(object) = it.arguments.first().and_then(|it| it.as_expression())
+        {
+            self.drop_class(self.ty(object).class);
+        }
+    }
+
     /// Notes an assignment of a field, unless it is one of a constructor to its own instance.
     pub(super) fn note_reassigned(&mut self, it: Property<'_, 'a>, class: usize, field: usize) {
         let own = self.this.map(|class| &self.context.candidates[class]);

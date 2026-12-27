@@ -173,10 +173,3 @@ impl Explain for Problem {
         }
     }
 }
-
-/// The array `[code, number, call]` that modules in JavaScript get for an error.
-#[cfg(all(feature = "watch", any(target_os = "linux", target_os = "android")))]
-pub(crate) fn listed(error: &io::Error, call: &'static str) -> Value {
-    let (code, number) = system::code(error);
-    js::create_array_from_list([code.into(), number.into(), call.into()]).into()
-}

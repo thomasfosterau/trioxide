@@ -57,10 +57,10 @@
 
 use oxc_allocator::{ArenaVec, CloneIn, TakeIn};
 use oxc_ast::ast::{
-    Argument, ArrowFunctionBody, AssignmentOperator, BinaryOperator, BindingPattern,
-    CallExpression, Expression, ForStatementInit, IdentifierName, IdentifierReference,
-    LogicalOperator, Program, Statement, UnaryOperator, UpdateOperator, VariableDeclarationKind,
-    VariableDeclarator,
+    Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentOperator, BinaryOperator,
+    BindingPattern, CallExpression, Expression, ForStatementInit, IdentifierName,
+    IdentifierReference, LogicalOperator, Program, Statement, UnaryOperator, UpdateOperator,
+    VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk};
 use oxc_semantic::Scoping;
@@ -411,6 +411,19 @@ fn body_shape(statements: &[Statement<'_>]) -> Result<bool, &'static str> {
     }
 }
 
+/// Whether this is the `[...(trioxide$list, array)]` that the compiler makes of an array that only
+/// a declaration says is one. It becomes the array again.
+fn is_declared_list(receiver: &Expression<'_>) -> bool {
+    let Expression::ArrayExpression(it) = receiver.get_inner_expression() else {
+        return false;
+    };
+    let [ArrayExpressionElement::SpreadElement(it)] = &it.elements[..] else {
+        return false;
+    };
+    matches!(it.argument.get_inner_expression(), Expression::SequenceExpression(it)
+        if it.expressions[0].is_specific_id("trioxide$list"))
+}
+
 impl<'a> Visitor<'_> {
     /// The statements replacing `statement`, if it holds a chain that can be lowered.
     fn lower(
@@ -460,6 +473,9 @@ impl<'a> Visitor<'_> {
         receiver: &Expression<'a>,
         scoping: &Scoping,
     ) -> Result<Plan, String> {
+        if is_declared_list(receiver) {
+            return Err("only a declaration says that it is an array".to_string());
+        }
         let proof: ArrayProof = prove_array(self.query, receiver)?;
         // Destructuring `null` or `undefined` throws a message that names the parameter, which
         // a declaration's doesn't: patterns need elements that are never nullish.

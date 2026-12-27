@@ -3864,6 +3864,7 @@ fn find_structs<'a>(
         modules.push(structs::ModuleContext {
             program: module.program,
             written: &module.said.written,
+            lists: &module.said.lists,
             is_library: module.is_library,
             vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
@@ -3942,6 +3943,8 @@ fn find_structs<'a>(
             first_private: first,
         });
     }
+    let mut own = modules.iter().filter(|it| !it.is_library);
+    let has_mocks = own.any(|it| it.program.source_text.contains("node:test"));
     let context = structs::Context {
         modules,
         candidates,
@@ -3949,6 +3952,7 @@ fn find_structs<'a>(
         changes,
         names: FxHashSet::default(),
         has_plain_classes: false,
+        has_mocks,
         named_writes: NamedWrites::default(),
         claims: structs::Uses::default(),
     };

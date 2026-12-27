@@ -10,6 +10,10 @@ use std::cell::OnceCell;
 
 pub(crate) use functions::domain_to_ascii;
 pub use functions::exports;
+#[cfg(feature = "package_json")]
+pub(crate) use functions::file_url_of;
+#[cfg(any(feature = "module", feature = "package_json"))]
+pub(crate) use functions::url_class;
 use ordinary::Places;
 use trioxide_ecma::{
     self as js, Attributes, Call, Completion, ErrorKind, JsString, Object, Throw, Value,
