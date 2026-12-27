@@ -40,4 +40,18 @@ async function later() {
   return (await first) + (await second);
 }
 
-console.log(await collect(), await together(), await halves([1, 2]), await later());
+class Box {
+  constructor(readonly value: number) {}
+}
+
+async function* boxed(values: number[]) {
+  for (const value of values) yield new Box(value);
+}
+
+async function boxes() {
+  let sum = 0;
+  for await (const box of boxed([1, 2])) sum += box.value;
+  return sum;
+}
+
+console.log(await collect(), await together(), await halves([1, 2]), await later(), await boxes());
