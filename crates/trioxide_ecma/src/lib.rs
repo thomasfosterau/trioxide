@@ -48,6 +48,7 @@ mod instance;
 #[cfg(feature = "interpret")]
 mod interpret;
 mod items;
+mod js_value;
 mod json;
 mod keeping;
 mod key;
@@ -93,6 +94,7 @@ pub use html_dda::emulate_undefined;
 pub use interpret::{evaluate_in_scopes, evaluate_script, share_script_scope};
 pub use trioxide_rt::math;
 
+pub use self::js_value::{JsObject, JsValue};
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
