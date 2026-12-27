@@ -27,6 +27,10 @@ pub(super) fn find(analyses: &mut [Analysis]) {
         {
             structure.given.clone_from(&first.fields);
         }
+        // Its few fields are no larger next to each other.
+        if structure.is_small {
+            continue;
+        }
         let Some((variants, numbers, tag)) = variants(structure, &shapes) else {
             continue;
         };

@@ -160,7 +160,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// Whether functions that a loop calls can change the elements of a kind of list.
     fn calls_change(&self, of: StructId, uses: &Uses<'_, 'a>) -> bool {
         let changes = &self.module.analysis.function_changes;
-        !uses.called.is_empty() && changes.have(&uses.called, of, 0)
+        !uses.called.is_empty() && changes.have(&uses.called, of.0, 0)
     }
 
     /// Whether functions that a loop calls can assign a field with this name.
@@ -169,8 +169,7 @@ impl<'a> Lowerer<'_, 'a> {
         analysis.structs.all.iter().enumerate().any(|(of, it)| {
             let mut fields = it.fields.iter().enumerate();
             fields.any(|(field, it)| {
-                it.name == name
-                    && (analysis.function_changes).have(&uses.called, StructId(of), field)
+                it.name == name && (analysis.function_changes).have(&uses.called, of, field)
             })
         })
     }

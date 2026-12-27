@@ -97,8 +97,8 @@ pub struct Changes {
 impl Changes {
     /// Whether one of these functions can change a field of a kind of struct, or the elements of a
     /// kind of list, which count as its first field.
-    pub fn have(&self, functions: &[usize], of: StructId, field: usize) -> bool {
-        let place = self.first[of.0] + field;
+    pub fn have(&self, functions: &[usize], of: usize, field: usize) -> bool {
+        let place = self.first[of] + field;
         functions.iter().any(|it| self.of_functions[*it].has(place))
     }
 }
