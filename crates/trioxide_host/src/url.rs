@@ -12,7 +12,9 @@ pub(crate) use functions::domain_to_ascii;
 pub use functions::exports;
 #[cfg(feature = "package_json")]
 pub(crate) use functions::file_url_of;
-#[cfg(any(feature = "module", feature = "package_json"))]
+#[cfg(feature = "workers")]
+pub(crate) use functions::params_class;
+#[cfg(any(feature = "module", feature = "package_json", feature = "workers"))]
 pub(crate) use functions::url_class;
 use ordinary::Places;
 #[cfg(feature = "fetch")]

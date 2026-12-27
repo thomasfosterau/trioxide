@@ -215,9 +215,9 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        Deferred, ErrorKind, WeakReference, async_iterator_prototype, coded_error, describe,
-        dom_exception, error_object, freeze, iterator_prototype, native_class, native_method,
-        prototype_for, set_error_code, shared_symbol,
+        Deferred, ErrorKind, WeakReference, WeakValues, async_iterator_prototype, coded_error,
+        create_proxy, describe, dom_exception, error_object, freeze, iterator_prototype,
+        native_class, native_method, prototype_for, set_error_code, shared_symbol,
     },
     list::{
         Elements, List, ListIteration, ListKey, ListPart, ListView, Local, OptionalBigInt,

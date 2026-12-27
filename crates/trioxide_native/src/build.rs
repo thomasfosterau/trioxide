@@ -982,10 +982,6 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/fetch/body.rs"),
     ),
     (
-        "fetch/bridge.rs",
-        include_str!("../../trioxide_host/src/fetch/bridge.rs"),
-    ),
-    (
         "fetch/form_data.rs",
         include_str!("../../trioxide_host/src/fetch/form_data.rs"),
     ),
@@ -1573,6 +1569,34 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "web_transfer.rs",
         include_str!("../../trioxide_host/src/web_transfer.rs"),
+    ),
+    (
+        "workers/classes.rs",
+        include_str!("../../trioxide_host/src/workers/classes.rs"),
+    ),
+    (
+        "workers/engine.rs",
+        include_str!("../../trioxide_host/src/workers/engine.rs"),
+    ),
+    (
+        "workers/modules.rs",
+        include_str!("../../trioxide_host/src/workers/modules.rs"),
+    ),
+    (
+        "workers/proxy.rs",
+        include_str!("../../trioxide_host/src/workers/proxy.rs"),
+    ),
+    (
+        "workers/streams.rs",
+        include_str!("../../trioxide_host/src/workers/streams.rs"),
+    ),
+    (
+        "workers/to_engine.rs",
+        include_str!("../../trioxide_host/src/workers/to_engine.rs"),
+    ),
+    (
+        "workers/to_program.rs",
+        include_str!("../../trioxide_host/src/workers/to_program.rs"),
     ),
     ("x509.rs", include_str!("../../trioxide_host/src/x509.rs")),
     (

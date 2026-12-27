@@ -15,8 +15,9 @@ pub(crate) trait Source {
     fn len(&self) -> usize;
     fn slice(&self, from: usize, to: usize) -> Completion<Rc<dyn Source>>;
     fn read(&self) -> Completion<Read>;
-    /// What a module in JavaScript gave, if this is from one.
-    fn given(&self) -> Option<Value> {
+    /// What it is of the engine around a program, if it is from there.
+    #[cfg(feature = "workers")]
+    fn foreign(&self) -> Option<&dyn std::any::Any> {
         None
     }
 }
@@ -36,7 +37,7 @@ impl Sent {
         }
     }
 
-    fn get(&self) -> &[u8] {
+    pub fn get(&self) -> &[u8] {
         &self.bytes[self.range.clone()]
     }
 }
@@ -84,63 +85,6 @@ impl Part {
             Self::Bytes(own) => Some(own.clone()),
             Self::Source(_) => None,
         }
-    }
-
-    /// The part that a module in JavaScript gives: bytes, or an object with `length`, `subarray` and
-    /// `bytes`, which reads them.
-    pub fn given(value: &Value) -> Completion<Self> {
-        if let Some(bytes) = js::with_bytes(value, <[u8]>::to_vec) {
-            return Ok(Self::Bytes(Sent::new(bytes)));
-        }
-        Ok(Self::Source(Rc::new(Given::new(value.clone())?)))
-    }
-
-    /// What such a module gets of it.
-    pub fn shown(&self) -> Value {
-        match self {
-            Self::Bytes(own) => uint8_array(own.get().to_vec()),
-            Self::Source(own) => own.given().unwrap_or_default(),
-        }
-    }
-}
-
-/// A part that a module in JavaScript has.
-struct Given {
-    own: Value,
-    length: usize,
-}
-
-impl Given {
-    fn new(own: Value) -> Completion<Self> {
-        let length = js::get_v_at(&own, js::site!("length"))?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "it is the size of a blob"
-        )]
-        let length = js::to_number(&length)? as usize;
-        Ok(Self { own, length })
-    }
-}
-
-impl Source for Given {
-    fn len(&self) -> usize {
-        self.length
-    }
-
-    fn slice(&self, from: usize, to: usize) -> Completion<Rc<dyn Source>> {
-        let arguments = [number(from).into(), number(to).into()];
-        let method = js::Method::member(&self.own, js::site!("subarray"))?;
-        Ok(Rc::new(Self::new(method.call(&arguments, "subarray")?)?))
-    }
-
-    fn read(&self) -> Completion<Read> {
-        let method = js::Method::member(&self.own, js::site!("bytes"))?;
-        Ok(Read::Later(method.call(&[], "bytes")?))
-    }
-
-    fn given(&self) -> Option<Value> {
-        Some(self.own.clone())
     }
 }
 

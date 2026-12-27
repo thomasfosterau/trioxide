@@ -188,6 +188,12 @@ impl HeaderList {
         self.change(|list| *list = List::default());
     }
 
+    /// Takes the headers of another list instead.
+    #[cfg(feature = "workers")]
+    pub(crate) fn replace(&self, other: Self) {
+        self.change(|list| *list = other.list.into_inner());
+    }
+
     /// The headers in the order they were given, with each cookie on its own.
     pub(crate) fn separated(&self) -> Vec<[JsString; 2]> {
         let list = self.list.borrow();
