@@ -1379,6 +1379,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   through `js::Date`, a type for a value that should be a `Date`, as `wasm_bindgen` has them for
   JavaScript's classes. While nothing changed the object or `Date.prototype`, they call no function.
   Anything else, such as an instance of a class that extends `Date`, has its methods called as usual.
+  Variables, parameters, results and fields hold such a value as a `js::OwnDate`. One that typed code
+  made is only a time until something needs an object, and is that object from then on.
 - Rust types for values, whether written by hand for a built-in class or generated for a
   program's own, implement `js::JsValue`, and `js::JsObject` if all their values are objects
   (`js_value.rs` in `trioxide_ecma`). They only become a JavaScript object once something needs one.

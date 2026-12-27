@@ -204,6 +204,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/iterator.rs"),
     ),
     (
+        "builtins/own_date.rs",
+        include_str!("../../trioxide_ecma/src/builtins/own_date.rs"),
+    ),
+    (
         "builtins/known_date.rs",
         include_str!("../../trioxide_ecma/src/builtins/known_date.rs"),
     ),

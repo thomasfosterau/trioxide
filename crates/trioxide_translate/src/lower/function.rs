@@ -884,7 +884,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Local, ty @ (Type::Instance(_) | Type::Mixed(_))) => {
                     writeln!(out, "let mut {name}: {};", self.representation(ty))
                 }
-                (Storage::Local, _) => writeln!(out, "let mut {name} = js::Value::Undefined;"),
+                (Storage::Local, ty) => writeln!(out, "let mut {name} = {};", super::undefined(ty)),
             };
         }
     }
@@ -1043,6 +1043,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                         value.represented_as(ty)
                     } else if matches!(value.ty, Type::String | Type::OptionalString) {
                         value.string_ref()
+                    } else if matches!(value.ty, Type::BuiltIn(_)) {
+                        value.own_ref()
                     } else {
                         value.by_ref()
                     }
@@ -1131,6 +1133,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
                 (Type::Mixed(to), Type::Mixed(from)) if to == from => argument.by_ref(),
+                (Type::BuiltIn(to), Type::BuiltIn(from)) if to == from => argument.own_ref(),
                 (Type::Instance(to), Type::Instance(_)) if argument.kind != Kind::Owned => {
                     let convert = if to.is_nullable {
                         "as_nullable"
@@ -1149,7 +1152,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                     argument.string_ref()
                 }
-                (Type::Instance(_) | Type::Mixed(_) | Type::OptionalString, _) => {
+                (
+                    Type::Instance(_) | Type::Mixed(_) | Type::OptionalString | Type::BuiltIn(_),
+                    _,
+                ) => {
                     format!("&{}", argument.represented_as(ty))
                 }
                 (Type::String, _) => format!("js::known_string({})", argument.by_ref()),

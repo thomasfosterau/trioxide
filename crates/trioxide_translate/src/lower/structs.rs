@@ -32,6 +32,7 @@ use crate::{
         taken_apart,
     },
 };
+use trioxide_types::BuiltInClass;
 
 /// The field with the enum.
 pub(super) const VARIANT: &str = "variant";
@@ -1636,9 +1637,12 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Type::Mixed(of) => format!("js::Mixed<{}>", self.type_name(of)),
             Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
-            Type::Any | Type::Numbers(_) | Type::BuiltIn(_) | Type::Unknown | Type::Undefined => {
-                "js::Value".to_owned()
-            }
+            Type::BuiltIn(BuiltInClass::Date) => "js::OwnDate".to_owned(),
+            Type::Any
+            | Type::Numbers(_)
+            | Type::BuiltIn(BuiltInClass::DataView)
+            | Type::Unknown
+            | Type::Undefined => "js::Value".to_owned(),
         }
     }
 
@@ -1822,7 +1826,7 @@ impl<'a> Lowerer<'_, 'a> {
             if !has_all {
                 let nothing = match access.stored() {
                     _ if access.is_copied() => "::std::default::Default::default()".to_owned(),
-                    Type::Instance(_) | Type::OptionalString => {
+                    Type::Instance(_) | Type::OptionalString | Type::BuiltIn(_) => {
                         format!("const {{ &<{ty}>::UNDEFINED }}")
                     }
                     Type::Mixed(_) => format!("const {{ &<{ty}>::Undefined }}"),
@@ -3579,7 +3583,7 @@ impl Ex {
     /// An owned value of a type without a form of its own here.
     pub(super) fn of(ty: Type, code: String) -> Self {
         Self {
-            ty: if matches!(ty, Type::Mixed(_)) {
+            ty: if matches!(ty, Type::Mixed(_) | Type::BuiltIn(_)) {
                 ty
             } else {
                 Type::Any

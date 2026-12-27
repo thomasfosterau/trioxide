@@ -222,8 +222,9 @@ fn methods_of_dates() {
     let text = program_text(&compile(&dir.join("input.ts")).unwrap());
     for expected in [
         "(js::Date::of(missing).get_full_year(\"missing.getFullYear\")?) * 2.0",
-        "js::Date::of(d).to_iso_string(\"d.toISOString\")?",
-        "js::Date::create(",
+        "js::Date::of(&d).to_iso_string(\"d.toISOString\")?",
+        "js::OwnDate::create(",
+        "missing: &js::OwnDate",
     ] {
         assert!(text.contains(expected), "{expected}");
     }
