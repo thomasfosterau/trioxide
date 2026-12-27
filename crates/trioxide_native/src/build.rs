@@ -481,6 +481,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ("items.rs", include_str!("../../trioxide_ecma/src/items.rs")),
     ("boxed.rs", include_str!("../../trioxide_ecma/src/boxed.rs")),
     ("copy.rs", include_str!("../../trioxide_ecma/src/copy.rs")),
+    (
+        "js_value.rs",
+        include_str!("../../trioxide_ecma/src/js_value.rs"),
+    ),
     ("json.rs", include_str!("../../trioxide_ecma/src/json.rs")),
     (
         "keeping.rs",
@@ -723,6 +727,22 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/digest.rs"),
     ),
     ("dns.rs", include_str!("../../trioxide_host/src/dns.rs")),
+    (
+        "streams.rs",
+        include_str!("../../trioxide_host/src/streams.rs"),
+    ),
+    (
+        "streams/readable.rs",
+        include_str!("../../trioxide_host/src/streams/readable.rs"),
+    ),
+    (
+        "streams/state.rs",
+        include_str!("../../trioxide_host/src/streams/state.rs"),
+    ),
+    (
+        "streams/writable.rs",
+        include_str!("../../trioxide_host/src/streams/writable.rs"),
+    ),
     (
         "events.rs",
         include_str!("../../trioxide_host/src/events.rs"),

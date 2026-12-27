@@ -131,7 +131,8 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::Identifier(it) => match self.symbol(it) {
                 Some(symbol) => {
                     let value = self.read(symbol);
-                    self.narrowed(value, it.node_id.get())
+                    let value = self.narrowed(value, it.node_id.get());
+                    self.last_use(it.node_id.get(), value)
                 }
                 None => self.read_global(&it.name),
             },
@@ -1235,6 +1236,21 @@ impl<'a> Lowerer<'_, 'a> {
                 .map(|(_, call)| call);
             let own = common.or_else(|| view_method(it));
             let call = own.unwrap_or(if is_call { "call_as" } else { "call" });
+            // Whatever runs code of the program can throw. Making a function does neither.
+            let is_quiet = it.arguments.iter().all(|it| {
+                it.as_expression().is_some_and(|it| {
+                    self.is_out_of_reach(it) && (it.is_function() || !arguments.contains('?'))
+                })
+            });
+            if is_quiet
+                && call == "call"
+                && let Some(member) = method.strip_prefix("js::Method::member(")
+                && let Some(member) = member.strip_suffix(")?")
+            {
+                return Ex::value(format!(
+                    "js::call_method({member}, {arguments}, &{source})?"
+                ));
+            }
             return Ex::value(format!("{method}.{call}({arguments}, {source})?"));
         }
         let mut callee = self.callee(&it.callee);

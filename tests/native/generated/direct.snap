@@ -110,11 +110,12 @@ pub fn evaluate() -> js::Completion<()> {
                 &*js::passing(
                     self::forward_direct(
                         &{
-                            let left = js::Method::member(
-                                    &js::global_at(js::site!("JSON"))?,
-                                    js::site!("parse"),
-                                )?
-                                .call(&[js::string!("null")], "JSON.parse")?;
+                            let left = js::call_method(
+                                &js::global_at(js::site!("JSON"))?,
+                                js::site!("parse"),
+                                &[js::string!("null")],
+                                &"JSON.parse",
+                            )?;
                             if left.is_nullish() {
                                 js::global_at(js::site!("String"))?
                             } else {

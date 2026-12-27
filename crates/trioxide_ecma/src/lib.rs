@@ -48,6 +48,7 @@ mod instance;
 #[cfg(feature = "interpret")]
 mod interpret;
 mod items;
+mod js_value;
 mod json;
 mod keeping;
 mod key;
@@ -93,6 +94,7 @@ pub use html_dda::emulate_undefined;
 pub use interpret::{evaluate_in_scopes, evaluate_script, share_script_scope};
 pub use trioxide_rt::math;
 
+pub use self::js_value::{JsObject, JsValue};
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
@@ -170,8 +172,9 @@ pub use self::{
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
     host::{
         Embedder, EventSource, LoopTimes, begin_with_ticks, embed, enter, flush_output, has_events,
-        keep_running, loop_times, now, queue_background_event, queue_closing, queue_event, run,
-        run_now, run_timer, set_event_source, set_exit_action, set_process_events, write_standard,
+        keep_running, loop_times, next_tick, now, queue_background_event, queue_closing,
+        queue_event, run, run_now, run_timer, set_event_source, set_exit_action,
+        set_process_events, write_standard,
     },
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,

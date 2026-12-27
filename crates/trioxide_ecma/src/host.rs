@@ -671,6 +671,27 @@ pub fn loop_times() -> LoopTimes {
     LOOP.with(|own| own.times.get())
 }
 
+/// `process.nextTick` for the code of a host.
+pub fn next_tick(task: impl FnOnce() -> Completion + 'static) {
+    let task: Task = if crate::async_context().is_undefined() && !hooks::is_told() {
+        Box::new(task)
+    } else {
+        let task = Cell::new(Some(task));
+        let function = crate::function::closure(0, move |_| match task.take() {
+            Some(task) => task(),
+            None => Ok(Value::Undefined),
+        });
+        let function = hooks::bind_operation(
+            bind_async_context(function.into()),
+            "TickObject",
+            true,
+            Value::Undefined,
+        );
+        Box::new(move || call(&function, &Value::Undefined, &[]))
+    };
+    LOOP.with(|own| own.ticks.borrow_mut().push_back(task));
+}
+
 /// Throws in a later tick, where nothing can catch it.
 pub(crate) fn throw_later(throw: Throw) {
     let task: Task = Box::new(move || Err(throw));

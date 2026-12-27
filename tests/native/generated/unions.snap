@@ -288,16 +288,15 @@ pub fn evaluate() -> js::Completion<()> {
             i += 1;
         }
     }
-    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
-        .call(
-            &[
-                js::Value::String(direction.text(&crate::TAGS).known_string()),
-                js::Value::number(steps_2),
-                js::Value::boolean(
-                    direction == const { js::Tag::of(&crate::TAGS, "south") },
-                ),
-            ],
-            "console.log",
-        )?;
+    js::call_method(
+        &js::global_at(js::site!("console"))?,
+        js::site!("log"),
+        &[
+            js::Value::String(direction.text(&crate::TAGS).known_string()),
+            js::Value::number(steps_2),
+            js::Value::boolean(direction == const { js::Tag::of(&crate::TAGS, "south") }),
+        ],
+        &"console.log",
+    )?;
     Ok(())
 }

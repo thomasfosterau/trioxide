@@ -942,7 +942,8 @@ struct Lowerer<'g, 'a> {
     /// Whether there are globals only the library can use.
     has_hidden_globals: bool,
     frame: FrameId,
-    /// Concatenations that the function returns, and the variable that each starts with.
+    /// Concatenations that the function returns, and the variable that each starts with; and
+    /// uses of variables as what it returns.
     consumed: Vec<(NodeId, SymbolId)>,
     body: Body,
     jumps: Vec<Jump>,

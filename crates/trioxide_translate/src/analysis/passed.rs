@@ -24,6 +24,9 @@ pub struct Passed {
     pub parameters: FxHashSet<SymbolId>,
     /// The function expressions that are passed to one.
     pub functions: FxHashSet<NodeId>,
+    /// The parameters that take any function through a pointer. The others make a copy of the
+    /// Rust function for each function that is passed to it.
+    pub any_function: FxHashSet<SymbolId>,
 }
 
 /// A parameter of a function in the module at this place.
@@ -131,6 +134,9 @@ pub(super) fn find(analyses: &[Analysis], parts: &[Parts<'_, '_>]) -> Vec<Passed
     }
     let mut found: Vec<Passed> = Vec::new();
     found.resize_with(analyses.len(), Passed::default);
+    for (place, symbol) in through_pointers(&finders, &functions, &passes) {
+        found[place].any_function.insert(symbol);
+    }
     // The others are better off as values.
     let mut useful: Vec<Parameter> = Vec::new();
     for ((place, function), to) in functions {
@@ -141,6 +147,46 @@ pub(super) fn find(analyses: &[Analysis], parts: &[Parts<'_, '_>]) -> Vec<Passed
         if found[place].parameters.insert(symbol) {
             let on = passes.iter().filter(|(of, _)| *of == (place, symbol));
             useful.extend(on.map(|it| it.1));
+        }
+    }
+    found
+}
+
+/// The parameters that need a pointer. The type of a Rust closure has the types of the functions
+/// around it as a part, so a function that passes itself one of its own closures would need copies
+/// without an end.
+fn through_pointers(
+    finders: &[Finder<'_, '_>],
+    functions: &Functions,
+    passes: &[(Parameter, Parameter)],
+) -> FxHashSet<Parameter> {
+    // The parameters that become part of the types of others, and those that go on as they are.
+    let mut to: FxHashMap<Parameter, Vec<Parameter>> = FxHashMap::default();
+    let mut within: Vec<(Parameter, Parameter)> = Vec::new();
+    for (&(place, function), &parameter) in functions {
+        let finder = &finders[place];
+        for around in finder.nodes.ancestor_ids(function) {
+            let Some(around) = finder.analysis.direct.get(&around) else {
+                continue;
+            };
+            let parameters = around.parameters().iter().map(|it| (place, *it));
+            within.extend(parameters.map(|it| (it, parameter)));
+        }
+    }
+    for (from, on) in passes.iter().chain(&within) {
+        to.entry(*from).or_default().push(*on);
+    }
+    let mut found: FxHashSet<Parameter> = FxHashSet::default();
+    for (from, on) in &within {
+        let mut seen: FxHashSet<Parameter> = FxHashSet::default();
+        let mut left = vec![*on];
+        while let Some(it) = left.pop() {
+            if seen.insert(it) {
+                left.extend(to.get(&it).into_iter().flatten());
+            }
+        }
+        if seen.contains(from) {
+            found.insert(*on);
         }
     }
     found

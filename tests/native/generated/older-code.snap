@@ -91,7 +91,7 @@ fn first_direct(list: &js::Value) -> js::Completion {
             {
                 let item = js::get_element_at(list, i)?;
                 if js::to_boolean(&item) {
-                    return Ok(item.clone());
+                    return Ok(item);
                 }
             }
             i += 1;
