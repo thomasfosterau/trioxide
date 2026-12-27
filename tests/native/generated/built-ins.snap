@@ -158,6 +158,91 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
         )?,
     );
 }
+fn described_direct_into(
+    value: &js::Value,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let type_ = js::object_tag(value)?;
+    if js::is_array(value)? {
+        return Ok({
+            joined_text
+                .concat(
+                    &[
+                        js::Part::text(
+                            &js::appended(
+                                type_,
+                                &[
+                                    js::Part::ascii("["),
+                                    js::Part::text(
+                                        &js::owned_to_string(js::get_length(value)?)?,
+                                    ),
+                                    js::Part::ascii("]"),
+                                ],
+                            )?,
+                        ),
+                    ],
+                );
+        });
+    }
+    let is_plain = js::is_strictly_equal(
+        &*js::passing(js::object_prototype_of(value)?),
+        &*js::passing(js::object_prototype()),
+    );
+    let names = js::Value::Object(js::create_array_from_list([]));
+    {
+        let mut iterator = js::iterate(&js::object_keys(value)?, "Object.keys(...)")?;
+        while let Some(value_2) = iterator.step_value()? {
+            let name = js::OptionalString::declared(value_2.clone())?;
+            if js::regexp_test!(
+                "^\\w+$", "", Some(js::Matcher::new(matches_1, 0, & [])), &
+                js::to_string(&* name.lent()) ?, false
+            )? {
+                js::Push::of(&names, js::site!("push"))?
+                    .call(
+                        js::Value::String(
+                            js::known_string(
+                                    &js::regexp_replace_in!(
+                                        "_(\\w)", "g", Some(js::Matcher::new(matches_2, 1, & [])),
+                                        "replace", &* name.lent(), & js::string!("$1"), false,
+                                        "name.replace"
+                                    )?,
+                                )
+                                .clone(),
+                        ),
+                        "names.push",
+                    )?;
+            }
+        }
+    }
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::text(
+                        &js::appended(
+                            type_,
+                            &[
+                                js::Part::ascii(" "),
+                                js::Part::boolean(is_plain),
+                                js::Part::ascii(" "),
+                                js::Part::text(
+                                    &js::owned_to_string(
+                                        js::call_method(
+                                            &names,
+                                            js::site!("join"),
+                                            &[],
+                                            &"names.join",
+                                        )?,
+                                    )?,
+                                ),
+                            ],
+                        )?,
+                    ),
+                ],
+            );
+    });
+}
 fn sum_direct(bytes: &js::Value) -> js::Completion<i64> {
     let _depth = js::Depth::enter()?;
     let view = js::evaluate_new(

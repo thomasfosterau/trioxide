@@ -63,6 +63,45 @@ pub fn format_direct(
         )?,
     );
 }
+pub fn format_direct_into(
+    parameter0: &js::Small<crate::input::Object>,
+    default1: js::OptionalNumber,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let source = parameter0.clone();
+    let mut amount = source.amount;
+    let currency = source.currency;
+    let note = js::Tag::of_string(
+        &crate::TAGS,
+        &js::OptionalString::declared({
+            let value = source.note.text(&crate::TAGS).value();
+            if value.is_undefined() { js::string!("none") } else { value }
+        })?,
+    );
+    let digits = if default1.is_undefined() { 2.0 } else { default1.number() };
+    let parts = self::object_new(amount, js::known_integer(digits));
+    amount += 1.0;
+    return Ok({
+        self::join_1_direct_into(
+            &self::join_1_direct(
+                &js::to_fixed(amount, digits)?,
+                &currency.text(&crate::TAGS).known_string(),
+            )?,
+            js::StackText::new()
+                .concat(
+                    &[
+                        js::Part::text(&note.text(&crate::TAGS).known_string()),
+                        js::Part::text(
+                            &js::json_stringify(&js::Nullable::of(parts.clone()), "")?
+                                .known_string(),
+                        ),
+                    ],
+                )?,
+            joined_text,
+        )?;
+    });
+}
 pub fn guessed_direct(value: i64) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let text = value;
@@ -71,6 +110,22 @@ pub fn guessed_direct(value: i64) -> js::Completion<js::JsString> {
             &[js::Part::number((text as f64)), js::Part::number(((text + text) as f64))],
         )?,
     );
+}
+pub fn guessed_direct_into(
+    value: i64,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let text = value;
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::number((text as f64)),
+                    js::Part::number(((text + text) as f64)),
+                ],
+            );
+    });
 }
 pub fn n02_guessed_direct(value: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
@@ -84,6 +139,22 @@ pub fn n02_guessed_direct(value: &js::Value) -> js::Completion<js::JsString> {
         )?,
     );
 }
+pub fn n02_guessed_direct_into(
+    value: &js::Value,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let text = value;
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::text(&js::to_string(text)?),
+                    js::Part::text(&js::owned_to_text(js::add(text, text)?)?),
+                ],
+            );
+    });
+}
 pub fn repeat_direct(
     left: js::Tag,
     count: i64,
@@ -96,23 +167,22 @@ pub fn repeat_direct(
         let mut index = 0_i64;
         while index < count {
             {
-                text = js::concat(
-                    &[
-                        js::Part::text(&text),
-                        js::Part::text(
-                            &({
-                                right = index;
-                                js::concat(
-                                    &[
-                                        js::Part::text(&left.text(&crate::TAGS).known_string()),
-                                        js::Part::number((right as f64)),
-                                        js::Part::ascii(";"),
-                                    ],
-                                )?
-                            }),
-                        ),
-                    ],
-                )?;
+                text = ({
+                    let joined_text = &mut js::TextWriter::new();
+                    joined_text.concat(&[js::Part::text(&text)]);
+                    {
+                        right = index;
+                        joined_text
+                            .concat(
+                                &[
+                                    js::Part::text(&left.text(&crate::TAGS).known_string()),
+                                    js::Part::number((right as f64)),
+                                    js::Part::ascii(";"),
+                                ],
+                            );
+                    };
+                    joined_text.finish()?
+                });
             }
             index = (index + 1_i64);
         }
@@ -137,6 +207,28 @@ pub fn cast_direct(value: js::Tag) -> js::Completion<js::JsString> {
         )?,
     );
 }
+pub fn cast_direct_into(
+    value: js::Tag,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let count = value;
+    let inner = js::get_v_at(
+        &js::Value::String(value.text(&crate::TAGS).known_string()),
+        js::site!("size"),
+    )?;
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::text(&count.text(&crate::TAGS).known_string()),
+                    js::Part::text(&count.text(&crate::TAGS).known_string()),
+                    js::Part::ascii(" "),
+                    js::Part::text(&js::owned_to_string(js::add(&inner, &inner)?)?),
+                ],
+            );
+    });
+}
 pub fn n02_cast_direct(
     value: &js::Instance<crate::input::Object_2>,
 ) -> js::Completion<js::JsString> {
@@ -160,6 +252,32 @@ pub fn n02_cast_direct(
             ],
         )?,
     );
+}
+pub fn n02_cast_direct_into(
+    value: &js::Instance<crate::input::Object_2>,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let count = value;
+    let inner = value.size;
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::text(
+                        &js::owned_to_string(
+                            js::add(
+                                &*js::passing(js::handed(count)),
+                                &*js::passing(js::handed(count)),
+                            )?,
+                        )?,
+                    ),
+                    js::Part::ascii(" "),
+                    js::Part::text(&inner.text(&crate::TAGS).known_string()),
+                    js::Part::text(&inner.text(&crate::TAGS).known_string()),
+                ],
+            );
+    });
 }
 fn named_direct(key: &js::OptionalString) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
@@ -239,6 +357,12 @@ pub fn source_direct() -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     return Ok(js::concat(&[js::Part::text(&js::to_string(NAMED.lasting())?)])?);
 }
+pub fn source_direct_into(joined_text: &mut js::TextWriter) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        joined_text.concat(&[js::Part::text(&js::to_string(NAMED.lasting())?)]);
+    });
+}
 pub fn plus_direct(default0: &js::Value, default1: &js::Value) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     let left = js::to_number(
@@ -298,26 +422,46 @@ pub fn welcome_direct(
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::concat(
-            &[
-                js::Part::text(&self::greet_direct(user.name)?),
-                js::Part::text(&self::greet_direct(user.name)?),
-            ],
-        )?,
+        ({
+            let joined_text = &mut js::TextWriter::new();
+            self::greet_direct_into(user.name, joined_text)?;
+            self::greet_direct_into(user.name, joined_text)?;
+            joined_text.finish()?
+        }),
     );
+}
+pub fn welcome_direct_into(
+    user: &js::Small<crate::input::Object_3>,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        self::greet_direct_into(user.name, joined_text)?;
+        self::greet_direct_into(user.name, joined_text)?;
+    });
 }
 pub fn n02_welcome_direct(
     user: &js::Instance<crate::input::Object_4>,
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::concat(
-            &[
-                js::Part::text(&self::n02_greet_direct((&user.name))?),
-                js::Part::text(&self::n02_greet_direct((&user.name))?),
-            ],
-        )?,
+        ({
+            let joined_text = &mut js::TextWriter::new();
+            self::n02_greet_direct_into((&user.name), joined_text)?;
+            self::n02_greet_direct_into((&user.name), joined_text)?;
+            joined_text.finish()?
+        }),
     );
+}
+pub fn n02_welcome_direct_into(
+    user: &js::Instance<crate::input::Object_4>,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        self::n02_greet_direct_into((&user.name), joined_text)?;
+        self::n02_greet_direct_into((&user.name), joined_text)?;
+    });
 }
 fn join_1_direct(
     left: &js::JsString,
@@ -325,6 +469,19 @@ fn join_1_direct(
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     Ok(js::concat(&[js::Part::text(left), js::Part::ascii(" "), js::Part::text(right)])?)
+}
+fn join_1_direct_into(
+    left: &js::JsString,
+    right: &js::JsString,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    Ok({
+        joined_text
+            .concat(
+                &[js::Part::text(left), js::Part::ascii(" "), js::Part::text(right)],
+            );
+    })
 }
 fn greet_direct(name: js::Tag) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
@@ -337,9 +494,34 @@ fn greet_direct(name: js::Tag) -> js::Completion<js::JsString> {
         )?,
     )
 }
+fn greet_direct_into(
+    name: js::Tag,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::ascii("hello "),
+                    js::Part::text(&name.text(&crate::TAGS).known_string()),
+                ],
+            );
+    })
+}
 fn n02_greet_direct(name: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     Ok(js::concat(&[js::Part::ascii("hello "), js::Part::text(&js::to_text(name)?)])?)
+}
+fn n02_greet_direct_into(
+    name: &js::Value,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    Ok({
+        joined_text
+            .concat(&[js::Part::ascii("hello "), js::Part::text(&js::to_text(name)?)]);
+    })
 }
 /// Creates the module's functions.
 pub fn instantiate() {

@@ -135,26 +135,25 @@ pub fn renderer_join_direct(
         let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
             let item = value;
-            text = js::concat(
-                &[
-                    js::Part::text(&text),
-                    js::Part::text(
-                        &(if item.is_text() {
-                            item.known_text().clone()
-                        } else {
-                            js::concat(
-                                &[
-                                    js::Part::ascii("("),
-                                    js::Part::text(
-                                        &self::renderer_join_direct(item.nullable())?,
-                                    ),
-                                    js::Part::ascii(")"),
-                                ],
-                            )?
-                        }),
-                    ),
-                ],
-            )?;
+            text = ({
+                let joined_text = &mut js::TextWriter::new();
+                joined_text.concat(&[js::Part::text(&text)]);
+                if item.is_text() {
+                    joined_text.concat(&[js::Part::text(item.known_text())]);
+                } else {
+                    joined_text
+                        .concat(
+                            &[
+                                js::Part::ascii("("),
+                                js::Part::text(
+                                    &self::renderer_join_direct(item.nullable())?,
+                                ),
+                                js::Part::ascii(")"),
+                            ],
+                        );
+                };
+                joined_text.finish()?
+            });
         }
     }
     return Ok(text);
@@ -249,6 +248,28 @@ fn state_1_next_direct(this: &js::Instance<State1>) -> js::Completion<js::JsStri
             ],
         )?,
     );
+}
+fn state_1_next_direct_into(
+    this: &js::Instance<State1>,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::ascii("s"),
+                    js::Part::number(
+                        (({
+                            let old = (this).uid.get();
+                            let updated = js::rounded_integer(old + 1);
+                            (this).uid.set(updated);
+                            updated
+                        }) as f64),
+                    ),
+                ],
+            );
+    });
 }
 impl js::Standing for State1 {
     fn object(this: &js::Instance<Self>) -> js::Object {

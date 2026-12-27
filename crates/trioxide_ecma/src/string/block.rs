@@ -1579,7 +1579,7 @@ impl StringBuilder {
     }
 
     #[inline]
-    fn units(&self) -> Units<'_> {
+    pub(crate) fn units(&self) -> Units<'_> {
         if self.length == 0 {
             return Units::Latin1(&[]);
         }
