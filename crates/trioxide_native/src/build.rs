@@ -1353,10 +1353,6 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "access.rs",
         include_str!("../../trioxide_host/src/access.rs"),
     ),
-    (
-        "hidden.rs",
-        include_str!("../../trioxide_host/src/hidden.rs"),
-    ),
     ("http1.rs", include_str!("../../trioxide_host/src/http1.rs")),
     (
         "http1/connection.rs",

@@ -175,8 +175,8 @@ fn make_exports() -> Completion<Object> {
             let data = environment_data()?;
             if value.is_undefined() {
                 js::map_delete(&data, &key);
-            } else {
-                js::map_with(&data, key, value);
+            } else if let Some(with) = js::map_with(&data, key, value) {
+                ENVIRONMENT_DATA.set(with.into());
             }
             Ok(Value::Undefined)
         }),
