@@ -2,10 +2,106 @@
 
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
-use crate::{
-    errors::{self, DESCRIPTIONS},
-    os,
-};
+use self::system::number_of_error;
+use crate::errors::{self, DESCRIPTIONS};
+
+#[cfg(not(target_family = "wasm"))]
+use crate::os as system;
+
+/// The errors of a Cloudflare Worker, which are Linux's.
+#[cfg(target_family = "wasm")]
+mod system {
+    const ERRORS: &[(&str, i32)] = &[
+        ("E2BIG", 7),
+        ("EACCES", 13),
+        ("EADDRINUSE", 98),
+        ("EADDRNOTAVAIL", 99),
+        ("EAFNOSUPPORT", 97),
+        ("EAGAIN", 11),
+        ("EALREADY", 114),
+        ("EBADF", 9),
+        ("EBADMSG", 74),
+        ("EBUSY", 16),
+        ("ECANCELED", 125),
+        ("ECHILD", 10),
+        ("ECONNABORTED", 103),
+        ("ECONNREFUSED", 111),
+        ("ECONNRESET", 104),
+        ("EDEADLK", 35),
+        ("EDESTADDRREQ", 89),
+        ("EDOM", 33),
+        ("EDQUOT", 122),
+        ("EEXIST", 17),
+        ("EFAULT", 14),
+        ("EFBIG", 27),
+        ("EHOSTDOWN", 112),
+        ("EHOSTUNREACH", 113),
+        ("EIDRM", 43),
+        ("EILSEQ", 84),
+        ("EINPROGRESS", 115),
+        ("EINTR", 4),
+        ("EINVAL", 22),
+        ("EIO", 5),
+        ("EISCONN", 106),
+        ("EISDIR", 21),
+        ("ELOOP", 40),
+        ("EMFILE", 24),
+        ("EMLINK", 31),
+        ("EMSGSIZE", 90),
+        ("EMULTIHOP", 72),
+        ("ENAMETOOLONG", 36),
+        ("ENETDOWN", 100),
+        ("ENETRESET", 102),
+        ("ENETUNREACH", 101),
+        ("ENFILE", 23),
+        ("ENOBUFS", 105),
+        ("ENODATA", 61),
+        ("ENODEV", 19),
+        ("ENOENT", 2),
+        ("ENOEXEC", 8),
+        ("ENOLCK", 37),
+        ("ENOLINK", 67),
+        ("ENOMEM", 12),
+        ("ENOMSG", 42),
+        ("ENONET", 64),
+        ("ENOPROTOOPT", 92),
+        ("ENOSPC", 28),
+        ("ENOSR", 63),
+        ("ENOSTR", 60),
+        ("ENOSYS", 38),
+        ("ENOTCONN", 107),
+        ("ENOTDIR", 20),
+        ("ENOTEMPTY", 39),
+        ("ENOTSOCK", 88),
+        ("ENOTSUP", 95),
+        ("ENOTTY", 25),
+        ("ENXIO", 6),
+        ("EOVERFLOW", 75),
+        ("EPERM", 1),
+        ("EPIPE", 32),
+        ("EPROTO", 71),
+        ("EPROTONOSUPPORT", 93),
+        ("EPROTOTYPE", 91),
+        ("ERANGE", 34),
+        ("EREMOTEIO", 121),
+        ("EROFS", 30),
+        ("ESHUTDOWN", 108),
+        ("ESOCKTNOSUPPORT", 94),
+        ("ESPIPE", 29),
+        ("ESRCH", 3),
+        ("ESTALE", 116),
+        ("ETIME", 62),
+        ("ETIMEDOUT", 110),
+        ("ETXTBSY", 26),
+        ("EUNATCH", 49),
+        ("EXDEV", 18),
+    ];
+
+    pub(super) fn number_of_error(name: &str) -> Option<i32> {
+        let found = ERRORS.iter().find(|(own, _)| *own == name);
+        found.map(|(_, number)| -number)
+    }
+}
 
 /// Those that are libuv's own, and so have the same number everywhere.
 const OWN: [(&str, i32); 18] = [
@@ -33,7 +129,7 @@ const OWN: [(&str, i32); 18] = [
 fn number_of(name: &str) -> Option<i32> {
     let own = OWN.iter().find(|(own, _)| *own == name);
     own.map(|(_, number)| *number)
-        .or_else(|| os::number_of_error(name))
+        .or_else(|| number_of_error(name))
 }
 
 /// The number, the name and the description of each error that the system has.

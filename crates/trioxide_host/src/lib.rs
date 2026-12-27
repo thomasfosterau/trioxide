@@ -73,7 +73,7 @@ pub mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
 pub mod optional;
-#[cfg(feature = "os")]
+#[cfg(all(feature = "os", not(target_family = "wasm")))]
 pub mod os;
 #[cfg(feature = "path")]
 pub mod path;

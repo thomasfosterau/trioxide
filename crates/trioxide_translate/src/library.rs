@@ -238,7 +238,6 @@ const MODULES: &[Source] = sources![
     "internal/workers/fetch",
     "internal/workers/globals",
     "internal/workers/module",
-    "internal/workers/os",
     "internal/workers/process",
     "internal/x509",
     "internal/zlib/base",
