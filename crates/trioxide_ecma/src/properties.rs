@@ -508,7 +508,7 @@ impl Properties {
         }
     }
 
-    fn entries(&self) -> &[(PropertyKey, Attributes)] {
+    pub(crate) fn entries(&self) -> &[(PropertyKey, Attributes)] {
         match self.keys.get() {
             Either::Shared(shape) => &shape.keys,
             Either::Own(own) => &own.keys,

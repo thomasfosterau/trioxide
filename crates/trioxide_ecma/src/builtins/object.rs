@@ -273,6 +273,9 @@ fn assign(call: &Call<'_>) -> Completion {
             continue;
         }
         let source = to_object(source)?;
+        if target.assign_plain(&source) {
+            continue;
+        }
         for key in source.own_property_keys()? {
             if source
                 .get_own_property(&key)?

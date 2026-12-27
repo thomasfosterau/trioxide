@@ -659,6 +659,12 @@ impl<'c> Visitor<'c> {
 
 /// `Get(object, index)`.
 fn at(object: &Object, index: usize) -> Completion {
+    if let Some(array) = object.as_array()
+        && let Ok(index) = u32::try_from(index)
+        && let Some(value) = array.get(index)
+    {
+        return Ok(value);
+    }
     get_element(&object.into(), length_to_number(index))
 }
 

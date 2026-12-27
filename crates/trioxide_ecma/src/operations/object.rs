@@ -66,6 +66,12 @@ pub fn get_element(value: &Value, property: impl Operand) -> Completion {
 /// The same for what isn't an element of an array, or whose index is a String.
 #[inline(never)]
 fn get_other_element(value: &Value, property: impl Operand) -> Completion {
+    if let Value::String(text) = value
+        && let Some(index) = property.number().and_then(exact_index)
+        && let Some(unit) = text.code_unit_at(index as usize)
+    {
+        return Ok(crate::JsString::from_unit(unit).into());
+    }
     if let Value::Object(object) = value
         && let Some(text) = property.text()
         && let Some(array) = object.as_array()
@@ -79,22 +85,12 @@ fn get_other_element(value: &Value, property: impl Operand) -> Completion {
     {
         return get_v_at(value, &sites.get);
     }
-    if let Some(index) = property.number().and_then(exact_index) {
-        match value {
-            Value::Object(object) => {
-                if let Slots::TypedArray(array) = object.slots()
-                    && let Some(number) = array.number(index)
-                {
-                    return Ok(Value::number(number));
-                }
-            }
-            Value::String(text) => {
-                if let Some(unit) = text.code_unit_at(index as usize) {
-                    return Ok(crate::JsString::from_unit(unit).into());
-                }
-            }
-            _ => {}
-        }
+    if let Value::Object(object) = value
+        && let Slots::TypedArray(array) = object.slots()
+        && let Some(index) = property.number().and_then(exact_index)
+        && let Some(number) = array.number(index)
+    {
+        return Ok(Value::number(number));
     }
     if value.is_nullish() {
         return property.with(|property| get_element_of_nothing(value, property));
@@ -134,6 +130,12 @@ pub fn get_element_at(value: &Value, index: i64) -> Completion {
     reason = "the compiler only has integers that Numbers can be"
 )]
 fn get_other_element_at(value: &Value, index: i64) -> Completion {
+    if let Value::String(text) = value
+        && let Ok(index) = usize::try_from(index)
+        && let Some(unit) = text.code_unit_at(index)
+    {
+        return Ok(crate::JsString::from_unit(unit).into());
+    }
     get_other_element(value, index as f64)
 }
 
