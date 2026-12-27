@@ -66,9 +66,17 @@ const MODULES: &[Source] = sources![
         Blob Buffer File INSPECT_MAX_BYTES SlowBuffer atob btoa constants isAscii isUtf8
         kMaxLength kStringMaxLength resolveObjectURL transcode
     ],
-    "child_process",
-    "cluster",
-    "console",
+    "child_process" = child_process::exports [
+        ChildProcess _forkChild exec execFile execFileSync execSync fork spawn spawnSync
+    ],
+    "cluster" = cluster::exports [
+        SCHED_NONE SCHED_RR Worker disconnect fork isMaster isPrimary isWorker schedulingPolicy
+        settings setupMaster setupPrimary worker workers
+    ],
+    "console" = console::exports [
+        Console assert clear count countReset debug dir dirxml error group groupCollapsed groupEnd
+        info log table time timeEnd timeLog trace warn
+    ],
     "constants",
     "crypto" = crypto::exports [
         Cipheriv Decipheriv DiffieHellman DiffieHellmanGroup ECDH Hash Hmac KeyObject Sign Verify
@@ -82,7 +90,7 @@ const MODULES: &[Source] = sources![
         scrypt scryptSync secureHeapUsed setEngine setFips sign subtle timingSafeEqual verify
         webcrypto
     ],
-    "dgram",
+    "dgram" = dgram::exports [Socket createSocket],
     "diagnostics_channel" = diagnostics::exports [
         Channel channel hasSubscribers subscribe tracingChannel unsubscribe
     ],
@@ -104,7 +112,7 @@ const MODULES: &[Source] = sources![
         resolveSoa resolveSrv resolveTlsa resolveTxt reverse setDefaultResultOrder
         setServers
     ],
-    "domain",
+    "domain" = domain::exports [Domain _stack active create createDomain],
     "events" = events::exports [
         EventEmitter EventEmitterAsyncResource addAbortListener captureRejectionSymbol
         captureRejections defaultMaxListeners errorMonitor getEventListeners getMaxListeners init
@@ -130,12 +138,7 @@ const MODULES: &[Source] = sources![
     "internal/async_hooks" = async_hooks::hooks [],
     "internal/blob",
     "internal/blocklist" = blocklist::exports [BlockList SocketAddress],
-    "internal/broadcast",
-    "internal/child_process",
-    "internal/cluster/child",
-    "internal/cluster/primary",
-    "internal/cluster/servers",
-    "internal/cluster/worker",
+    "internal/broadcast" = broadcast::exports [BroadcastChannel],
     "internal/commonjs",
     "internal/crypto/asymmetric" = asymmetric::exports [
         ECDH Sign Verify createECDH createPrivateKey createPublicKey createSign createVerify
@@ -190,14 +193,9 @@ const MODULES: &[Source] = sources![
     "internal/http2/client" = http2_client::exports [connect],
     "internal/http2/files" = http2_files::exports [respondWithFD respondWithFile],
     "internal/http2/secure" = http2_secure::exports [createSecureServer],
-    "internal/ipc",
-    "internal/ipc/handles",
-    "internal/messaging",
-    "internal/navigator",
-    "internal/net" = net::internals [
-        _acceptWith _bind _descriptorOf _detach _hold _holdDescriptor _passOn _socketOf
-        _stopReading
-    ],
+    "internal/ipc/handles" = ipc_handles::exports [],
+    "internal/messaging" = messaging::exports [MessageChannel MessagePort setPortsWithin],
+    "internal/navigator" = navigator::exports [],
     "internal/object_urls",
     "internal/optional" = optional::exports [builtInModules provide provided required],
     "internal/package_json",
@@ -206,18 +204,15 @@ const MODULES: &[Source] = sources![
         PerformanceObserverEntryList PerformanceResourceTiming performance
     ],
     "internal/performance/histogram" = histogram::exports [],
-    "internal/process/channel",
-    "internal/process/credentials",
-    "internal/process/environment",
-    "internal/process/finalization",
-    "internal/process/input",
-    "internal/process/output",
-    "internal/process/usage",
+    "internal/process/channel" = ipc::process_channel [],
+    "internal/process/credentials" = credentials::exports [],
+    "internal/process/environment" = env_file::exports [],
+    "internal/process/finalization" = finalization::exports [],
+    "internal/process/input" = process_input::exports [],
+    "internal/process/output" = process_output::exports [],
+    "internal/process/system" = process_system::exports [],
+    "internal/process/usage" = usage::exports [],
     "internal/process/warning" = warning::exports [emitWarning],
-    "internal/readline/cursor",
-    "internal/readline/interface",
-    "internal/readline/keys",
-    "internal/remote",
     "internal/source_map",
     "internal/streams/adapters" = web_adapters::exports [],
     "internal/streams/common" ts,
@@ -252,18 +247,15 @@ const MODULES: &[Source] = sources![
     "internal/tls/passphrase",
     "internal/tls/pfx",
     "internal/tls/roots",
-    "internal/util/color_depth" = util::color_depths [getColorDepth hasColors],
     "internal/util/colors" = util::colors [hasColors palette],
     "internal/util/comparisons" = util::comparisons [
         isDeepEqual isDeepStrictEqual isPartialStrictEqual
     ],
     "internal/util/deprecate" = util::deprecates [deprecate],
-    "internal/util/parse_env" = util::parse_envs [parseEnv],
     "internal/util/types" = util::types [types],
     "internal/websocket",
     "internal/websocket/events",
-    "internal/worker/errors",
-    "internal/worker/stdio",
+    "internal/worker/stdio" = worker_stdio::exports [],
     "internal/workers/bases",
     "internal/workers/bridge",
     "internal/workers/crypto",
@@ -273,11 +265,6 @@ const MODULES: &[Source] = sources![
     "internal/workers/module",
     "internal/workers/process",
     "internal/x509" = x509::exports [canonicalIp fromPem isIssuedBy read toLegacy toPem],
-    "internal/zlib/base",
-    "internal/zlib/brotli",
-    "internal/zlib/constants",
-    "internal/zlib/deflate",
-    "internal/zlib/zstd",
     "module",
     "net" = net::exports [
         BlockList Server Socket SocketAddress Stream connect createConnection createServer
@@ -306,13 +293,25 @@ const MODULES: &[Source] = sources![
         PerformanceObserverEntryList PerformanceResourceTiming constants createHistogram
         monitorEventLoopDelay performance
     ],
-    "process",
+    "process" = process::exports [
+        abort allowedNodeEnvironmentFlags arch argv argv0 assert availableMemory chdir
+        config constrainedMemory cpuUsage cwd debugPort domain emitWarning env execArgv
+        execPath execve exit features finalization getBuiltinModule getegid geteuid getgid
+        getgroups getuid hasUncaughtExceptionCaptureCallback hrtime initgroups kill
+        loadEnvFile memoryUsage nextTick openStdin pid platform ppid ref release
+        resourceUsage setSourceMapsEnabled setUncaughtExceptionCaptureCallback setegid
+        seteuid setgid setgroups setuid sourceMapsEnabled stderr stdin stdout threadCpuUsage
+        title umask unref uptime version versions
+    ],
     "punycode" = punycode::exports [decode encode toASCII toUnicode ucs2 version],
     "querystring" = querystring::exports [
         decode encode escape parse stringify unescape unescapeBuffer
     ],
-    "readline",
-    "readline/promises",
+    "readline" = readline::exports [
+        Interface clearLine clearScreenDown createInterface cursorTo emitKeypressEvents moveCursor
+        promises
+    ],
+    "readline/promises" = readline::promises [Interface Readline createInterface],
     "sea",
     "sqlite" = sqlite::exports [DatabaseSync StatementSync backup constants],
     "stream" = streams::exports [
@@ -344,8 +343,8 @@ const MODULES: &[Source] = sources![
         connect convertALPNProtocols createSecureContext createServer getCACertificates getCiphers
         rootCertificates setDefaultCACertificates
     ],
-    "trace_events",
-    "tty",
+    "trace_events" = trace_events::exports [createTracing getEnabledCategories],
+    "tty" = terminal::exports [ReadStream WriteStream isatty],
     "url" = url::exports [
         URL URLSearchParams Url domainToASCII domainToUnicode fileURLToPath fileURLToPathBuffer
         format parse pathToFileURL resolve resolveObject urlToHttpOptions
@@ -374,8 +373,23 @@ const MODULES: &[Source] = sources![
         getHeapSpaceStatistics getHeapStatistics isStringOneByteRepresentation serialize
         setFlagsFromString setHeapSnapshotNearHeapLimit startupSnapshot stopCoverage takeCoverage
     ],
-    "worker_threads",
-    "zlib",
+    "worker_threads" = worker_threads::exports [
+        BroadcastChannel MessageChannel MessagePort SHARE_ENV Worker getEnvironmentData
+        isInternalThread isMainThread isMarkedAsUntransferable markAsUncloneable
+        markAsUntransferable moveMessagePortToContext parentPort postMessageToThread
+        receiveMessageOnPort resourceLimits setEnvironmentData threadId threadName workerData
+    ],
+    "internal/zlib/brotli" = brotli::exports [],
+    "internal/zlib/zstd" = zstd::exports [],
+    "zlib" = compression::exports [
+        BrotliCompress BrotliDecompress Deflate DeflateRaw Gunzip Gzip Inflate InflateRaw Unzip
+        ZstdCompress ZstdDecompress brotliCompress brotliCompressSync brotliDecompress
+        brotliDecompressSync codes constants crc32 createBrotliCompress createBrotliDecompress
+        createDeflate createDeflateRaw createGunzip createGzip createInflate createInflateRaw
+        createUnzip createZstdCompress createZstdDecompress deflate deflateRaw deflateRawSync
+        deflateSync gunzip gunzipSync gzip gzipSync inflate inflateRaw inflateRawSync inflateSync
+        unzip unzipSync zstdCompress zstdCompressSync zstdDecompress zstdDecompressSync
+    ],
 ];
 
 /// The modules that programs only get with `node:`, as packages may have their names.
@@ -394,6 +408,20 @@ const WEB_CRYPTO: &str = "global:internal/crypto/web";
 /// The module of `performance` and its classes. The runtime itself has one with only `now`.
 const PERFORMANCE: &str = "global:internal/performance";
 const BLOB_NAMES: &[&str] = &["Blob", "File"];
+
+/// Modules that are Rust, and so import nothing, but need another one to be there.
+const NEEDED: &[(&str, &str)] = &[
+    // All of it, not only what the runtime has from the start.
+    ("cluster", "process"),
+    ("domain", "process"),
+    ("internal/broadcast", "internal/websocket/events"),
+    ("internal/messaging", "internal/websocket/events"),
+    ("worker_threads", "internal/websocket/events"),
+    ("worker_threads", "process"),
+];
+
+/// The modules whose sockets processes can send each other.
+const PASSED: &[&str] = &["cluster", "dgram", "http", "http2", "https", "net", "tls"];
 
 /// Modules that another one only needs if the program names something of theirs anywhere, since
 /// they take long to compile. What isn't there says so when it's called.
@@ -502,13 +530,11 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/http2/files",
         &["respondWithFD", "respondWithFile"],
     ),
-    ("internal/cluster/servers", "dgram", &["dgram"]),
+    ("cluster", "dgram", &["dgram"]),
     // A process may get sockets in a message whatever it names itself.
-    (
-        "internal/ipc",
-        "internal/ipc/handles",
-        &["cluster", "dgram", "http", "http2", "https", "net", "tls"],
-    ),
+    ("child_process", "internal/ipc/handles", PASSED),
+    ("cluster", "internal/ipc/handles", PASSED),
+    ("internal/process/channel", "internal/ipc/handles", PASSED),
     ("internal/ipc/handles", "dgram", &["dgram"]),
     ("net", "internal/blocklist", &["BlockList", "SocketAddress"]),
     // What another program sends this one, or hears from it.
@@ -1061,6 +1087,14 @@ pub fn add<'a, 'm>(
             library.request_globals(&mut module);
             if name == "buffer" && has_blobs {
                 module.specifiers.insert(0, BLOB.to_owned());
+            }
+            if name == "process" {
+                module.specifiers.insert(0, target.process().to_owned());
+            }
+            for (own, needed) in NEEDED {
+                if *own == name {
+                    module.specifiers.insert(0, (*needed).to_owned());
+                }
             }
             for (own, part, _) in &optional {
                 if *own == name {

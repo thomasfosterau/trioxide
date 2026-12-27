@@ -141,3 +141,15 @@ macro_rules! variables {
         }
     };
 }
+
+/// `reports!(T)`: what reports the references of a `T`, for [`Task::tracing`](crate::Task::tracing).
+#[macro_export]
+macro_rules! reports {
+    ($ty:ty) => {
+        |it: &$ty, links: &mut $crate::Links<'_, '_>| {
+            #[allow(unused_imports)]
+            use $crate::{Report as _, ReportNothing as _};
+            (&$crate::Variable(it)).report(links);
+        }
+    };
+}

@@ -171,7 +171,7 @@ pub(crate) fn deprecated(message: &Value, code: &Value, source: Value) -> Comple
     Ok(())
 }
 
-fn exports_object() -> Object {
+pub(crate) fn exports_object() -> Object {
     crate::exports!({
         let exports = Object::new();
         exports.define_functions(&[("emitWarning", 4, emit)]);

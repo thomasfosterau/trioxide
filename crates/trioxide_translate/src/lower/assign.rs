@@ -1252,10 +1252,10 @@ impl<'a> Lowerer<'_, 'a> {
     /// `value`, or `default` if it is `undefined`.
     pub(super) fn with_default(&mut self, value: &Ex, default: &Expression<'a>, key: &str) -> Ex {
         let name = self.temporary("value");
-        let default = self.named(default, key).owned();
+        let default = self.named(default, key).represented_as(Type::Any);
         Ex::value(format!(
             "{{ let {name} = {}; if {name}.is_undefined() {{ {default} }} else {{ {name} }} }}",
-            value.owned()
+            value.represented_as(Type::Any)
         ))
     }
 

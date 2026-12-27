@@ -20,7 +20,8 @@ use crate::{
     optional::provide_part,
 };
 
-pub use node_timing::utilization_of;
+#[cfg(feature = "worker_threads")]
+pub(crate) use node_timing::compare as utilization;
 pub(crate) use timeline::finish;
 
 const FULL: &str = "resourcetimingbufferfull";
@@ -200,15 +201,10 @@ fn make_performance() -> Completion<(Object, Object)> {
         Ok(with_classes(|classes| classes.time_origin).into())
     };
     prototype.define_accessor("timeOrigin", time_origin, None, GETTER);
-    // The functions of handlers take what has them as an argument.
-    let handler: Code = |call| {
-        let read = js::native_method("", 2, js::events::event_handler);
-        js::call(&read, &Value::Undefined, &[call.this.clone(), FULL.into()])
-    };
+    let handler: Code = |call| js::events::event_handler(call.this, &FULL.into());
     let set_handler: Code = |call| {
-        let set = js::native_method("", 3, js::events::set_event_handler);
-        let arguments = [call.this.clone(), FULL.into(), call.argument(0)];
-        js::call(&set, &Value::Undefined, &arguments)
+        js::events::set_event_handler(call.this, FULL.into(), call.argument(0))?;
+        Ok(Value::Undefined)
     };
     prototype.define_accessor(
         "onresourcetimingbufferfull",

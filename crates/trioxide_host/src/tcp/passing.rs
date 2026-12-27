@@ -18,9 +18,11 @@ use tokio::{
     io::Interest,
     net::{TcpListener, UnixListener, UnixStream},
 };
-use trioxide_ecma::{Call, Completion, Value};
+#[cfg(feature = "ipc")]
+use trioxide_ecma::Completion;
+use trioxide_ecma::Value;
 
-use super::{Connection, Kind, Listener, Place, bind, number, sockets, submit};
+use super::{Connection, Kind, Listener, Place, bind, sockets};
 use crate::{failure::failure, held, reactor::reactor};
 
 /// How many descriptors may come with one message. Node sends one.
@@ -88,22 +90,25 @@ fn receive(
     Ok(read.bytes)
 }
 
-/// `take_descriptors(stream)`: from then on what `read_start` calls also gets the numbers that
-/// `native:held` has for the descriptors that came.
-pub fn take_descriptors(call: &Call<'_>) -> Completion {
-    if let Some(stream) = sockets().stream(number(call.borrowed(0))) {
+/// From then on what [`super::start_reading`] calls also gets the numbers that [`held`] has for the
+/// descriptors that came.
+#[cfg(feature = "ipc")]
+pub(crate) fn expect_descriptors(stream: u32) {
+    if let Some(stream) = sockets().stream(stream) {
         stream.takes_descriptors.set(true);
     }
-    Ok(Value::Undefined)
 }
 
-/// `write_with(stream, chunks, held, written)`, like [`super::write`], but another descriptor of
-/// `held` goes along.
-pub fn write_with(call: &Call<'_>) -> Completion {
-    let sent = held::copy(&call.argument(2))?;
-    let bytes = super::chunks(&call.argument(1))?;
-    let stream = number(call.borrowed(0));
-    Ok(submit(stream, bytes, sent, false, || call.argument(3)).into())
+/// Like [`super::send`], but another descriptor of something that [`held`] has goes along.
+#[cfg(feature = "ipc")]
+pub(crate) fn send_with(
+    stream: u32,
+    bytes: Vec<u8>,
+    id: &Value,
+    written: impl FnOnce() -> Value,
+) -> Completion<bool> {
+    let sent = held::copy(id)?;
+    Ok(super::submit(stream, bytes, sent, false, written))
 }
 
 /// A descriptor of a stream or a listener, for another process, or `undefined`.

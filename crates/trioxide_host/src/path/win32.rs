@@ -333,7 +333,11 @@ fn parts_of(path: &[u8]) -> Vec<&[u8]> {
 }
 
 fn relative(call: &Call<'_>) -> Completion {
-    let (from, to) = (call.borrowed(0), call.borrowed(1));
+    path_between(call.borrowed(0), call.borrowed(1))
+}
+
+/// `relative(from, to)`.
+pub(super) fn path_between(from: &Value, to: &Value) -> Completion {
     if check_string(from, "from")? == check_string(to, "to")? {
         return Ok(JsString::empty().into());
     }

@@ -1,27 +1,61 @@
-//! `native:child`: other programs, for `node:child_process`. Only Unix has them so far.
+//! Other programs, for `node:child_process`. Only Unix has them so far.
 //!
 //! A program's pipes are pairs of Unix sockets, as in Node. The own end of each is a descriptor
-//! here, which `native:tcp` makes a stream of.
+//! here, which [`crate::tcp`] makes a stream of.
 
-use std::io;
-
+#[cfg(not(unix))]
+pub(crate) use self::other::{kill, reference, run, spawn};
 #[cfg(unix)]
-pub use unix::{kill, reference, run, spawn};
+pub(crate) use self::unix::{kill, reference, run, spawn};
 
-use trioxide_ecma::{self as js, Call, Completion, Value};
+/// A descriptor that a program gets as a pipe to this one.
+pub(crate) const PIPE: i32 = -1;
 
-/// An error, as its number.
-fn failure(error: &io::Error) -> Value {
-    // As libuv, where the system gave none.
-    let number = error.raw_os_error().map_or(-4094, |number| -number);
-    number.into()
+/// What to start a program with.
+pub(crate) struct Request {
+    pub(crate) file: String,
+    /// The first is the name that the program gets.
+    pub(crate) arguments: Vec<String>,
+    /// The names and values of the environment.
+    pub(crate) variables: Vec<(String, String)>,
+    pub(crate) directory: Option<String>,
+    /// Nothing, a [`PIPE`] or a descriptor of this program.
+    pub(crate) descriptors: Vec<Option<i32>>,
+    /// Whether it gets a session of its own.
+    pub(crate) is_detached: bool,
+    pub(crate) user: Option<u32>,
+    pub(crate) group: Option<u32>,
 }
 
-/// `has_module(path)`: whether the program has the module at a path, and so can run it as another
-/// process.
-pub fn has_module(call: &Call<'_>) -> Completion {
-    let path = crate::text(call, 0)?.to_string();
-    Ok(js::has_process_module(&path).into())
+/// A program that runs.
+pub(crate) struct Started {
+    /// Its number here.
+    pub(crate) id: u32,
+    pub(crate) process: Option<i32>,
+    /// The descriptors of the own ends of its pipes.
+    pub(crate) pipes: Vec<Option<i32>>,
+}
+
+/// What a program that [`run`] starts gets and may do.
+pub(crate) struct Limits {
+    pub(crate) input: Vec<u8>,
+    /// In milliseconds, or 0 for none.
+    pub(crate) timeout: u64,
+    /// How many bytes it may write.
+    pub(crate) size: f64,
+    /// What it gets when it goes over one of these.
+    pub(crate) signal: i32,
+}
+
+/// What came of a program that [`run`] started.
+#[derive(Default)]
+pub(crate) struct Finished {
+    pub(crate) process: u32,
+    pub(crate) error: Option<i32>,
+    pub(crate) code: Option<i32>,
+    pub(crate) signal: Option<i32>,
+    /// What it wrote to its pipes, unless it never ran.
+    pub(crate) outputs: Option<Vec<Option<Vec<u8>>>>,
 }
 
 #[cfg(unix)]
@@ -52,10 +86,15 @@ mod unix {
         process::{Pid, Signal, kill_process, test_kill_process},
     };
     use tokio::{process, task::JoinSet};
-    use trioxide_ecma::{self as js, Call, Completion, Value};
+    use trioxide_ecma::{self as js, Value};
 
-    use super::failure;
-    use crate::{buffer, reactor::reactor};
+    use super::{Finished, Limits, PIPE, Request, Started};
+    use crate::reactor::reactor;
+
+    /// The number of an error, as in libuv.
+    fn number(error: &io::Error) -> i32 {
+        error.raw_os_error().map_or(-4094, |number| -number)
+    }
 
     /// Bytes read at once at most, as in Node.
     const READ_SIZE: usize = 1 << 16;
@@ -75,10 +114,6 @@ mod unix {
     struct Launch {
         command: Command,
         pipes: Vec<Option<UnixStream>>,
-    }
-
-    fn list(value: &Value) -> Completion<Vec<Value>> {
-        js::create_list_from_array_like(value)
     }
 
     /// A descriptor of this program's, for the other one.
@@ -133,48 +168,28 @@ mod unix {
         Ok(())
     }
 
-    /// Reads the arguments that [`spawn`] and [`run`] share: the file, the arguments with the name
-    /// that the program gets, the names and values of the environment, the directory, the
-    /// descriptors, whether it gets a session of its own, its user and its group. Of the
-    /// descriptors, `undefined` is nothing and -1 is a pipe.
-    fn prepare(call: &Call<'_>) -> Completion<io::Result<Launch>> {
-        let mut command = Command::new(crate::text(call, 0)?.to_string());
-        let mut arguments = list(&call.argument(1))?.into_iter();
+    fn prepare(request: Request) -> io::Result<Launch> {
+        let mut command = Command::new(request.file);
+        let mut arguments = request.arguments.into_iter();
         if let Some(name) = arguments.next() {
-            command.arg0(js::to_string(&name)?.to_string());
+            command.arg0(name);
         }
-        for argument in arguments {
-            command.arg(js::to_string(&argument)?.to_string());
+        command.args(arguments);
+        command.env_clear().envs(request.variables);
+        if let Some(directory) = request.directory {
+            command.current_dir(directory);
         }
-        command.env_clear();
-        for pair in list(&call.argument(2))?.chunks(2) {
-            if let [name, value] = pair {
-                let value = js::to_string(value)?.to_string();
-                command.env(js::to_string(name)?.to_string(), value);
-            }
+        if let Some(user) = request.user {
+            command.uid(user);
         }
-        if !call.argument(3).is_undefined() {
-            command.current_dir(crate::text(call, 3)?.to_string());
+        if let Some(group) = request.group {
+            command.gid(group);
         }
-        let mut wanted = Vec::new();
-        for descriptor in list(&call.argument(4))? {
-            wanted.push(match descriptor {
-                Value::Undefined => None,
-                other => Some(js::to_int32(&other)?),
-            });
-        }
-        let is_detached = js::to_boolean(&call.argument(5));
-        if !call.argument(6).is_undefined() {
-            command.uid(js::to_uint32(&call.argument(6))?);
-        }
-        if !call.argument(7).is_undefined() {
-            command.gid(js::to_uint32(&call.argument(7))?);
-        }
-        if is_detached {
+        if request.is_detached {
             // SAFETY: it only makes a system call.
             unsafe { command.pre_exec(|| Ok(rustix::process::setsid().map(|_| ())?)) };
         }
-        Ok(connect(command, &wanted))
+        connect(command, &request.descriptors)
     }
 
     fn connect(mut command: Command, wanted: &[Option<i32>]) -> io::Result<Launch> {
@@ -184,7 +199,7 @@ mod unix {
             let mut own = None;
             let theirs = match descriptor {
                 None => None,
-                Some(-1) => {
+                Some(PIPE) => {
                     let (ours, theirs) = UnixStream::pair()?;
                     own = Some(ours);
                     Some(OwnedFd::from(theirs))
@@ -220,22 +235,11 @@ mod unix {
         }
     }
 
-    /// How a program ended: its exit code or the number of a signal.
-    fn ending(status: ExitStatus) -> [Value; 2] {
-        [
-            status.code().map(Value::from).unwrap_or_default(),
-            status.signal().map(Value::from).unwrap_or_default(),
-        ]
-    }
-
-    /// `spawn(…, exited)`, with what [`prepare`] reads: starts a program. Returns its number here,
-    /// its process and its pipes' descriptors, or the number of an error. `exited` is called with
-    /// its exit code and the signal that ended it.
-    pub fn spawn(call: &Call<'_>) -> Completion {
-        let (mut child, pipes) = match prepare(call)?.and_then(Launch::start) {
-            Ok(started) => started,
-            Err(error) => return Ok(failure(&error)),
-        };
+    /// Starts a program, or returns the number of an error. `exited` is a function that gets its exit
+    /// code and the number of the signal that ended it.
+    pub(crate) fn spawn(request: Request, exited: impl FnOnce() -> Value) -> Result<Started, i32> {
+        let started = prepare(request).and_then(Launch::start);
+        let (mut child, pipes) = started.map_err(|error| number(&error))?;
         let id = LAST_ID.get() + 1;
         LAST_ID.set(id);
         let pid = child.id().and_then(|id| Pid::from_raw(id.cast_signed()));
@@ -244,7 +248,7 @@ mod unix {
             is_referenced: true,
         };
         CHILDREN.with_borrow_mut(|children| children.insert(id, own));
-        let exited = js::bind_async_operation(call.argument(8), "PROCESSWRAP", true);
+        let exited = js::bind_async_operation(exited(), "PROCESSWRAP", true);
         let reactor = reactor();
         reactor.pending.update(|count| count + 1);
         reactor.tasks.spawn_local(async move {
@@ -255,22 +259,25 @@ mod unix {
                 reactor.pending.update(|count| count - 1);
             }
             reactor.emit(&exited, move || {
-                status.map(ending).unwrap_or_default().into()
+                let ending = |status: ExitStatus| [status.code(), status.signal()];
+                let ending = status.map(ending).unwrap_or_default();
+                ending
+                    .map(|part| part.map(Value::from).unwrap_or_default())
+                    .into()
             });
         });
-        let pipes = pipes.into_iter().map(|own| {
-            own.map(|own| Value::from(own.into_raw_fd()))
-                .unwrap_or_default()
-        });
-        let pipes = js::create_array_from_list(pipes.collect::<Vec<_>>());
-        let pid = pid.map(|pid| pid.as_raw_nonzero().get().into());
-        Ok(js::create_array_from_list([id.into(), pid.unwrap_or_default(), pipes.into()]).into())
+        Ok(Started {
+            id,
+            process: pid.map(|pid| pid.as_raw_nonzero().get()),
+            pipes: pipes
+                .into_iter()
+                .map(|own| own.map(IntoRawFd::into_raw_fd))
+                .collect(),
+        })
     }
 
-    /// `kill(child, signal)`, with 0 or the number of an error.
-    pub fn kill(call: &Call<'_>) -> Completion {
-        let id = js::to_uint32(&call.argument(0))?;
-        let signal = js::to_int32(&call.argument(1))?;
+    /// Sends a signal to a program, or 0 to see if it's there. Returns 0 or the number of an error.
+    pub(crate) fn kill(id: u32, signal: i32) -> i32 {
         let pid = CHILDREN.with_borrow(|children| children.get(&id)?.pid);
         let result = match (pid, Signal::from_named_raw(signal)) {
             (None, _) => Err(Errno::SRCH),
@@ -278,15 +285,11 @@ mod unix {
             (Some(pid), None) if signal == 0 => test_kill_process(pid),
             _ => Err(Errno::INVAL),
         };
-        Ok(result
-            .map_or_else(|error| -error.raw_os_error(), |()| 0)
-            .into())
+        result.map_or_else(|error| -error.raw_os_error(), |()| 0)
     }
 
-    /// `reference(child, isReferenced)`: whether it keeps this program running.
-    pub fn reference(call: &Call<'_>) -> Completion {
-        let id = js::to_uint32(&call.argument(0))?;
-        let wanted = js::to_boolean(&call.argument(1));
+    /// Whether a program keeps this one running.
+    pub(crate) fn reference(id: u32, wanted: bool) {
         let before = CHILDREN.with_borrow_mut(|children| {
             let own = children.get_mut(&id)?;
             Some(std::mem::replace(&mut own.is_referenced, wanted))
@@ -297,67 +300,54 @@ mod unix {
             (Some(true), false) => pending.update(|count| count - 1),
             _ => {}
         }
-        Ok(Value::Undefined)
     }
 
     /// What a program wrote to its pipes.
     type Outputs = Vec<Option<Arc<Mutex<Vec<u8>>>>>;
 
-    /// `run(…, inputs, timeout, limit, signal)`, with what [`prepare`] reads: runs a program to its
-    /// end, and gives it the inputs. After `timeout` milliseconds, or once it has written more than
-    /// `limit` bytes, it gets the signal. Returns its process, the number of an error, its exit
-    /// code, the signal that ended it and its outputs.
-    pub fn run(call: &Call<'_>) -> Completion {
-        let launch = prepare(call)?;
-        let mut inputs = Vec::new();
-        for input in list(&call.argument(8))? {
-            let mut bytes = Vec::new();
-            if !input.is_undefined() {
-                buffer::append(&mut bytes, &input, &Value::Undefined);
-            }
-            inputs.push(bytes);
-        }
-        let timeout = match crate::size(call, 9, 0)? {
-            0 => Duration::MAX,
-            time => Duration::from_millis(time as u64),
-        };
-        let limit = match call.argument(10) {
-            Value::Undefined => f64::INFINITY,
-            limit => js::to_number(&limit)?,
-        };
-        let signal = js::to_int32(&call.argument(11))?;
-        let (child, pipes) = match launch.and_then(Launch::start) {
+    /// Runs a program to its end.
+    pub(crate) fn run(request: Request, limits: Limits) -> Finished {
+        let (child, pipes) = match prepare(request).and_then(Launch::start) {
             Ok(started) => started,
             Err(error) => {
-                let nothing = [0.into(), failure(&error)];
-                return Ok(js::create_array_from_list(nothing).into());
+                return Finished {
+                    error: Some(number(&error)),
+                    ..Finished::default()
+                };
             }
         };
-        let pid = child.id().unwrap_or_default();
-        let reactor = reactor();
-        let finished = finish(child, pipes, inputs, timeout, limit, signal);
-        let (error, status, outputs) = reactor.runtime.block_on(finished);
-        let error = error.map(|error| failure(&error)).unwrap_or_default();
-        let [code, signal] = status.map(ending).unwrap_or_default();
+        let process = child.id().unwrap_or_default();
+        let finished = finish(child, pipes, limits);
+        let (error, status, outputs) = reactor().runtime.block_on(finished);
         let outputs = outputs.into_iter().map(|output| {
-            let bytes = output.map(|output| {
+            output.map(|output| {
                 std::mem::take(&mut *output.lock().unwrap_or_else(PoisonError::into_inner))
-            });
-            bytes.map(buffer::create).unwrap_or_default()
+            })
         });
-        let outputs = js::create_array_from_list(outputs.collect::<Vec<_>>());
-        let result = [pid.into(), error, code, signal, outputs.into()];
-        Ok(js::create_array_from_list(result).into())
+        Finished {
+            process,
+            error: error.map(|error| number(&error)),
+            code: status.and_then(|status| status.code()),
+            signal: status.and_then(|status| status.signal()),
+            outputs: Some(outputs.collect()),
+        }
     }
 
     async fn finish(
         mut child: process::Child,
         pipes: Vec<Option<UnixStream>>,
-        inputs: Vec<Vec<u8>>,
-        timeout: Duration,
-        limit: f64,
-        signal: i32,
+        limits: Limits,
     ) -> (Option<io::Error>, Option<ExitStatus>, Outputs) {
+        let Limits {
+            mut input,
+            timeout,
+            size,
+            signal,
+        } = limits;
+        let timeout = match timeout {
+            0 => Duration::MAX,
+            timeout => Duration::from_millis(timeout),
+        };
         let mut tasks = JoinSet::new();
         let total = Arc::<AtomicU64>::default();
         let mut outputs = Vec::new();
@@ -367,10 +357,14 @@ mod unix {
                 continue;
             };
             let output = Arc::default();
-            let input = inputs.get(index).cloned().unwrap_or_default();
+            let input = if index == 0 {
+                std::mem::take(&mut input)
+            } else {
+                Vec::new()
+            };
             // Nothing reads the input of a program from this end.
             outputs.push((index > 0).then(|| Arc::clone(&output)));
-            tasks.spawn(exchange(pipe, input, output, total.clone(), limit));
+            tasks.spawn(exchange(pipe, input, output, total.clone(), size));
         }
         let work = async {
             while let Some(task) = tasks.join_next().await {
@@ -462,33 +456,31 @@ mod unix {
 
 #[cfg(not(unix))]
 mod other {
-    use super::{Call, Completion, Value, failure, io, js};
+    use trioxide_ecma::Value;
 
-    fn unsupported() -> Value {
-        // ENOSYS, as libuv has it here.
-        let _ = failure(&io::ErrorKind::Unsupported.into());
-        (-4054).into()
+    use super::{Finished, Limits, Request, Started};
+
+    /// ENOSYS, as libuv has it here.
+    const UNSUPPORTED: i32 = -4054;
+
+    /// Nothing here starts programs.
+    pub(crate) fn spawn(_: Request, _: impl FnOnce() -> Value) -> Result<Started, i32> {
+        Err(UNSUPPORTED)
     }
 
-    /// `spawn(…)`, which nothing here does: the number of an error.
-    pub fn spawn(_: &Call<'_>) -> Completion {
-        Ok(unsupported())
+    /// Nothing here runs programs.
+    pub(crate) fn run(_: Request, _: Limits) -> Finished {
+        Finished {
+            error: Some(UNSUPPORTED),
+            ..Finished::default()
+        }
     }
 
-    /// `run(…)`, which nothing here does: no process and the number of an error.
-    pub fn run(_: &Call<'_>) -> Completion {
-        Ok(js::create_array_from_list([0.into(), unsupported()]).into())
+    /// There are no children.
+    pub(crate) fn kill(_: u32, _: i32) -> i32 {
+        UNSUPPORTED
     }
 
-    /// `kill(child, signal)`, where there are no children.
-    pub fn kill(_: &Call<'_>) -> Completion {
-        Ok(unsupported())
-    }
-
-    /// `reference(child, isReferenced)`, where there are no children.
-    pub fn reference(_: &Call<'_>) -> Completion {
-        Ok(Value::Undefined)
-    }
+    /// There are no children.
+    pub(crate) fn reference(_: u32, _: bool) {}
 }
-#[cfg(not(unix))]
-pub use other::{kill, reference, run, spawn};
