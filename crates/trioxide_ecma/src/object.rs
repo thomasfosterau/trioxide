@@ -2345,7 +2345,7 @@ impl Object {
         }
         // SAFETY: as in `known_value`.
         let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
-        let (holder, position) = site.first_inherited(properties.layout(), || self.chain())?;
+        let (holder, position) = site.first_method(properties, || self.chain())?;
         // SAFETY: as in `known_plain`.
         let holder = unsafe { &*holder };
         // SAFETY: as in `known_value`.
@@ -2356,8 +2356,29 @@ impl Object {
         }
     }
 
+    /// Before `site` looks for a property that it hasn't found in such an object yet.
+    #[inline]
+    pub(crate) fn share_keys(&self, site: &Site) {
+        if site.is_computed {
+            return;
+        }
+        // SAFETY: as in `known_value`.
+        let properties = unsafe { self.0.properties.try_borrow_unguarded() };
+        if properties.is_ok_and(Properties::note_read) {
+            self.share_keys_now();
+        }
+    }
+
+    #[cold]
+    fn share_keys_now(&self) {
+        if let Ok(mut properties) = self.0.properties.try_borrow_mut() {
+            properties.share_keys();
+        }
+    }
+
     #[inline(never)]
     fn peek_further(&self, site: &Site) -> Option<&Value> {
+        self.share_keys(site);
         if self.0.header.special.get().0 & site.special.0 != 0
             && let Slots::Instance(instance) = self.slots()
             && let Some(found) = self.face_at(instance, site)
@@ -2566,7 +2587,7 @@ impl Object {
         }
         // SAFETY: as in `known_value`.
         let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
-        match properties.slot_at(site.first_own(properties.layout())?)? {
+        match site.first_slot(properties)? {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
         }
@@ -2624,7 +2645,7 @@ impl Object {
             return None;
         }
         let properties = self.0.properties.borrow();
-        match properties.slot_at(site.first_own(properties.layout())?)? {
+        match site.first_slot(&properties)? {
             Slot::Data(Value::Number(number)) => Some(number.get()),
             _ => None,
         }
@@ -2697,7 +2718,7 @@ impl Object {
             return site.is_length && self.set_whole_length(new);
         }
         let mut properties = self.0.properties.borrow_mut();
-        let Some(position) = site.first_writable(properties.layout()) else {
+        let Some(position) = site.first_writable(&properties) else {
             return false;
         };
         match properties.value_at_mut(position) {
@@ -2752,7 +2773,7 @@ impl Object {
     ) -> Result<Completion<()>, Value> {
         if matches!(self.slots(), Slots::Ordinary)
             // SAFETY: as in `known_value`.
-            && let Some(position) = site.first_writable(unsafe { self.properties() }.layout())
+            && let Some(position) = site.first_writable(unsafe { self.properties() })
         {
             if self.0.header.is_older_than(&value) {
                 return self.replace_with_newer(position, value);

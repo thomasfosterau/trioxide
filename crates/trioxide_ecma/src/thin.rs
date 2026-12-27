@@ -209,6 +209,13 @@ impl<S: 'static, O> SharedOrOwn<S, O> {
         self.tags() & Self::FLAG != 0
     }
 
+    /// The address if it is shared, whatever the flag. Of a box this isn't the address of anything
+    /// shared.
+    #[inline]
+    pub(crate) fn shared_address(&self) -> usize {
+        self.tagged.addr().get() & !Self::FLAG
+    }
+
     #[inline]
     pub(crate) fn set_flag(&mut self) {
         self.tagged = self.tagged.map_addr(|address| address | Self::FLAG);

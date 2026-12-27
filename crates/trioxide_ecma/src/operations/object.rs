@@ -1064,6 +1064,7 @@ pub fn host_global_at(site: &'static Site) -> Completion {
 
 /// Lets `site` find a global variable, and reads it.
 fn find_global_at(global: &Object, site: &'static Site) -> Completion {
+    global.share_keys(site);
     let Some(value) = global.get_at(site, &global.into()) else {
         return get_global_of(global, &site.key);
     };
