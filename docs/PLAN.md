@@ -933,7 +933,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   only where it can fail. 32-bit integers stay integers from one bitwise operation to the next.
 - What compilers for older engines and bundlers make of functions gets three things more. A `var`
   that is only used after its declaration in the block of that is a `let`
-  (`trioxide_translate/src/block_variables.rs`), also if it is declared again in other blocks, like the
+  (`block_variables.rs` in `trioxide_translate` and in `trioxide_analysis`, whose facts
+  then don't include the `undefined` that nothing sees), also if it is declared again in other blocks, like the
   `i` of one loop after another. Eight or more captured variables of a function share
   one `Binding` (`Binding::scope`), so that a function captures one thing instead of dozens. And
   `arguments[i]` and `f.apply(x, arguments)` read what was passed, so the object for `arguments`

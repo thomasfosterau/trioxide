@@ -337,6 +337,8 @@ fn bundled_code() {
     for generic in ["js::iterate(", "create_array_from_list"] {
         assert!(!code.contains(generic), "{generic} in {code}");
     }
+    let code = function("functions-block-variables", "after");
+    assert!(code.contains("let mut i = 0_i64;"), "{code}");
     let code = function("strings-held-patterns", "counted");
     assert!(!code.contains("js::iterate("), "{code}");
     let code = function("globals-direct-held", "asked");

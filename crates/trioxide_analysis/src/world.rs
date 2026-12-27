@@ -22,7 +22,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{ModuleId, NodeId, NodeRef, SymbolRef};
 
-use crate::ModuleInput;
+use crate::{ModuleInput, block_variables};
 
 /// The code a unit runs.
 #[derive(Clone, Copy)]
@@ -172,6 +172,8 @@ pub struct SymbolInfo {
         reason = "descriptive world data, not read by the interpreter yet"
     )]
     pub hoisted: bool,
+    /// Whether this is a `var` that nothing uses before it has a value.
+    pub is_block_variable: bool,
     /// An import binding.
     pub import: bool,
     /// Exported from its module.
@@ -958,6 +960,9 @@ impl<'a> World<'a> {
                     nested_reads,
                     hoisted: flags
                         .intersects(SymbolFlags::FunctionScopedVariable | SymbolFlags::Function),
+                    is_block_variable: !exported.contains(&symbol)
+                        && block_variables::declarators(scoping, module.semantic.nodes(), symbol)
+                            .is_some(),
                     import,
                     exported: exported.contains(&symbol),
                     lexical,
