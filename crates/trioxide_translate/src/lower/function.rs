@@ -812,7 +812,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 continue;
             };
             let name = self.name(Capture::Symbol(symbol));
-            self.kept.symbols.push(symbol);
+            if variable.storage != Storage::Fixed {
+                self.kept.symbols.push(symbol);
+            }
             let _ = match (variable.storage, variable.ty) {
                 // One for instances is empty until its first declaration, which runs before
                 // anything uses it.

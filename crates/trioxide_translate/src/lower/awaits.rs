@@ -10,7 +10,7 @@ use oxc_ast::{
     AstKind,
     ast::{AwaitExpression, CallExpression, Expression},
 };
-use oxc_syntax::{node::NodeId, symbol::SymbolId};
+use oxc_syntax::{node::NodeId, scope::ScopeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Ex, Lowerer, expression::returned};
@@ -123,7 +123,11 @@ impl<'a> Lowerer<'_, 'a> {
             let Some(variable) = self.variable(*symbol) else {
                 continue;
             };
-            let is_in_scope = scopes.contains(&scoping.symbol_scope_id(*symbol));
+            let is_in_scope = if self.is_hoisted(*symbol) {
+                scopes.contains(&scoping.symbol_scope_id(*symbol))
+            } else {
+                self.is_around(*symbol, node, &scopes)
+            };
             let is_plain = !self.is_slot(*symbol) && !self.borrowed.contains(symbol);
             // One for instances may have no value yet.
             let is_set = variable.storage == Storage::Shared
@@ -144,6 +148,21 @@ impl<'a> Lowerer<'_, 'a> {
             return future.to_owned();
         }
         keeping(future, &names)
+    }
+
+    /// Whether the Rust variable for one that its declaration declares is visible at `node`, which is
+    /// in `scopes`.
+    fn is_around(&self, symbol: SymbolId, node: NodeId, scopes: &[ScopeId]) -> bool {
+        let Module { scoping, nodes, .. } = self.module;
+        let declarator = scoping.symbol_declaration(symbol);
+        if !matches!(nodes.kind(declarator), AstKind::VariableDeclarator(_)) {
+            return scopes.contains(&scoping.symbol_scope_id(symbol));
+        }
+        // The scope of the symbol is still the function for a `var` that is like a `let`.
+        let place = nodes.parent_id(nodes.parent_id(declarator));
+        let is_in_case = matches!(nodes.kind(place), AstKind::SwitchCase(_));
+        scopes.contains(&nodes.get_node(declarator).scope_id())
+            && (!is_in_case || nodes.ancestor_ids(node).any(|it| it == place))
     }
 
     /// Lowers the call that gives the generator which `it` is or has, if the generator needs no
