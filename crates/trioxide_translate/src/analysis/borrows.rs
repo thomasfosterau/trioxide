@@ -821,12 +821,15 @@ impl<'a> Uses<'_, 'a> {
                     }
                 }
                 AstKind::CallExpression(it) => {
-                    if let Some((list, _)) = source.analysis.list_call(it)
+                    let list = source.analysis.list_call(it);
+                    if let Expression::StaticMemberExpression(member) = &it.callee
+                        && (list.is_some() || source.analysis.map_call(it).is_some())
+                    {
+                        self.path(&member.object, (id, source.end(id)));
+                    }
+                    if let Some((list, _)) = list
                         && let Some(callback) = Callback::of(it)
                     {
-                        if let Expression::StaticMemberExpression(member) = &it.callee {
-                            self.path(&member.object, (id, source.end(id)));
-                        }
                         let function = callback.function.node_id();
                         if !self.program.can_change(
                             self.effects,

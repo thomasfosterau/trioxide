@@ -53,7 +53,47 @@ class Tree {
   }
 }
 
+/** Arguments that replace the list or map whose method is called with them. */
+class Replacing {
+  items: string[] = ["first"];
+  names = new Map<string, number>([["a", 1], ["b", 2]]);
+  owner?: Replacing;
+  owned: Replacing[] = [];
+  private replace(): string {
+    this.items = [];
+    this.names = new Map([["a", 10]]);
+    return "a";
+  }
+  private keep(): string {
+    return `${this.items.length}`;
+  }
+  run(): string {
+    const { items, names } = this;
+    this.items.push(this.replace());
+    const found = this.names.get(this.keep());
+    this.items.push(this.keep(), this.keep());
+    const sizes = [items.length, this.items.length, names.size, this.names.size];
+    const got = this.names.get(this.replace());
+    this.names.set(this.replace(), 5).set("c", 6);
+    this.names.set("d", this.names.size);
+    this.names.forEach((value, name) => {
+      if (value < 20) this.names = new Map([[name, 30]]);
+    });
+    return [sizes, found, got, [...this.names.entries()].join(";"), this.names.has("c")].join(" ");
+  }
+  /** Takes out what may be all that has the list it is in. */
+  release(): number {
+    const count = this.owned.length;
+    this.owned[0]?.owned.pop();
+    this.owned.pop()?.owned.push(new Replacing());
+    return count - this.owned.length;
+  }
+}
+
 export function main(): void {
+  const replacing = new Replacing();
+  replacing.owned.push(new Replacing(), new Replacing());
+  console.log(replacing.run(), replacing.release(), replacing.release(), replacing.release());
   const batcher = new Batcher(3);
   for (const name of ["a", "bb", "ccc", "dddd", "e"]) batcher.add(name);
   console.log(batcher.state, JSON.stringify(batcher.flushed));
