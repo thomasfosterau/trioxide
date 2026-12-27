@@ -27,14 +27,14 @@ use trioxide_common::{
     sloppy::{is_own_error, is_script, is_sloppy},
     typed_specifier,
 };
-use trioxide_types::Written;
 
 use crate::{
     CODE, LINK_CODE, SourceModule,
     analysis::Analysis,
     annotations, arguments, block_functions, block_variables,
     bound_methods::{self, Methods},
-    called_values, catch_variables, class_variables, commonjs, comparisons, declared,
+    called_values, catch_variables, class_variables, commonjs, comparisons,
+    declared::{self, Said},
     default_exports, direct_evals, keys, methods,
     names::Names,
     namespaces::{Namespaces, given_specifiers},
@@ -118,8 +118,8 @@ pub struct Module<'a> {
     pub stars: Vec<String>,
     /// Whether its default export is the value of an `export =`.
     pub has_export_assignment: bool,
-    /// See [`Parsed::written`].
-    pub written: FxHashMap<Span, Written>,
+    /// See [`Parsed::said`].
+    pub said: Said,
     /// Whether it uses `await` outside functions.
     pub is_async: bool,
     pub is_typescript: bool,
@@ -289,9 +289,8 @@ pub struct Parsed<'a> {
     pub required: Vec<Span>,
     /// Whether its default export is the value of an `export =`.
     pub has_export_assignment: bool,
-    /// What assignments to an `object[key]`, or deleting it, can reach by the program's types, where
-    /// they say so. By where that is.
-    pub written: FxHashMap<Span, Written>,
+    /// What the program's types say.
+    pub said: Said,
 }
 
 /// Parses a module and removes its TypeScript. `can_swap` is as for [`patterns::lower`],
@@ -319,7 +318,7 @@ pub fn parse<'a>(
     };
     let path = Some(module.path.to_path_buf());
     let program = allocator.alloc(parsed.program);
-    let written = declared::unwrap_keys(allocator, program);
+    let said = declared::unwrap_calls(allocator, program);
     if report(
         &mut parsed
             .diagnostics
@@ -405,7 +404,7 @@ pub fn parse<'a>(
     let parsed = analyse(module, syntax, diagnostics)?;
     Some(Parsed {
         methods,
-        written,
+        said,
         ..parsed
     })
 }
@@ -469,7 +468,7 @@ pub fn analyse<'a>(
         spans: FxHashMap::default(),
         required: syntax.required,
         has_export_assignment: syntax.has_export_assignment,
-        written: FxHashMap::default(),
+        said: Said::default(),
     };
     parsed.collect(diagnostics);
     Some(parsed)

@@ -22,15 +22,25 @@ pub fn resident(_: &Call<'_>) -> Completion {
 }
 
 /// `heap()`: the bytes this thread has for objects, and those they take.
-#[expect(clippy::cast_precision_loss, reason = "no memory is that large")]
 pub fn heap(_: &Call<'_>) -> Completion {
+    Ok(list(heap_bytes()))
+}
+
+/// What [`heap`] returns.
+#[expect(clippy::cast_precision_loss, reason = "no memory is that large")]
+pub(crate) fn heap_bytes() -> [f64; 2] {
     let usage = js::memory_usage();
-    Ok(list([usage.total as f64, usage.used as f64]))
+    [usage.total as f64, usage.used as f64]
 }
 
 /// `limits()`: how much memory the process may use, or infinity, and how much it could still get.
 pub fn limits(_: &Call<'_>) -> Completion {
-    Ok(list(system::limits()))
+    Ok(list(memory_limits()))
+}
+
+/// What [`limits`] returns.
+pub(crate) fn memory_limits() -> [f64; 2] {
+    system::limits()
 }
 
 #[cfg(unix)]

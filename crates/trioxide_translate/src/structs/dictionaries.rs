@@ -494,7 +494,95 @@ impl<'a> Walker<'_, '_, 'a> {
             return Some(ty);
         }
         let is_record = self.record(object).is_some() && !ty.undefined && !ty.null;
-        (is_record && self.is_global_call(it)).then(|| Ty::instance(list))
+        let is_known = is_record && self.is_global_call(it) || self.listed_object(it).is_some();
+        is_known.then(|| Ty::instance(list))
+    }
+
+    /// The array with a key and a value that `Object.entries(object)` makes, which every such call
+    /// has. If it is dropped, then the call isn't one of [`Self::listed_object`].
+    fn entry_literal(&self, module: usize, node: NodeId) -> Option<usize> {
+        let list = self.literals.by_node.get(&(module, node))?;
+        let tuple = self.literals.entries.get(list)?;
+        Some(self.context.candidates.len() + tuple)
+    }
+
+    /// The kind of object that isn't a dictionary of which such a call lists the properties, which
+    /// are always the same.
+    fn listed_object(&self, it: &CallExpression<'a>) -> Option<usize> {
+        let (object, _) = object_items(it)?;
+        let ty = self.ty(object);
+        let kind = ty.only().filter(|_| !ty.undefined && !ty.null)?;
+        let tuple = self.entry_literal(self.module, it.node_id.get())?;
+        if self.form(kind) != Form::Object
+            || self.dropped[tuple]
+            || self.context.changes.globals
+            || !self.is_global_call(it)
+        {
+            return None;
+        }
+        // Those that are numbers come first.
+        let is_number = |name: &usize| {
+            let name = self.literals.names[*name];
+            name.starts_with(|it: char| it.is_ascii_digit())
+        };
+        let names = self.names(kind)?;
+        (!names.is_empty() && !names.iter().any(is_number)).then_some(kind)
+    }
+
+    /// Goes through such a call.
+    fn walk_listed(&mut self, it: &CallExpression<'a>, kind: usize) {
+        let node = it.node_id.get();
+        let (Some((object, items)), Some(list), Some(tuple)) = (
+            object_items(it),
+            self.made(node),
+            self.entry_literal(self.module, node),
+        ) else {
+            return;
+        };
+        self.walk(object);
+        for name in self.names(kind).unwrap_or_default() {
+            let (list, tuple) = (self.kind(list), self.kind(tuple));
+            let field = Slot::Field(self.kind(kind), name);
+            let key = self.text(self.literals.names[name]);
+            let ty = match items {
+                Items::Keys => key,
+                Items::Entries => {
+                    let value = self.slot(field);
+                    self.join_element(tuple, 0, key);
+                    self.join_element(self.kind(tuple), 1, value);
+                    Ty::instance(self.kind(tuple))
+                }
+                _ => self.slot(field),
+            };
+            self.join(Slot::Element(list), ty);
+            self.check_fits(ty, Slot::Element(self.kind(list)), true);
+        }
+        if self.is_checking {
+            if matches!(items, Items::Entries) {
+                self.finish_tuple(self.kind(tuple), 2);
+            }
+            self.check_items(self.kind(list));
+            self.listed_fields.push((self.module, node, kind));
+        }
+    }
+
+    /// Has calls take any object if not all of the kind that they list have the same properties, in
+    /// the same order.
+    pub(super) fn check_listed(&mut self) {
+        for (module, node, kind) in std::mem::take(&mut self.listed_fields) {
+            let kind = self.kind(kind);
+            let lacks = |name: &usize| self.slot(Slot::Lacks(kind, *name)) != Ty::default();
+            let names = self.names(kind).unwrap_or_default();
+            let order = self
+                .order(kind, &mut Vec::new())
+                .filter(|_| !self.is_opened(kind) && !names.iter().any(lacks));
+            if let Some(order) = order {
+                let literal = kind - self.context.candidates.len();
+                self.records.borrow_mut()[literal] = Some(order);
+            } else if let Some(tuple) = self.entry_literal(module, node) {
+                self.has_dropped |= !std::mem::replace(&mut self.dropped[tuple], true);
+            }
+        }
     }
 
     /// The list that `Object.keys(object)` makes for something else than a dictionary.
@@ -512,6 +600,10 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some((object, items)) = object_items(it) else {
             return;
         };
+        if let Some(kind) = self.listed_object(it) {
+            self.walk_listed(it, kind);
+            return;
+        }
         let kinds = self.record(object).zip(self.made(it.node_id.get()));
         let Some((kind, list)) = kinds else {
             self.walk(object);

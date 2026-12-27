@@ -204,8 +204,10 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let value = value.represented_as(variable.stored());
                 // Rust can't tell of what a `null` is.
-                let is_nullish =
-                    value.starts_with("js::Nullable::") && !value.starts_with("js::Nullable::of");
+                let is_nullish = ["js::Nullable::", "js::NullableSmall::"]
+                    .iter()
+                    .filter_map(|it| value.strip_prefix(it))
+                    .any(|it| !it.starts_with("of"));
                 let is_mixed = matches!(variable.ty, Type::Mixed(_));
                 let ty = if is_nullish || is_mixed {
                     format!(": {}", self.representation(variable.ty))

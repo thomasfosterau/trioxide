@@ -175,10 +175,7 @@ fn renderer_size_direct(other: &js::Nullable<Renderer>) -> js::Completion<i64> {
 }
 pub fn render_direct(page: i64, name: js::Tag) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let renderer = self::renderer_new_2(
-        &self::state_1_new()?,
-        &js::Nullable::UNDEFINED,
-    )?;
+    let renderer = self::renderer_new_2(&self::state_1_new(), &js::Nullable::UNDEFINED);
     let _ = {
         let callee = PAGES.with(|it| it.lasting("pages"))?.at(page);
         match (&renderer, &self::object_new(name)) {
@@ -191,7 +188,6 @@ pub fn render_direct(page: i64, name: js::Tag) -> js::Completion<js::JsString> {
     return Ok(self::renderer_join_direct(renderer.as_nullable())?);
 }
 pub fn sizes_direct(value: &js::Instance<Renderer>) -> js::Completion<i64> {
-    let _depth = js::Depth::enter()?;
     let renderer = value;
     return Ok(
         (self::renderer_size_direct(renderer.as_nullable())?
@@ -199,7 +195,6 @@ pub fn sizes_direct(value: &js::Instance<Renderer>) -> js::Completion<i64> {
     );
 }
 pub fn n02_sizes_direct(value: &js::Value) -> js::Completion<i64> {
-    let _depth = js::Depth::enter()?;
     let renderer: js::Nullable<Renderer> = js::Nullable::declared(value)?;
     return Ok(
         (self::renderer_size_direct(&renderer)?
@@ -209,19 +204,19 @@ pub fn n02_sizes_direct(value: &js::Value) -> js::Completion<i64> {
 pub struct State {
     pub count: ::std::cell::Cell<f64>,
 }
-pub fn state_double_direct(this: &js::Instance<State>) -> js::Completion<f64> {
-    return Ok({
+pub fn state_double_direct(this: &js::Instance<State>) -> f64 {
+    return {
         let assigned = (this).count.get() * 2.0;
         (this).count.set(assigned);
         assigned
-    });
+    };
 }
-pub fn state_new() -> js::Completion<js::Instance<State>> {
+pub fn state_new() -> js::Instance<State> {
     let this = js::Instance::new(State {
         count: ::std::default::Default::default(),
     });
     this.count.set(1.0);
-    Ok(this)
+    this
 }
 pub struct State1 {
     pub header: js::Header,
@@ -324,7 +319,7 @@ impl js::Faced for State1 {
     js::known_instance::< State1 > (& call.this, "State$1", | _ | true) ?) ?))), false)
     ?; Ok(()) },);
 }
-pub fn state_1_new() -> js::Completion<js::Instance<State1>> {
+pub fn state_1_new() -> js::Instance<State1> {
     let this = js::Instance::new(State1 {
         header: js::Header::new(),
         face: ::std::default::Default::default(),
@@ -333,7 +328,7 @@ pub fn state_1_new() -> js::Completion<js::Instance<State1>> {
     });
     this.uid.set(0_i64);
     this.title.set(const { js::Tag::of(&crate::TAGS, "") });
-    Ok(this)
+    this
 }
 pub struct Renderer {
     pub header: js::Header,
@@ -357,10 +352,10 @@ pub fn renderer_constructor_direct(
     this: &js::Instance<Renderer>,
     global: &js::Instance<State1>,
     parent: &js::Nullable<Renderer>,
-) -> js::Completion {
+) -> js::Value {
     (this).start_link(|it| &it.global, js::Nullable::of(global.clone()));
     (this).start_link(|it| &it.parent, parent.clone());
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
 pub fn renderer_push_direct(
     this: &js::Instance<Renderer>,
@@ -375,10 +370,7 @@ pub fn renderer_child_direct(
     fill: &impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value>,
 ) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    let child = self::renderer_new_2(
-        this.global.peek().known_ref(),
-        this.as_nullable(),
-    )?;
+    let child = self::renderer_new_2(this.global.peek().known_ref(), this.as_nullable());
     this.out.get().known().push(js::Mixed::Object(child.clone()))?;
     let _ = { fill(&child)? };
     Ok(js::Value::Undefined)
@@ -468,7 +460,7 @@ impl js::Faced for Renderer {
 pub fn renderer_new_2(
     argument_0: &js::Instance<State1>,
     argument_1: &js::Nullable<Renderer>,
-) -> js::Completion<js::Instance<Renderer>> {
+) -> js::Instance<Renderer> {
     let this = js::Instance::new(Renderer {
         header: js::Header::new(),
         face: ::std::default::Default::default(),
@@ -477,8 +469,8 @@ pub fn renderer_new_2(
         global: ::std::default::Default::default(),
     });
     this.start_link(|it| &it.out, js::Nullable::of(self::list_new([])));
-    self::renderer_constructor_direct(&this, argument_0, argument_1)?;
-    Ok(this)
+    self::renderer_constructor_direct(&this, argument_0, argument_1);
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}

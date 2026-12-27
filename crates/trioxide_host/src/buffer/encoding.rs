@@ -77,7 +77,7 @@ pub(crate) fn encode(text: &JsString, encoding: Encoding) -> Vec<u8> {
         encoding if encoding.keeps_ascii() && text.as_ascii().is_some() => {
             text.as_ascii().unwrap_or_default().as_bytes().to_vec()
         }
-        Encoding::Utf8 => String::from_utf16_lossy(&text.to_units()).into_bytes(),
+        Encoding::Utf8 => text.to_utf8().into_owned(),
         Encoding::Utf16 => text
             .to_units()
             .iter()
@@ -183,7 +183,7 @@ pub(crate) fn decode(bytes: &[u8], encoding: Encoding) -> JsString {
 }
 
 /// The bytes of a string in an encoding, or of a view.
-#[cfg(feature = "tcp")]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) fn append(out: &mut Vec<u8>, data: &Value, encoding: &Value) {
     if let Value::String(text) = data {
         let encoding = match encoding {
@@ -193,6 +193,7 @@ pub(crate) fn append(out: &mut Vec<u8>, data: &Value, encoding: &Value) {
         let encoding = encoding.unwrap_or(Encoding::Utf8);
         match text.as_ascii() {
             Some(text) if encoding.keeps_ascii() => out.extend_from_slice(text.as_bytes()),
+            _ if encoding == Encoding::Utf8 => text.append_utf8(out),
             _ => out.extend(encode(text, encoding)),
         }
     } else {
@@ -214,10 +215,7 @@ pub(crate) fn byte_length(text: &JsString, encoding: Encoding) -> usize {
             };
             (text.len() - (1..=2).take_while(is_padding).count()) * 3 / 4
         }
-        Encoding::Utf8 => match text.as_ascii() {
-            Some(text) => text.len(),
-            None => encode(text, encoding).len(),
-        },
+        Encoding::Utf8 => text.utf8_length(),
     }
 }
 

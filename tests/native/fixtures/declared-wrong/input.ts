@@ -1,4 +1,5 @@
 // Values that aren't of the types which the program declares. Node goes on with them.
+import { text } from './library.js';
 
 const parse = (text: string): any => JSON.parse(text);
 
@@ -27,4 +28,6 @@ export function main(): void {
     return isDone;
   });
   attempt(() => double(parse('2')));
+  attempt(() => ({ name: text('null') }));
+  attempt(() => [text('"a"'), text('1')]);
 }

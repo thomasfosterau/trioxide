@@ -19,7 +19,7 @@ use crate::{
     analysis::Type,
     globals::Pattern,
     structs::{
-        InstanceType, MatchMethod, Part, Separator, StructId, from_entries, is_bare_object,
+        InstanceType, Items, MatchMethod, Part, Separator, StructId, from_entries, is_bare_object,
         match_call, name_variable, object_items, parts, plain_name, split_call,
     },
 };
@@ -339,6 +339,9 @@ impl<'a> Lowerer<'_, 'a> {
         let (object, items) = object_items(it)?;
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
         let element = stored_element(self.element_type(ty)?);
+        if let Some(of) = self.module.analysis.listed_object(object) {
+            return self.listed(object, items, of, (ty, element));
+        }
         let record = match self.module.analysis.record(object) {
             Some((record, _)) => self.iterated_record(object, record, items),
             None => Iteration {
@@ -353,6 +356,59 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.type_name(ty.of);
         let code = format!("js::Instance::<{name}>::collected({items}.collect())");
         Some(Ex::instance(code, ty))
+    }
+
+    /// The same for an object with fields.
+    fn listed(
+        &mut self,
+        object: &Expression<'a>,
+        items: Items,
+        of: StructId,
+        (list, element): (InstanceType, Type),
+    ) -> Option<Ex> {
+        let object = self.expression(object);
+        let name = self.temporary("object");
+        let inside = Ex {
+            ty: object.ty,
+            ..Ex::reference(name.clone())
+        };
+        let mut listed = Vec::new();
+        for (index, field) in self.structure(of).0.fields.iter().enumerate() {
+            let key = Ex {
+                text: field.name.is_ascii().then(|| quote(&field.name)),
+                ..Ex::string(format!("js::text!({})", quote(&field.name))).pure()
+            };
+            let value = self.field_access(of, index).read(&inside);
+            listed.push(match items {
+                Items::Keys => key.represented_as(element),
+                Items::Entries => {
+                    let Type::Instance(tuple) = element else {
+                        return None;
+                    };
+                    let part = |index, it: &Ex| {
+                        it.represented_as(self.field_access(tuple.of, index).stored())
+                    };
+                    let count = self.structure(tuple.of).0.fields.len();
+                    let parts = (0..count).map(|index| match index {
+                        0 => part(0, &key),
+                        1 => part(1, &value),
+                        _ => "::std::default::Default::default()".to_owned(),
+                    });
+                    let parts = parts.collect::<Vec<_>>().join(", ");
+                    let tuple = InstanceType {
+                        is_nullable: false,
+                        ..tuple
+                    };
+                    let new = self.maker(tuple.of);
+                    Ex::instance(format!("{new}({parts})"), tuple).represented_as(element)
+                }
+                _ => value.represented_as(element),
+            });
+        }
+        let (object, new) = (object.by_ref(), self.maker(list.of));
+        let listed = listed.join(", ");
+        let code = format!("{{ let {name} = {object}; {new}([{listed}]) }}");
+        Some(Ex::instance(code, list))
     }
 
     /// `text.split(separator)`, if that makes a list of Strings.
@@ -505,9 +561,8 @@ impl<'a> Lowerer<'_, 'a> {
         &mut self,
         object: &Expression<'a>,
         record: InstanceType,
-        items: crate::structs::Items,
+        items: Items,
     ) -> Iteration {
-        use crate::structs::Items;
         let entry = self.structure(record.of).0.entry();
         let (key, value) = entry.unwrap_or((Type::Any, None));
         let types = vec![

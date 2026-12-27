@@ -33,6 +33,7 @@ mod facts;
 mod features;
 mod forwards;
 mod globals;
+mod guards;
 mod infallible;
 mod integers;
 mod intrinsics;
@@ -92,8 +93,9 @@ use crate::{
 };
 pub use crate::{
     declared::{
-        OBJECTS, any_receiver, instance_name, instance_result, letter_of, letter_of_class,
-        primitive_result, typed_fields, typed_name, typed_property, written_key,
+        OBJECTS, any_receiver, declared_value, declared_value_as, instance_name, instance_result,
+        letter_of, letter_of_class, primitive_result, typed_fields, typed_name, typed_property,
+        written_key,
     },
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     target::Target,
@@ -259,7 +261,9 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             continue;
         };
         known.push(match input.facts {
-            Some(facts) if !parsed.is_library => Known::new(facts, &parsed.module, &parsed.nodes),
+            Some(facts) if !parsed.is_library => {
+                Known::new(facts, &parsed.module, &parsed.nodes, &parsed.said)
+            }
             _ => Known::default(),
         });
         let requests = requests(&parsed, &library);
@@ -309,7 +313,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             exports: parsed.exports,
             stars: parsed.stars,
             has_export_assignment: parsed.has_export_assignment,
-            written: parsed.written,
+            said: parsed.said,
         });
     }
     if !diagnostics.is_empty() {
@@ -366,7 +370,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let has_changed = !changed.is_empty();
     for (place, parsed, imports, exports) in changed {
         if let Some(facts) = input.facts {
-            known[place] = Known::new(facts, &parsed.module, &parsed.nodes);
+            known[place] = Known::new(facts, &parsed.module, &parsed.nodes, &graph.0[place].said);
         }
         let imports = imports.into_iter();
         let requests = imports.map(|(specifier, from)| (specifier, ids[from]));
@@ -380,7 +384,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let renew = |known: &mut Vec<Known>, graph: &Graph<'_>, changed: &[usize]| {
         for &place in changed {
             if let Some(facts) = input.facts {
-                known[place] = Known::new(facts, &sources[place].0, &graph.0[place].nodes);
+                let module = &graph.0[place];
+                known[place] = Known::new(facts, &sources[place].0, &module.nodes, &module.said);
             }
         }
     };
@@ -434,6 +439,11 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             original
         }
     };
+    // Any module may be another one by now.
+    let all: Vec<usize> = (0..graph.0.len()).collect();
+    let analyse = |graph: &Graph<'_>, _: &[usize]| reanalyse(&known, graph, &all);
+    let settled = guards::settle(&allocator, &mut graph, &analyses, &analyse, &parse);
+    let analyses = settled.unwrap_or(analyses);
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());
         module.analysis = analysis;

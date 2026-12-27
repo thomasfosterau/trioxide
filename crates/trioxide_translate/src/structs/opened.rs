@@ -708,7 +708,12 @@ impl<'a> Walker<'_, '_, 'a> {
             return;
         };
         let current = self.written_names.get(name).copied().unwrap_or_default();
+        let before = self.met.borrow().len();
         let joined = self.either(current, ty);
+        // An object is also unknown for as long as the classes that it can be of aren't one family
+        // yet. So those that meet elsewhere come first.
+        let met = self.met.get_mut().split_off(before);
+        self.met_in_unknown.extend(met);
         if joined != current || !self.written_names.contains_key(name) {
             self.written_names.insert(name, joined);
             self.has_changed = true;
@@ -748,7 +753,15 @@ impl<'a> Walker<'_, '_, 'a> {
             SimpleAssignmentTarget::StaticMemberExpression(it)
                 if self.is_unknown_object(&it.object) =>
             {
-                self.note_written(&it.property.name, given);
+                let name = &it.property.name;
+                if self.ty(&it.object).others.has(Kinds::FACE) {
+                    self.note_written(name, given);
+                } else {
+                    // Its own field gets the type. For others only that some object got such a
+                    // property matters, or classes would be one because of a name they share.
+                    let may_replace = self.may_stand_for_method(given);
+                    self.note_write(name, Ty::default(), may_replace);
+                }
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it)
                 if self.is_unknown_object(&it.object) && !self.is_named_write(it.node_id.get()) =>

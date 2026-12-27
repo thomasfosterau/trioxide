@@ -29,7 +29,7 @@ use oxc_str::Ident;
 use oxc_syntax::{operator::BinaryOperator, symbol::SymbolId};
 use rustc_hash::FxHashMap;
 
-use oxc_span::{SPAN, Span};
+use oxc_span::{GetSpan as _, SPAN, Span};
 use trioxide_types::{BuiltInClass, Sorts, TypedArrayKind, Written};
 
 use crate::{
@@ -208,6 +208,30 @@ impl<'a> VisitMut<'a> for PropertyNamer<'a> {
 /// the number of [`Sorts`].
 const WRITES: &str = "trioxide$writes";
 
+/// The name of a function that isn't there, which gets a value whose type only a declaration says.
+/// Its first argument is the letter for that type, and its last [`VALUE_END`].
+const VALUE: &str = "trioxide$declared(";
+
+/// What such a call ends with, which no value can contain.
+const VALUE_END: &str = ", \"trioxide$end\")";
+
+/// What to write before and after such a value, whose type `letter` stands for.
+pub fn declared_value(letter: char) -> (String, String) {
+    (format!("{VALUE}\"{letter}\", "), VALUE_END.to_owned())
+}
+
+/// The same in TypeScript, where the value keeps its type.
+pub fn declared_value_as(letter: char, is_optional: bool) -> (String, String) {
+    let ty = match letter {
+        'n' => "number",
+        's' => "string",
+        _ => "boolean",
+    };
+    let others = if is_optional { " | undefined" } else { "" };
+    let (before, after) = declared_value(letter);
+    (format!("({before}"), format!("{after} as {ty}{others})"))
+}
+
 /// What to write before such a key. A `)` goes after it.
 pub fn written_key(written: &Written) -> Option<String> {
     let text = match written {
@@ -228,33 +252,56 @@ pub fn written_key(written: &Written) -> Option<String> {
 /// How many names an assignment can have a branch for each of.
 const MOST_BRANCHES: usize = 4;
 
-/// Removes these calls. Returns what each such `object[key]` can reach, by its place. Statements
-/// that assign one of a few properties, `content[type] += text`, become `if (type === "head")
-/// content.head += text; else content.body += text;`, as `content` needs no calculated names then.
-pub fn unwrap_keys<'a>(
-    allocator: &'a Allocator,
-    program: &mut Program<'a>,
-) -> FxHashMap<Span, Written> {
-    let mut found = FxHashMap::default();
-    if program.source_text.contains(WRITES) {
+/// What the types of a module say about parts of it, by where those are.
+#[derive(Debug, Default)]
+pub struct Said {
+    /// What each `object[key]` that is assigned or deleted can reach.
+    pub written: FxHashMap<Span, Written>,
+    /// The types of values, which can be `undefined` too.
+    pub values: FxHashMap<Span, Primitive>,
+}
+
+/// Removes these calls. Returns what they say. Statements that assign one of a few properties,
+/// `content[type] += text`, become `if (type === "head") content.head += text; else content.body +=
+/// text;`, as `content` needs no calculated names then.
+pub fn unwrap_calls<'a>(allocator: &'a Allocator, program: &mut Program<'a>) -> Said {
+    let mut said = Said::default();
+    if program.source_text.contains(WRITES) || program.source_text.contains(VALUE) {
         let ast = AstBuilder::from_program(allocator, program);
-        KeyUnwrapper {
+        Unwrapper {
             allocator,
             ast,
-            found: &mut found,
+            said: &mut said,
         }
         .visit_program(program);
     }
-    found
+    said
 }
 
-struct KeyUnwrapper<'f, 'a> {
+struct Unwrapper<'f, 'a> {
     allocator: &'a Allocator,
     ast: AstBuilder<'a>,
-    found: &'f mut FxHashMap<Span, Written>,
+    said: &'f mut Said,
 }
 
-impl<'a> KeyUnwrapper<'_, 'a> {
+impl<'a> Unwrapper<'_, 'a> {
+    /// Takes the value out of a call that says its type.
+    ///
+    /// Inlining a function whose result has one makes a call around another.
+    fn unwrap_value(&mut self, it: &mut Expression<'a>) {
+        while let Expression::CallExpression(call) = it
+            && matches!(&call.callee, Expression::Identifier(id) if id.name == "trioxide$declared")
+            && let [Argument::StringLiteral(letter), value, _] = &mut call.arguments[..]
+            && let Some(letter) = letter.value.as_str().and_then(|it| it.chars().next())
+            && let Some(ty) = primitive_of(letter)
+            && let Some(value) = value.as_expression_mut()
+        {
+            let value = value.take_in(&self.ast);
+            self.said.values.insert(value.span(), ty);
+            *it = value;
+        }
+    }
+
     /// Takes the key out of such a call.
     fn unwrap(&self, it: &mut Expression<'a>) -> Option<Written> {
         let Expression::CallExpression(call) = it else {
@@ -278,7 +325,7 @@ impl<'a> KeyUnwrapper<'_, 'a> {
     }
 
     /// The statement with a branch for each name, if this is an assignment to one of a few.
-    fn branches(&self, it: &mut Statement<'a>) -> Option<Statement<'a>> {
+    fn branches(&mut self, it: &mut Statement<'a>) -> Option<Statement<'a>> {
         let Statement::ExpressionStatement(statement) = it else {
             return None;
         };
@@ -290,6 +337,15 @@ impl<'a> KeyUnwrapper<'_, 'a> {
         let AssignmentTarget::ComputedMemberExpression(target) = &mut assignment.left else {
             return None;
         };
+        self.unwrap_value(&mut assignment.right);
+        if let Expression::CallExpression(call) = &mut target.expression
+            && let Some(key) = call
+                .arguments
+                .get_mut(1)
+                .and_then(|it| it.as_expression_mut())
+        {
+            self.unwrap_value(key);
+        }
         // All of this is written, or evaluated, more than once.
         let is_plain = matches!(target.object, Expression::Identifier(_))
             && matches!(
@@ -360,7 +416,7 @@ impl<'a> KeyUnwrapper<'_, 'a> {
     }
 }
 
-impl<'a> VisitMut<'a> for KeyUnwrapper<'_, 'a> {
+impl<'a> VisitMut<'a> for Unwrapper<'_, 'a> {
     fn visit_statement(&mut self, it: &mut Statement<'a>) {
         if let Some(branches) = self.branches(it) {
             *it = branches;
@@ -370,19 +426,25 @@ impl<'a> VisitMut<'a> for KeyUnwrapper<'_, 'a> {
 
     fn visit_computed_member_expression(&mut self, it: &mut ComputedMemberExpression<'a>) {
         if let Some(written) = self.unwrap(&mut it.expression) {
-            self.found.insert(it.span, written);
+            self.said.written.insert(it.span, written);
         }
         walk_mut::walk_computed_member_expression(self, it);
     }
 
     fn visit_expression(&mut self, it: &mut Expression<'a>) {
         self.unwrap(it);
+        self.unwrap_value(it);
         walk_mut::walk_expression(self, it);
     }
 }
 
 /// Code without those calls.
 fn without_calls(code: &str) -> Cow<'_, str> {
+    if let Some((before, rest)) = code.split_once(VALUE) {
+        let value = rest.split_once(", ").map_or(rest, |(_, value)| value);
+        // Another of these calls can end first, but all go.
+        return Cow::Owned(format!("{before}{}", value.replacen(VALUE_END, "", 1)));
+    }
     let mut parts = code.split(WRITES);
     let first = parts.next().unwrap_or_default();
     let mut out = String::new();
@@ -692,5 +754,23 @@ impl Declared<'_> {
             DeclaredShape::Union(_, part) => part.place(),
             DeclaredShape::Any | DeclaredShape::Primitive(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{declared_value, untyped_code};
+
+    #[test]
+    fn code_loses_the_types_of_values() {
+        let marked = |letter, value: &str| {
+            let (before, after) = declared_value(letter);
+            format!("{before}{value}{after}")
+        };
+        let inner = marked('n', "a.size");
+        let code = format!("({}) + {}", marked('s', "a.text.split(')', 1)[0]"), inner);
+        assert_eq!(untyped_code(&code), "(a.text.split(')', 1)[0]) + a.size");
+        let nested = marked('s', &format!("f({inner}, 2)"));
+        assert_eq!(untyped_code(&nested), "f(a.size, 2)");
     }
 }

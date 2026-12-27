@@ -23,7 +23,7 @@ use super::{Analysis, Assigned, Parts, Storage, Type, update_results};
 use crate::{
     bigints::Width,
     integers::{EXACT, LARGEST, Range, Source, bitwise, is_literal},
-    structs::{self, Form, StructId},
+    structs::{self, Form},
 };
 
 /// How often a range can grow before it grows to the next of these at once.
@@ -359,7 +359,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
     fn source(&self, module: usize, source: Source) -> Option<Range> {
         let place = match source {
             Source::Variable(symbol) => Place::Variable(module, symbol),
-            Source::Field(StructId(of), index) => Place::Field(of, index),
+            Source::Field(of, index) => Place::Field(of.0, index),
             Source::Call(call) => {
                 let (module, function) = self.analyses[module].called(module, call)?;
                 Place::Result(module, function)
