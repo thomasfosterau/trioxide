@@ -2,7 +2,7 @@
 //! between: a copy of an object counts another reference to it, and then one less.
 
 use crate::{
-    Completion, Operand, PrivateName, Site, Value, get_element, get_element_at, get_length,
+    Completion, Object, Operand, PrivateName, Site, Value, get_element, get_element_at, get_length,
     get_v_at, is_strictly_equal, is_text, is_type, known_number, private_get, to_boolean,
 };
 
@@ -41,10 +41,15 @@ impl<'v> Path<'v> {
     /// The rest of [`at`](Self::at), apart so that the most common reads need no stack.
     #[inline(never)]
     fn at_elsewhere(self, site: &'static Site) -> Completion<Self> {
-        if let Self::At(Value::Object(object)) = self
-            && let Some(found) = object.peek_elsewhere(site)
-        {
-            return Ok(Self::At(found));
+        if let Self::At(value @ Value::Object(object)) = self {
+            if let Some(getter) = object.first_inherited_getter(site) {
+                // The getter may change where the value is stored.
+                let receiver = value.clone();
+                return Object::call_getter(&getter, &receiver).map(Self::Own);
+            }
+            if let Some(found) = object.peek_elsewhere(site) {
+                return Ok(Self::At(found));
+            }
         }
         self.read(site).map(Self::Own)
     }

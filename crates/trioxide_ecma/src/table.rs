@@ -376,6 +376,15 @@ impl<K: TableKey, V> Entries<K, V> {
         copy
     }
 
+    /// Finds the place of an iterator after compactions.
+    #[cold]
+    fn move_on(&self, position: &mut Position) {
+        for deleted in self.compactions.iter().skip(position.compaction) {
+            position.next -= deleted.partition_point(|&place| place < position.next);
+        }
+        position.compaction = self.compactions.len();
+    }
+
     /// Drops the deleted entries. `is_iterated` is whether iterators have to know which.
     fn compact(&mut self, is_iterated: bool) {
         if is_iterated {
@@ -580,10 +589,9 @@ impl<K: TableKey, V: TableValue> Table<K, V> {
         read: impl FnOnce(&K, &V) -> T,
     ) -> Option<T> {
         let entries = self.entries.borrow();
-        for deleted in entries.compactions.iter().skip(position.compaction) {
-            position.next -= deleted.partition_point(|&place| place < position.next);
+        if position.compaction != entries.compactions.len() {
+            entries.move_on(position);
         }
-        position.compaction = entries.compactions.len();
         position.next = position.next.max(entries.first);
         while let Some(entry) = entries.list.get(position.next) {
             position.next += 1;
