@@ -560,7 +560,7 @@ impl<'v> Method<'v> {
     #[inline]
     pub fn member(value: &'v Value, site: &'static Site) -> Completion<Self> {
         Ok(Self {
-            function: get_v_at(value, site)?,
+            function: site::get_called_at(value, site)?,
             this: value,
         })
     }
