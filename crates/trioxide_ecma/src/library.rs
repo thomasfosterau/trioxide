@@ -104,6 +104,11 @@ pub fn prototype_for(call: &Call<'_>, default: &Object) -> Completion<Object> {
     get_prototype_from_constructor(call.new_target.unwrap_or(call.function), default)
 }
 
+/// `%AsyncIteratorPrototype%`.
+pub fn async_iterator_prototype() -> Object {
+    intrinsics().async_iterator_prototype.clone()
+}
+
 /// `Symbol.for(name)`.
 pub fn shared_symbol(name: &str) -> Symbol {
     symbol_for(&name.into())

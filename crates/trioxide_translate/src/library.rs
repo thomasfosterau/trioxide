@@ -65,7 +65,11 @@ const MODULES: &[Source] = sources![
     "dns",
     "dns/promises",
     "domain",
-    "events",
+    "events" = events::exports [
+        EventEmitter EventEmitterAsyncResource addAbortListener captureRejectionSymbol
+        captureRejections defaultMaxListeners errorMonitor getEventListeners getMaxListeners init
+        listenerCount on once setMaxListeners usingDomains
+    ],
     "fs",
     "fs/promises",
     "http" ts,
@@ -128,7 +132,7 @@ const MODULES: &[Source] = sources![
     "internal/fs/stats",
     "internal/fs/streams",
     "internal/fs/watch",
-    "internal/handles",
+    "internal/handles" = handles::exports [NativeHandle],
     "internal/http/agent",
     "internal/http/client" ts,
     "internal/http/messages" ts,
@@ -150,7 +154,10 @@ const MODULES: &[Source] = sources![
     "internal/ipc/handles",
     "internal/messaging",
     "internal/navigator",
-    "internal/net/connect",
+    "internal/net" = net::internals [
+        _acceptWith _bind _consume _descriptorOf _detach _hasPending _hold _holdDescriptor
+        _normalize _passOn _putOnTopOf _refresh _socketOf _startReading _stopReading kConsume
+    ],
     "internal/object_urls",
     "internal/optional" = optional::exports [builtInModules provide provided required],
     "internal/package_json",
@@ -242,7 +249,11 @@ const MODULES: &[Source] = sources![
     "internal/zlib/deflate",
     "internal/zlib/zstd",
     "module",
-    "net",
+    "net" = net::exports [
+        BlockList Server Socket SocketAddress Stream connect createConnection createServer
+        getDefaultAutoSelectFamily getDefaultAutoSelectFamilyAttemptTimeout isIP isIPv4 isIPv6
+        setDefaultAutoSelectFamily setDefaultAutoSelectFamilyAttemptTimeout
+    ],
     "os",
     "path" = path::exports [
         _makeLong basename delimiter dirname extname format isAbsolute join matchesGlob
@@ -266,7 +277,12 @@ const MODULES: &[Source] = sources![
     "readline/promises",
     "sea",
     "sqlite",
-    "stream" ts,
+    "stream" = streams::exports [
+        Duplex PassThrough Readable Stream Transform Writable _isArrayBufferView _isUint8Array
+        _uint8ArrayToBuffer addAbortSignal compose destroy duplexPair finished
+        getDefaultHighWaterMark isDestroyed isDisturbed isErrored isReadable isWritable pipeline
+        promises setDefaultHighWaterMark
+    ],
     "stream/consumers",
     "stream/promises",
     "stream/web",

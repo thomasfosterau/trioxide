@@ -808,12 +808,7 @@ fn timer_object(name: &str, id: u64) -> Object {
                 }))
             }),
             ("refresh", 0, |call| {
-                if let Value::Object(object) = call.this
-                    && FIELDS.with(|fields| timer_field(object, &fields.call).as_object().is_some())
-                {
-                    drop(stop_timer(timer_id(call.this)));
-                    start_timer(object, LOOP.with(|own| own.now.get()).max(elapsed()));
-                }
+                refresh_host_timer(call.this);
                 Ok(call.this.clone())
             }),
             ("close", 0, |call| {
@@ -924,6 +919,49 @@ fn set_timer(call: &Call<'_>, repeats: bool) -> Completion {
         return Ok(number(timer_id(&object.into())));
     }
     Ok(object.into())
+}
+
+/// `setTimeout(callback, delay)` for the code of a host. The timer doesn't keep the program running.
+/// `callback` is a function, and `delay` is at least 1.
+#[must_use]
+pub fn set_host_timer(callback: Value, delay: u64) -> Value {
+    let object = timer_object("Timeout", LOOP.with(next_id));
+    let resource = (&object).into();
+    let callback = hooks::bind_operation(bind_async_context(callback), "Timeout", false, resource);
+    FIELDS.with(|fields| {
+        set_timer_field(
+            &object,
+            &fields.call,
+            create_array_from_list([callback]).into(),
+        );
+        set_timer_field(&object, &fields.delay, number(delay));
+        set_timer_field(&object, &fields.is_referenced, false.into());
+    });
+    start_timer(&object, LOOP.with(|own| own.now.get()).max(elapsed()));
+    object.into()
+}
+
+/// `timer.refresh()`: starts its delay again.
+pub fn refresh_host_timer(timer: &Value) {
+    if let Value::Object(object) = timer
+        && FIELDS.with(|fields| timer_field(object, &fields.call).as_object().is_some())
+    {
+        drop(stop_timer(timer_id(timer)));
+        start_timer(object, LOOP.with(|own| own.now.get()).max(elapsed()));
+    }
+}
+
+/// `clearTimeout(timer)`.
+pub fn clear_host_timer(timer: &Value) {
+    clear(timer);
+}
+
+/// `setImmediate` for the code of a host.
+pub fn set_immediate(task: impl FnOnce() -> Completion + 'static) {
+    LOOP.with(|own| {
+        let id = next_id(own);
+        own.immediates.borrow_mut().push_back((id, Box::new(task)));
+    });
 }
 
 /// Defines the host's globals.

@@ -1,6 +1,7 @@
 // The errors of Node's modules: a built-in error with a `code`.
 
 import {
+  abort_error_type,
   coded,
   describe_system_error,
   descriptions,
@@ -51,13 +52,7 @@ export function checkInteger(value, name, least = Number.MIN_SAFE_INTEGER, most 
 }
 
 /** The error of an operation that was aborted. */
-export class AbortError extends Error {
-  constructor(message = 'The operation was aborted', options = undefined) {
-    super(message, options);
-    this.code = 'ABORT_ERR';
-    this.name = 'AbortError';
-  }
-}
+export const AbortError = abort_error_type();
 
 /** What each of the system's errors is, in libuv's words. */
 export const DESCRIPTIONS = descriptions();

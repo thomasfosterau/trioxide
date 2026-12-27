@@ -8,12 +8,14 @@ use trioxide_ecma::{
 };
 
 use super::{
-    emit, failure,
+    classes::classes,
+    emit, failures,
     finished::{Wanted, finished, finished_any, is_stream, off_abort_of, on_abort_of},
     function_of, is_function, is_nullish,
     iterate::{Wait, each, iterate, run},
-    listen, shared,
+    listen, web,
 };
+use crate::{errors::invalid_type, events::waiting::check_signal};
 
 fn flag(value: Completion) -> Completion<bool> {
     Ok(js::to_boolean(&value?))
@@ -112,7 +114,7 @@ impl Pipeline {
 
     fn abort(this: &Instance<Self>) -> Completion {
         this.start_one();
-        let error = failure!("aborted", this.signal.get())?;
+        let error = failures::aborted(&this.signal.get());
         Self::finish_one(this, error.value())?;
         Ok(Value::Undefined)
     }
@@ -286,7 +288,11 @@ fn has_iterator(value: &Value) -> Completion<bool> {
 /// The end of a pipeline whose last part is a function, with what that returned.
 fn output_of(pipeline: &Instance<Pipeline>, result: &Value) -> Completion {
     let options = js::object_literal(js::literal![js::key!("objectMode")], [true.into()]);
-    let output = js::evaluate_new(&shared().pass_through, &[options.into()], "PassThrough")?;
+    let output = js::evaluate_new(
+        &(&classes()?.pass_through.constructor).into(),
+        &[options.into()],
+        "PassThrough",
+    )?;
     if !is_nullish(result) && is_function(&js::get_v_at(result, js::site!("then"))?) {
         pipeline.start_one();
         let kept = || Kept::of_cyclic(&Nullable::of(pipeline.clone()));
@@ -336,7 +342,7 @@ fn output_of(pipeline: &Instance<Pipeline>, result: &Value) -> Completion {
 /// Connects the parts, and calls back once all are finished. Returns the last one.
 fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Completion {
     if parts.len() < 2 {
-        return Err(failure!("missingStreams")?);
+        return Err(failures::missing_streams());
     }
     let pipeline = &Instance::new(Pipeline {
         callback: ValueLink::new(callback),
@@ -345,7 +351,7 @@ fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Comp
     });
     // Held until everything is connected.
     pipeline.start_one();
-    let web = Web(js::call(&shared().web, &Value::Undefined, &[])?);
+    let web = Web(web());
     let mut source = Value::Undefined;
     for (i, part) in parts.iter().enumerate() {
         let is_last = i + 1 == parts.len();
@@ -391,7 +397,7 @@ fn connect(parts: &[Value], signal: &Value, ends: bool, callback: Value) -> Comp
                 result
             };
         } else if i > 0 || !has_iterator(part)? {
-            return Err(failure!("wrongPart", part.clone())?);
+            return Err(failures::wrong_part(part));
         } else {
             source = part.clone();
         }
@@ -460,15 +466,15 @@ fn parts_of(arguments: &[Value]) -> Completion<Vec<Value>> {
 }
 
 /// `pipeline(…streams, callback)`.
-pub fn pipeline(call: &Call<'_>) -> Completion {
+pub(super) fn pipeline(call: &Call<'_>) -> Completion {
     let (callback, parts) = match call.arguments.split_last() {
         Some((callback, parts)) if is_function(callback) => (callback.clone(), parts),
         given => {
             let callback = given
                 .map(|(callback, _)| callback.clone())
                 .unwrap_or_default();
-            let name = js::string!("streams[stream.length - 1]");
-            return Err(failure!("wrongFunction", name, callback)?);
+            let name = "streams[stream.length - 1]";
+            return Err(invalid_type(name, "of type function", &callback));
         }
     };
     connect(&parts_of(parts)?, &Value::Undefined, true, callback)
@@ -531,7 +537,8 @@ impl Settling {
 }
 
 /// `finished(stream, options)` of `stream/promises`.
-pub fn finished_promise(call: &Call<'_>) -> Completion {
+#[expect(clippy::unnecessary_wraps, reason = "as all functions")]
+pub(super) fn finished_promise(call: &Call<'_>) -> Completion {
     let (stream, options) = (call.borrowed(0), call.borrowed(1));
     let (settling, callback) = Settling::new();
     let start = || {
@@ -547,8 +554,8 @@ pub fn finished_promise(call: &Call<'_>) -> Completion {
 }
 
 /// `pipeline(…streams, options)` of `stream/promises`.
-pub fn pipeline_promise(call: &Call<'_>) -> Completion {
-    let web = Web(js::call(&shared().web, &Value::Undefined, &[])?);
+pub(super) fn pipeline_promise(call: &Call<'_>) -> Completion {
+    let web = Web(web());
     let (mut parts, mut signal, mut ends) = (call.arguments, Value::Undefined, true);
     if let Some((options, others)) = parts.split_last()
         && options.as_object().is_some_and(|it| !it.is_callable())
@@ -567,10 +574,19 @@ pub fn pipeline_promise(call: &Call<'_>) -> Completion {
 }
 
 /// `addAbortSignal(signal, stream)`.
-pub fn add_abort_signal(call: &Call<'_>) -> Completion {
+pub(super) fn add_abort_signal(call: &Call<'_>) -> Completion {
     let (signal, stream) = (call.borrowed(0), call.borrowed(1));
+    check_signal(signal, "signal")?;
+    if !is_stream(stream)? && !Web(web()).is(&js::key!("isWebStream"), stream)? {
+        return Err(failures::not_a_stream(stream));
+    }
+    abort_with(signal, stream)
+}
+
+/// Destroys a stream once a signal aborts.
+pub(super) fn abort_with(signal: &Value, stream: &Value) -> Completion {
     if flag(js::get_v_at(signal, js::site!("aborted")))? {
-        let error = failure!("aborted", signal.clone())?.into_value();
+        let error = failures::aborted(signal).into_value();
         js::Method::member(stream, js::site!("destroy"))?.call(&[error], "stream.destroy")?;
         return Ok(stream.clone());
     }
@@ -581,7 +597,7 @@ pub fn add_abort_signal(call: &Call<'_>) -> Completion {
         js::captured([], [signal, stream], []),
         |call| {
             let [signal, stream] = call.values();
-            let error = failure!("aborted", signal.clone())?.into_value();
+            let error = failures::aborted(signal).into_value();
             js::Method::member(stream, js::site!("destroy"))?.call(&[error], "stream.destroy")
         },
     );
@@ -619,12 +635,12 @@ fn is_destroyed_stream(stream: &Value) -> Completion<Option<bool>> {
 }
 
 /// `isDestroyed(stream)`.
-pub fn is_destroyed(call: &Call<'_>) -> Completion {
+pub(super) fn is_destroyed(call: &Call<'_>) -> Completion {
     Ok(is_destroyed_stream(call.borrowed(0))?.map_or(Value::Null, Value::from))
 }
 
 /// `isWritable(stream)`.
-pub fn is_writable(call: &Call<'_>) -> Completion {
+pub(super) fn is_writable(call: &Call<'_>) -> Completion {
     let stream = call.borrowed(0);
     if is_nullish(stream) {
         return Ok(Value::Null);
@@ -639,10 +655,13 @@ pub fn is_writable(call: &Call<'_>) -> Completion {
     Ok(is.into())
 }
 
-/// `destroy(stream, error)` of a stream of any kind, which gets an `AbortError` if it wasn't
-/// finished.
-pub fn destroy_any(call: &Call<'_>) -> Completion {
-    let (stream, given) = (call.borrowed(0), call.borrowed(1));
+/// `destroy(stream, error)`.
+pub(super) fn destroy_any(call: &Call<'_>) -> Completion {
+    destroy_with(call.borrowed(0), call.borrowed(1))
+}
+
+/// Destroys a stream of any kind, which gets an `AbortError` if it wasn't finished.
+pub(super) fn destroy_with(stream: &Value, given: &Value) -> Completion {
     if !js::to_boolean(stream) || is_destroyed_stream(stream)? == Some(true) {
         return Ok(Value::Undefined);
     }
@@ -651,7 +670,7 @@ pub fn destroy_any(call: &Call<'_>) -> Completion {
         && (js::is_strictly_equal(&js::get_v_at(stream, js::site!("writableFinished"))?, false)
             || js::is_strictly_equal(&js::get_v_at(stream, js::site!("readableEnded"))?, false))
     {
-        error = failure!("aborted", Value::Undefined)?.into_value();
+        error = failures::aborted(&Value::Undefined).into_value();
     }
     if is_function(&js::get_v_at(stream, js::site!("destroy"))?) {
         js::Method::member(stream, js::site!("destroy"))?.call(&[error], "stream.destroy")?;

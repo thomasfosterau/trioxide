@@ -1,6 +1,6 @@
 // `tls.connect`.
 
-import { _normalize } from 'net';
+import { _normalize } from 'internal/net';
 import { checkFunction, codedError } from 'internal/errors';
 import { provided } from 'internal/optional';
 import { contextOf, checked, protocolsOf } from 'internal/tls/options';

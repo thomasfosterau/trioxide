@@ -1,10 +1,11 @@
-//! `native:tcp`: TCP and Unix sockets on Tokio, for `node:net`.
+//! TCP and Unix sockets on Tokio, for `node:net`, and `native:tcp` for what else uses them.
 //!
 //! Sockets are numbers here. What happens to one is an event of the program's event loop, which
 //! calls the function the module gave for it, so the program's code never runs inside Tokio.
 
 mod connection;
 mod descriptor;
+mod for_fetch;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod large_pages;
 #[cfg(unix)]
@@ -36,9 +37,9 @@ use tokio::{
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
-pub use passing::{
-    hold, hold_bound, hold_path, listen_held, open_held, take_descriptors, write_with,
-};
+pub use for_fetch::{addresses, connect_socket, find_addresses, stay_open};
+pub(crate) use passing::{hold, hold_bound, hold_path, listen_held, open_held};
+pub use passing::{take_descriptors, write_with};
 
 use crate::{buffer, failure::failure, held, reactor::reactor};
 
@@ -131,8 +132,8 @@ impl Sockets {
         id
     }
 
-    fn stream(&self, id: &Value) -> Option<Rc<Stream>> {
-        match &self.handles.borrow().get(&number(id))?.kind {
+    fn stream(&self, id: u32) -> Option<Rc<Stream>> {
+        match &self.handles.borrow().get(&id)?.kind {
             Kind::Stream(stream) => Some(stream.clone()),
             Kind::Listener { .. } => None,
         }
@@ -162,7 +163,8 @@ impl Handle {
     }
 }
 
-fn number(id: &Value) -> u32 {
+/// The number of a socket that JavaScript has, or 0.
+pub(crate) fn number(id: &Value) -> u32 {
     match id {
         #[expect(
             clippy::cast_possible_truncation,
@@ -174,20 +176,9 @@ fn number(id: &Value) -> u32 {
     }
 }
 
-fn address(address: SocketAddr) -> Value {
-    let family = if address.is_ipv4() { "IPv4" } else { "IPv6" };
-    js::create_array_from_list([
-        address.ip().to_string().into(),
-        u32::from(address.port()).into(),
-        family.into(),
-    ])
-    .into()
-}
-
-fn socket_address(call: &Call<'_>) -> Completion<Option<SocketAddr>> {
-    let ip = crate::text(call, 0)?.to_string().parse::<IpAddr>();
-    let port = u16::try_from(crate::size(call, 1, 0)?);
-    Ok(ip.ok().zip(port.ok()).map(SocketAddr::from))
+fn parsed(ip: &str, port: u16) -> io::Result<SocketAddr> {
+    let ip = ip.parse::<IpAddr>().map_err(|_| ErrorKind::InvalidInput)?;
+    Ok(SocketAddr::new(ip, port))
 }
 
 fn bind(at: SocketAddr, is_only_v6: bool, reuses_port: bool) -> io::Result<TcpSocket> {
@@ -212,16 +203,17 @@ fn bind(at: SocketAddr, is_only_v6: bool, reuses_port: bool) -> io::Result<TcpSo
     Ok(socket)
 }
 
-/// `listen(ip, port, backlog, connected, isOnlyV6, reusesPort)`: the listener, or an error.
-/// `connected` is called with each connection.
-pub fn listen(call: &Call<'_>) -> Completion {
-    let Some(at) = socket_address(call)? else {
-        return Ok(failure(&ErrorKind::InvalidInput.into()));
-    };
-    let backlog = u32::try_from(crate::size(call, 2, 511)?).unwrap_or(u32::MAX);
+/// Listens on an address, and calls `connected` with each connection. Returns the listener, or an
+/// error.
+pub(crate) fn listen(
+    (ip, port): (&str, u16),
+    backlog: u32,
+    connected: Value,
+    [is_only_v6, reuses_port]: [bool; 2],
+) -> Result<u32, Value> {
+    let at = parsed(ip, port).map_err(|error| failure(&error))?;
     let reactor = reactor();
     let _guard = reactor.runtime.enter();
-    let [is_only_v6, reuses_port] = [4, 5].map(|index| js::to_boolean(&call.argument(index)));
     let bind = || {
         let socket = bind(at, is_only_v6, reuses_port)?;
         let listener = socket.listen(backlog)?;
@@ -230,7 +222,7 @@ pub fn listen(call: &Call<'_>) -> Completion {
     };
     // With `reusesPort` each copy has a socket of its own, and the system shares out connections.
     let wanted = (!reuses_port).then_some(Wanted::Address(at, is_only_v6));
-    Ok(listen_on(wanted, bind, call.argument(3)))
+    listen_on(wanted, bind, connected)
 }
 
 /// Listens on what `bind` makes, which the copies of the program share if they want the same.
@@ -238,7 +230,7 @@ fn listen_on(
     wanted: Option<Wanted>,
     bind: impl FnOnce() -> io::Result<(Listener, Place)>,
     connected: Value,
-) -> Value {
+) -> Result<u32, Value> {
     let has_replicas = js::has_replicas();
     let bound = match wanted.filter(|_| has_replicas) {
         Some(wanted) => shared::listen(&wanted, bind),
@@ -249,9 +241,9 @@ fn listen_on(
             if has_replicas {
                 js::start_replicas(leave);
             }
-            serve(listener, place, connected)
+            Ok(serve(listener, place, connected))
         }
-        Err(error) => failure(&error),
+        Err(error) => Err(failure(&error)),
     }
 }
 
@@ -275,7 +267,7 @@ fn leave() {
         .block_on(reactor.tasks.run_until(yield_now()));
 }
 
-fn serve(listener: Listener, place: Arc<Place>, connected: Value) -> Value {
+fn serve(listener: Listener, place: Arc<Place>, connected: Value) -> u32 {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     large_pages::use_large_pages();
     let connected = js::bind_async_operation(connected, "TCPSERVERWRAP", false);
@@ -287,15 +279,17 @@ fn serve(listener: Listener, place: Arc<Place>, connected: Value) -> Value {
         place,
         task: task.abort_handle(),
     };
-    sockets().insert(kind).into()
+    sockets().insert(kind)
 }
 
-/// `listen_at(path, backlog, mode, connected)`, like [`listen`] but on a Unix socket. `mode` has the
-/// permissions of its file, or 0.
-pub fn listen_at(call: &Call<'_>) -> Completion {
-    let path = PathBuf::from(crate::text(call, 0)?.to_string());
-    let backlog = u32::try_from(crate::size(call, 1, 511)?).unwrap_or(u32::MAX);
-    let mode = js::to_uint32(&call.argument(2))?;
+/// Like [`listen`], but on a Unix socket. `mode` has the permissions of its file, or 0.
+pub(crate) fn listen_at(
+    path: &str,
+    backlog: u32,
+    mode: u32,
+    connected: Value,
+) -> Result<u32, Value> {
+    let path = PathBuf::from(path);
     let _guard = reactor().runtime.enter();
     let wanted = Wanted::Path(path.clone());
     let bind = || match Listener::bind(&path, backlog, mode) {
@@ -304,7 +298,7 @@ pub fn listen_at(call: &Call<'_>) -> Completion {
         Err(error) if error.kind() == ErrorKind::NotFound => Err(io::Error::from_raw_os_error(13)),
         Err(error) => Err(error),
     };
-    Ok(listen_on(Some(wanted), bind, call.argument(3)))
+    listen_on(Some(wanted), bind, connected)
 }
 
 async fn accept(listener: Rc<Listener>, connected: Value) {
@@ -323,26 +317,24 @@ async fn accept(listener: Rc<Listener>, connected: Value) {
     }
 }
 
-/// `connect(ip, port, connected, localIp, localPort)`: calls `connected` with an error or `undefined`,
-/// and the stream. Returns the number of the attempt for [`cancel`], or an error if the socket can't
-/// have the address `localIp`.
-pub fn connect(call: &Call<'_>) -> Completion {
-    let at = socket_address(call)?;
-    let mut bound = None;
-    if !matches!(call.argument(3), Value::Undefined) {
-        let from = crate::text(call, 3)?.to_string().parse::<IpAddr>();
-        let port = u16::try_from(crate::size(call, 4, 0)?).unwrap_or_default();
-        let _guard = reactor().runtime.enter();
-        let own = from
-            .map_err(|_| ErrorKind::InvalidInput.into())
-            .and_then(|from| bind(SocketAddr::new(from, port), false, false));
-        match own {
-            Ok(own) => bound = Some(own),
-            Err(error) => return Ok(failure(&error)),
-        }
-    }
-    Ok(begin(call.argument(2), async move {
-        let at = at.ok_or(ErrorKind::InvalidInput)?;
+/// Connects, and calls `connected` with an error or `undefined`, the stream, and the number of the
+/// attempt. Returns that number for [`cancel`], or an error if the socket can't have the address
+/// `from`.
+pub(crate) fn connect(
+    (ip, port): (&str, u16),
+    from: Option<(&str, u16)>,
+    connected: Value,
+) -> Result<u32, Value> {
+    let at = parsed(ip, port);
+    let bound = from
+        .map(|(ip, port)| {
+            let _guard = reactor().runtime.enter();
+            bind(parsed(ip, port)?, false, false)
+        })
+        .transpose()
+        .map_err(|error| failure(&error))?;
+    Ok(begin(connected, async move {
+        let at = at?;
         let connected = match bound {
             Some(own) => own.connect(at).await,
             None => TcpStream::connect(at).await,
@@ -351,25 +343,19 @@ pub fn connect(call: &Call<'_>) -> Completion {
     }))
 }
 
-/// `connect_to(path, connected)`, like [`connect`] but to a Unix socket.
-pub fn connect_to(call: &Call<'_>) -> Completion {
-    let path = PathBuf::from(crate::text(call, 0)?.to_string());
-    Ok(begin(call.argument(1), async move {
-        Connection::open(&path).await
-    }))
+/// Like [`connect`], but to a Unix socket.
+pub(crate) fn connect_to(path: &str, connected: Value) -> u32 {
+    let path = PathBuf::from(path);
+    begin(connected, async move { Connection::open(&path).await })
 }
 
-/// `cancel(attempt)`: gives up on a connection. Nothing happens if it's there already.
-pub fn cancel(call: &Call<'_>) -> Completion {
-    let attempt = sockets()
-        .attempts
-        .borrow_mut()
-        .remove(&number(&call.argument(0)));
+/// Gives up on a connection. Nothing happens if it's there already.
+pub(crate) fn cancel(attempt: u32) {
+    let attempt = sockets().attempts.borrow_mut().remove(&attempt);
     if let Some(attempt) = attempt {
         attempt.abort();
         reactor().pending.update(|count| count - 1);
     }
-    Ok(Value::Undefined)
 }
 
 /// `open(descriptor)`: a stream for a descriptor that is open, or an error.
@@ -382,17 +368,16 @@ pub fn open(call: &Call<'_>) -> Completion {
     })
 }
 
-/// `descriptor(stream)`: the number of its descriptor, or -1.
-pub fn descriptor(call: &Call<'_>) -> Completion {
-    let stream = sockets().stream(&call.argument(0));
-    let own = stream.map_or(-1, |stream| stream.socket.descriptor());
-    Ok(own.into())
+/// The number of a stream's descriptor, or -1.
+pub(crate) fn descriptor(stream: u32) -> i32 {
+    let stream = sockets().stream(stream);
+    stream.map_or(-1, |stream| stream.socket.descriptor())
 }
 
 fn begin(
     connected: Value,
     connecting: impl Future<Output = io::Result<Connection>> + 'static,
-) -> Value {
+) -> u32 {
     let connected = js::bind_async_operation(connected, "TCPCONNECTWRAP", true);
     let reactor = reactor();
     let sockets = sockets();
@@ -408,22 +393,20 @@ fn begin(
         reactor.pending.update(|count| count - 1);
         let result = result.map(|socket| sockets.insert_stream(socket, None));
         reactor.emit(&connected, move || match result {
-            Ok(id) => vec![Value::Undefined, id.into()],
-            Err(error) => vec![failure(&error)],
+            Ok(stream) => vec![Value::Undefined, stream.into(), id.into()],
+            Err(error) => vec![failure(&error), Value::Undefined, id.into()],
         });
     });
     sockets
         .attempts
         .borrow_mut()
         .insert(id, task.abort_handle());
-    id.into()
+    id
 }
 
-/// `lookup(host, found)`: calls `found` with the host's addresses, or `undefined` if it has
-/// none.
-pub fn lookup(call: &Call<'_>) -> Completion {
-    let host = crate::text(call, 0)?.to_string();
-    let found = js::bind_async_operation(call.argument(1), "GETADDRINFOREQWRAP", true);
+/// Calls `found` with the host's addresses, or `undefined` if it has none.
+pub(crate) fn lookup(host: String, found: Value) {
+    let found = js::bind_async_operation(found, "GETADDRINFOREQWRAP", true);
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
     reactor.tasks.spawn_local(async move {
@@ -437,58 +420,67 @@ pub fn lookup(call: &Call<'_>) -> Completion {
             vec![addresses.unwrap_or_default()]
         });
     });
-    Ok(Value::Undefined)
 }
 
-/// `ip_version(text)`: 4, 6, or 0 if it isn't an IP address.
-pub fn ip_version(call: &Call<'_>) -> Completion {
-    let text = crate::text(call, 0)?.to_string();
+/// 4, 6, or 0 if a text isn't an IP address.
+pub(crate) fn version_of(text: &str) -> u8 {
     // An IPv6 address can name its interface.
-    let ip = text.split_once('%').map_or(text.as_str(), |(ip, _)| ip);
-    let version = match ip.parse() {
+    let ip = text.split_once('%').map_or(text, |(ip, _)| ip);
+    match ip.parse() {
         Ok(IpAddr::V4(_)) if ip.len() == text.len() => 4,
         Ok(IpAddr::V6(_)) => 6,
         _ => 0,
-    };
-    Ok(version.into())
+    }
+}
+
+/// `ip_version(text)`, as [`version_of`].
+pub fn ip_version(call: &Call<'_>) -> Completion {
+    let version = version_of(&crate::text(call, 0)?.to_string());
+    Ok(u32::from(version).into())
 }
 
 /// `read_start(stream, read)`: calls `read` with what arrives: a buffer, `undefined` at the
 /// end, or an error. Numbers of descriptors may come after it. The function of the first call
 /// stays.
 pub fn read_start(call: &Call<'_>) -> Completion {
-    let reactor = reactor();
-    if let Some(stream) = sockets().stream(&call.argument(0))
-        && !stream.is_reading.replace(true)
-    {
-        if let Some(reader) = stream.reader.take() {
-            stream.reader.set(Some(reader));
-            stream.reading_changed.notify_one();
-        } else {
-            let task = read(
-                stream.clone(),
-                js::bind_async_operation(call.argument(1), "TCPWRAP", false),
-            );
-            let task = reactor.tasks.spawn_local(task).abort_handle();
-            stream.reader.set(Some(task));
-        }
-    }
+    start_reading(number(call.borrowed(0)), || call.argument(1));
     Ok(Value::Undefined)
 }
 
-/// `has_pending(stream)`: whether something arrived that wasn't read yet, even if it's the end.
-pub fn has_pending(call: &Call<'_>) -> Completion {
-    let stream = sockets().stream(&call.argument(0));
-    let is_pending = stream.is_some_and(|stream| stream.socket.has_pending());
-    Ok(is_pending.into())
+/// The same for a function that is only made for the first call.
+pub(crate) fn start_reading(stream: u32, callback: impl FnOnce() -> Value) {
+    let Some(stream) = sockets().stream(stream) else {
+        return;
+    };
+    if stream.is_reading.replace(true) {
+        return;
+    }
+    if let Some(reader) = stream.reader.take() {
+        stream.reader.set(Some(reader));
+        stream.reading_changed.notify_one();
+        return;
+    }
+    let callback = js::bind_async_operation(callback(), "TCPWRAP", false);
+    let task = reactor().tasks.spawn_local(read(stream.clone(), callback));
+    stream.reader.set(Some(task.abort_handle()));
+}
+
+/// Whether something arrived that wasn't read yet, even if it's the end.
+pub(crate) fn has_pending(stream: u32) -> bool {
+    let stream = sockets().stream(stream);
+    stream.is_some_and(|stream| stream.socket.has_pending())
 }
 
 /// `read_stop(stream)`. What was read already still arrives.
 pub fn read_stop(call: &Call<'_>) -> Completion {
-    if let Some(stream) = sockets().stream(&call.argument(0)) {
+    stop_reading(number(call.borrowed(0)));
+    Ok(Value::Undefined)
+}
+
+pub(crate) fn stop_reading(stream: u32) {
+    if let Some(stream) = sockets().stream(stream) {
         stream.is_reading.set(false);
     }
-    Ok(Value::Undefined)
 }
 
 async fn read(stream: Rc<Stream>, callback: Value) {
@@ -556,8 +548,14 @@ fn is_retried(error: &io::Error) -> bool {
 /// `true` if it wrote all of it; otherwise it calls `written` later, with an error or
 /// `undefined`.
 pub fn write(call: &Call<'_>) -> Completion {
-    let bytes = chunks(&call.argument(1))?;
-    Ok(submit(&call.argument(0), bytes, None, false, call.argument(2)).into())
+    let bytes = chunks(call.borrowed(1))?;
+    let stream = number(call.borrowed(0));
+    Ok(send(stream, bytes, || call.argument(2)).into())
+}
+
+/// The same for bytes, and a function that is only made if it's needed.
+pub(crate) fn send(stream: u32, bytes: Vec<u8>, callback: impl FnOnce() -> Value) -> bool {
+    submit(stream, bytes, None, false, callback)
 }
 
 fn chunks(chunks: &Value) -> Completion<Vec<u8>> {
@@ -575,23 +573,22 @@ fn chunks(chunks: &Value) -> Completion<Vec<u8>> {
     Ok(bytes)
 }
 
-/// `shutdown(stream, done)`: ends the writing side once everything is written. Returns `true`
-/// if that is now, like [`write`].
-pub fn shutdown(call: &Call<'_>) -> Completion {
-    Ok(submit(&call.argument(0), Vec::new(), None, true, call.argument(1)).into())
+/// Ends the writing side once everything is written. Returns `true` if that is now, like [`write`].
+pub(crate) fn shutdown(stream: u32, done: impl FnOnce() -> Value) -> bool {
+    submit(stream, Vec::new(), None, true, done)
 }
 
 fn submit(
-    stream: &Value,
+    stream: u32,
     bytes: Vec<u8>,
     descriptor: Option<held::Own>,
     is_end: bool,
-    callback: Value,
+    callback: impl FnOnce() -> Value,
 ) -> bool {
     let reactor = reactor();
-    let callback = js::bind_async_operation(callback, "WRITEWRAP", true);
+    let callback = || js::bind_async_operation(callback(), "WRITEWRAP", true);
     let Some(stream) = sockets().stream(stream) else {
-        reactor.emit(&callback, || vec![failure(&ErrorKind::BrokenPipe.into())]);
+        reactor.emit(&callback(), || vec![failure(&ErrorKind::BrokenPipe.into())]);
         return false;
     };
     let mut write = Write {
@@ -599,18 +596,19 @@ fn submit(
         written: 0,
         is_end,
         descriptor,
-        callback,
+        callback: Value::Undefined,
     };
     if stream.writes.borrow().is_empty() {
         match stream.attempt(&mut write) {
             Ok(()) => return true,
             Err(error) if is_retried(&error) => {}
             Err(error) => {
-                reactor.emit(&write.callback, move || vec![failure(&error)]);
+                reactor.emit(&callback(), move || vec![failure(&error)]);
                 return false;
             }
         }
     }
+    write.callback = callback();
     stream.writes.borrow_mut().push_back(write);
     let writer = stream.writer.take();
     let is_running = writer.as_ref().is_some_and(|writer| !writer.is_finished());
@@ -676,11 +674,13 @@ async fn write_queued(stream: Rc<Stream>) {
 
 /// `close(handle, closed)`: calls `closed` once the socket is free.
 pub fn close(call: &Call<'_>) -> Completion {
+    close_handle(number(call.borrowed(0)), call.argument(1));
+    Ok(Value::Undefined)
+}
+
+pub(crate) fn close_handle(handle: u32, closed: Value) {
     let reactor = reactor();
-    let handle = sockets()
-        .handles
-        .borrow_mut()
-        .remove(&number(&call.argument(0)));
+    let handle = sockets().handles.borrow_mut().remove(&handle);
     match handle.map(|handle| handle.kind) {
         Some(Kind::Listener { task, .. }) => task.abort(),
         Some(Kind::Stream(stream)) => {
@@ -700,7 +700,7 @@ pub fn close(call: &Call<'_>) -> Completion {
         }
         None => {}
     }
-    let closed = js::bind_async_operation(call.argument(1), "TCPWRAP", true);
+    let closed = js::bind_async_operation(closed, "TCPWRAP", true);
     if closed.as_callable().is_some() {
         reactor.pending.update(|count| count + 1);
         // The tasks it stopped are dropped before this one runs, and their sockets with them.
@@ -710,75 +710,60 @@ pub fn close(call: &Call<'_>) -> Completion {
             reactor.emit(&closed, Vec::new);
         });
     }
-    Ok(Value::Undefined)
 }
 
-/// `reset(stream)`: makes closing it abort the connection.
-pub fn reset(call: &Call<'_>) -> Completion {
-    if let Some(stream) = sockets().stream(&call.argument(0))
+/// Makes closing a stream abort the connection.
+pub(crate) fn reset(stream: u32) {
+    if let Some(stream) = sockets().stream(stream)
         && let Some(socket) = stream.socket.options()
     {
         let _ = socket.set_linger(Some(Duration::ZERO));
     }
-    Ok(Value::Undefined)
 }
 
 /// `reference(handle, isReferenced)`: whether it keeps the program running.
 pub fn reference(call: &Call<'_>) -> Completion {
-    let id = number(&call.argument(0));
-    if let Some(handle) = sockets().handles.borrow_mut().get_mut(&id) {
-        handle.is_referenced = js::to_boolean(&call.argument(1));
-    }
+    refer_to(number(call.borrowed(0)), js::to_boolean(call.borrowed(1)));
     Ok(Value::Undefined)
 }
 
-/// `local_address(handle)`: its IP address, port and family, or nothing for a Unix
-/// socket.
-pub fn local_address(call: &Call<'_>) -> Completion {
-    let sockets = sockets();
-    let handles = sockets.handles.borrow();
-    let own = match handles.get(&number(&call.argument(0))).map(|own| &own.kind) {
-        Some(Kind::Listener { place, .. }) => match &**place {
+pub(crate) fn refer_to(handle: u32, is_referenced: bool) {
+    if let Some(handle) = sockets().handles.borrow_mut().get_mut(&handle) {
+        handle.is_referenced = is_referenced;
+    }
+}
+
+/// The address of a stream or a listener, or nothing for a Unix socket.
+pub(crate) fn local_address(handle: u32) -> Option<SocketAddr> {
+    match &sockets().handles.borrow().get(&handle)?.kind {
+        Kind::Listener { place, .. } => match &**place {
             Place::Address(address) => Some(*address),
             _ => None,
         },
-        Some(Kind::Stream(stream)) => {
-            let socket = stream.socket.tcp();
-            socket.and_then(|socket| socket.local_addr().ok())
-        }
-        _ => None,
-    };
-    Ok(own.map(address).unwrap_or_default())
+        Kind::Stream(stream) => stream.socket.tcp()?.local_addr().ok(),
+    }
 }
 
-/// `peer_address(stream)`, like [`local_address`].
-pub fn peer_address(call: &Call<'_>) -> Completion {
-    let stream = sockets().stream(&call.argument(0));
-    let peer = stream.and_then(|stream| stream.socket.tcp()?.peer_addr().ok());
-    Ok(peer.map(address).unwrap_or_default())
+/// The address of the other side of a stream, like [`local_address`].
+pub(crate) fn peer_address(stream: u32) -> Option<SocketAddr> {
+    sockets().stream(stream)?.socket.tcp()?.peer_addr().ok()
 }
 
-/// `no_delay(stream, isOn)`.
-pub fn no_delay(call: &Call<'_>) -> Completion {
-    if let Some(stream) = sockets().stream(&call.argument(0))
+pub(crate) fn set_no_delay(stream: u32, is_on: bool) {
+    if let Some(stream) = sockets().stream(stream)
         && let Some(socket) = stream.socket.tcp()
     {
-        let _ = socket.set_nodelay(js::to_boolean(&call.argument(1)));
+        let _ = socket.set_nodelay(is_on);
     }
-    Ok(Value::Undefined)
 }
 
-/// `keep_alive(stream, isOn, seconds)`.
-pub fn keep_alive(call: &Call<'_>) -> Completion {
-    let delay = crate::size(call, 2, 0)?;
-    if let Some(stream) = sockets().stream(&call.argument(0))
+pub(crate) fn set_keep_alive(stream: u32, is_on: bool, delay: Duration) {
+    if let Some(stream) = sockets().stream(stream)
         && let Some(socket) = stream.socket.options()
     {
-        let _ = socket.set_keepalive(js::to_boolean(&call.argument(1)));
-        if delay > 0 {
-            let time = Duration::from_secs(delay as u64);
-            let _ = socket.set_tcp_keepalive(&TcpKeepalive::new().with_time(time));
+        let _ = socket.set_keepalive(is_on);
+        if !delay.is_zero() {
+            let _ = socket.set_tcp_keepalive(&TcpKeepalive::new().with_time(delay));
         }
     }
-    Ok(Value::Undefined)
 }

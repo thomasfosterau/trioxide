@@ -52,10 +52,14 @@ mod failure;
 pub mod file_url;
 #[cfg(feature = "fs")]
 pub mod fs;
+#[cfg(any(feature = "events", feature = "streams"))]
+mod functions;
 #[cfg(feature = "glob")]
 pub mod glob;
 #[cfg(feature = "global")]
 pub mod global;
+#[cfg(feature = "handles")]
+pub mod handles;
 #[cfg(feature = "held")]
 pub mod held;
 #[cfg(feature = "histogram")]
@@ -68,6 +72,8 @@ pub mod http2;
 pub mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+#[cfg(feature = "net")]
+pub mod net;
 pub mod optional;
 #[cfg(feature = "os")]
 pub mod os;

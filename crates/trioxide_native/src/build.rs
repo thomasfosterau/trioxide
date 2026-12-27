@@ -827,12 +827,32 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/streams/state.rs"),
     ),
     (
+        "streams/classes.rs",
+        include_str!("../../trioxide_host/src/streams/classes.rs"),
+    ),
+    (
+        "streams/failures.rs",
+        include_str!("../../trioxide_host/src/streams/failures.rs"),
+    ),
+    (
+        "streams/legacy.rs",
+        include_str!("../../trioxide_host/src/streams/legacy.rs"),
+    ),
+    (
         "streams/writable.rs",
         include_str!("../../trioxide_host/src/streams/writable.rs"),
     ),
     (
         "events.rs",
         include_str!("../../trioxide_host/src/events.rs"),
+    ),
+    (
+        "events/waiting.rs",
+        include_str!("../../trioxide_host/src/events/waiting.rs"),
+    ),
+    (
+        "functions.rs",
+        include_str!("../../trioxide_host/src/functions.rs"),
     ),
     (
         "failure.rs",
@@ -940,6 +960,27 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "sqlite/functions.rs",
         include_str!("../../trioxide_host/src/sqlite/functions.rs"),
     ),
+    (
+        "handles.rs",
+        include_str!("../../trioxide_host/src/handles.rs"),
+    ),
+    ("net.rs", include_str!("../../trioxide_host/src/net.rs")),
+    (
+        "net/connect.rs",
+        include_str!("../../trioxide_host/src/net/connect.rs"),
+    ),
+    (
+        "net/servers.rs",
+        include_str!("../../trioxide_host/src/net/servers.rs"),
+    ),
+    (
+        "net/socket.rs",
+        include_str!("../../trioxide_host/src/net/socket.rs"),
+    ),
+    (
+        "net/state.rs",
+        include_str!("../../trioxide_host/src/net/state.rs"),
+    ),
     ("tcp.rs", include_str!("../../trioxide_host/src/tcp.rs")),
     (
         "tcp/connection.rs",
@@ -948,6 +989,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "tcp/descriptor.rs",
         include_str!("../../trioxide_host/src/tcp/descriptor.rs"),
+    ),
+    (
+        "tcp/for_fetch.rs",
+        include_str!("../../trioxide_host/src/tcp/for_fetch.rs"),
     ),
     (
         "tcp/large_pages.rs",

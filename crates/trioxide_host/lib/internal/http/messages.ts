@@ -1,6 +1,6 @@
 // What `node:http`'s requests and responses share, on either side.
 
-import { _startReading } from 'net';
+import { _startReading } from 'internal/net';
 import { Readable, Stream, finished } from 'stream';
 import { codedError, invalidArgumentType, invalidArgumentValue } from 'internal/errors';
 import { date, is_header, is_header_value, is_token, join_headers } from 'native:http';

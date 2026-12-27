@@ -1,7 +1,7 @@
 //! `native:errors`: the errors of Node's modules, which are built-in ones with a `code`, and the
 //! checks of arguments that throw them.
 
-use trioxide_ecma::{self as js, Call, Completion, ErrorKind, Throw, Value};
+use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Throw, Value};
 
 /// How a value is shown in an error, cut off if it is long.
 fn shown(value: &Value, most: usize, kept: usize) -> String {
@@ -131,6 +131,25 @@ pub(crate) fn check_string<'v>(value: &'v Value, name: &str) -> Completion<&'v j
     }
 }
 
+/// An argument that has to be a function.
+#[cfg(feature = "events")]
+#[inline]
+pub(crate) fn check_function(value: &Value, name: &str) -> Completion<()> {
+    if value.as_object().is_some_and(js::Object::is_callable) {
+        return Ok(());
+    }
+    Err(invalid_type(name, "of type function", value))
+}
+
+/// An argument that has to be a Boolean.
+#[cfg(feature = "events")]
+pub(crate) fn check_boolean(value: &Value, name: &str) -> Completion<()> {
+    match value {
+        Value::Boolean(_) => Ok(()),
+        _ => Err(invalid_type(name, "of type boolean", value)),
+    }
+}
+
 /// An argument that has to be an object, and no array.
 pub(crate) fn check_object(value: &Value, name: &str) -> Completion<()> {
     let is_object = value.as_object().is_some_and(|it| !it.is_callable()) && !js::is_array(value)?;
@@ -176,6 +195,52 @@ pub(crate) fn check_number(value: &Value, name: &str, least: f64, most: f64) -> 
 
 /// The integers that Numbers hold exactly go up to this.
 pub(crate) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// `AbortError`, the class of the errors of operations that were aborted.
+fn abort_error_class() -> Completion<js::Object> {
+    let class = || -> Completion<js::Object> {
+        let parent = js::host_global_at(js::site!("Error"))?;
+        let parent = parent.as_object().cloned().unwrap_or_default();
+        let (class, _) = js::native_class("AbortError", 0, Some(&parent), |call| {
+            let message = match call.borrowed(0) {
+                Value::Undefined => "The operation was aborted".into(),
+                message => js::to_string(message)?,
+            };
+            let error = js::error_object(ErrorKind::Error, &message.to_string());
+            let prototype = js::get_v_at(&call.function.into(), js::site!("prototype"))?;
+            let default = prototype.as_object().cloned().unwrap_or_default();
+            error.set_prototype_of(Some(js::prototype_for(call, &default)?))?;
+            if call.borrowed(1).as_object().is_some()
+                && js::has_property_at(call.borrowed(1), js::site!("cause"))?
+            {
+                let cause = js::get_v_at(call.borrowed(1), js::site!("cause"))?;
+                error.define_value("cause", cause, Attributes::HIDDEN);
+            }
+            error.define_value("code", "ABORT_ERR", Attributes::ALL);
+            error.define_value("name", "AbortError", Attributes::ALL);
+            Ok(error.into())
+        })?;
+        Ok(class)
+    };
+    Ok(crate::exports!(class()?))
+}
+
+/// `AbortError`.
+pub fn abort_error_type(_: &Call<'_>) -> Completion {
+    Ok(abort_error_class()?.into())
+}
+
+/// The error of an operation that a signal aborted, with the reason that it gave.
+#[cfg(feature = "events")]
+pub(crate) fn abort_error(cause: Option<&Value>) -> Completion {
+    let class = abort_error_class()?.into();
+    let mut given = vec![Value::Undefined];
+    if let Some(cause) = cause {
+        let options = js::object_literal(js::literal![js::key!("cause")], [cause.clone()]);
+        given.push(options.into());
+    }
+    js::evaluate_new(&class, &given, "AbortError")
+}
 
 fn argument_text(call: &Call<'_>, index: usize) -> Completion<String> {
     Ok(js::to_string(call.borrowed(index))?.to_string())
@@ -331,7 +396,7 @@ fn system<const N: usize>(message: &str, properties: [(&str, Value); N]) -> Valu
     let error = js::error_object(ErrorKind::Error, message);
     for (name, value) in properties {
         if !value.is_undefined() {
-            error.define_value(name, value, js::Attributes::ALL);
+            error.define_value(name, value, Attributes::ALL);
         }
     }
     error.into()
@@ -339,31 +404,44 @@ fn system<const N: usize>(message: &str, properties: [(&str, Value); N]) -> Valu
 
 /// `system_error([code, errno], syscall, address, port)`: the error of a system call.
 pub fn system_error(call: &Call<'_>) -> Completion {
-    let code = js::get_element_at(call.borrowed(0), 0)?;
-    let errno = js::get_element_at(call.borrowed(0), 1)?;
-    let name = js::to_string(&code)?.to_string();
     let syscall = argument_text(call, 1)?;
+    failed_call(
+        call.borrowed(0),
+        &syscall,
+        call.argument(2),
+        call.argument(3),
+    )
+}
+
+/// The same for the code of a module. `address` and `port` can be `undefined`.
+pub(crate) fn failed_call(
+    failure: &Value,
+    syscall: &str,
+    address: Value,
+    port: Value,
+) -> Completion {
+    let code = js::get_element_at(failure, 0)?;
+    let errno = js::get_element_at(failure, 1)?;
+    let name = js::to_string(&code)?.to_string();
     let mut message = format!("{syscall} {name}");
-    let given = (call.argument(2), call.argument(3));
-    let (address, port) = match given {
-        (Value::Undefined, _) => (Value::Undefined, Value::Undefined),
-        (address, port) => {
-            // These report only the code.
-            if !matches!(&*syscall, "bind" | "connect" | "send") {
-                message = format!("{message}: {}", describe(&name));
-            }
-            message = format!("{message} {}", js::to_string(&address)?);
-            // Sockets with a path have no port, or -1 if a server fails.
-            if !port.is_undefined() && js::to_number(&port)? >= 0.0 {
-                message = format!("{message}:{}", js::to_string(&port)?);
-            }
-            (address, port)
+    let port = if address.is_undefined() {
+        Value::Undefined
+    } else {
+        // These report only the code.
+        if !matches!(syscall, "bind" | "connect" | "send") {
+            message = format!("{message}: {}", describe(&name));
         }
+        message = format!("{message} {}", js::to_string(&address)?);
+        // Sockets with a path have no port, or -1 if a server fails.
+        if !port.is_undefined() && js::to_number(&port)? >= 0.0 {
+            message = format!("{message}:{}", js::to_string(&port)?);
+        }
+        port
     };
     let properties = [
         ("errno", errno),
         ("code", code),
-        ("syscall", call.argument(1)),
+        ("syscall", syscall.into()),
         ("address", address),
         ("port", port),
     ];

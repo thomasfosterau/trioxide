@@ -2,25 +2,40 @@
 
 use std::io::ErrorKind;
 
-use trioxide_ecma::{Call, Completion};
+use trioxide_ecma::{Call, Completion, Value};
 
 use crate::failure::failure;
 
-macro_rules! unsupported {
-    ($($name:ident),* $(,)?) => {$(
-        /// Returns an error.
-        pub fn $name(_: &Call<'_>) -> Completion {
-            Ok(failure(&ErrorKind::Unsupported.into()))
-        }
-    )*};
+fn unsupported() -> Value {
+    failure(&ErrorKind::Unsupported.into())
 }
 
-unsupported!(
-    hold,
-    hold_bound,
-    hold_path,
-    listen_held,
-    open_held,
-    take_descriptors,
-    write_with,
-);
+/// Returns an error.
+pub fn take_descriptors(_: &Call<'_>) -> Completion {
+    Ok(unsupported())
+}
+
+/// Returns an error.
+pub fn write_with(_: &Call<'_>) -> Completion {
+    Ok(unsupported())
+}
+
+pub(crate) fn hold(_: u32) -> Value {
+    Value::Undefined
+}
+
+pub(crate) fn hold_bound(_: &str, _: u16, _: bool) -> Result<Value, Value> {
+    Err(unsupported())
+}
+
+pub(crate) fn hold_path(_: &str, _: u32) -> Result<Value, Value> {
+    Err(unsupported())
+}
+
+pub(crate) fn open_held(_: &Value) -> Result<u32, Value> {
+    Err(unsupported())
+}
+
+pub(crate) fn listen_held(_: &Value, _: u32, _: Value) -> Result<u32, Value> {
+    Err(unsupported())
+}
