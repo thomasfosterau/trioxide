@@ -3519,6 +3519,7 @@ fn find_structs<'a>(
                     scoping: collector.scoping,
                     can_read_members: true,
                     can_read_name: true,
+                    can_be_key: false,
                 };
                 reads.only_reads(node)
             }),

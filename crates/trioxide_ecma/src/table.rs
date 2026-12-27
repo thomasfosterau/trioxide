@@ -68,7 +68,34 @@ fn number_hash(number: f64) -> u32 {
 }
 
 impl TableKey for Value {
+    #[inline]
     fn hash(&self) -> u32 {
+        match self {
+            Self::Object(value) => mix(value.address() as u64),
+            key => key.other_hash(),
+        }
+    }
+
+    #[inline]
+    fn is_same_key(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Object(one), Self::Object(other)) => one.address() == other.address(),
+            _ => same_value_zero(self, other),
+        }
+    }
+
+    #[inline]
+    fn stored(self) -> Self {
+        match self {
+            Self::Number(number) => Self::number(number.get() + 0.0),
+            key => key,
+        }
+    }
+}
+
+impl Value {
+    /// The hash of a key that is any value.
+    fn other_hash(&self) -> u32 {
         match self {
             Self::Undefined => 0,
             Self::Null => 1,
@@ -78,19 +105,6 @@ impl TableKey for Value {
             Self::Object(value) => mix(value.address() as u64),
             Self::Symbol(value) => std_hash(value),
             Self::BigInt(value) => std_hash(value),
-        }
-    }
-
-    #[inline]
-    fn is_same_key(&self, other: &Self) -> bool {
-        same_value_zero(self, other)
-    }
-
-    #[inline]
-    fn stored(self) -> Self {
-        match self {
-            Self::Number(number) => Self::number(number.get() + 0.0),
-            key => key,
         }
     }
 }

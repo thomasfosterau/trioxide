@@ -31,6 +31,11 @@ fn is_harmless(method: &str) -> bool {
     )
 }
 
+/// Methods of `Map` and `Set` that get a key first.
+fn takes_key(method: &str) -> bool {
+    matches!(method, "get" | "set" | "has" | "add" | "delete")
+}
+
 /// A module, in which this looks for the uses of a value.
 #[derive(Clone, Copy)]
 pub struct Reads<'s, 'a> {
@@ -41,6 +46,9 @@ pub struct Reads<'s, 'a> {
     pub can_read_members: bool,
     /// The same for its `name`.
     pub can_read_name: bool,
+    /// Whether the value may be what a method such as `get` of a `Map` gets as the key. That can
+    /// give it to other code, which this doesn't follow.
+    pub can_be_key: bool,
 }
 
 impl<'a> Reads<'_, 'a> {
@@ -178,6 +186,11 @@ impl<'a> Reads<'_, 'a> {
             return false;
         }
         match &it.callee {
+            Expression::StaticMemberExpression(call)
+                if self.can_be_key && index == 0 && takes_key(&call.property.name) =>
+            {
+                true
+            }
             // `Object.prototype.toString.call(value)`
             Expression::StaticMemberExpression(call) if call.property.name == "call" => {
                 index == 0

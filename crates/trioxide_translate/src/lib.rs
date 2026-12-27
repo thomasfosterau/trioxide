@@ -189,7 +189,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let changes = parsed
         .values()
         .map(|it| Changes::of(it.program, &it.scoping, &it.nodes))
-        .fold(Changes::default(), Changes::join);
+        .fold(Changes::default(), Changes::join)
+        .settle();
     let assigned = parsed.values().flat_map(|it| &it.methods.assigned);
     let assigned: FxHashSet<String> = assigned.cloned().collect();
     for module in input.modules {

@@ -427,6 +427,8 @@ fn methods_of_lists_keep_instances_typed() {
         ("structs-given-functions", "Item"),
         ("structs-named-fields", "Named"),
         ("structs-join", "Money"),
+        ("classes-as-keys", "Component"),
+        ("classes-as-keys", "Message"),
         ("structs-one-or-many-typed", "Rule"),
         ("structs-one-or-many-typed", "Engine"),
     ] {
