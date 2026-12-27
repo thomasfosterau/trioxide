@@ -763,11 +763,11 @@ impl<'a> Walker<'_, '_, 'a> {
         let tuple = list.and_then(|list| self.literals.entries.get(list));
         let tuple = tuple.map(|tuple| self.context.candidates.len() + tuple);
         let Some(tuple) = tuple.filter(|tuple| !self.dropped[*tuple]) else {
-            if self.is_checking {
-                self.drop_class(Some(kind));
-                if let Slot::Element(target) | Slot::Key(target) = to {
-                    self.drop_class(Some(target));
-                }
+            // An array of any values can still get arrays for the entries.
+            if self.is_checking
+                && let Slot::Element(target) | Slot::Key(target) = to
+            {
+                self.drop_class(Some(target));
             }
             return;
         };
@@ -780,6 +780,28 @@ impl<'a> Walker<'_, '_, 'a> {
         self.finish_tuple(self.kind(tuple), 2);
         let ty = Ty::instance(self.kind(tuple));
         self.check_fits(ty, to, true);
+    }
+
+    /// Goes through `from`, whose items an array of any values gets. Returns whether that is
+    /// known to be a `Map` or `Set`, or an iterator of one.
+    pub(super) fn walk_given_items(&mut self, from: &Expression<'a>) -> bool {
+        let Some((kind, object, items)) = self.iterated(from) else {
+            return false;
+        };
+        let slots = match (self.form(kind), items) {
+            (Form::Map, Items::Entries) => vec![Slot::Key(kind), Slot::Element(kind)],
+            (Form::Map | Form::Set, _) if let Some(slot) = super::item_slot(kind, items) => {
+                vec![slot]
+            }
+            _ => return false,
+        };
+        self.walk_keeper(object);
+        if self.is_checking {
+            for slot in slots {
+                self.hand_out(self.slot(slot));
+            }
+        }
+        true
     }
 
     /// Something of type `ty` becomes the element at `index` of a tuple.

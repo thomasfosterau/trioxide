@@ -250,6 +250,24 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// An iterator over any values for the items of a `Map` or `Set`, or of an iterator of one.
+    pub(super) fn given_items(&mut self, it: &Expression<'a>) -> Option<String> {
+        let (ty, ..) = self.module.analysis.iterated(it)?;
+        if !matches!(self.structure(ty.of).0.form, Form::Map | Form::Set) {
+            return None;
+        }
+        let Iteration { code, items } = self.iteration(it)?;
+        let any = |ty: Type, name: &str| returned(ty, name.to_owned()).handed().owned();
+        Some(match items[..] {
+            [key, value] => format!(
+                "{code}.map(|(key, value)| js::Value::Object(js::create_array_from_list([{}, {}])))",
+                any(key, "key"),
+                any(value, "value")
+            ),
+            _ => format!("{code}.map(|item| {})", any(items[0], "item")),
+        })
+    }
+
     /// The same for the characters of a String that go to a list or `Set`.
     pub(super) fn characters(&mut self, it: &Expression<'a>, ty: Type) -> Option<String> {
         let is_text = self

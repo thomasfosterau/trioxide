@@ -120,6 +120,13 @@ impl<'a> Walker<'_, '_, 'a> {
         self.is_unknown_object(it) && self.ty(it).others.has(Kinds::FACE)
     }
 
+    /// Whether this can be a list whose kind is known. If its object isn't gone through as one, its
+    /// array is used.
+    fn is_known_list(&self, it: &Expression<'a>) -> bool {
+        let class = self.ty(it).class;
+        class.is_some_and(|it| self.form(it) == Form::List)
+    }
+
     /// Notes what a call may give an array that this doesn't know.
     pub(super) fn note_list_call(&mut self, it: &CallExpression<'a>) {
         if !self.is_checking {
@@ -133,9 +140,10 @@ impl<'a> Walker<'_, '_, 'a> {
             "splice" => 2,
             _ => return,
         };
-        if it.arguments.iter().any(oxc_ast::ast::Argument::is_spread)
-            || !self.is_unknown_list(&member.object)
-        {
+        // Nothing else knows `list.push?.(element)`.
+        let is_unknown = self.is_unknown_list(&member.object)
+            || it.optional && self.is_known_list(&member.object);
+        if !is_unknown || it.arguments.iter().any(oxc_ast::ast::Argument::is_spread) {
             return;
         }
         let is_fill = member.property.name == "fill";
@@ -153,7 +161,8 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Notes a use of a member of what may be such an array.
     pub(super) fn note_list_member(&mut self, it: &StaticMemberExpression<'a>) {
         let name = it.property.name.as_str();
-        if !is_changing(name) || !self.is_unknown_list(&it.object) {
+        let is_list = || self.is_unknown_list(&it.object) || self.is_known_list(&it.object);
+        if !is_changing(name) || !is_list() {
             return;
         }
         self.has_changed |= !std::mem::replace(&mut self.unknown_lists.are_changed, true);

@@ -7763,7 +7763,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn walk_array(&mut self, it: &ArrayExpression<'a>) {
         let Some(list) = self.made(it.node_id.get()) else {
-            walk::walk_array_expression(self, it);
+            for element in &it.elements {
+                if let ArrayExpressionElement::SpreadElement(spread) = element
+                    && self.walk_given_items(&spread.argument)
+                {
+                    continue;
+                }
+                self.visit_array_expression_element(element);
+            }
             return;
         };
         if self.form(list) == Form::Tuple {

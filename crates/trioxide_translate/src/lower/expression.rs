@@ -2127,7 +2127,9 @@ impl<'a> Lowerer<'_, 'a> {
                     } else {
                         ""
                     };
-                    if let Some(values) = self.generated(&spread.argument) {
+                    if let Some(values) = self.given_items(&spread.argument) {
+                        write!(code, "{list}.extend({values}{map});")
+                    } else if let Some(values) = self.generated(&spread.argument) {
                         write!(code, "{list}.extend({values}{map});")
                     } else {
                         let iterable = self.iterable(&spread.argument, false).by_ref();
