@@ -8,6 +8,10 @@ use oxc_ast::AstKind;
 use oxc_semantic::{AstNodes, Scoping, SymbolFlags};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
+/// How many function declarations that use a variable, or use others that do, this looks at. More
+/// would take long in bundles that are one large function.
+const MOST_FUNCTIONS: usize = 64;
+
 /// The declarations of such a variable, each with uses of its own, or nothing if it is another one.
 pub fn declarators(
     scoping: &Scoping,
@@ -43,9 +47,12 @@ pub fn declarators(
         return None;
     }
     for reference in scoping.get_resolved_references(symbol) {
-        let mut places = blocks
-            .iter()
-            .map(|it| (it, place(nodes, reference.node_id(), it)));
+        let mut places = blocks.iter().map(|it| {
+            (
+                it,
+                place(scoping, nodes, reference.node_id(), it, &mut Vec::new()),
+            )
+        });
         // Functions of all iterations share a `var`.
         places.find(|(block, place)| match place {
             Place::After => true,
@@ -110,26 +117,38 @@ impl Block {
 enum Place {
     /// After the declaration and in the block.
     After,
-    /// There, in a function that is made there.
+    /// There, in a function that is made there, or used only there.
     Captured,
     Elsewhere,
 }
 
-fn place(nodes: &AstNodes<'_>, reference: NodeId, block: &Block) -> Place {
+/// `declared` are the function declarations around whose uses this already looks at.
+fn place(
+    scoping: &Scoping,
+    nodes: &AstNodes<'_>,
+    reference: NodeId,
+    block: &Block,
+    declared: &mut Vec<NodeId>,
+) -> Place {
+    let whole = block;
     let Block {
         node: block,
         declarator,
         is_item,
         ..
     } = *block;
-    // Nodes are numbered in the order of the source.
-    if reference < declarator || matches!(nodes.kind(reference), AstKind::Function(_)) {
+    if matches!(nodes.kind(reference), AstKind::Function(_)) {
         return Place::Elsewhere;
     }
+    // Nodes are numbered in the order of the source.
+    let mut is_later = reference > declarator;
     let mut place = Place::After;
     let mut child = reference;
     for node in nodes.ancestor_ids(reference) {
         if node == block {
+            if !is_later {
+                return Place::Elsewhere;
+            }
             let is_in_body = !is_item
                 || match nodes.kind(block) {
                     AstKind::ForInStatement(it) => it.body.node_id() == child,
@@ -140,8 +159,27 @@ fn place(nodes: &AstNodes<'_>, reference: NodeId, block: &Block) -> Place {
         }
         match nodes.kind(node) {
             AstKind::VariableDeclarator(_) if node == declarator => return Place::Elsewhere,
-            // It may be called before.
-            AstKind::Function(it) if it.is_declaration() => return Place::Elsewhere,
+            // It exists before, so where it is used counts.
+            AstKind::Function(it) if it.is_declaration() => {
+                if !declared.contains(&node) {
+                    if declared.len() == MOST_FUNCTIONS {
+                        return Place::Elsewhere;
+                    }
+                    declared.push(node);
+                    let Some(symbol) = it.id.as_ref().and_then(|id| id.symbol_id.get()) else {
+                        return Place::Elsewhere;
+                    };
+                    let mut uses = scoping.get_resolved_references(symbol);
+                    if uses.any(|it| {
+                        let place = self::place(scoping, nodes, it.node_id(), whole, declared);
+                        matches!(place, Place::Elsewhere)
+                    }) {
+                        return Place::Elsewhere;
+                    }
+                }
+                is_later = true;
+                place = Place::Captured;
+            }
             AstKind::PropertyDefinition(_)
             | AstKind::AccessorProperty(_)
             | AstKind::StaticBlock(_) => return Place::Elsewhere,

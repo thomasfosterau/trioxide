@@ -124,22 +124,23 @@ fn cyclic_direct() -> js::Completion<f64> {
     let list = js::Value::Object(
         js::create_array_from_list([js::Value::number(1.0), js::Value::Null]),
     );
-    js::Push::of(&list, js::site!("push"))?
-        .call(
-            js::Value::Object(
-                js::function_create(
-                    js::FunctionKind::Method,
-                    &js::key!(""),
-                    0,
-                    js::captured([], [&list], []),
-                    |call| {
-                        let [list] = call.values();
-                        Ok(js::get_length(list)?)
-                    },
-                ),
+    js::push(
+        &list,
+        js::site!("push"),
+        js::Value::Object(
+            js::function_create(
+                js::FunctionKind::Method,
+                &js::key!(""),
+                0,
+                js::captured([], [&list], []),
+                |call| {
+                    let [list] = call.values();
+                    Ok(js::get_length(list)?)
+                },
             ),
-            "list.push",
-        )?;
+        ),
+        &"list.push",
+    )?;
     return Ok(js::known_number(&js::Method::element(&list, 2.0)?.call(&[], "list[2]")?));
 }
 fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {

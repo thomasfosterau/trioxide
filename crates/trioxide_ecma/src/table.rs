@@ -55,9 +55,12 @@ impl<T: ListElement> TableValue for T {
 
 /// Mixes the bits of a hash, as the lowest ones choose the place.
 #[inline]
+#[expect(clippy::cast_possible_truncation, reason = "a hash has 32 bits")]
 pub(crate) fn mix(bits: u64) -> u32 {
-    // Multiplying only carries bits upwards, and small integers only differ in a Number's highest.
-    ((bits ^ bits >> 32).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32
+    // Multiplying only carries bits upwards, so both halves of the product are needed. The middle
+    // bits alone put objects that were made one after another next to each other.
+    let product = u128::from(bits) * 0x9e37_79b9_7f4a_7c15;
+    (product >> 64) as u32 ^ product as u32
 }
 
 fn number_hash(number: f64) -> u32 {
@@ -65,7 +68,9 @@ fn number_hash(number: f64) -> u32 {
         return 4;
     }
     // -0 and +0 are the same key.
-    mix((number + 0.0).to_bits())
+    let bits = (number + 0.0).to_bits();
+    // Small integers only differ in the highest bits.
+    mix(bits ^ bits >> 32)
 }
 
 impl TableKey for Value {
@@ -853,6 +858,11 @@ mod tests {
         assert!(spread(&|number| OptionalNumber::from(f64::from(number)).hash()) > 550);
         assert!(spread(&|number| OptionalNumber::from(f64::from(number) * 1e6).hash()) > 550);
         assert!(spread(&|number| text(number).hash()) > 550);
+        // Objects made one after another, in a small table.
+        let places: HashSet<_> = (0..75_u64)
+            .map(|place| mix(0x7f12_a460_0040 + place * 128) & 127)
+            .collect();
+        assert!(places.len() > 65);
         assert!(spread(&|number| JsString::from(number.to_string()).content_hash()) > 550);
     }
 
