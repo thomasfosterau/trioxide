@@ -282,7 +282,14 @@ impl<T> Clone for Mixed<T> {
     fn clone(&self) -> Self {
         match self {
             Self::Undefined | Self::Null | Self::Boolean(_) | Self::Number(_) => {}
-            Self::Text(text) => std::mem::forget(text.clone()),
+            Self::Text(text) => {
+                let copy = text.clone();
+                if !copy.is_same(text) {
+                    // It was only there for a while, so the copy is another string.
+                    return Self::Text(copy);
+                }
+                std::mem::forget(copy);
+            }
             Self::Object(instance) => std::mem::forget(instance.clone()),
         }
         // SAFETY: the copy owns the reference that was counted above and not given back.

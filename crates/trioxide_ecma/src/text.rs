@@ -1090,7 +1090,7 @@ impl Units<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Part, StackText, concat};
-    use crate::JsString;
+    use crate::{JsString, Value, function::lent};
 
     #[test]
     fn positions_are_those_of_the_language() {
@@ -1113,6 +1113,7 @@ mod tests {
         let long = JsString::from("0123456789".repeat(50).as_str());
         let wide = JsString::from("ab\u{416}cd");
         let mut kept = Vec::new();
+        let mut values = Vec::new();
         for start in [0.0, 100.0, 495.0] {
             let (mut one, mut other, mut short) =
                 (StackText::new(), StackText::new(), StackText::new());
@@ -1122,6 +1123,7 @@ mod tests {
             let made = short
                 .concat(&[Part::number(start), Part::ascii("-"), Part::text(&wide)])
                 .expect("it is short");
+            values.push(Value::clone(&lent(made)));
             let end = one.slice(made, Some(-2.0), None);
             kept.extend([made.clone(), end.clone(), end.concat(made)]);
             let narrow = other.slice(&wide, Some(0.0), Some(2.0));
@@ -1135,6 +1137,10 @@ mod tests {
         assert_eq!(lengths[14..], [5, 3, 2, 9, 2, 11, 1]);
         assert_eq!(kept[8].to_string(), "2345678901".repeat(30)[..298]);
         assert_eq!(kept[19].to_string(), "cd495-ab\u{416}cd");
+        for (value, start) in values.iter().zip(["0", "100", "495"]) {
+            let expected = Value::from(format!("{start}-ab\u{416}cd").as_str());
+            assert!(crate::is_strictly_equal(value, &expected));
+        }
     }
 
     #[test]

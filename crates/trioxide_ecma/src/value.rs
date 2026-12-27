@@ -77,7 +77,14 @@ impl Clone for Value {
     fn clone(&self) -> Self {
         match self {
             Self::Undefined | Self::Null | Self::Boolean(_) | Self::Number(_) => {}
-            Self::String(text) => std::mem::forget(text.clone()),
+            Self::String(text) => {
+                let copy = text.clone();
+                if !copy.is_same(text) {
+                    // It was only there for a while, so the copy is another string.
+                    return Self::String(copy);
+                }
+                std::mem::forget(copy);
+            }
             Self::Symbol(symbol) => std::mem::forget(symbol.clone()),
             Self::BigInt(number) => std::mem::forget(number.clone()),
             Self::Object(object) => std::mem::forget(object.clone()),
