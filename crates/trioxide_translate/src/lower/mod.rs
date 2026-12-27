@@ -60,7 +60,7 @@ use crate::{
     infallible,
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
     namespaces::Namespaces,
-    patterns,
+    no_results, patterns,
     statics::{function_name, is_member},
     with_statements::ScopedName,
 };
@@ -1423,6 +1423,7 @@ fn finish(main: String, modules: Vec<(String, String)>) -> (String, Vec<(String,
             sources.map(|(name, it)| (file_name(name), it)).collect(),
         );
     }
+    no_results::lower(&mut files);
     infallible::lower(&mut files);
     let mut files = files
         .iter()

@@ -79,9 +79,8 @@ impl js::Cyclic for Shape {
         links.link(&self.next);
     }
 }
-fn shape_constructor_direct(this: &js::Instance<Shape>, x: i64) -> js::Value {
+fn shape_constructor_direct(this: &js::Instance<Shape>, x: i64) {
     (this).x.set(x);
-    js::Value::Undefined
 }
 fn shape_move_direct(this: &js::Instance<Shape>, by: i64) -> i64 {
     (this).x.set(js::rounded_integer((this).x.get() + by));
@@ -91,17 +90,12 @@ fn shape_init(this: &js::Instance<Shape>, argument_0: i64) {
     this.start_link(|it| &it.next, js::Nullable::NULL);
     self::shape_constructor_direct(this, argument_0);
 }
-fn square_constructor_direct(
-    this: &js::Instance<Shape>,
-    x: i64,
-    side: i64,
-) -> js::Value {
+fn square_constructor_direct(this: &js::Instance<Shape>, x: i64, side: i64) {
     let _ = {
         self::shape_init(this, x);
         js::Value::Undefined
     };
     (this).side.set(side);
-    js::Value::Undefined
 }
 pub fn square_area_direct(this: &js::Instance<Shape>) -> i64 {
     return (this.side.get() * this.side.get());

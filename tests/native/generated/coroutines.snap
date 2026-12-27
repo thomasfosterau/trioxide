@@ -817,9 +817,8 @@ fn passed_direct_start() -> js::Completion {
 struct ClassBox {
     value: ::std::cell::Cell<i64>,
 }
-fn box_constructor_direct(this: &js::Small<ClassBox>, value: i64) -> js::Value {
+fn box_constructor_direct(this: &js::Small<ClassBox>, value: i64) {
     (this).value.set(value);
-    js::Value::Undefined
 }
 fn box_new_2(argument_0: i64) -> js::Small<ClassBox> {
     let this = js::Small::new(ClassBox {

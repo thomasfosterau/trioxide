@@ -1058,39 +1058,75 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
         }
         for function in functions {
-            if function.body.is_none() {
-                continue;
+            if self.first_use(function, statements).is_none() {
+                self.hoisted_function(function, out, statics.as_deref_mut());
             }
-            let symbol = function.id.as_ref().and_then(|id| id.symbol_id.get());
-            let Some(object) = self.function_declaration(function) else {
-                continue;
-            };
-            let Some(symbol) = symbol else {
-                if let Some(statics) = &mut statics {
-                    let _ = writeln!(statics, "DEFAULT.initialize({object}.into());");
-                }
-                continue;
-            };
-            let name = self.name(Capture::Symbol(symbol));
-            let scoping = &self.module.scoping;
-            let _ = match self.variable(symbol).map(|variable| variable.storage) {
-                Some(Storage::Static) => {
-                    let out = statics.as_deref_mut().unwrap_or(&mut *out);
-                    writeln!(out, "{name}.initialize({object}.into());")
-                }
-                Some(Storage::Shared) => writeln!(out, "{name}.initialize({object}.into());"),
-                // A `var` with its name could assign it.
-                _ if scoping.symbol_is_unused(symbol)
-                    && scoping.symbol_redeclarations(symbol).is_empty() =>
-                {
-                    Ok(())
-                }
-                _ => {
-                    self.kept.symbols.push(symbol);
-                    writeln!(out, "let mut {name} = js::Value::Object({object});")
-                }
-            };
         }
+    }
+
+    /// The statement among those around a function declaration that its object is made before, if
+    /// it isn't at their start.
+    fn first_use(&self, it: &Function<'a>, statements: &[Statement<'a>]) -> Option<NodeId> {
+        let analysis = &self.module.analysis;
+        let symbol = it.id.as_ref()?.symbol_id.get()?;
+        let first = *analysis.late_functions.get(&symbol)?;
+        let is_here = statements.iter().any(|it| it.node_id() == first);
+        (is_here && analysis.needs_object(symbol)).then_some(first)
+    }
+
+    /// The functions declared among `statements` that are made before one of them, with that.
+    pub(super) fn late_functions<'s>(
+        &self,
+        statements: &'s [Statement<'a>],
+    ) -> Vec<(NodeId, &'s Function<'a>)> {
+        let functions = statements.iter().filter_map(|it| match it {
+            Statement::FunctionDeclaration(it) => Some(&**it),
+            _ => None,
+        });
+        functions
+            .filter_map(|it| Some((self.first_use(it, statements)?, it)))
+            .collect()
+    }
+
+    /// Creates the object of a function declaration, if it needs one.
+    pub(super) fn hoisted_function(
+        &mut self,
+        function: &Function<'a>,
+        out: &mut String,
+        statics: Option<&mut String>,
+    ) {
+        if function.body.is_none() {
+            return;
+        }
+        let symbol = function.id.as_ref().and_then(|id| id.symbol_id.get());
+        let Some(object) = self.function_declaration(function) else {
+            return;
+        };
+        let Some(symbol) = symbol else {
+            if let Some(statics) = statics {
+                let _ = writeln!(statics, "DEFAULT.initialize({object}.into());");
+            }
+            return;
+        };
+        let name = self.name(Capture::Symbol(symbol));
+        let scoping = &self.module.scoping;
+        let _ = match self.variable(symbol).map(|variable| variable.storage) {
+            Some(Storage::Static) => {
+                let out = statics.unwrap_or(&mut *out);
+                writeln!(out, "{name}.initialize({object}.into());")
+            }
+            Some(Storage::Shared) => writeln!(out, "{name}.initialize({object}.into());"),
+            // A `var` with its name could assign it.
+            _ if scoping.symbol_is_unused(symbol)
+                && scoping.symbol_redeclarations(symbol).is_empty() =>
+            {
+                Ok(())
+            }
+            _ => {
+                self.kept.symbols.push(symbol);
+                writeln!(out, "let mut {name} = js::Value::Object({object});")
+            }
+        };
     }
 
     /// The function that a call or `new` calls directly.

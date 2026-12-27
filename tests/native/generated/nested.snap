@@ -8,11 +8,13 @@ use trioxide_ecma as js;
 mod nested;
 fn main() -> ::std::process::ExitCode {
     js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
         nested::instantiate();
         nested::evaluate()?;
         Ok(js::Value::Undefined)
     })
 }
+static TAGS: [js::StaticText; 1] = [js::StaticText::new("count")];
 
 //- nested.rs
 //! Compiled from TypeScript by trioxide. Do not edit.
@@ -21,8 +23,29 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+struct Object {
+    add: js::Instance<Function_2>,
+    describe: js::Instance<Function_3>,
+}
+fn object_new(
+    argument_0: js::Instance<Function_2>,
+    argument_1: js::Instance<Function_3>,
+) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        add: argument_0,
+        describe: argument_1,
+    })
+}
 struct Function {
     label: js::Value,
+}
+struct Function_2 {
+    limit: f64,
+    list: js::Instance<List_2>,
+}
+struct Function_3 {
+    label: js::JsString,
+    list: js::Instance<List_2>,
 }
 struct List {
     elements: js::Elements<js::Nullable<Function>>,
@@ -41,22 +64,38 @@ fn list_new<const N: usize>(
 ) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
+struct List_2 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_2 {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
 fn count_down_direct(
     total: &::std::cell::Cell<f64>,
     step: f64,
     from: f64,
-) -> js::Completion {
+) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     if from == 0.0 {
-        return Ok(js::Value::Undefined);
+        return Ok(());
     }
     self::add_direct(&total, step, from);
     self::count_down_direct(&total, step, from - 1.0)?;
-    Ok(js::Value::Undefined)
+    Ok(())
 }
-fn add_direct(total: &::std::cell::Cell<f64>, step: f64, x: f64) -> js::Value {
+fn add_direct(total: &::std::cell::Cell<f64>, step: f64, x: f64) {
     total.set(total.get() + (x * step));
-    js::Value::Undefined
 }
 fn sums_direct(count: &js::Value) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
@@ -81,6 +120,29 @@ fn kept_direct(label: &js::Value) -> js::Instance<List> {
         js::Nullable::from_nullish(&self::early_direct(label)),
         js::Nullable::of(passed.clone()),
     ]);
+}
+fn function_code_2(call: &Function_2, _: &js::Value) -> js::Completion<js::Value> {
+    let _depth = js::Depth::enter()?;
+    js::uncalled()
+}
+fn function_code_3(call: &Function_3) -> js::Completion<js::Value> {
+    let _depth = js::Depth::enter()?;
+    js::uncalled()
+}
+fn counter_direct(start: &js::Value) -> js::Completion<js::Instance<Object>> {
+    let _depth = js::Depth::enter()?;
+    let list = self::list_new_2([js::OptionalNumber::declared(start)?]);
+    let limit = js::number_operand(start)? * 3.0;
+    let label = js::text!("count");
+    let add = js::Instance::new(Function_2 {
+        limit: limit,
+        list: list.clone(),
+    });
+    let describe = js::Instance::new(Function_3 {
+        label: label.clone(),
+        list: list.clone(),
+    });
+    return Ok(self::object_new(add.clone(), describe.clone()));
 }
 /// Creates the module's functions.
 pub fn instantiate() {}

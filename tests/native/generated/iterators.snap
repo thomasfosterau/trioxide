@@ -227,11 +227,10 @@ fn user_constructor_direct(
     name: js::Tag,
     age: i64,
     active: bool,
-) -> js::Value {
+) {
     (this).name.set(name);
     (this).age.set(age);
     (this).active.set(active);
-    js::Value::Undefined
 }
 fn user_new_2(
     argument_0: js::Tag,

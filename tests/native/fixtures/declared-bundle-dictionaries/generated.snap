@@ -100,16 +100,16 @@ pub struct Form {
 pub fn form_constructor_direct(
     this: &js::Instance<Form>,
     saved: &js::Value,
-) -> js::Completion {
+) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     (this).metas.set(js::get_v_at(saved, js::site!("metas"))?);
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 pub fn form_set_direct(
     this: &js::Instance<Form>,
     field: js::Tag,
     touched: bool,
-) -> js::Completion {
+) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     {
         let object = this.metas.get();
@@ -147,7 +147,10 @@ pub fn form_set_direct(
                     match (&this.state.get().known(),) {
                         (passed_0,) => {
                             let function = listener.callable("listener")?;
-                            crate::input::function_code(&function, passed_0)?
+                            {
+                                crate::input::function_code(&function, passed_0)?;
+                                js::Value::Undefined
+                            }
                         }
                     }
                 };
@@ -155,27 +158,30 @@ pub fn form_set_direct(
             i += 1;
         }
     }
-    Ok(js::Value::Undefined)
+    Ok(())
 }
-pub fn form_clear_direct(this: &js::Instance<Form>, field: js::Tag) -> js::Completion {
+pub fn form_clear_direct(
+    this: &js::Instance<Form>,
+    field: js::Tag,
+) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     js::delete_property(
         &this.metas.get(),
         &js::to_property_key(&field.text(&crate::TAGS).known_string())?,
     )?;
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 pub fn form_time_direct(
     this: &js::Instance<Form>,
     cause: js::Tag,
     at: i64,
-) -> js::Completion {
+) -> js::Completion<()> {
     {
         let object = this.timers.get().known();
         let key = cause;
         (&object).set_property(&key, js::OptionalNumber::from((at as f64)))?;
     }
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 pub fn form_new_2(argument_0: &js::Value) -> js::Completion<js::Instance<Form>> {
     let this = js::Instance::new(Form {

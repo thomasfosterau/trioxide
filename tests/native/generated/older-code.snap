@@ -24,12 +24,11 @@ js::module_environment! {
 struct Function {
     scope: js::Binding,
 }
-fn change_direct(scope: &js::Binding) -> js::Value {
+fn change_direct(scope: &js::Binding) {
     scope.slot(0).initialize(scope.slot(1).value());
     scope.slot(2).initialize(scope.slot(3).value());
     scope.slot(4).initialize(scope.slot(5).value());
     scope.slot(6).initialize(scope.slot(7).value());
-    js::Value::Undefined
 }
 fn function_code(call: &Function) -> js::Completion<js::Value> {
     let _depth = js::Depth::enter()?;

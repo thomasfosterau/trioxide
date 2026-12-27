@@ -352,10 +352,9 @@ pub fn renderer_constructor_direct(
     this: &js::Instance<Renderer>,
     global: &js::Instance<State1>,
     parent: &js::Nullable<Renderer>,
-) -> js::Value {
+) {
     (this).start_link(|it| &it.global, js::Nullable::of(global.clone()));
     (this).start_link(|it| &it.parent, parent.clone());
-    js::Value::Undefined
 }
 pub fn renderer_push_direct(
     this: &js::Instance<Renderer>,
