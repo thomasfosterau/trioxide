@@ -106,6 +106,14 @@ function counters(items: number[]): number[] {
   return [total, last, i];
 }
 
+/** Counts on after a loop that may not run, past the largest index, and with halves. */
+function countsOn(items: number[], by: number): unknown[] {
+  for (var i = 0; i < items.length; i++) if (items[i]! < 0) break;
+  for (var j = 4294967294; j < 4294967298; j++) i += 1;
+  for (var k = 0; k < 2; k += by) i++;
+  return [i, j, k, 1 / (i * 0 - 0), items[i - 9]];
+}
+
 /** And these may be. */
 function maybe(items: number[], wanted: number): unknown[] {
   var at;
@@ -155,6 +163,7 @@ function merged(classes: any[]): string {
 
 export function main(): void {
   console.log(counters([1, 2, 3]), counters([]));
+  console.log(countsOn([1, -1], 0.5), countsOn([], 1));
   console.log(maybe([1, 2, 3], 2), maybe([1, 2, 3], 4), maybe([1], 1), maybe([], 1));
   console.log(merged(["a b c a", { "a  c": "" }, "d a", { d: "x", no: "y" }, "b"]), merged([]));
   console.log(inLoops(["x", "y", "z"]));
