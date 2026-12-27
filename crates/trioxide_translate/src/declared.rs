@@ -50,6 +50,12 @@ pub fn instance_name(name: &str, class: &str) -> String {
     format!("{name}{TYPE}k_{class}")
 }
 
+/// The name of the function that calls of a constant run, if the constant's own is passed around.
+/// `None` if that name has a type.
+pub fn shared_name(name: &str) -> Option<String> {
+    (!name.contains(TYPE)).then(|| format!("{name}{TYPE}own"))
+}
+
 /// The name of the class whose instances a variable or private field is declared to hold, and that
 /// name without the number that a copy could have.
 pub fn declared_class(name: &str) -> Option<(&str, Option<&str>)> {

@@ -27,6 +27,7 @@ use crate::analysis::{
     math_constant,
 };
 use crate::{
+    declared::untyped_name,
     direct_evals,
     keys::is_name,
     members::namespace_member,
@@ -1742,7 +1743,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             return None;
         };
-        let name = quote(home.scoping.symbol_name(symbol));
+        let name = quote(untyped_name(home.scoping.symbol_name(symbol)));
         Some(format!("{binding}.check({name})?;"))
     }
 
