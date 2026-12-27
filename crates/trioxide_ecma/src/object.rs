@@ -1422,7 +1422,7 @@ impl Object {
         let (length, name) = (length.into(), Value::from(name));
         let is_empty = self.shape_with(0).is_some();
         if is_empty && let Some(shape) = SHAPE.get() {
-            *self.0.properties.borrow_mut() = Properties::with_shape(shape, [length, name]);
+            *self.0.properties.borrow_mut() = Properties::starting(shape, [length, name]);
             self.changed();
             return;
         }
@@ -3151,24 +3151,37 @@ impl Object {
         run: &Run<N>,
         values: [Value; N],
     ) -> Result<(), [Value; N]> {
+        let Some(shape) = self.shape_after(run) else {
+            return Err(values);
+        };
+        self.add_all_of(shape, values);
+        Ok(())
+    }
+
+    /// The shape of the object after the assignments of `run`, if they only add properties and the
+    /// object needn't know of each.
+    #[inline]
+    pub(crate) fn shape_after<const N: usize>(&self, run: &Run<N>) -> Option<&'static Shape> {
         let is_plain = self.0.header.special.get() == Special::NONE
             && !matches!(
                 self.slots(),
                 Slots::Boxed(_) | Slots::Error(_) | Slots::Instance(_)
             );
         if !is_plain {
-            return Err(values);
+            return None;
         }
         let layout = self.0.properties.borrow().layout();
-        let Some(shape) = run.find(layout, || self.chain()) else {
-            return Err(values);
-        };
+        run.find(layout, || self.chain())
+    }
+
+    /// Adds the properties that the object lacks for this shape.
+    #[inline]
+    pub(crate) fn add_all_of<const N: usize>(&self, shape: &'static Shape, values: [Value; N]) {
         for value in &values {
             self.will_hold(value);
         }
         self.changed();
         self.0.properties.borrow_mut().add_all(shape, values);
-        Ok(())
     }
 
     /// Looks for where an assignment goes, and notes it.

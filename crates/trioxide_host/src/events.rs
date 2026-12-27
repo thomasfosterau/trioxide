@@ -27,6 +27,18 @@ thread_local! {
     /// How many listeners emitters can have that don't say, without a warning.
     static MOST: Cell<f64> = const { Cell::new(10.0) };
     static ALL_CAPTURE: Cell<bool> = const { Cell::new(false) };
+    /// What [`init`] assigns.
+    static STARTING: &'static js::Run<5> = js::Run::of([
+        js::key!("_events"),
+        js::key!("_eventsCount"),
+        SHAPE_MODE.with(key_of),
+        js::key!("_maxListeners"),
+        CAPTURES.with(key_of),
+    ]);
+}
+
+fn key_of(symbol: &Value) -> PropertyKey {
+    js::to_property_key(symbol).expect("a Symbol is a key")
 }
 
 fn captures() -> Value {
@@ -134,6 +146,27 @@ pub(crate) fn start(emitter: &Value, options: &Value) -> Completion<()> {
 /// `EventEmitter.init`, which makes `this` an emitter.
 fn init(call: &Call<'_>) -> Completion {
     let (emitter, options) = (call.this, call.borrowed(0));
+    let starting = STARTING.with(|it| *it);
+    let has_most =
+        || js::get_v_at(emitter, js::site!("_maxListeners")).map(|own| js::to_boolean(&own));
+    // An object without `_events` of its own has none, or those of its prototype.
+    if options.is_nullish()
+        && js::add_values_at(emitter, starting, || {
+            Ok((!has_most()?).then(|| {
+                let (count, is_capturing) = (0.into(), ALL_CAPTURE.get().into());
+                [
+                    no_events(),
+                    count,
+                    false.into(),
+                    Value::Undefined,
+                    is_capturing,
+                ]
+            }))
+        })?
+    {
+        return Ok(Value::Undefined);
+    }
+    let [own_events, own_count, shape_mode, own_most, own_captures] = *starting.sites();
     let events = events_of!(emitter);
     let is_inherited = || -> Completion<bool> {
         let prototype = emitter.as_object().map(Object::get_prototype_of);
@@ -145,16 +178,15 @@ fn init(call: &Call<'_>) -> Completion {
             &events_of!(&prototype.into()),
         ))
     };
-    if events.is_undefined() || is_inherited()? {
-        js::put_value_at(emitter, js::site!("_events"), no_events())?;
-        js::put_value_at(emitter, js::site!("_eventsCount"), 0.into())?;
+    let is_new = events.is_undefined() || is_inherited()?;
+    if is_new {
+        js::put_value_at(emitter, own_events, no_events())?;
+        js::put_value_at(emitter, own_count, 0.into())?;
     }
-    let mut most = js::get_v_at(emitter, js::site!("_maxListeners"))?;
-    if !js::to_boolean(&most) {
-        most = Value::Undefined;
+    js::put_value_at(emitter, shape_mode, (!is_new).into())?;
+    if !has_most()? {
+        js::put_value_at(emitter, own_most, Value::Undefined)?;
     }
-    js::put_value_at(emitter, js::site!("_maxListeners"), most)?;
-    js::put_element(emitter, &SHAPE_MODE.with(Clone::clone), false.into())?;
     let mut is_capturing = ALL_CAPTURE.get();
     if !options.is_nullish() {
         let own = js::get_v_at(options, js::site!("captureRejections"))?;
@@ -163,7 +195,7 @@ fn init(call: &Call<'_>) -> Completion {
             is_capturing = true;
         }
     }
-    js::put_element(emitter, &captures(), is_capturing.into())?;
+    js::put_value_at(emitter, own_captures, is_capturing.into())?;
     Ok(Value::Undefined)
 }
 

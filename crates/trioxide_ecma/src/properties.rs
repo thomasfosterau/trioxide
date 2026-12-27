@@ -75,6 +75,8 @@ pub(crate) struct Shape {
     /// Positions in `keys`, once there are too many to search.
     index: OnceCell<Index>,
     next: RefCell<FxHashMap<(PropertyKey, Attributes), &'static Self>>,
+    /// The one that this is one of the `next` of, so what it is without its last key.
+    before: Option<&'static Self>,
     /// The one of `next` that was used last, which is often the one needed.
     latest: Cell<Option<&'static Self>>,
     /// How many of `next` came of keys that may be data.
@@ -143,13 +145,17 @@ impl Shape {
     }
 
     /// The shape with one more property, unless it isn't worth sharing.
-    pub(crate) fn with(&self, key: &PropertyKey, attributes: Attributes) -> Option<&'static Self> {
+    pub(crate) fn with(
+        &'static self,
+        key: &PropertyKey,
+        attributes: Attributes,
+    ) -> Option<&'static Self> {
         self.next(key, attributes, false)
     }
 
     /// [`with`](Self::with) a key that is in the program's code, so there are only so many.
     pub(crate) fn with_fixed(
-        &self,
+        &'static self,
         key: &PropertyKey,
         attributes: Attributes,
     ) -> Option<&'static Self> {
@@ -202,7 +208,7 @@ impl Shape {
     }
 
     fn next(
-        &self,
+        &'static self,
         key: &PropertyKey,
         attributes: Attributes,
         is_fixed: bool,
@@ -241,6 +247,7 @@ impl Shape {
             is_special: self.is_special
                 || attributes != Attributes::ALL
                 || !matches!(key, PropertyKey::String(_)),
+            before: Some(self),
             ..Self::default()
         });
         next.insert(entry, shape);
@@ -1046,7 +1053,14 @@ impl Properties {
     pub(crate) fn remove(&mut self, key: &PropertyKey) -> Option<Slot> {
         let position = self.position(key)?;
         self.keys.set_flag();
-        self.own_keys().remove(position);
+        if position + 1 == self.len()
+            && let Either::Shared(shape) = self.keys.get()
+            && let Some(before) = shape.before
+        {
+            self.keys.replace(Keys::shared(before, true));
+        } else {
+            self.own_keys().remove(position);
+        }
         Some(self.slots.change(|slots| slots.remove(position)))
     }
 
@@ -1197,6 +1211,20 @@ mod tests {
         assert!(changed.writable_at(1).is_some());
         assert_eq!(names(&other), ["a", "b", "c"]);
         assert_eq!(other.get(&"a".into()).unwrap().attributes, Attributes::ALL);
+    }
+
+    #[test]
+    fn an_object_without_its_last_property_is_like_one_that_never_had_it() {
+        let mut properties = with(&["a", "b", "c"]);
+        assert!(properties.remove(&"c".into()).is_some());
+        assert_eq!(shape(&properties), shape(&with(&["a", "b"])));
+        assert!(properties.is_changed());
+        insert(&mut properties, "d", Attributes::ALL);
+        assert_eq!(names(&properties), ["a", "b", "d"]);
+        assert_eq!(shape(&properties), shape(&with(&["a", "b", "d"])));
+        properties.remove(&"a".into());
+        assert_eq!(names(&properties), ["b", "d"]);
+        assert_eq!(shape(&properties), None);
     }
 
     #[test]

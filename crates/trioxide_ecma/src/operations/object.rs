@@ -357,6 +357,13 @@ fn cannot_set(object: &Object, key: &PropertyKey) -> Completion<crate::Throw> {
             break;
         }
         if let Some(property) = current.get_own_property(key)? {
+            // One that can be assigned is only in the way of adding another one.
+            if matches!(property.value, PropertyValue::Data(_))
+                && property.attributes.writable
+                && current != *object
+            {
+                break;
+            }
             return Ok(error::type_error(&match property.value {
                 PropertyValue::Accessor(..) => {
                     format!("Cannot set property {name} of {on} which has only a getter")

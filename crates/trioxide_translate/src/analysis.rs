@@ -5606,7 +5606,7 @@ impl Analysis {
     /// The same for the constant itself.
     pub fn held_by(&self, symbol: SymbolId) -> Option<NodeId> {
         let call = self.held.get(&symbol).copied();
-        call.filter(|it| self.is_joined(*it))
+        call.filter(|it| self.gives_task(*it))
     }
 
     /// The literal of an `await Promise.all([…])`, which stands for what that gives.
