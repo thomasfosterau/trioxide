@@ -109,6 +109,14 @@ fn only<'c>(call: &'c Call<'_>) -> Completion<Bytes<'c>> {
     Ok(Bytes::of(check_string(call.borrowed(0), "path")?))
 }
 
+/// The arguments, all of which are paths.
+fn all<'c>(call: &'c Call<'_>) -> Completion<Vec<Bytes<'c>>> {
+    let paths = call.arguments.iter();
+    paths
+        .map(|path| Ok(Bytes::of(check_string(path, "path")?)))
+        .collect()
+}
+
 fn basename(call: &Call<'_>, start: fn(&[u8]) -> usize, is_separator: IsSeparator) -> Completion {
     let suffix = match call.borrowed(1) {
         Value::Undefined => None,
@@ -197,6 +205,37 @@ fn matches_glob(call: &Call<'_>, is_windows: bool) -> Completion {
         path
     };
     Ok(glob::parse(&pattern, is_windows)?.matches(&path).into())
+}
+
+/// `resolve(...paths)`.
+pub(crate) fn resolved(paths: &[Value]) -> Completion<JsString> {
+    let own = if cfg!(windows) {
+        win32::resolved(paths)
+    } else {
+        posix::resolved(paths)
+    };
+    Ok(bytes::decode(&own?))
+}
+
+/// `join(...paths)`.
+pub(crate) fn joined(paths: &[JsString]) -> JsString {
+    let paths: Vec<Bytes<'_>> = paths.iter().map(Bytes::of).collect();
+    if cfg!(windows) {
+        win32::joined(&paths)
+    } else {
+        posix::joined(&paths)
+    }
+}
+
+/// `dirname(path)` and `basename(path)` of an absolute path.
+pub(crate) fn split(path: &JsString) -> (String, String) {
+    let path = path.to_string();
+    let own = std::path::Path::new(&path);
+    let text = |part: &std::ffi::OsStr| part.to_string_lossy().into_owned();
+    (
+        own.parent().map_or(path.clone(), |it| text(it.as_os_str())),
+        own.file_name().map(text).unwrap_or_default(),
+    )
 }
 
 /// `process.cwd()`, which programs may have replaced.

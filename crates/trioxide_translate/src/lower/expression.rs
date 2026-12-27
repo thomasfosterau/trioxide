@@ -339,7 +339,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let object = self.expression(&it.right).by_ref();
                 Ex::boolean(format!("js::private_in({name}, {object})?")).simple()
             }
-            Expression::CallExpression(it) => self.call(it),
+            Expression::CallExpression(it) => match self.late_call(it) {
+                Some(result) => result,
+                None => self.call(it),
+            },
             Expression::NewExpression(it) => self.new_expression(it),
             Expression::ChainExpression(it) => match self.type_of(expression) {
                 ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::UNDEFINED"),
@@ -1114,7 +1117,7 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.split(it) {
             return list;
         }
-        if let Some(record) = self.bare_record(it) {
+        if let Some(record) = self.bare_record(it).or_else(|| self.record_from(it)) {
             return record;
         }
         if let Some(list) = self.matched(it) {
@@ -1759,6 +1762,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::math::{name}({})", arguments.join(", "))
             }
             MathFunction::List(name) => format!("js::math::{name}(&[{}])", arguments.join(", ")),
+            MathFunction::Random => "js::random()".to_owned(),
         };
         if !code.is_empty() {
             code.push_str(&result);

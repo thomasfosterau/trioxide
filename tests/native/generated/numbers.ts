@@ -26,8 +26,14 @@ function mix(hash: number, word: number): number {
   return Math.imul(~(hash ^ scrambled) >>> 0, 5) | 0;
 }
 
+// That is called without looking `Math` up.
+function roll(sides: number): number {
+  return Math.floor(Math.random() * sides);
+}
+
 const primes = sieve(50);
 const found = find(primes, 24);
 if (found !== undefined) console.log(found, found * 2, primes[99]);
 console.log(first([primes, []]));
 console.log(mix(mix(0, 1), 2));
+console.log(roll(1));

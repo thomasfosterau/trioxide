@@ -189,6 +189,42 @@ fn joined(start: &JsString, end: &JsString) -> Completion {
     Ok(js::concat(&[js::Part::text(start), js::Part::text(end)])?.into())
 }
 
+/// A decoder for the library itself.
+#[cfg(feature = "crypto")]
+pub(crate) struct Decoder(State);
+
+#[cfg(feature = "crypto")]
+impl Decoder {
+    pub(crate) fn new(encoding: Encoding) -> Self {
+        let mut state: State = [0; 7];
+        state[ENCODING] = number_of(encoding);
+        Self(state)
+    }
+
+    pub(crate) fn encoding(&self) -> Encoding {
+        numbered(self.0[ENCODING])
+    }
+
+    /// The text of the characters that are complete, or all that is left at the end.
+    pub(crate) fn decode(&mut self, bytes: &[u8], is_end: bool) -> Completion {
+        let (start, end) = decode_chunk(&mut self.0, bytes);
+        let text = joined(&start, &end)?;
+        if !is_end {
+            return Ok(text);
+        }
+        joined(&js::to_string(&text)?, &rest_of(&mut self.0))
+    }
+}
+
+/// What is left at the end.
+fn rest_of(state: &mut State) -> JsString {
+    // Half of a code unit is nothing.
+    if numbered(state[ENCODING]) == Encoding::Utf16 {
+        state[KEPT] -= state[KEPT] % 2;
+    }
+    take(state)
+}
+
 /// `write(chunk)`: the text of the characters that are complete.
 fn write(call: &Call<'_>) -> Completion {
     let chunk = call.borrowed(0);
@@ -220,13 +256,7 @@ fn end(call: &Call<'_>) -> Completion {
             js::to_string(&method.call(std::slice::from_ref(chunk), "this.write")?)?
         }
     };
-    let rest = change(&state_of(call.this)?, |state| {
-        // Half of a code unit is nothing.
-        if numbered(state[ENCODING]) == Encoding::Utf16 {
-            state[KEPT] -= state[KEPT] % 2;
-        }
-        take(state)
-    })?;
+    let rest = change(&state_of(call.this)?, rest_of)?;
     joined(&text, &rest)
 }
 
@@ -244,6 +274,14 @@ fn text(call: &Call<'_>) -> Completion {
 fn last_char(call: &Call<'_>) -> Completion {
     let state = state_of(call.this)?;
     js::Method::member(&state, js::site!("subarray"))?.call(&[0.into(), 4.into()], "subarray")
+}
+
+/// `new StringDecoder(encoding)`.
+#[cfg(feature = "streams")]
+pub(crate) fn decoder(encoding: &Value) -> Completion {
+    let exports = crate::exports!(make_exports()?);
+    let class = js::get_v_at(&exports.into(), js::site!("StringDecoder"))?;
+    js::evaluate_new(&class, std::slice::from_ref(encoding), "StringDecoder")
 }
 
 /// The exports of `node:string_decoder`.

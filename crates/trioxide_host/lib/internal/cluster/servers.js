@@ -1,7 +1,8 @@
 // The servers that the first process of a `node:cluster` has for the others.
 
 import { provided } from 'internal/optional';
-import { _bind, _holdDescriptor, _passOn, createServer, kAccept } from 'net';
+import { _acceptWith, _bind, _holdDescriptor, _passOn } from 'internal/net';
+import { createServer } from 'net';
 import { sendHelper } from 'internal/cluster/worker';
 
 /** Listens itself, and gives each connection to the next worker that's free. */
@@ -14,7 +15,7 @@ export class RoundRobinServer {
 
   constructor(key, address, { backlog, fd, flags, port, readableAll, writableAll }) {
     this.key = key;
-    this.#server[kAccept] = (handle) => this.#distribute(_passOn(handle));
+    _acceptWith(this.#server, (handle) => this.#distribute(_passOn(handle)));
     if (fd >= 0) this.#server.listen({ fd, backlog });
     else if (port >= 0) this.#server.listen({ port, host: address, ipv6Only: Boolean(flags & 1), backlog });
     else this.#server.listen({ path: address, backlog, readableAll, writableAll });

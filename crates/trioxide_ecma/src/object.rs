@@ -2409,7 +2409,7 @@ impl Object {
             Found::Size(size) => return Some(Ok(size.into())),
             Found::Getter(getter) => getter.clone(),
         };
-        Some(Self::call_getter(getter, receiver))
+        Some(Self::call_getter(&getter, receiver))
     }
 
     /// The value of a data property where it is stored, or `undefined` if there is none. `None`
@@ -2447,15 +2447,42 @@ impl Object {
             Slot::Data(value) => Some(Ok(value.clone())),
             // Typed arrays give these without a call.
             Slot::Accessor(_) if site.is_length || site.is_byte_length => None,
-            Slot::Accessor(accessor) => Some(Self::call_getter(accessor.0.clone(), receiver)),
+            Slot::Accessor(accessor) => Some(Self::call_getter(&accessor.0.clone(), receiver)),
         }
     }
 
     #[inline(never)]
-    fn call_getter(getter: Value, receiver: &Value) -> Completion {
-        match getter {
-            Value::Undefined => Ok(Value::Undefined),
-            getter => crate::call(&getter, receiver, &[]),
+    pub(crate) fn call_getter(getter: &Value, receiver: &Value) -> Completion {
+        let Value::Object(object) = getter else {
+            return Ok(Value::Undefined);
+        };
+        if let Slots::Function(function) = object.slots()
+            && let Some(code) = function.builtin_code()
+        {
+            return code(&Call::getter(object, receiver));
+        }
+        object.call(receiver, &[])
+    }
+
+    /// [`get_known`](Self::get_known) of what the access found first, if that was in the prototype
+    /// chain, in fewer steps.
+    #[inline]
+    pub(crate) fn get_first_inherited(&self, site: &Site, receiver: &Value) -> Option<Completion> {
+        match self.first_inherited_slot(site)? {
+            Slot::Data(value) => Some(Ok(value.clone())),
+            // Typed arrays give this without a call.
+            Slot::Accessor(_) if site.is_byte_length => None,
+            Slot::Accessor(accessor) => Some(Self::call_getter(&accessor.0.clone(), receiver)),
+        }
+    }
+
+    /// The getter that the access found first in the prototype chain, or `undefined` if there is
+    /// only a setter.
+    #[inline]
+    pub(crate) fn first_inherited_getter(&self, site: &Site) -> Option<Value> {
+        match self.first_inherited_slot(site)? {
+            Slot::Accessor(accessor) if !site.is_byte_length => Some(accessor.0.clone()),
+            _ => None,
         }
     }
 
@@ -2488,6 +2515,15 @@ impl Object {
     /// Nothing here can panic, so that its caller needs no stack.
     #[inline]
     pub(crate) fn known_method(&self, site: &Site) -> Option<&Self> {
+        match self.first_inherited_slot(site)? {
+            Slot::Data(Value::Object(method)) => Some(method),
+            _ => None,
+        }
+    }
+
+    /// The same for any property.
+    #[inline]
+    fn first_inherited_slot(&self, site: &Site) -> Option<&Slot> {
         // SAFETY: as in `known_value`.
         let properties = unsafe { self.0.properties_now() };
         let (holder, position) = site.first_method(properties, || self.chain())?;
@@ -2496,10 +2532,7 @@ impl Object {
         let holder = unsafe { &*holder };
         // SAFETY: as in `known_value`.
         let properties = unsafe { holder.properties_now() };
-        match properties.slot_at(position)? {
-            Slot::Data(Value::Object(method)) => Some(method),
-            _ => None,
-        }
+        properties.slot_at(position)
     }
 
     /// Before `site` looks for a property that it hasn't found in such an object yet.

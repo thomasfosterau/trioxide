@@ -2,7 +2,8 @@
 // order, and a response is framed by what is known when its head is sent. The client is in
 // `internal/http/client`, for the programs that use it.
 
-import { Server as NetServer, _startReading, _stopReading, kConsume } from 'net';
+import { _consume, _startReading, _stopReading } from 'internal/net';
+import { Server as NetServer } from 'net';
 import {
   checkInteger,
   codedError,
@@ -242,8 +243,8 @@ class Connection {
   isKeepAliveTimeoutSet = false;
 
   constructor(server, socket) {
-    this.server = server;
-    this.socket = socket;
+    this.served = server;
+    this.peer = socket;
     this.parse = createParser(server.maxHeaderSize);
     this.startedAt = Number(performance.now());
     server._sockets.add(this);
@@ -253,30 +254,30 @@ class Connection {
     socket.on('end', this.onEnd);
     socket.on('close', this.onClose);
     socket.on('drain', onDrain);
-    socket[kConsume] = this.onData;
+    _consume(socket, this.onData);
     socket._httpMessage = null;
     _startReading(socket);
   }
 
   /** Lets go of the socket. */
   detach() {
-    const { socket } = this;
+    const { peer: socket } = this;
     socket.removeListener('timeout', this.onTimeout);
     socket.removeListener('error', this.onSocketError);
     socket.removeListener('end', this.onEnd);
     socket.removeListener('close', this.onClose);
     socket.removeListener('drain', onDrain);
-    socket[kConsume] = null;
-    this.server._sockets.delete(this);
+    _consume(socket, null);
+    this.served._sockets.delete(this);
     this.parse = null;
   }
 
   get isIdle() {
-    return this.requests.length === 0 && this.socket._httpMessage === null && this.incoming === null;
+    return this.requests.length === 0 && this.peer._httpMessage === null && this.incoming === null;
   }
 
   onData = (chunk) => {
-    const { server } = this;
+    const { served: server } = this;
     if (this.parse === null) return;
     const accepts = server.listenerCount('upgrade') > 0 || server.listenerCount('connect') > 0;
     this.handle(this.parse(chunk, accepts));
@@ -291,7 +292,7 @@ class Connection {
           break;
         case BODY:
           if (this.incoming !== null && !this.incoming._isDumped && !this.incoming.push(events[i + 1])) {
-            _stopReading(this.socket);
+            _stopReading(this.peer);
           }
           i += 2;
           break;
@@ -311,12 +312,12 @@ class Connection {
           this.onUpgrade(events[i + 1]);
           return;
       }
-      if (this.socket.destroyed) return;
+      if (this.peer.destroyed) return;
     }
   }
 
   onHead(events, at: number) {
-    const { server, socket } = this;
+    const { served: server, peer: socket } = this;
     const method = events[at + 1];
     const url = events[at + 2];
     const minor = events[at + 3];
@@ -359,7 +360,7 @@ class Connection {
   }
 
   dispatch(req, res, minor, hasHost, hasExpect) {
-    const { server } = this;
+    const { served: server } = this;
     if (minor === 1) {
       if (server.requireHostHeader && !hasHost) {
         res.writeHead(400, ['Connection', 'close']);
@@ -371,7 +372,7 @@ class Connection {
       if (typeof most === 'number' && most > 0) {
         res.maxRequestsOnConnectionReached = most <= this.requestCount;
         if (most < this.requestCount) {
-          server.emit('dropRequest', req, this.socket);
+          server.emit('dropRequest', req, this.peer);
           res.writeHead(503);
           res.end();
           return;
@@ -408,17 +409,17 @@ class Connection {
     if (req === null) return;
     if (req.upgrade) {
       // CONNECT, which nothing listens for.
-      this.socket.destroy();
+      this.peer.destroy();
       return;
     }
     req.complete = true;
     req.rawTrailers = rawTrailers;
     req.push(null);
-    _startReading(this.socket);
+    _startReading(this.peer);
   }
 
   onUpgrade(head) {
-    const { server, socket } = this;
+    const { served: server, peer: socket } = this;
     const req = this.incoming;
     const event = req.method === 'CONNECT' ? 'connect' : 'upgrade';
     this.detach();
@@ -429,7 +430,7 @@ class Connection {
   }
 
   onResponseEnd(res) {
-    const { server, socket } = this;
+    const { served: server, peer: socket } = this;
     const req = this.requests.shift();
     if (req !== undefined && !req._isConsumed) req._dump();
     res.detachSocket(socket);
@@ -452,7 +453,7 @@ class Connection {
   }
 
   onTimeout = () => {
-    const { server, socket } = this;
+    const { served: server, peer: socket } = this;
     const request = this.requests.at(-1);
     const isHeard = [
       request && !request.complete && request.emit('timeout', socket),
@@ -467,7 +468,7 @@ class Connection {
   };
 
   fail(error) {
-    const { server, socket } = this;
+    const { served: server, peer: socket } = this;
     socket.removeListener('error', this.onSocketError);
     if (socket.listenerCount('error') === 0) socket.on('error', nop);
     if (server.emit('clientError', error, socket)) return;
@@ -486,25 +487,25 @@ class Connection {
       this.handle(events);
       return;
     }
-    if (!this.server.httpAllowHalfOpen) this.socket.end();
+    if (!this.served.httpAllowHalfOpen) this.peer.end();
     else if (this.waiting.length > 0) this.waiting.at(-1)._state.isLast = true;
-    else if (this.socket._httpMessage) this.socket._httpMessage._state.isLast = true;
-    else this.socket.end();
+    else if (this.peer._httpMessage) this.peer._httpMessage._state.isLast = true;
+    else this.peer.end();
   };
 
   onClose = () => {
-    this.server._sockets.delete(this);
+    this.served._sockets.delete(this);
     this.parse = null;
     for (const req of this.requests.splice(0)) req.destroy(connectionReset('aborted'));
     this.incoming = null;
-    const response = this.socket._httpMessage;
+    const response = this.peer._httpMessage;
     if (response) emitClose(response);
   };
 
   /** Ends the connection if its request takes too long. */
   checkTimeouts(now: number) {
     if (this.startedAt <= 0) return;
-    const { headersTimeout, requestTimeout } = this.server;
+    const { headersTimeout, requestTimeout } = this.served;
     const limit = this.isHeadComplete || !(headersTimeout > 0) ? requestTimeout : headersTimeout;
     if (!(limit > 0) || now - this.startedAt < limit) return;
     this.startedAt = 0;
@@ -575,13 +576,13 @@ export const _serverMembers = {
   closeAllConnections() {
     for (const each of this._sockets) {
       const connection: Connection = each;
-      connection.socket.destroy();
+      connection.peer.destroy();
     }
   },
   closeIdleConnections() {
     for (const each of this._sockets) {
       const connection: Connection = each;
-      if (connection.isIdle) connection.socket.destroy();
+      if (connection.isIdle) connection.peer.destroy();
     }
   },
 };

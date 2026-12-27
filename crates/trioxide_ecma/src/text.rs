@@ -777,6 +777,16 @@ impl JsString {
         self.index_of(search, start).is_some()
     }
 
+    /// `includes` of the character that is this code unit, or of `undefined`.
+    #[inline]
+    #[must_use]
+    pub fn includes_unit(&self, unit: Option<u16>) -> bool {
+        match unit {
+            Some(unit) => self.units().position(unit, 0).is_some(),
+            None => self.includes(&crate::text!("undefined"), None),
+        }
+    }
+
     /// `indexOf`.
     #[inline]
     pub fn first_index(&self, search: &Self, start: Option<f64>) -> f64 {
@@ -856,12 +866,35 @@ impl JsString {
 
     /// `padStart`.
     pub fn pad_start(&self, length: f64, filler: Option<&Self>) -> Completion<Self> {
+        if let Some(padded) = self.pad_start_shortly(length, filler) {
+            return Ok(padded);
+        }
         Ok(self.padding(length, filler)?.concat(self))
     }
 
     /// `padEnd`.
     pub fn pad_end(&self, length: f64, filler: Option<&Self>) -> Completion<Self> {
         Ok(self.concat(&self.padding(length, filler)?))
+    }
+
+    /// [`pad_start`](Self::pad_start) of a short text, such as a number in a table or a date.
+    #[inline]
+    fn pad_start_shortly(&self, length: f64, filler: Option<&Self>) -> Option<Self> {
+        let length = place(length).unwrap_or(0);
+        if length <= self.len() {
+            return Some(self.clone());
+        }
+        let filler = match filler.map(Self::units) {
+            None => b' ',
+            Some(Units::Latin1(&[unit])) => unit,
+            _ => return None,
+        };
+        let Units::Latin1(units) = self.units() else {
+            return None;
+        };
+        let padding = [filler; 32];
+        let padding = padding.get(..length - units.len())?;
+        Some(Self::from_latin1(&[padding, units]))
     }
 
     /// What `StringPad` adds.
@@ -954,6 +987,15 @@ impl Characters {
     pub fn new(text: JsString) -> Self {
         Self { text, next: 0 }
     }
+
+    /// Those of the value of the expression `name` in a `for`-`of` loop.
+    #[inline]
+    pub fn of(text: &OptionalString, name: &str) -> Completion<Self> {
+        match text.text() {
+            Some(text) => Ok(Self::new(text.clone())),
+            None => Err(crate::list::undefined_not_iterable(name)),
+        }
+    }
 }
 
 impl Iterator for Characters {
@@ -971,6 +1013,15 @@ impl Iterator for Characters {
         }
         self.next += 1;
         Some(JsString::from_unit(unit))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let most = self.text.len() - self.next;
+        // Two units can be one character.
+        let is_exact = matches!(self.text.units(), Units::Latin1(_));
+        let least = if is_exact { most } else { most.div_ceil(2) };
+        (least, Some(most))
     }
 }
 

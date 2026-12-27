@@ -4,7 +4,7 @@
 use crate::{
     Attributes, Call, Completion, Object, Property, PropertyKey, PropertyValue, Symbol, Throw,
     Value,
-    builtins::symbol_for,
+    builtins::{dom_exception, symbol_for},
     error,
     function::{
         Code, builtin, builtin_constructor, get_prototype_from_constructor, native_closure,
@@ -67,6 +67,12 @@ pub fn coded_error(kind: ErrorKind, code: &str, message: &str) -> Throw {
     }
 }
 
+/// Throws a `DOMException`.
+#[cold]
+pub fn dom_exception(name: &str, message: &str) -> Throw {
+    dom_exception::throw(name, message)
+}
+
 /// `CreateBuiltinFunction`, for the functions of a host that say how many parameters they have.
 pub fn native_method(name: impl Into<PropertyKey>, length: u32, code: Code) -> Value {
     builtin(name, length, code).into()
@@ -102,6 +108,11 @@ pub fn native_class(
 /// `default`.
 pub fn prototype_for(call: &Call<'_>, default: &Object) -> Completion<Object> {
     get_prototype_from_constructor(call.new_target.unwrap_or(call.function), default)
+}
+
+/// `%AsyncIteratorPrototype%`.
+pub fn async_iterator_prototype() -> Object {
+    intrinsics().async_iterator_prototype.clone()
 }
 
 /// `%IteratorPrototype%`, for the iterators of a library.

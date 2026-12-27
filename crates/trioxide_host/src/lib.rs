@@ -33,7 +33,7 @@ mod bytes;
 pub mod child;
 #[cfg(feature = "codec")]
 mod codec;
-#[cfg(any(feature = "os", feature = "timers", feature = "util"))]
+#[cfg(any(feature = "os", feature = "timers", feature = "util", feature = "x509"))]
 mod common;
 #[cfg(feature = "credentials")]
 pub mod credentials;
@@ -50,16 +50,22 @@ pub mod dns;
 pub mod errors;
 #[cfg(feature = "events")]
 pub mod events;
+#[cfg(feature = "exchange")]
+pub mod exchange;
 #[cfg(any(feature = "tcp", feature = "udp"))]
 mod failure;
 #[cfg(feature = "file_url")]
 pub mod file_url;
 #[cfg(feature = "fs")]
 pub mod fs;
+#[cfg(any(feature = "events", feature = "streams"))]
+mod functions;
 #[cfg(feature = "glob")]
 pub mod glob;
 #[cfg(feature = "global")]
 pub mod global;
+#[cfg(feature = "handles")]
+pub mod handles;
 #[cfg(feature = "held")]
 pub mod held;
 #[cfg(feature = "histogram")]
@@ -72,6 +78,8 @@ pub mod http2;
 pub mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+#[cfg(feature = "net")]
+pub mod net;
 pub mod optional;
 #[cfg(all(feature = "os", not(target_family = "wasm")))]
 pub mod os;
@@ -119,12 +127,18 @@ pub mod util;
 pub mod warning;
 #[cfg(feature = "watch")]
 pub mod watch;
+#[cfg(feature = "web_crypto")]
+pub mod web_crypto;
+#[cfg(feature = "web_keys")]
+pub use web_crypto::keys as web_keys;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 #[cfg(feature = "workers")]
 pub mod workers;
 #[cfg(feature = "x509")]
 pub mod x509;
+#[cfg(feature = "certificate")]
+pub use x509::site as certificate;
 #[cfg(feature = "zlib")]
 pub mod zlib;
 #[cfg(feature = "zstd")]

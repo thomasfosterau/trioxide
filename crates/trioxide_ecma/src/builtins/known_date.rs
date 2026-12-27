@@ -7,7 +7,7 @@
 
 use super::{
     Slots,
-    date::{Fields, fields_again, iso_string, local_time, timezone_offset},
+    date::{Fields, fields, iso_string, local_time, timezone_offset},
 };
 use crate::{
     Completion, JsString, JsValue, Method, Site, Value, error, list::wrong_type, realm::intrinsics,
@@ -46,7 +46,7 @@ macro_rules! parts {
         pub fn $name(self, source: &str) -> Completion<f64> {
             match self.time() {
                 Some(time) if time.is_nan() => Ok(time),
-                Some(time) => Ok($part(fields_again(local_time(time)))),
+                Some(time) => Ok($part(fields(local_time(time)))),
                 None => self.number(crate::site!($method), source),
             }
         }
@@ -56,7 +56,7 @@ macro_rules! parts {
         pub fn $utc_name(self, source: &str) -> Completion<f64> {
             match self.time() {
                 Some(time) if time.is_nan() => Ok(time),
-                Some(time) => Ok($part(fields_again(time))),
+                Some(time) => Ok($part(fields(time))),
                 None => self.number(crate::site!($utc_method), source),
             }
         }

@@ -8,8 +8,11 @@ use oxc_ast_visit::Visit as _;
 use oxc_semantic::Scoping;
 use oxc_syntax::node::NodeId;
 
-use super::{Key, Property, Slot, Target, Ty, Walker};
-use crate::analysis::Direct;
+use super::{Key, Primitive, Property, Slot, Target, Ty, Walker};
+use crate::{
+    analysis::{Direct, Type},
+    strings::StringMethod,
+};
 
 /// The method that `for`-`of` and the like call.
 const ITERATOR: &str = "Symbol(Symbol.iterator)";
@@ -254,6 +257,46 @@ impl<'a> Walker<'_, '_, 'a> {
             "String" => Some(Ty::STRING),
             "Number" | "parseFloat" | "parseInt" => Some(Ty::NUMBER),
             "isNaN" | "isFinite" | "Boolean" => Some(Ty::BOOLEAN),
+            _ => None,
+        }
+    }
+
+    /// The type of what a method of a String returns, if the arguments are what it takes.
+    pub(super) fn ty_of_text_call(&self, it: &CallExpression<'a>) -> Option<Ty> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        if self.context.changes.strings || it.optional || member.optional {
+            return None;
+        }
+        let method = StringMethod::named(&member.property.name)?;
+        if self.ty(&member.object).primitive() != Some(Primitive::String) {
+            return None;
+        }
+        let is_unknown = |it: &Argument<'a>| {
+            let argument = it.as_expression();
+            argument.is_some_and(|it| self.ty(it) == Ty::default())
+        };
+        if it.arguments.iter().any(is_unknown) {
+            return Some(Ty::default());
+        }
+        let arguments = it.arguments.iter().map(|it| {
+            let ty = it.as_expression().map(|it| self.ty(it));
+            match ty.filter(|it| !it.undefined)?.primitive()? {
+                Primitive::Number => Some(Type::Number),
+                Primitive::Boolean => Some(Type::Boolean),
+                Primitive::String => Some(Type::String),
+            }
+        });
+        let arguments: Vec<Type> = arguments.collect::<Option<_>>()?;
+        if !method.accepts(&arguments) {
+            return None;
+        }
+        match method.returns(&arguments) {
+            Type::String => Some(Ty::STRING),
+            Type::Number => Some(Ty::NUMBER),
+            Type::Boolean => Some(Ty::BOOLEAN),
+            Type::OptionalNumber => Some(Ty::NUMBER.join(Ty::UNDEFINED)),
             _ => None,
         }
     }

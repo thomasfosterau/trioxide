@@ -8,7 +8,7 @@ use crate::{
     call, create_array_from_list, create_data_property_or_throw, define_property_or_throw, error,
     function::get_prototype_from_constructor,
     get_iterator, get_v, key,
-    operations::{is_array_object, object_for},
+    operations::{Step, is_array_object, object_for},
     proxy::{from_property_descriptor, to_property_descriptor},
     realm::{Intrinsics, intrinsics},
     same_value, set, set_integrity_level,
@@ -417,22 +417,38 @@ pub(super) fn add_entries(
     mut add: impl FnMut(Value, Value) -> Completion<()>,
 ) -> Completion<()> {
     let mut iterator = get_iterator(iterable, "")?;
-    while let Some(entry) = iterator.step_value()? {
-        let mut added = || {
-            if !matches!(entry, Value::Object(_)) {
+    loop {
+        let mut added = |entry: Step| {
+            let entry = match entry {
+                Step::Entry(key, value) => return add(key, value),
+                Step::Value(entry) => entry,
+                Step::Done => return Ok(()),
+            };
+            let Value::Object(object) = &entry else {
+                let shown = match &entry {
+                    Value::String(text) => text.to_string(),
+                    entry => error::describe(entry),
+                };
                 return Err(error::type_error(&format!(
-                    "Iterator value {} is not an entry object",
-                    error::describe(&entry)
+                    "Iterator value {shown} is not an entry object"
                 )));
+            };
+            if let Some(array) = object.as_array()
+                && let (Some(key), Some(value)) = (array.get(0), array.get(1))
+            {
+                return add(key, value);
             }
             add(
                 get_v(&entry, &PropertyKey::Index(0))?,
                 get_v(&entry, &PropertyKey::Index(1))?,
             )
         };
-        added().map_err(|throw| iterator.close_after_throw(throw))?;
+        let entry = iterator.step_entry()?;
+        if matches!(entry, Step::Done) {
+            return Ok(());
+        }
+        added(entry).map_err(|throw| iterator.close_after_throw(throw))?;
     }
-    Ok(())
 }
 
 /// `GroupBy`.

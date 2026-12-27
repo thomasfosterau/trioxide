@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    Attributes, Call, Completion, Object, Symbol, Value,
+    Attributes, Call, Completion, Object, Symbol, Throw, Value,
     builtins::{
         Slots, callback, create_from_constructor, iterator, iterator::Items, object::group_by,
     },
@@ -65,7 +65,8 @@ impl Deref for Table {
 
 impl Table {
     /// The entries in insertion order, including ones added meanwhile.
-    pub(super) fn cursor(&self) -> Cursor {
+    #[inline]
+    pub(crate) fn cursor(&self) -> Cursor {
         Cursor {
             position: self.start(),
             table: self.clone(),
@@ -88,9 +89,22 @@ impl Cursor {
         }
     }
 
+    #[inline]
     pub(crate) fn next(&mut self) -> Option<(Value, Value)> {
         let read = |key: &Value, value: &Value| (key.clone(), value.clone());
         self.table.0.step(&mut self.position, read)
+    }
+}
+
+impl Clone for Cursor {
+    fn clone(&self) -> Self {
+        self.fork()
+    }
+}
+
+impl std::fmt::Debug for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cursor").finish_non_exhaustive()
     }
 }
 
@@ -118,23 +132,23 @@ pub fn map_with(map: &Value, key: Value, value: Value) -> Option<Object> {
     Some(Object::with_slots(Some(prototype), Slots::Map(table)))
 }
 
+#[cold]
+fn wrong_receiver(class: &str, method: &str, this: &Value) -> Throw {
+    let kind = if method == "size" { "get " } else { "" };
+    super::incompatible_receiver(&format!("{kind}{class}.prototype.{method}"), this)
+}
+
 fn this_map<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Table> {
     match call.this.as_object().map(Object::slots) {
         Some(Slots::Map(table)) => Ok(table),
-        _ => Err(super::incompatible_receiver(
-            &format!("Map.prototype.{method}"),
-            call.this,
-        )),
+        _ => Err(wrong_receiver("Map", method, call.this)),
     }
 }
 
 fn this_set<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Table> {
     match call.this.as_object().map(Object::slots) {
         Some(Slots::Set(table)) => Ok(table),
-        _ => Err(super::incompatible_receiver(
-            &format!("Set.prototype.{method}"),
-            call.this,
-        )),
+        _ => Err(wrong_receiver("Set", method, call.this)),
     }
 }
 

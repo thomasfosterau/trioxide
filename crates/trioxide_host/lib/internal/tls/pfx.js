@@ -4,9 +4,7 @@
 // refuses most older files too, because their certificates are encrypted with RC2.
 
 import { Buffer } from 'buffer';
-import { createDecipheriv } from 'internal/crypto/cipher';
-import { pbkdf2Sync } from 'internal/crypto/derive';
-import { createHash, createHmac } from 'internal/crypto/hash';
+import { createDecipheriv, pbkdf2Sync, createHash, createHmac } from 'internal/crypto/common';
 import { codedError } from 'internal/errors';
 import { provide } from 'internal/optional';
 

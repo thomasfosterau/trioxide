@@ -3,8 +3,8 @@
 use trioxide_ecma::{Attributes, Call, Completion, JsString, Object, Value};
 
 use super::{
-    Bytes, add_normal, basename, bytes::decode, extname, find_base, format, is_slash, matches_glob,
-    only, parse_after, working_directory,
+    Bytes, add_normal, all, basename, bytes::decode, extname, find_base, format, is_slash,
+    matches_glob, only, parse_after, working_directory,
 };
 use crate::errors::check_string;
 
@@ -33,7 +33,7 @@ pub(super) fn functions() -> Object {
 }
 
 /// The absolute path of several.
-fn resolved(paths: &[Value]) -> Completion<Vec<u8>> {
+pub(super) fn resolved(paths: &[Value]) -> Completion<Vec<u8>> {
     let mut parts = Vec::with_capacity(paths.len() + 1);
     let mut is_absolute = false;
     for (index, path) in paths.iter().enumerate().rev() {
@@ -108,21 +108,19 @@ fn is_absolute(call: &Call<'_>) -> Completion {
 }
 
 fn join(call: &Call<'_>) -> Completion {
+    Ok(joined(&all(call)?).into())
+}
+
+/// The normal path of several one after the other.
+pub(super) fn joined(paths: &[Bytes<'_>]) -> JsString {
     let mut joined = Vec::new();
-    for path in call.arguments {
-        check_string(path, "path")?;
-    }
-    for path in call.arguments {
-        let path = Bytes::of(check_string(path, "path")?);
-        if path.is_empty() {
-            continue;
-        }
+    for path in paths.iter().filter(|path| !path.is_empty()) {
         if !joined.is_empty() {
             joined.push(b'/');
         }
-        joined.extend_from_slice(&path);
+        joined.extend_from_slice(path);
     }
-    Ok(decode(&normal(&joined)).into())
+    decode(&normal(&joined))
 }
 
 fn relative(call: &Call<'_>) -> Completion {

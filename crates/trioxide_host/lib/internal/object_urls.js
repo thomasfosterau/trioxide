@@ -1,7 +1,7 @@
 // The URLs of blobs (https://w3c.github.io/FileAPI/#url), which each thread has its own of.
 
 import { copyBlob } from 'internal/blob';
-import { randomUUID } from 'internal/crypto/random';
+import { randomUUID } from 'internal/crypto/common';
 import { invalidArgumentType } from 'internal/errors';
 import { provide } from 'internal/optional';
 

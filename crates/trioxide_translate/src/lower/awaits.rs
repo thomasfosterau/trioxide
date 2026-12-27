@@ -27,10 +27,10 @@ impl<'a> Lowerer<'_, 'a> {
             return self.call(call);
         }
         if let Some(all) = self.module.analysis.awaited_all(it) {
-            return self.await_all(it, all);
+            return self.await_all(it.node_id.get(), all, "all");
         }
         if let Some(map) = self.module.analysis.mapped_all(it) {
-            return self.await_mapped(it, map);
+            return self.await_mapped(it.node_id.get(), map, "all");
         }
         if let Some((name, ty)) = self.held_task(&it.argument) {
             let any = if ty == Type::Any { "_any" } else { "" };
@@ -73,6 +73,90 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// A call whose promise an async function returns, if this is one that needs no object. It stands
+    /// for what the promise is for.
+    pub(super) fn late_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let id = it.node_id.get();
+        if let Some(all) = analysis.late_all(it) {
+            return Some(self.await_all(id, all, "all_late"));
+        }
+        if let Some(map) = analysis.late_mapped_all(it) {
+            return Some(self.await_mapped(id, map, "all_late"));
+        }
+        if !analysis.late.contains(&id) || !analysis.is_joined(id) {
+            return None;
+        }
+        let made = self.call(it);
+        let task = self.unique("task");
+        let any = if made.ty == Type::Any { "_any" } else { "" };
+        let future = format!("coroutine.task{any}_late(&{task})");
+        let future = self.keeping_with(id, &future, std::slice::from_ref(&task));
+        let code = format!("{{ let {task} = {}; {future}.await? }}", made.code);
+        Some(returned(made.ty, code))
+    }
+
+    /// The `js::Task` for the call that a function returns the promise of. The type is that of what
+    /// the promise is for.
+    pub(super) fn passed_task(&mut self, value: &Expression<'a>) -> Ex {
+        let Expression::CallExpression(it) = value.get_inner_expression() else {
+            unreachable!("only the value of a call is passed on");
+        };
+        let analysis = &self.module.analysis;
+        let (code, group, pattern, result) = if let Some(all) = analysis.late_all(it) {
+            let parts = self.parts_of_all(all);
+            let nested = |names: &[String]| {
+                let all = names.iter().rev();
+                all.fold("()".to_owned(), |rest, name| format!("({name}, {rest})"))
+            };
+            let group = nested(&parts.tasks);
+            let result = self.gathered(all, &parts, "results");
+            (parts.code, group.clone(), group, result)
+        } else if let Some(map) = analysis.late_mapped_all(it) {
+            let made = self.call(map);
+            let result = self.gathered_from(map, made.ty, "tasks", "results");
+            (String::new(), made.code, "tasks".to_owned(), result)
+        } else {
+            return self.call(it);
+        };
+        let any = if result.ty == Type::Any { "_any" } else { "" };
+        let code = format!(
+            "{{ {code} js::Task::all{any}({group}, |{pattern}, results| Ok({})) }}",
+            result.code
+        );
+        Ex { code, ..result }
+    }
+
+    /// The type of what the `js::Task` is for that a function returns.
+    pub(super) fn task_type(&self, place: FunctionPlace) -> Type {
+        let (mut next, mut passed) = (place, None);
+        // Others pass on what a function returns.
+        while let Some(call) = self.graph.0[next.0].analysis.direct[&next.1].passes() {
+            let Some(called) = self.graph.0[next.0].analysis.called(next.0, call) else {
+                passed = Some(call);
+                break;
+            };
+            next = called;
+        }
+        let Module {
+            analysis, nodes, ..
+        } = &self.graph.0[next.0];
+        let ty = match passed.map(|it| nodes.kind(it)) {
+            Some(AstKind::CallExpression(all)) => {
+                let literal = analysis.late_all(all).map(|it| it.node_id.get());
+                let map = || Some(analysis.late_mapped_all(all)?.node_id.get());
+                let made = literal.or_else(map);
+                let ty = made.and_then(|it| analysis.structs.types.get(&it));
+                ty.map_or(Type::Any, |it| Type::Instance(*it))
+            }
+            _ => analysis.direct[&next.1].result(),
+        };
+        match ty {
+            Type::Unknown => Type::Any,
+            ty => ty,
+        }
+    }
+
     /// The Rust variable of a constant that holds a task, if this reads one, and what that is for.
     fn held_task(&self, it: &Expression<'a>) -> Option<(String, Type)> {
         let Expression::Identifier(id) = it.get_inner_expression() else {
@@ -83,17 +167,35 @@ impl<'a> Lowerer<'_, 'a> {
         Some((self.name(Capture::Symbol(symbol)), ty))
     }
 
-    /// `await Promise.all([…])`, where each promise that nothing else sees has no object.
-    fn await_all(&mut self, it: &AwaitExpression<'a>, all: &ArrayExpression<'a>) -> Ex {
-        let mut code = "{ ".to_owned();
-        let (mut tasks, mut types) = (Vec::new(), Vec::new());
-        // Those whose tasks others may use too.
-        let mut held = Vec::new();
+    /// `await Promise.all([…])`, where each promise that nothing else sees has no object. `method`
+    /// waits for them.
+    fn await_all(&mut self, node: NodeId, all: &ArrayExpression<'a>, method: &str) -> Ex {
+        let parts = self.parts_of_all(all);
+        let tasks = parts.tasks.iter();
+        let elements: Vec<_> = tasks.map(|it| format!("{it}.element()")).collect();
+        let future = format!("coroutine.{method}([{}])", elements.join(", "));
+        let own = parts.tasks.iter().filter(|it| !parts.held.contains(it));
+        let own: Vec<_> = own.cloned().collect();
+        let future = self.keeping_with(node, &future, &own);
+        let results = self.unique("results");
+        let made = self.gathered(all, &parts, &results);
+        Ex {
+            code: format!(
+                "{{ {}let {results} = {future}.await?; {} }}",
+                parts.code, made.code
+            ),
+            ..made
+        }
+    }
+
+    /// Code that starts what is in the literal of a `Promise.all([…])`.
+    fn parts_of_all(&mut self, all: &ArrayExpression<'a>) -> Parts {
+        let mut parts = Parts::default();
         for element in all.elements.iter().filter_map(|it| it.as_expression()) {
             if let Some((task, ty)) = self.held_task(element) {
-                held.push(task.clone());
-                tasks.push(task);
-                types.push(ty);
+                parts.held.push(task.clone());
+                parts.tasks.push(task);
+                parts.types.push(ty);
                 continue;
             }
             let task = self.unique("task");
@@ -110,50 +212,59 @@ impl<'a> Lowerer<'_, 'a> {
                     (format!("js::Task::settled({value})"), ty)
                 }
             };
-            let _ = write!(code, "let {task} = {made}; ");
-            tasks.push(task);
-            types.push(ty);
+            let _ = write!(parts.code, "let {task} = {made}; ");
+            parts.tasks.push(task);
+            parts.types.push(ty);
         }
-        let elements: Vec<_> = tasks.iter().map(|it| format!("{it}.element()")).collect();
-        let future = format!("coroutine.all([{}])", elements.join(", "));
-        let own: Vec<_> = tasks
-            .iter()
-            .filter(|it| !held.contains(it))
-            .cloned()
-            .collect();
-        let future = self.keeping_with(it.node_id.get(), &future, &own);
-        let results = self.unique("results");
-        let _ = write!(code, "let {results} = {future}.await?; ");
-        let values = tasks.iter().zip(types).enumerate();
-        let values = values.map(|(index, (task, ty))| match ty {
+        parts
+    }
+
+    /// The array that such a `Promise.all([…])` is for, made of what the tasks and `results` have.
+    fn gathered(&mut self, all: &ArrayExpression<'a>, parts: &Parts, results: &str) -> Ex {
+        let values = parts.tasks.iter().zip(&parts.types).enumerate();
+        let values = values.map(|(index, (task, ty))| match *ty {
             Type::Any => Ex::value(format!("{results}.value({index})")),
-            ty if held.contains(task) => returned(ty, format!("{task}.shared_result()")),
+            ty if parts.held.contains(task) => returned(ty, format!("{task}.shared_result()")),
             ty => returned(ty, format!("{task}.result()")),
         });
         let values: Vec<_> = values.collect();
         let structs = &self.module.analysis.structs;
-        let made = if let Some(ty) = structs.types.get(&all.node_id.get()) {
-            self.list_of(&values, *ty)
-        } else {
-            let values = values.into_iter().map(|it| it.handed().owned());
-            let values = values.collect::<Vec<_>>().join(", ");
-            Ex::value(format!(
-                "js::Value::Object(js::create_array_from_list([{values}]))"
-            ))
-        };
+        if let Some(ty) = structs.types.get(&all.node_id.get()) {
+            return self.list_of(&values, *ty);
+        }
+        let values = values.into_iter().map(|it| it.handed().owned());
+        let values = values.collect::<Vec<_>>().join(", ");
+        Ex::value(format!(
+            "js::Value::Object(js::create_array_from_list([{values}]))"
+        ))
+    }
+
+    /// `await Promise.all(list.map((it) => f(it)))`, where the promises have no objects.
+    fn await_mapped(&mut self, node: NodeId, map: &CallExpression<'a>, method: &str) -> Ex {
+        let tasks_made = self.call(map);
+        let (tasks, results) = (self.unique("tasks"), self.unique("results"));
+        let future = format!("coroutine.{method}({tasks}.elements())");
+        let future = self.keeping_with(node, &future, std::slice::from_ref(&tasks));
+        let made = self.gathered_from(map, tasks_made.ty, &tasks, &format!("&{results}"));
         Ex {
-            code: format!("{code}{} }}", made.code),
+            code: format!(
+                "{{ let {tasks} = {}; let {results} = {future}.await?; {} }}",
+                tasks_made.code, made.code
+            ),
             ..made
         }
     }
 
-    /// `await Promise.all(list.map((it) => f(it)))`, where the promises have no objects.
-    fn await_mapped(&mut self, it: &AwaitExpression<'a>, map: &CallExpression<'a>) -> Ex {
-        let made = self.call(map);
-        let (tasks, results) = (self.unique("tasks"), self.unique("results"));
-        let future = format!("coroutine.all({tasks}.elements())");
-        let future = self.keeping_with(it.node_id.get(), &future, std::slice::from_ref(&tasks));
-        let result = match made.ty {
+    /// The array that it is for, made of what the `tasks` and `results`, a reference, have. Each task is for a
+    /// value of type `ty`.
+    fn gathered_from(
+        &mut self,
+        map: &CallExpression<'a>,
+        ty: Type,
+        tasks: &str,
+        results: &str,
+    ) -> Ex {
+        let result = match ty {
             Type::Any => Ex::value("result".to_owned()),
             ty => returned(ty, "result".to_owned()),
         };
@@ -163,23 +274,18 @@ impl<'a> Lowerer<'_, 'a> {
             (None | Some((_, Type::Any)), _) => result.handed().owned(),
             (Some((_, element)), _) => result.represented_as(stored_element(element)),
         };
-        let values = if made.ty == Type::Any {
-            format!("{tasks}.values(&{results}, |result| {stored})")
+        let values = if ty == Type::Any {
+            format!("{tasks}.values({results}, |result| {stored})")
         } else {
             format!("{tasks}.results(|result| {stored})")
         };
-        let code = format!(
-            "{{ let {tasks} = {}; let {results} = {future}.await?;",
-            made.code
-        );
         match element {
             Some((list, _)) => {
                 let name = self.type_name(list.of);
-                let code = format!("{code} js::Instance::<{name}>::collected({values}) }}");
-                Ex::instance(code, list)
+                Ex::instance(format!("js::Instance::<{name}>::collected({values})"), list)
             }
             None => Ex::value(format!(
-                "{code} js::Value::Object(js::create_array_from_list({values})) }}"
+                "js::Value::Object(js::create_array_from_list({values}))"
             )),
         }
     }
@@ -195,6 +301,24 @@ impl<'a> Lowerer<'_, 'a> {
         passed: &[String],
     ) -> Ex {
         let arguments = passed.join(", ");
+        if function.passes().is_some() {
+            let ty = self.task_type(place);
+            let made = format!("{path}({arguments})?");
+            if self.module.analysis.is_joined(call) {
+                return Ex {
+                    ty,
+                    ..Ex::value(made)
+                };
+            }
+            if !self.awaited.contains(&call) {
+                return Ex::value(format!("{path}_start({arguments})?"));
+            }
+            let task = self.temporary("passed");
+            let any = if ty == Type::Any { "_any" } else { "" };
+            let future = format!("coroutine.task{any}(&{task})");
+            let future = self.keeping_with(call, &future, std::slice::from_ref(&task));
+            return returned(ty, format!("{{ let {task} = {made}; {future}.await? }}"));
+        }
         if !function.is_coroutine() {
             return returned(function.result(), format!("{path}({arguments})?"));
         }
@@ -386,6 +510,40 @@ impl<'a> Lowerer<'_, 'a> {
         self.each_function(id, name, public, function, (&signature, &kept, &passed));
     }
 
+    /// The function that gives an object for the promise that the one with this `name` returns as a
+    /// `js::Task`.
+    pub(super) fn object_function(
+        &mut self,
+        place: FunctionPlace,
+        name: &str,
+        public: &str,
+        types: &[String],
+    ) {
+        let ty = self.task_type(place);
+        // Otherwise a promise can't be for an instance.
+        let is_opened = |of: StructId| self.module.analysis.structs.all[of.0].is_opened;
+        if ty.structure().is_some_and(|of| !is_opened(of)) {
+            return;
+        }
+        let (mut signature, mut passed) = (String::new(), String::new());
+        for (index, ty) in types.iter().enumerate() {
+            let _ = write!(signature, "argument_{index}: {ty}, ");
+            let _ = write!(passed, "argument_{index}, ");
+        }
+        let object = if ty == Type::Any {
+            "object_any()".to_owned()
+        } else {
+            let value = returned(ty, "value".to_owned()).handed().owned();
+            format!("object(|value| {value})")
+        };
+        let _ = write!(
+            self.items,
+            "\n{public}fn {name}_start({signature}) -> js::Completion {{
+                Ok(self::{name}({passed})?.{object})
+            }}\n"
+        );
+    }
+
     /// The function that starts an async one without an object for its promise.
     fn task_function(
         &mut self,
@@ -455,6 +613,19 @@ impl<'a> Lowerer<'_, 'a> {
             }}\n",
         );
     }
+}
+
+/// The elements of a `Promise.all([…])`.
+#[derive(Default)]
+struct Parts {
+    /// What makes the tasks.
+    code: String,
+    /// Their variables.
+    tasks: Vec<String>,
+    /// The types of what they are for.
+    types: Vec<Type>,
+    /// Those that others may use too.
+    held: Vec<String>,
 }
 
 /// How a function that starts another passes on its arguments.

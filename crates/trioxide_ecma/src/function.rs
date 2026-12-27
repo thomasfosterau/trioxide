@@ -43,6 +43,20 @@ pub struct Call<'a> {
     pub(crate) visitor: Option<&'a Visitor<'a>>,
 }
 
+impl<'a> Call<'a> {
+    /// That of a getter.
+    #[inline]
+    pub(crate) const fn getter(function: &'a Object, this: &'a Value) -> Self {
+        Self {
+            function,
+            this,
+            arguments: &[],
+            new_target: None,
+            visitor: None,
+        }
+    }
+}
+
 impl Call<'_> {
     /// How many arguments there are: `arguments.length`.
     #[inline]
@@ -789,6 +803,19 @@ impl Function {
             return self.call_from_elsewhere(call);
         }
         self.run(&self.behaviour, call)
+    }
+
+    /// The code of a built-in function, if nothing else is needed to call it.
+    #[inline]
+    pub(crate) fn builtin_code(&self) -> Option<Code> {
+        match self.behaviour {
+            Behaviour::Builtin { code, .. }
+                if !cfg!(feature = "callers") && !heap::is_stack_full() =>
+            {
+                Some(code)
+            }
+            _ => None,
+        }
     }
 
     /// Calls the function while a function of another realm than the first runs, or throws

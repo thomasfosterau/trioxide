@@ -101,7 +101,7 @@ fn stop_listening(signal: &Value, listener: &Value) -> Completion<()> {
 /// The error for what a signal aborted.
 fn aborted(signal: &Value) -> Completion {
     let reason = js::get_v_at(signal, js::site!("reason"))?;
-    errors::abort_error(reason)
+    errors::abort_error(Some(&reason))
 }
 
 fn check_delay(delay: &Value) -> Completion<()> {

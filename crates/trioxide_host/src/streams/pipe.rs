@@ -6,7 +6,7 @@ use trioxide_ecma::{
 
 use super::{
     Readable, emit, fail, function_of, has_listeners, is_nullish, listen, not_a_stream,
-    readable_of, shared,
+    readable_of,
     state::{Flow, RareList},
     unlisten,
 };
@@ -77,7 +77,7 @@ impl Pipe {
         let (source, target) = (this.source.get(), this.target.get());
         let state = state_of(&source)?;
         if is_nullish(state.await_drain_writers.peek()) {
-            let set = js::evaluate_new(&shared().set, &[], "Set")?;
+            let set = js::evaluate_new(&js::host_global_at(js::site!("Set"))?, &[], "Set")?;
             state.link_value(|it| &it.await_drain_writers, set);
         }
         of_list!(&state.await_drain_writers.get(), "add", target)?;
@@ -188,8 +188,23 @@ macro_rules! listener {
     }};
 }
 
+/// Whether a stream is one of the process's own, which others don't end.
+fn is_standard(stream: &Value) -> Completion<bool> {
+    // A program that never names it has none.
+    let Ok(process) = js::host_global_at(js::site!("process")) else {
+        return Ok(false);
+    };
+    if process.is_nullish() {
+        return Ok(false);
+    }
+    Ok(
+        js::is_strictly_equal(stream, &js::get_v_at(&process, js::site!("stdout"))?)
+            || js::is_strictly_equal(stream, &js::get_v_at(&process, js::site!("stderr"))?),
+    )
+}
+
 /// `readable.pipe(target, options)`.
-pub fn pipe(call: &Call<'_>) -> Completion {
+pub(super) fn pipe(call: &Call<'_>) -> Completion {
     let (source, target, options) = (call.this, call.borrowed(0), call.borrowed(1));
     let state = state_of(source)?;
     of_list!(&RareList::array(&state, |it| &it.pipes), "push", target)?;
@@ -202,11 +217,7 @@ pub fn pipe(call: &Call<'_>) -> Completion {
         on_drain: ValueLink::default(),
         listeners: Default::default(),
     });
-    let is_standard = || {
-        let target = std::slice::from_ref(target);
-        js::call(&shared().is_standard, &Value::Undefined, target)
-    };
-    let on_end = if ends && !js::to_boolean(&is_standard()?) {
+    let on_end = if ends && !is_standard(target)? {
         listener!(pipe, End, "onend", 0, |pipe, _| {
             js::Method::member(&pipe.target.get(), js::site!("end"))?
                 .call(&[], "target.end")
@@ -253,7 +264,7 @@ pub fn pipe(call: &Call<'_>) -> Completion {
 }
 
 /// `readable.unpipe(target)`, or from all without one.
-pub fn unpipe(call: &Call<'_>) -> Completion {
+pub(super) fn unpipe(call: &Call<'_>) -> Completion {
     let (source, target) = (call.this, call.borrowed(0));
     let state = state_of(source)?;
     let pipes = RareList::array(&state, |it| &it.pipes);

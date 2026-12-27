@@ -2,7 +2,8 @@
 
 import { systemError } from 'internal/errors';
 import { provide } from 'internal/optional';
-import { Socket, _stopReading } from 'net';
+import { _stopReading } from 'internal/net';
+import { Socket } from 'net';
 import { Readable } from 'stream';
 import { ReadStream } from 'tty';
 import { close, open, read_start, read_stop } from 'native:tcp';
