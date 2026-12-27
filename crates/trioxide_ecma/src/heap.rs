@@ -659,8 +659,11 @@ pub(crate) fn collect(full: bool) {
                 young_live += usize::from(is_live);
             }
             if !is_live {
-                header.candidate.set(false);
-                garbage.push(Node::clone(member));
+                // The others go once nothing refers to them any more: a cycle has a reference
+                // from an older node to a newer one, which makes the older one a candidate.
+                if header.candidate.replace(false) {
+                    garbage.push(Node::clone(member));
+                }
                 continue;
             }
             header.old.set(true);
@@ -744,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn frees_a_long_chain() {
+    fn frees_a_long_ring() {
         std::thread::Builder::new()
             .stack_size(DEEP * 2)
             .spawn(|| {
@@ -757,7 +760,12 @@ mod tests {
                     set(&next, "next", &last);
                     last = next;
                 }
-                drop(last);
+                // A ring, of which only the first is a candidate.
+                let ring = weak.upgrade().unwrap();
+                set(&ring, "next", &last);
+                drop((ring, last));
+                assert_eq!(candidates(), 1);
+                collect(false);
                 assert!(weak.upgrade().is_none());
             })
             .unwrap()
