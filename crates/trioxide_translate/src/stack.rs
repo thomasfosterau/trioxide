@@ -81,9 +81,13 @@ pub(crate) fn code_of(nodes: &AstNodes<'_>, node: NodeId) -> Option<NodeId> {
 }
 
 /// What generated code can use without running any other function of the program.
-const QUIET: [&str; 26] = [
+const QUIET: &[&str] = &[
     "Completion",
+    "Elements",
+    "Header",
     "Instance",
+    "Link",
+    "List",
     "Nullable",
     "OptionalBigInt",
     "OptionalBoolean",
@@ -93,12 +97,14 @@ const QUIET: [&str; 26] = [
     "Value",
     "Viewed",
     "JsString",
+    "Tag",
     "integer_remainder",
     "is_at_least",
     "is_at_most",
     "is_greater",
     "is_less",
     "known_integer",
+    "known_number",
     "limit_below",
     "limit_up_to",
     "math",
@@ -110,29 +116,12 @@ const QUIET: [&str; 26] = [
     "text",
 ];
 
-/// Whether the code of a function calls nothing that could call it again. Then its calls needn't
-/// be counted to keep recursion from overflowing the stack.
-pub fn is_leaf(code: &str) -> bool {
-    let mut uses = code.split("js::").skip(1);
-    uses.all(|rest| {
-        let end = rest.find(|it: char| !it.is_alphanumeric() && it != '_');
-        QUIET.contains(&&rest[..end.unwrap_or(rest.len())])
-    }) && ![
-        "self::", "super::", "crate::", ".code)(", ".call(", ".concat(", ".join(", ".sort(",
-    ]
-    .iter()
-    .any(|it| code.contains(it))
+/// Whether what the runtime has under this name runs no function of the program.
+pub fn is_quiet(name: &str) -> bool {
+    QUIET.contains(&name)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::is_leaf;
-
-    #[test]
-    fn functions_that_call_others_are_no_leaves() {
-        assert!(is_leaf("return Ok(js::math::floor(this.x.get()));"));
-        assert!(!is_leaf("return self::fib_direct(n);"));
-        assert!(!is_leaf("Ok(js::add(a, b)?)"));
-        assert!(!is_leaf("(listener.code)(&listener.captures)?"));
-    }
+/// Whether generated code runs functions of the program by the runtime's methods with this name.
+pub fn runs_functions(method: &str) -> bool {
+    matches!(method, "call" | "concat" | "join" | "sort")
 }

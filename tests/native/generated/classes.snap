@@ -54,8 +54,8 @@ impl js::CopyStruct for List {
         js::copy_elements(self, object, copies);
     }
 }
-fn shape_made_direct() -> js::Completion<i64> {
-    return Ok(SHAPE_MADE.get());
+fn shape_made_direct() -> i64 {
+    return SHAPE_MADE.get();
 }
 struct Shape {
     class: u32,
@@ -63,14 +63,11 @@ struct Shape {
     tags: js::Field<js::Value>,
     side: ::std::cell::Cell<i64>,
 }
-fn shape_constructor_direct(
-    this: &js::Instance<Shape>,
-    default0: js::Tag,
-) -> js::Completion {
+fn shape_constructor_direct(this: &js::Instance<Shape>, default0: js::Tag) -> js::Value {
     let name = default0;
     (this).name.set(name);
     SHAPE_MADE.set(js::rounded_integer(SHAPE_MADE.get() + 1));
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
 fn shape_describe_direct(
     this: &js::Instance<Shape>,
@@ -94,7 +91,7 @@ fn shape_describe_direct(
     return Ok(
         self::list_new([
             js::Value::String(this.name.get().text(&crate::TAGS).known_string()),
-            js::Value::number(self::square_area_direct(this)?),
+            js::Value::number(self::square_area_direct(this)),
             unit.clone().value(),
             rest.clone(),
             first.clone().value(),
@@ -102,22 +99,21 @@ fn shape_describe_direct(
         ]),
     );
 }
-fn shape_init(this: &js::Instance<Shape>, argument_0: js::Tag) -> js::Completion<()> {
+fn shape_init(this: &js::Instance<Shape>, argument_0: js::Tag) {
     this.tags.set(js::Value::Object(js::create_array_from_list([])));
-    self::shape_constructor_direct(this, argument_0)?;
-    Ok(())
+    self::shape_constructor_direct(this, argument_0);
 }
 fn square_constructor_direct(this: &js::Instance<Shape>, side: i64) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let _ = {
-        self::shape_init(this, const { js::Tag::of(&crate::TAGS, "square") })?;
+        self::shape_init(this, const { js::Tag::of(&crate::TAGS, "square") });
         js::Value::Undefined
     };
     (this).side.set(side);
     Ok(js::Value::Undefined)
 }
-fn square_area_direct(this: &js::Instance<Shape>) -> js::Completion<f64> {
-    return Ok(js::number_exponentiate((this.side.get() as f64), 2.0));
+fn square_area_direct(this: &js::Instance<Shape>) -> f64 {
+    return js::number_exponentiate((this.side.get() as f64), 2.0);
 }
 fn square_describe_direct(
     this: &js::Instance<Shape>,
@@ -162,7 +158,7 @@ pub fn evaluate() -> js::Completion<()> {
                                 )?,
                             ),
                         ),
-                    js::Value::number((self::shape_made_direct()? as f64)),
+                    js::Value::number((self::shape_made_direct() as f64)),
                 ];
                 copies.finish(values)
             },
