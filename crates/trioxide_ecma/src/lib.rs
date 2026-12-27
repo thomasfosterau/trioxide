@@ -56,6 +56,7 @@ mod lasting;
 mod library;
 mod list;
 mod literal;
+mod loop_body;
 mod mixed;
 mod module;
 mod name;
@@ -207,6 +208,7 @@ pub use self::{
         is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
+    loop_body::{Iterations, LoopBody, delegated, run_all},
     mixed::{Mixed, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,

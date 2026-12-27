@@ -33,7 +33,7 @@ pub struct Iterator {
 
 /// The first `N` elements of a value that is only taken apart. They are `undefined` where it has
 /// fewer.
-pub(crate) fn take_elements<const N: usize>(value: &Value) -> Completion<[Value; N]> {
+pub fn take_elements<const N: usize>(value: &Value) -> Completion<[Value; N]> {
     let mut elements = iterate(value, ".for")?;
     let mut taken = [const { Value::Undefined }; N];
     for place in &mut taken {

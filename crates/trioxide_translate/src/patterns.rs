@@ -425,6 +425,15 @@ fn can_move(it: &FormalParameters<'_>) -> bool {
     })
 }
 
+/// Whether nothing can tell when the default values of the parameters are evaluated, and there are
+/// no patterns.
+fn has_literals(it: &FormalParameters<'_>) -> bool {
+    it.items.iter().all(|item| {
+        let default = item.initializer.as_ref();
+        !is_pattern(&item.pattern) && default.is_none_or(|it| it.is_literal())
+    })
+}
+
 /// Finds out whether code mentions one of some variables.
 struct Mentions<'n> {
     names: &'n FxHashSet<&'n str>,
@@ -647,7 +656,7 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
     fn visit_function(&mut self, it: &mut Function<'a>, flags: ScopeFlags) {
         walk_mut::walk_function(self, it, flags);
         // Calling a generator evaluates its patterns, but not its body.
-        if it.generator || !can_move(&it.params) {
+        if it.generator && !has_literals(&it.params) || !can_move(&it.params) {
             return;
         }
         let Some(body) = &mut it.body else { return };
