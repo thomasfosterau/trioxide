@@ -343,8 +343,17 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Code that makes a tuple of a key and a value, which `items` are, for a list of those.
     pub(super) fn entry_tuple(&self, items: &[Type], ty: Type) -> Option<String> {
-        let (Type::Instance(tuple), [key, value]) = (ty, items) else {
+        let [key, value] = items else {
             return None;
+        };
+        let tuple = match ty {
+            Type::Instance(tuple) => tuple,
+            // The list also holds other values.
+            Type::Mixed(of) => InstanceType {
+                of,
+                is_nullable: false,
+            },
+            _ => return None,
         };
         let fields = 0..self.structure(tuple.of).0.fields.len();
         let values = fields.map(|index| {

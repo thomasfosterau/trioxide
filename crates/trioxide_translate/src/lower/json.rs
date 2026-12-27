@@ -12,7 +12,8 @@ use crate::{
     analysis::Type,
     declared::{Declared, DeclaredPrimitive, DeclaredShape, json_parse},
     structs::{
-        Boxing, Form, InstanceType, Parsed, Primitive, StructId, json_stringify, structured_clone,
+        Boxing, Form, InstanceType, Parsed, Primitive, StructId, json_stringify, property_name,
+        structured_clone,
     },
 };
 
@@ -50,6 +51,57 @@ impl<'a> Lowerer<'_, 'a> {
                 {converted}
             }}\n"
         )
+    }
+
+    /// Has `JSON.stringify` write tuples as arrays.
+    pub(super) fn write_tuple(&self, id: StructId) -> String {
+        let name = self.type_name(id);
+        let elements = self.each_element(id, |index, field| {
+            format!("out.element({index}, &{field})?; ")
+        });
+        let mut fields = self.structure(id).0.fields.iter();
+        let depth = if fields.any(|field| field.is_nested) {
+            "let _depth = js::Depth::enter()?;"
+        } else {
+            ""
+        };
+        format!(
+            "\nimpl js::ToJsonStruct for {name} {{
+                fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {{
+                    {depth} let start = out.open_array(); {elements} out.close_array(start); Ok(())
+                }}
+            }}\n"
+        )
+    }
+
+    /// Has tuples be copied to arrays.
+    pub(super) fn copy_tuple(&self, id: StructId) -> String {
+        let name = self.type_name(id);
+        let elements = self.each_element(id, |index, field| {
+            format!(
+                "object.literal_property(js::PropertyKey::Index({index}), copies.copy(&{field})); "
+            )
+        });
+        format!(
+            "\nimpl js::CopyStruct for {name} {{
+                fn empty(&self) -> js::Object {{ js::create_array_from_list([]) }}
+                fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{ {elements} }}
+            }}\n"
+        )
+    }
+
+    /// Code for each element of a tuple, in their order. `code` gets the index and the value.
+    fn each_element(&self, id: StructId, code: impl Fn(usize, &str) -> String) -> String {
+        let fields = &self.structure(id).0.fields;
+        let index = |field: usize| property_name(&fields[field].name).parse::<usize>().ok();
+        let mut order: Vec<(usize, usize)> = (0..fields.len())
+            .filter_map(|field| Some((index(field)?, field)))
+            .collect();
+        order.sort_unstable();
+        let each = order
+            .into_iter()
+            .map(|(index, field)| code(index, &self.field_access(id, field).stored_value()));
+        each.collect()
     }
 
     /// Whether all instances of a struct have a `toJSON`. What that returns has none.

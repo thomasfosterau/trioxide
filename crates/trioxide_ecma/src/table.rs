@@ -513,6 +513,13 @@ impl<K: TableKey, V: TableValue> Drop for Table<K, V> {
     }
 }
 
+/// Where a table has a key, or would have it.
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    hash: u32,
+    found: Option<usize>,
+}
+
 /// How far an iterator is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Position {
@@ -563,6 +570,44 @@ impl<K: TableKey, V: TableValue> Table<K, V> {
         }
         let key = key.stored();
         entries.push(Entry { hash, key, value });
+    }
+
+    /// Where a key is.
+    #[inline]
+    pub(crate) fn place(&self, key: &K) -> Place {
+        let hash = key.hash();
+        let found = self.entries.borrow().find(hash, key);
+        Place { hash, found }
+    }
+
+    /// The value there.
+    #[inline]
+    pub(crate) fn at(&self, place: Place) -> Option<V> {
+        let entries = self.entries.borrow();
+        entries.list[place.found?]
+            .as_ref()
+            .map(|it| it.value.clone())
+    }
+
+    /// Sets the value of a key that was at `place`. The table can have changed since.
+    #[inline]
+    pub(crate) fn set_at(&self, place: Place, key: &K, value: V) {
+        let mut entries = self.entries.borrow_mut();
+        let entry = place
+            .found
+            .and_then(|it| entries.list.get_mut(it)?.as_mut());
+        if let Some(entry) = entry
+            && entry.hash == place.hash
+            && entry.key.is_same_key(key)
+        {
+            let old = mem::replace(&mut entry.value, value);
+            // Dropped once the table can be used again.
+            drop(entries);
+            drop(old);
+            return;
+        }
+        drop(entries);
+        self.set(key.clone(), value);
     }
 
     #[inline]
@@ -727,6 +772,21 @@ impl<C: Collection> Instance<C> {
         self.clone()
     }
 
+    /// Where a key is, for a program that reads and changes its value.
+    #[inline]
+    #[must_use]
+    pub fn place_of(&self, key: &C::Key) -> Place {
+        self.table().place(key)
+    }
+
+    /// `map.set(key, value)` for a key that was at `place`.
+    #[inline]
+    pub fn store_at(&self, place: Place, key: &C::Key, value: C::Value) {
+        let is_newer = self.is_older_than(key, &value);
+        self.table().set_at(place, key, value);
+        C::has_added(self, is_newer);
+    }
+
     /// `map.delete(key)`.
     #[inline]
     pub fn remove(&self, key: &C::Key) -> bool {
@@ -802,6 +862,13 @@ impl<C: Collection<Value: ListElement>> Instance<C> {
     #[inline]
     pub fn look_up(&self, key: &C::Key) -> C::Value {
         self.table().get(key).unwrap_or_default()
+    }
+
+    /// The same for one that is at `place`.
+    #[inline]
+    #[must_use]
+    pub fn value_at(&self, place: Place) -> C::Value {
+        self.table().at(place).unwrap_or_default()
     }
 }
 

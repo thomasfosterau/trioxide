@@ -176,19 +176,42 @@ impl JsonWriter {
             if index > 0 {
                 self.text.push_unit(0x2c);
             }
-            self.new_line();
-            let before = self.text.len();
-            let value = at(index);
-            if !value.is_omitted() {
-                value.write(&|| index.to_string().into(), self)?;
-            }
-            if self.text.len() == before {
-                self.text.push_str("null");
-            }
-            check_length(self.text.len())?;
+            self.item(index, &at(index))?;
         }
         self.end(start, 0x5d);
         Ok(())
+    }
+
+    fn item(&mut self, index: u32, value: &impl ToJson) -> Completion<()> {
+        self.new_line();
+        let before = self.text.len();
+        if !value.is_omitted() {
+            value.write(&|| index.to_string().into(), self)?;
+        }
+        if self.text.len() == before {
+            self.text.push_str("null");
+        }
+        check_length(self.text.len())
+    }
+
+    /// Starts an array that a tuple stands for.
+    #[inline]
+    pub fn open_array(&mut self) -> usize {
+        self.start(0x5b)
+    }
+
+    /// Adds an element to such an array.
+    pub fn element(&mut self, index: u32, value: &impl ToJson) -> Completion<()> {
+        if index > 0 {
+            self.text.push_unit(0x2c);
+        }
+        self.item(index, value)
+    }
+
+    /// Ends such an array.
+    #[inline]
+    pub fn close_array(&mut self, start: usize) {
+        self.end(start, 0x5d);
     }
 
     fn number(&mut self, number: f64) {

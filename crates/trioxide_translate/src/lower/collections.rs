@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{
     Argument, CallExpression, Expression, ForOfStatement, NewExpression, StaticMemberExpression,
 };
+use oxc_span::GetSpan as _;
+use oxc_syntax::node::NodeId;
 
 use super::{
     Ex, Kind, Lowerer,
@@ -574,6 +576,19 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(Ex::value(code));
         }
         let map = self.collection_in(&member.object, &object, name);
+        if let [sought, stored] = arguments[..]
+            && is_discarded
+            && method == MapMethod::Set
+            && let Some(get) = self.updated(member, sought, stored)
+        {
+            return Some(self.map_update(get, &map, (sought, stored), (key, value)));
+        }
+        if let Some((_, name)) = self
+            .looked_up
+            .take_if(|(call, _)| *call == it.node_id.get())
+        {
+            return Some(returned(value, name));
+        }
         let values = self.operands(&arguments);
         let given = values.first().map(|it| match method {
             MapMethod::Set | MapMethod::Add => it.represented_as(key),
@@ -622,5 +637,96 @@ impl<'a> Lowerer<'_, 'a> {
             }
             MapMethod::ForEach => return None,
         })
+    }
+
+    /// The call `map.get(key)` in `map.set(key, map.get(key) + 1)`, if that runs right after
+    /// `key`, so that both can find the entry once.
+    fn updated(
+        &self,
+        set: &StaticMemberExpression<'a>,
+        key: &Expression<'a>,
+        stored: &Expression<'a>,
+    ) -> Option<NodeId> {
+        if set.optional || !self.is_steady(key) || self.assigns(stored, None) {
+            return None;
+        }
+        let mut first = stored.get_inner_expression();
+        let get = loop {
+            first = match first {
+                Expression::BinaryExpression(it) if self.is_steady(&it.left) => &it.right,
+                Expression::BinaryExpression(it) => &it.left,
+                Expression::LogicalExpression(it) => &it.left,
+                Expression::CallExpression(it) => break it,
+                _ => return None,
+            }
+            .get_inner_expression();
+        };
+        let Expression::StaticMemberExpression(member) = &get.callee else {
+            return None;
+        };
+        let source = self.module.source;
+        let is_same = |one: &Expression<'a>, other: &Expression<'a>| {
+            one.span().source_text(source) == other.span().source_text(source)
+        };
+        let [
+            Argument::Identifier(_)
+            | Argument::StringLiteral(_)
+            | Argument::StaticMemberExpression(_),
+        ] = &get.arguments[..]
+        else {
+            return None;
+        };
+        let sought = get.arguments[0].as_expression()?;
+        let (_, method) = self.module.analysis.map_call(get)?;
+        let is_known = method == MapMethod::Get
+            && !member.optional
+            && !get.optional
+            && self.is_steady(&set.object)
+            && is_same(&set.object, &member.object)
+            && is_same(key, sought);
+        is_known.then(|| get.node_id.get())
+    }
+
+    /// Whether reading this again gives the same, as nothing runs that could change it.
+    fn is_steady(&self, it: &Expression<'a>) -> bool {
+        match it {
+            Expression::Identifier(_)
+            | Expression::ThisExpression(_)
+            | Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_) => true,
+            Expression::StaticMemberExpression(it) => {
+                let analysis = &self.module.analysis;
+                !it.optional
+                    && self.is_steady(&it.object)
+                    && analysis
+                        .field_place(&it.object, &it.property.name)
+                        .is_some()
+            }
+            Expression::PrivateFieldExpression(it) => !it.optional && self.is_steady(&it.object),
+            _ => false,
+        }
+    }
+
+    /// Code for such a call of `set`.
+    fn map_update(
+        &mut self,
+        get: NodeId,
+        map: &str,
+        (sought, stored): (&Expression<'a>, &Expression<'a>),
+        (key, value): (Type, Type),
+    ) -> Ex {
+        let names = ["map", "key", "place", "value"].map(|it| self.temporary(it));
+        let [object, name, place, held] = &names;
+        let sought = self.operands(&[sought])[0].sought_as(key);
+        self.looked_up = Some((get, held.clone()));
+        let stored = self.expression(stored).represented_as(value);
+        self.looked_up = None;
+        Ex::value(format!(
+            "match (&{map}, {sought}) {{ ({object}, {name}) => {{
+                let {place} = {object}.place_of({name});
+                let {held} = {object}.value_at({place});
+                {object}.store_at({place}, {name}, {stored});
+            }} }}"
+        ))
     }
 }

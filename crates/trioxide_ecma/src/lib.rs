@@ -262,7 +262,7 @@ pub use self::{
     },
     small::{NullableSmall, Small, SmallVariable},
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
-    table::{Collection, Table},
+    table::{Collection, Place, Table},
     tag::{Tag, name_tags},
     task::{Derive, Element, Group, Pass, Promised, Reports, Results, Task, Tasks},
     text::{

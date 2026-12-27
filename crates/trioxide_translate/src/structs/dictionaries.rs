@@ -801,6 +801,9 @@ impl<'a> Walker<'_, '_, 'a> {
             if !has_it {
                 self.join(Slot::Field(tuple, name), Ty::UNDEFINED);
                 self.value(tuple, name, super::Assigned::Undefined);
+                if self.is_checking {
+                    self.uneven.push(tuple);
+                }
             }
         }
         if self.is_checking {

@@ -2174,11 +2174,20 @@ impl<'a> Lowerer<'_, 'a> {
                 out.push_str(&self.faced_struct(id));
                 out.push_str(&self.faced_literal(id));
             }
+            let is_tuple = structure.form == Form::Tuple;
             if structure.is_written {
-                out.push_str(&self.write_json(id));
+                out.push_str(&if is_tuple {
+                    self.write_tuple(id)
+                } else {
+                    self.write_json(id)
+                });
             }
             if structure.is_shown {
-                out.push_str(&self.copy_object(id));
+                out.push_str(&if is_tuple {
+                    self.copy_tuple(id)
+                } else {
+                    self.copy_object(id)
+                });
             }
             if structure.is_cloned && !structure.is_small {
                 out.push_str(&self.clone_struct(id));

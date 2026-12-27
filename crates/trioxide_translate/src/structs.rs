@@ -3443,6 +3443,8 @@ struct Walker<'w, 'c, 'a> {
     evaluated: Vec<usize>,
     /// In what order the literals of each kind give their objects properties.
     orders: Vec<(usize, Vec<Given>)>,
+    /// The kinds of tuples of which some have fewer elements than others.
+    uneven: Vec<usize>,
     /// The texts of the literals in the program.
     texts: RefCell<FxHashSet<String>>,
     /// The dictionaries with names of properties that aren't among those.
@@ -3730,6 +3732,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             extent: Extent::All,
             evaluated: Vec::new(),
             orders: Vec::new(),
+            uneven: Vec::new(),
             first_names: Vec::new(),
             texts: RefCell::default(),
             named: RefCell::default(),
@@ -4514,6 +4517,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             (Form::Object, Some(names)) => {
                 names.iter().map(|name| Slot::Field(kind, *name)).collect()
             }
+            (Form::Tuple, Some(names)) if self.is_even(kind) => {
+                names.iter().map(|name| Slot::Field(kind, *name)).collect()
+            }
             // The others need more than their fields.
             _ => return self.hand_out(Ty::instance(kind)),
         };
@@ -4629,6 +4635,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.records.borrow_mut()[literal] = Some(order);
                 names.iter().map(|name| Slot::Field(kind, *name)).collect()
             }
+            (Form::Tuple, Some(names)) if self.is_even(kind) => {
+                names.iter().map(|name| Slot::Field(kind, *name)).collect()
+            }
             _ => return self.hand_out(Ty::instance(kind)),
         };
         for slot in slots {
@@ -4641,6 +4650,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         }
+    }
+
+    /// Whether all tuples of a kind have as many elements.
+    fn is_even(&self, kind: usize) -> bool {
+        let mut others = self.uneven.iter().chain(&self.parsed);
+        !others.any(|it| self.kind(*it) == kind)
     }
 
     /// Whether the literal that makes an object says for good which of these properties it has.

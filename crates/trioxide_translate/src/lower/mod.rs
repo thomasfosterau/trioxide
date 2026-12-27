@@ -1075,6 +1075,8 @@ struct Lowerer<'g, 'a> {
     own: Option<NodeId>,
     /// What objects of literals hold for their functions that are Rust functions.
     held: FxHashMap<crate::structs::StructId, Vec<closures::Held>>,
+    /// A call of `map.get` whose value a variable has already, and that variable.
+    looked_up: Option<(NodeId, String)>,
     /// The objects that hold it, by the frames of those functions.
     holders: FxHashMap<FrameId, crate::structs::StructId>,
     next_id: u32,
@@ -1387,6 +1389,7 @@ pub fn program(
             generating: RefCell::default(),
             own: None,
             held: FxHashMap::default(),
+            looked_up: None,
             holders: FxHashMap::default(),
             next_id: 0,
             items: String::new(),
