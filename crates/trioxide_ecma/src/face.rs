@@ -32,6 +32,7 @@ use crate::{
     operations::{Operand, get_element},
     properties::Shape,
     realm::intrinsics,
+    site::Site,
     string::Units,
     trace::{Reference, Trace as _, Tracer},
 };
@@ -58,17 +59,18 @@ pub trait Faced: Cyclic + Sized {
     fn is_assigned(&self, field: usize) -> bool;
 
     /// Which of the fields that instances only get some time it has, if the class has any.
-    fn late(&self) -> Option<&Late> {
+    fn late(&self) -> Option<&Steps> {
         None
     }
 }
 
-/// The fields that an instance got after those that it always has, in that order.
+/// The fields that an instance got after those that it always has, in that order. There is room
+/// for [`Self::ROOM`] in each of the `WORDS`.
 ///
 /// Such a field holds `undefined` from the start for code that knows the class. Its face only has
 /// the property once something assigned it.
-#[derive(Debug, Default)]
-pub struct Late(Cell<u128>);
+#[derive(Debug)]
+pub struct Late<const WORDS: usize = 1>([Cell<u128>; WORDS]);
 
 /// What an instance gets at some time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,49 +81,71 @@ enum Step {
     Class(u8),
 }
 
-impl Late {
-    /// How many steps there can be.
-    pub const STEPS: usize = 16;
-    const CLASS: u8 = 0x80;
+impl<const WORDS: usize> Default for Late<WORDS> {
+    fn default() -> Self {
+        Self([const { Cell::new(0) }; WORDS])
+    }
+}
 
-    /// Notes that the instance has a field now. Returns whether it hadn't before.
+impl<const WORDS: usize> Late<WORDS> {
+    /// How many steps there can be in a word.
+    pub const ROOM: usize = 16;
+
+    /// What the instance got.
     #[inline]
-    fn note(&self, field: u8) -> bool {
-        const ONES: u128 = u128::MAX / 0xFF;
-        let steps = self.0.get();
-        let step = field + 1;
-        // Is any of its bytes that step?
-        let others = steps ^ (ONES * u128::from(step));
-        if others.wrapping_sub(ONES) & !others & (ONES << 7) != 0 {
-            return false;
-        }
-        self.push(step);
-        true
+    #[must_use]
+    pub fn steps(&self) -> &Steps {
+        &self.0
     }
 
     /// Notes that the instance gets the fields now that a class always gives it.
     pub fn begin(&self, class: u8) {
         // Otherwise they come first anyway.
-        if self.0.get() != 0 {
-            self.push(Self::CLASS | class);
+        if self.0.first().is_some_and(|it| it.get() != 0) {
+            push(&self.0, CLASS | class);
         }
     }
+}
 
-    #[cold]
-    fn push(&self, step: u8) {
-        self.0.set(self.0.get() << 8 | u128::from(step));
-    }
+/// Each byte is a step, the first of which is the highest one of a word that isn't 0. A word is
+/// only used when those before it are full.
+pub type Steps = [Cell<u128>];
 
-    fn steps(&self) -> impl Iterator<Item = Step> {
-        let steps = self.0.get().to_be_bytes().into_iter();
-        steps.filter(|it| *it != 0).map(|it| {
-            if it & Self::CLASS == 0 {
-                Step::Field(it - 1)
-            } else {
-                Step::Class(it & !Self::CLASS)
-            }
-        })
+/// Marks a step that gives an instance the fields of a class.
+const CLASS: u8 = 0x80;
+
+/// Notes that the instance has a field now. Returns whether it hadn't before.
+#[inline]
+fn note(steps: &Steps, field: u8) -> bool {
+    const ONES: u128 = u128::MAX / 0xFF;
+    let step = field + 1;
+    for word in steps {
+        // Is any of its bytes that step?
+        let others = word.get() ^ (ONES * u128::from(step));
+        if others.wrapping_sub(ONES) & !others & (ONES << 7) != 0 {
+            return false;
+        }
     }
+    push(steps, step);
+    true
+}
+
+#[cold]
+fn push(steps: &Steps, step: u8) {
+    if let Some(word) = steps.iter().find(|it| it.get() >> 120 == 0) {
+        word.set(word.get() << 8 | u128::from(step));
+    }
+}
+
+fn each(steps: &Steps) -> impl Iterator<Item = Step> {
+    let bytes = steps.iter().flat_map(|it| it.get().to_be_bytes());
+    bytes.filter(|it| *it != 0).map(|it| {
+        if it & CLASS == 0 {
+            Step::Field(it - 1)
+        } else {
+            Step::Class(it & !CLASS)
+        }
+    })
 }
 
 /// When an instance gets one of its own properties.
@@ -141,7 +165,7 @@ pub struct Given {
 /// What faces of instances that got their fields in the same order have.
 #[derive(Debug)]
 struct Presence {
-    steps: u128,
+    steps: Box<[u128]>,
     keys: Vec<PropertyKey>,
     shape: Option<&'static Shape>,
     /// The names of the methods that they have bound.
@@ -220,18 +244,21 @@ impl FacedClass {
     }
 
     /// The properties that an instance has, which most have in common with others.
-    fn presence(&self, late: &Late) -> Rc<Presence> {
+    fn presence(&self, late: &Steps) -> Rc<Presence> {
         const MOST: usize = 16;
-        let steps = late.0.get();
+        let steps = || late.iter().map(Cell::get);
         let mut presences = self.presences.borrow_mut();
-        if let Some(it) = presences.iter().find(|it| it.steps == steps) {
+        if let Some(it) = presences
+            .iter()
+            .find(|it| it.steps.iter().copied().eq(steps()))
+        {
             return it.clone();
         }
         let given = self.present(late);
         let keys: Vec<_> = given.iter().map(|it| it.key.clone()).collect();
         let bound = given.into_iter().filter(|it| it.is_bound);
         let presence = Rc::new(Presence {
-            steps,
+            steps: steps().collect(),
             shape: Shape::of(&keys),
             keys,
             bound: bound.map(|it| it.key).collect(),
@@ -244,8 +271,8 @@ impl FacedClass {
     }
 
     /// The properties that an instance has, in the order that it got them.
-    fn present(&self, late: &Late) -> Vec<Given> {
-        let steps: Vec<Step> = late.steps().collect();
+    fn present(&self, late: &Steps) -> Vec<Given> {
+        let steps: Vec<Step> = each(late).collect();
         let of_class = |is_it: &dyn Fn(u8) -> bool| {
             let given = self.given.iter();
             let own = given.filter(|it| it.class.is_some_and(is_it));
@@ -428,6 +455,12 @@ impl<T: Faced> Behind for T {
     }
 
     fn position(&self, key: &PropertyKey) -> Option<usize> {
+        if let PropertyKey::String(name) = key
+            && let Units::Latin1(name) = name.text_ref().units()
+            && name.is_ascii()
+        {
+            return T::position(self, name);
+        }
         self.class().with(|class| class.position(key))
     }
 
@@ -475,6 +508,8 @@ impl std::fmt::Debug for dyn Behind {
 #[derive(Debug)]
 pub(crate) struct FacedInstance {
     behind: Rc<dyn Behind>,
+    /// The address of what the class's faces have in common, which tells it from others.
+    class: usize,
     /// How many public fields it has, which are the first of the face's own properties. `None` if
     /// it doesn't always have them all.
     count: Option<usize>,
@@ -487,12 +522,13 @@ impl FacedInstance {
     }
 
     /// The place of the field that the face's own property at a position stands for, which is the
-    /// same, unless some fields come later: no field can be deleted. `key` is its name.
+    /// same, unless some fields come later: no field can be deleted. `site` is where it is read or
+    /// assigned.
     #[inline]
-    pub(crate) fn field_at(&self, position: usize, key: &PropertyKey) -> Option<usize> {
+    pub(crate) fn field_at(&self, position: usize, site: &Site) -> Option<usize> {
         match self.count {
             Some(count) => (position < count).then_some(position),
-            None => self.position(key),
+            None => site.field_of(self.class, || self.position(&site.key)),
         }
     }
 
@@ -573,7 +609,7 @@ impl<T: Faced> Instance<T> {
     /// Notes that the instance has a field of its struct now, which its face may have lacked.
     #[inline]
     pub fn appear(&self, field: u8) {
-        if T::late(self).is_some_and(|late| late.note(field)) {
+        if T::late(self).is_some_and(|late| note(late, field)) {
             show(self, field);
         }
     }
@@ -736,12 +772,20 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
         let prototype = class.prototype.clone();
         if let Some(late) = instance.late() {
             let count = None;
-            let slots = Slots::Instance(FacedInstance { behind, count });
+            let slots = Slots::Instance(FacedInstance {
+                behind,
+                class: std::ptr::from_ref(instance.class()).addr(),
+                count,
+            });
             let it = presence.insert(class.presence(late));
             return Object::face(prototype, slots, it.shape, &it.keys);
         }
         let count = Some(class.fields.len());
-        let slots = Slots::Instance(FacedInstance { behind, count });
+        let slots = Slots::Instance(FacedInstance {
+            behind,
+            class: std::ptr::from_ref(instance.class()).addr(),
+            count,
+        });
         Object::face(prototype, slots, class.shape, &class.fields)
     });
     let _old = known.0.replace(Known::Weak(face.downgrade()));
@@ -853,7 +897,14 @@ fn adopted<T: Adopting>(value: &Value) -> Completion<Instance<T>> {
         .collect();
     // Its properties can be in another order than the fields.
     let count = None;
-    object.become_face(Slots::Instance(FacedInstance { behind, count }), &fields);
+    object.become_face(
+        Slots::Instance(FacedInstance {
+            behind,
+            class: std::ptr::from_ref(instance.class()).addr(),
+            count,
+        }),
+        &fields,
+    );
     // The object may have other properties, or be a key somewhere.
     object.will_matter();
     Ok(instance)

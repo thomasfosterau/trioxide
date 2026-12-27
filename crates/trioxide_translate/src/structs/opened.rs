@@ -31,13 +31,22 @@ use oxc_semantic::Scoping;
 use oxc_syntax::node::NodeId;
 use oxc_syntax::operator::UnaryOperator;
 use oxc_syntax::symbol::SymbolId;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Assigned, Context, Direct, Form, Key, Kinds, Property, Shown, Slot, Ty, Walker};
 use crate::analysis::Type;
 
-/// How many steps `js::Late` has room for.
-const LATE_STEPS: usize = 16;
+/// How many steps each word of a `js::Late` has room for.
+pub(super) const ROOM: usize = 16;
+
+/// How many steps are worth it. An object that stands for an instance has to be told each.
+const LATE_STEPS: usize = 4 * ROOM;
+
+/// How many uses by code that doesn't know a class never matter.
+const FEW_USES: f64 = 24.0;
+
+/// How many times more of these than of others there have to be.
+const FOREIGN_SHARE: f64 = 1.5;
 
 impl<'a> Walker<'_, '_, 'a> {
     /// The value of `expression`, of type `ty`, goes where any value can be.
@@ -459,26 +468,33 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Notes that code uses a property of `object` as a struct's, if it isn't its own.
     pub(super) fn note_known_use(&mut self, object: &Expression<'a>) {
         let class = self.ty(object).class;
-        if class != self.this && !matches!(object, Expression::Super(_)) {
-            self.known_uses
-                .extend(class.map(|it| self.kind(self.context.families.root(it))));
+        if class != self.this
+            && !matches!(object, Expression::Super(_))
+            && let Some(class) = class
+        {
+            self.note_known_kind(self.context.families.root(class));
         }
     }
 
     /// The same for a kind of function that code calls.
     pub(super) fn note_known_kind(&mut self, kind: usize) {
-        self.known_uses.insert(self.kind(kind));
+        let count = self.known_uses.entry(self.kind(kind)).or_default();
+        *count += u32::from(self.is_checking);
     }
 
     /// Drops open classes that can't be structs, or gain nothing from it: all code that uses instances gets
     /// them as objects then, which cost more than ordinary ones.
     pub(super) fn check_opened(&mut self) {
-        let is_unused = |root: &usize| !self.known_uses.contains(root);
+        let owners = self.owners();
+        let is_unused = |root: &usize| !self.known_uses.contains_key(root);
         let is_given_up = |it: &usize| {
             is_unused(it) || self.is_frozen_but_assigned(*it) || self.may_miss_copied(*it)
         };
         let first = self.context.candidates.len();
-        let classes = self.opened.range(..first).copied().filter(is_given_up);
+        let is_given_up_class =
+            |it: &usize| is_given_up(it) || self.is_mostly_foreign(*it, &owners);
+        let classes = self.opened.range(..first).copied();
+        let classes = classes.filter(is_given_up_class);
         let literals = self.opened_literals().into_iter();
         let can_stay = |kind: usize| match self.form(kind) {
             Form::Function => self.has_known_receiver(kind),
@@ -489,6 +505,46 @@ impl<'a> Walker<'_, '_, 'a> {
         for class in given_up {
             self.drop_class(Some(class));
         }
+    }
+
+    /// How many classes and object literals have a property of each name.
+    fn owners(&self) -> FxHashMap<&'a str, u32> {
+        let mut owners = FxHashMap::default();
+        for class in &self.context.candidates {
+            for field in &class.fields {
+                if let Key::Public(name) = field.key {
+                    *owners.entry(name).or_default() += 1;
+                }
+            }
+        }
+        for name in self.records.borrow().iter().flatten().flatten() {
+            *owners.entry(self.literals.names[*name]).or_default() += 1;
+        }
+        owners
+    }
+
+    /// About how many places read fields of a kind without knowing what the object is. Those that
+    /// read a property that others have too count for each in part.
+    fn foreign_uses(&self, kind: usize, owners: &FxHashMap<&'a str, u32>) -> f64 {
+        let fields = self.context.families.fields(kind).iter();
+        let uses = fields.filter_map(|(key, _)| match key {
+            // Most of these are of arrays, strings and functions.
+            Key::Public("length" | "size" | "name") => None,
+            Key::Public(name) => {
+                let count = f64::from(*self.unknown_uses.get(name)?);
+                Some(count / f64::from(owners.get(name).copied().unwrap_or(1)))
+            }
+            _ => None,
+        });
+        uses.sum()
+    }
+
+    /// Whether so much more code uses instances without knowing what they are than knowing it, that
+    /// they are better objects: such code gets those faster than a struct's face.
+    fn is_mostly_foreign(&self, kind: usize, owners: &FxHashMap<&'a str, u32>) -> bool {
+        let known = self.known_uses.get(&kind).copied().unwrap_or(0);
+        let foreign = self.foreign_uses(kind, owners);
+        foreign > FEW_USES && foreign > FOREIGN_SHARE * f64::from(known)
     }
 
     /// Whether code copies the properties that a kind is known to have, while code that doesn't
@@ -586,7 +642,7 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Whether code uses an object without knowing what it is. In a method of a class whose
     /// instances aren't structs, `this` is none that is one for other code.
-    fn is_unknown_object(&self, object: &Expression<'a>) -> bool {
+    pub(super) fn is_unknown_object(&self, object: &Expression<'a>) -> bool {
         if self.has_own_this && matches!(object, Expression::ThisExpression(_)) {
             return false;
         }

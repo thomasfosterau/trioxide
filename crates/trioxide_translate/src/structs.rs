@@ -333,6 +333,18 @@ impl Struct {
         self.late.is_some() || shown.any(|it| it.class.is_none() || it.is_bound)
     }
 
+    /// How many words a `js::Late` needs for what instances of any of its classes can get. An
+    /// assignment is also noted for one of a class that always has the field, if another class of
+    /// the family doesn't.
+    pub fn late_words(&self) -> usize {
+        let steps = self.classes.iter().map(|class| {
+            let above = class.shown.iter().filter_map(|it| it.class).max();
+            let noted = class.shown.iter().filter(|it| self.is_late(it.field));
+            noted.count() + above.unwrap_or(0)
+        });
+        steps.max().unwrap_or(0).div_ceil(opened::ROOM).max(1)
+    }
+
     /// Whether this is such a field.
     pub fn is_late(&self, field: usize) -> bool {
         let mut shown = self.classes.iter().flat_map(|it| &it.shown);
@@ -2925,7 +2937,9 @@ struct Walker<'w, 'c, 'a> {
     /// The literals that make what variables always hold.
     literal_in: FxHashMap<(usize, SymbolId), LiteralPlace>,
     /// The candidates whose instances code outside of the class uses, knowing what they are.
-    known_uses: FxHashSet<usize>,
+    known_uses: FxHashMap<usize, u32>,
+    /// How often code reads properties by each name of objects that it doesn't know.
+    unknown_uses: FxHashMap<&'a str, u32>,
     /// What the target of the assignment that this goes into is given, if that is known.
     given_target: Option<Ty>,
     /// The literals that are to be taken for something else, by their number among these.
@@ -3103,7 +3117,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             deletes_any: false,
             assigned: BTreeSet::new(),
             literal_in: FxHashMap::default(),
-            known_uses: FxHashSet::default(),
+            known_uses: FxHashMap::default(),
+            unknown_uses: FxHashMap::default(),
             reassigned: BTreeSet::new(),
             frozen: BTreeSet::new(),
             given_target: None,
@@ -7517,7 +7532,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.check_items(mapped);
             }
         } else if self.is_checking {
-            self.drop_class(value.class);
+            // The array holds any values.
+            self.hand_out(value);
         }
     }
 
@@ -7645,36 +7661,47 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         arguments: &[Argument<'a>],
         targets: &[Target<'a>],
     ) {
+        if !matches!(property.object, Expression::Super(_)) {
+            self.walk(property.object);
+        }
+        self.run_methods((call, is_optional), property, arguments, targets);
+    }
+
+    /// The same without the object.
+    fn run_methods(
+        &mut self,
+        (call, is_optional): (NodeId, bool),
+        property: Property<'_, 'a>,
+        arguments: &[Argument<'a>],
+        targets: &[Target<'a>],
+    ) {
         let ty = self.canonical(self.ty_of_results(property, is_optional, targets));
         self.note_known_use(property.object);
         // Calling them directly isn't enough then.
         let mut is_dispatched = targets.len() > 1;
-        if !matches!(property.object, Expression::Super(_)) {
-            self.walk(property.object);
-            if self.is_checking {
-                let class = self.ty(property.object).only();
-                let lacking = self.lacking(property, is_optional);
-                is_dispatched |= lacking.is_some();
-                let is_wrong = match lacking {
-                    Some(Lacking::Mixed) => true,
-                    Some(Lacking::Field(_)) => {
-                        let field = self.ty_of_lacking(property);
-                        field.class.is_some() && !self.fits(field, ty)
-                    }
-                    _ => false,
-                };
-                // No instance gets there if nothing makes one.
-                let is_dead = class.is_some_and(|it| !self.is_made(it));
-                is_dispatched |= targets.is_empty();
-                if targets.is_empty() && !is_dead || is_wrong {
-                    self.drop_class(class);
+        if self.is_checking && !matches!(property.object, Expression::Super(_)) {
+            let class = self.ty(property.object).only();
+            let lacking = self.lacking(property, is_optional);
+            is_dispatched |= lacking.is_some();
+            let is_wrong = match lacking {
+                Some(Lacking::Mixed) => true,
+                Some(Lacking::Field(_)) => {
+                    let field = self.ty_of_lacking(property);
+                    field.class.is_some() && !self.fits(field, ty)
                 }
-                if let (Some(class), Some(lacking)) = (class, lacking)
-                    && lacking != Lacking::Throws
-                {
-                    let root = self.context.families.root(class);
-                    self.others.push((self.module, call, root, lacking));
-                }
+                _ => false,
+            };
+            // No instance gets there if nothing makes one.
+            let is_dead = class.is_some_and(|it| !self.is_made(it));
+            is_dispatched |= targets.is_empty();
+            if targets.is_empty() && !is_dead || is_wrong {
+                self.drop_class(class);
+            }
+            if let (Some(class), Some(lacking)) = (class, lacking)
+                && lacking != Lacking::Throws
+            {
+                let root = self.context.families.root(class);
+                self.others.push((self.module, call, root, lacking));
             }
         }
         for target in targets {
@@ -8308,7 +8335,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 key: Key::Public(it.name),
             };
             self.note_property(property);
-            if let Some((class, field)) = self.field(property) {
+            if it.default.is_none()
+                && let Some(getters) = self.getters(property)
+            {
+                let getter = property.getter().unwrap_or(property);
+                let value = self.ty_of_results(getter, false, &getters);
+                if is_tracked {
+                    self.join(slot, value);
+                }
+                self.run_methods((it.node, false), getter, &[], &getters);
+                let is_same = is_tracked && self.fits(value, self.slot(slot));
+                if self.is_checking && !is_same {
+                    self.hand_out(value);
+                }
+            } else if let Some((class, field)) = self.field(property) {
                 let mut value = self.slot(Slot::Field(class, field));
                 if it.default.is_some() && self.is_checking && !value.undefined {
                     self.doubts.push((class, field));
@@ -8824,6 +8864,8 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
 /// A variable that a pattern gives a property.
 pub struct Taken<'e, 'a> {
+    /// Stands for the property where a getter is called for it.
+    pub node: NodeId,
     pub name: &'a str,
     pub symbol: SymbolId,
     pub default: Option<&'e Expression<'a>>,
@@ -8843,6 +8885,7 @@ pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<
             return None;
         };
         Some(Taken {
+            node: id.node_id.get(),
             name,
             symbol: id.symbol_id.get()?,
             default,

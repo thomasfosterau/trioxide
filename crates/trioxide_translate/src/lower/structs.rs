@@ -1635,7 +1635,11 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(links, "if links.is_visiting() {{ {held_links} }}");
         }
         if structure.has_late_fields() {
-            let _ = write!(fields, "{public}late: js::Late,");
+            let _ = write!(
+                fields,
+                "{public}late: js::Late<{}>,",
+                structure.late_words()
+            );
             initial.push_str("late: ::std::default::Default::default(),");
         }
         if structure.is_family() {
@@ -1986,6 +1990,22 @@ impl<'a> Lowerer<'_, 'a> {
             let holds = self.variable(it.symbol).map(|it| it.ty);
             let fields = &self.structure(ty.of).0.fields;
             let Some(index) = fields.iter().position(|field| field.name == it.name) else {
+                let accessor = Accessor {
+                    call: it.node,
+                    member: it.node,
+                    of: InstanceType {
+                        is_nullable: false,
+                        ..ty
+                    },
+                    name: it.name.to_owned(),
+                };
+                let instance = if is_kept {
+                    source.clone()
+                } else {
+                    format!("&{source}")
+                };
+                let value = self.get_accessor(&accessor, &instance);
+                self.declare(it.symbol, &value, out);
                 continue;
             };
             let is_lasting = fields[index].is_lasting;
