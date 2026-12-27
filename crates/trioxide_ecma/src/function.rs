@@ -736,9 +736,24 @@ impl Function {
         self.run(self.behaviour.own(), call)
     }
 
+    #[inline]
     fn run(&self, behaviour: &Behaviour, call: &Call<'_>) -> Completion {
         #[cfg(feature = "callers")]
         let _activation = Activation::enter(call);
+        match behaviour {
+            Behaviour::Compiled(kind, code)
+                if !matches!(kind, FunctionKind::Class | FunctionKind::DerivedClass) =>
+            {
+                code(call)
+            }
+            _ => self.run_other(behaviour, call),
+        }
+    }
+
+    /// The same for what isn't a function of the program. This is apart so that calls of those
+    /// save no registers for it.
+    #[inline(never)]
+    fn run_other(&self, behaviour: &Behaviour, call: &Call<'_>) -> Completion {
         match behaviour {
             Behaviour::Compiled(FunctionKind::Class | FunctionKind::DerivedClass, _) => {
                 Err(error::type_error(&format!(
