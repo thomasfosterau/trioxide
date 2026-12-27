@@ -3147,6 +3147,12 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
         Op::Subtraction => native("-"),
         Op::Multiplication => native("*"),
         Op::Division => native("/"),
+        Op::Remainder if left.is_whole() && right.whole().is_some() => Ex::number(format!(
+            "js::integer_remainder({}, {})",
+            left.to_whole(),
+            right.to_whole()
+        ))
+        .simple(),
         Op::Remainder => Ex::number(format!(
             "js::number_remainder({}, {})",
             left.code, right.code
