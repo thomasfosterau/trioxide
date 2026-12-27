@@ -354,7 +354,7 @@ impl<'a> Cx<'_, '_, 'a> {
 
     /// The tracked local `expression` names.
     pub fn tracked_identifier(&self, expression: &Expression<'_>) -> Option<SymbolId> {
-        let Expression::Identifier(ident) = expression.without_parentheses() else {
+        let Expression::Identifier(ident) = super::expr::unmarked(expression) else {
             return None;
         };
         let scoping = self.module.semantic.scoping();

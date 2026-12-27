@@ -1,0 +1,28 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/analysis/marked-keys
+input_file: tests/fixtures/analysis/marked-keys/input.ts
+---
+//- input.ts
+// What `trioxide` writes into native programs: the calls are their second argument.
+export function siftDown(list) {
+	const heap = list.slice();
+	let i = 0;
+	for (;;) {
+		const child = 2 * i + 1;
+		if (child >= heap.length) break;
+		heap[trioxide$writes("#", i)] = heap[child];
+		i = child;
+	}
+	const counts = [
+		3,
+		1,
+		2
+	];
+	let sum = 0;
+	for (let j = 0; j < 3; j++) {
+		counts[trioxide$writes("#", j)] = j;
+		sum += counts[j];
+	}
+	return trioxide$declared("n", sum, "trioxide$end");
+}
