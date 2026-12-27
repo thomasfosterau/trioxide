@@ -20,6 +20,15 @@ pub(crate) fn create(bytes: Vec<u8>) -> Value {
     js::uint8_array(bytes, prototype.unwrap_or_default()).into()
 }
 
+/// Whether a value is a `Buffer`, and not of a class that extends it.
+#[cfg(feature = "streams")]
+pub(crate) fn is_plain(value: &Value) -> Completion<bool> {
+    let prototype = js::object_prototype_of(value)?;
+    let is_buffer =
+        PROTOTYPE.with_borrow(|own| own.is_some() && prototype.as_object() == own.as_ref());
+    Ok(is_buffer && js::with_bytes(value, |_| ()).is_some())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Encoding {
     Utf8,
@@ -43,6 +52,15 @@ impl Encoding {
             "hex" => Self::Hex,
             _ => return None,
         })
+    }
+
+    /// The encoding with a name, if there is one.
+    #[cfg(feature = "streams")]
+    pub(crate) fn named(name: &Value) -> Option<Self> {
+        match name {
+            Value::String(name) => name.as_ascii().and_then(Self::from_label),
+            _ => None,
+        }
     }
 
     fn name(self) -> &'static str {
@@ -72,7 +90,7 @@ pub(crate) const BASE64: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-fn encode(text: &JsString, encoding: Encoding) -> Vec<u8> {
+pub(crate) fn encode(text: &JsString, encoding: Encoding) -> Vec<u8> {
     match encoding {
         Encoding::Utf8 | Encoding::Latin1 | Encoding::Ascii if text.as_ascii().is_some() => {
             text.as_ascii().unwrap_or_default().as_bytes().to_vec()

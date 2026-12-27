@@ -724,6 +724,22 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ),
     ("dns.rs", include_str!("../../trioxide_host/src/dns.rs")),
     (
+        "streams.rs",
+        include_str!("../../trioxide_host/src/streams.rs"),
+    ),
+    (
+        "streams/readable.rs",
+        include_str!("../../trioxide_host/src/streams/readable.rs"),
+    ),
+    (
+        "streams/state.rs",
+        include_str!("../../trioxide_host/src/streams/state.rs"),
+    ),
+    (
+        "streams/writable.rs",
+        include_str!("../../trioxide_host/src/streams/writable.rs"),
+    ),
+    (
         "events.rs",
         include_str!("../../trioxide_host/src/events.rs"),
     ),

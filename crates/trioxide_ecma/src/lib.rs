@@ -172,8 +172,9 @@ pub use self::{
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
     host::{
         Embedder, EventSource, LoopTimes, begin_with_ticks, embed, enter, flush_output, has_events,
-        keep_running, loop_times, now, queue_background_event, queue_closing, queue_event, run,
-        run_now, run_timer, set_event_source, set_exit_action, set_process_events, write_standard,
+        keep_running, loop_times, next_tick, now, queue_background_event, queue_closing,
+        queue_event, run, run_now, run_timer, set_event_source, set_exit_action,
+        set_process_events, write_standard,
     },
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,
