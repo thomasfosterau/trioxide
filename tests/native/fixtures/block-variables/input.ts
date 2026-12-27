@@ -98,7 +98,30 @@ function* steps() {
   }
 }
 
+/** These are never read while they are `undefined`, but not only in the block. */
+function counters(items: number[]): number[] {
+  var total = 0;
+  for (var i = 0; i < items.length; i++) total += items[i]!;
+  for (var i = 0, last = -1; i < items.length; i++) last = i;
+  return [total, last, i];
+}
+
+/** And these may be. */
+function maybe(items: number[], wanted: number): unknown[] {
+  var at;
+  for (var i = 0; i < items.length; i++) if (items[i] === wanted) at = i;
+  try {
+    JSON.parse(items.length > 2 ? "1" : "{");
+    var size = items.length;
+  } catch {
+    return [at, typeof size, size];
+  }
+  return [at, size];
+}
+
 export function main(): void {
+  console.log(counters([1, 2, 3]), counters([]));
+  console.log(maybe([1, 2, 3], 2), maybe([1, 2, 3], 4), maybe([1], 1), maybe([], 1));
   console.log(inLoops(["x", "y", "z"]));
   console.log(keepsValues(), sharedByIterations(), captured());
   console.log(["a", "b", "c", "dd"].map(switches), caught());

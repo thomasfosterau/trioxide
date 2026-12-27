@@ -493,6 +493,10 @@ impl<'a> Lowerer<'_, 'a> {
                     let name = this.name(Capture::Symbol(symbol));
                     let value = if is_same && !given.is_copied() {
                         value.code
+                    } else if let (Type::Mixed(_), Some(Type::Instance(ty))) =
+                        (given, variable.map(|it| it.ty))
+                    {
+                        value.declared_part(ty)
                     } else {
                         let ty = variable.map_or(Type::Any, |it| it.ty);
                         format!("&{}", this.as_function(&value, ty).represented_as(ty))

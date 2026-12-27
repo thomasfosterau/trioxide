@@ -3,7 +3,7 @@
 use oxc_syntax::identifier::{is_identifier_part, is_identifier_start};
 use rustc_hash::FxHashSet;
 
-use crate::declared::untyped_name;
+use crate::declared::{field_of_object, untyped_name};
 
 /// Names a generated function can't use for the program's variables.
 const RESERVED: &[&str] = &[
@@ -83,7 +83,8 @@ pub struct Names(FxHashSet<String>);
 impl Names {
     /// A variable's name.
     pub fn variable(&mut self, name: &str) -> String {
-        self.unique(snake_case(untyped_name(name)))
+        let field = field_of_object(name).map_or(String::new(), |it| format!("_{it}"));
+        self.unique(snake_case(&format!("{}{field}", untyped_name(name))))
     }
 
     /// A static's or constant's name.

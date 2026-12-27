@@ -29,10 +29,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
 use trioxide_translate::{
-    any_receiver, instance_name, instance_result, letter_of, typed_fields, typed_name,
+    OBJECTS, any_receiver, instance_name, instance_result, letter_of, typed_fields, typed_name,
     typed_property,
 };
-use trioxide_types::{ClassId, Type, TypeOracle};
+use trioxide_types::{ClassId, Type, TypeOracle, is_primitive_property};
 
 use crate::{declared_properties::Doubts, originals::Originals};
 
@@ -310,6 +310,8 @@ fn describe(
                 && (letter == 'b' || !finder.tested.contains(&symbol))
             {
                 names.insert(symbol, typed_name(name, letter));
+            } else if guesses.is_none() && finder.parameters.contains(&symbol) && is_object(&ty) {
+                names.insert(symbol, typed_name(name, OBJECTS));
             }
         }
     }
@@ -419,6 +421,24 @@ pub(crate) fn trusted_variables(program: &Program<'_>) -> Vec<Span> {
         })
         .map(|it| scoping.symbol_span(it))
         .collect()
+}
+
+/// Whether only objects, `null` and `undefined` are of a type.
+fn is_object(ty: &Type) -> bool {
+    match ty {
+        // A String can go to `{ length: number }`.
+        Type::Object(shape) => shape
+            .properties
+            .iter()
+            .any(|(name, _)| !is_primitive_property(name)),
+        Type::Instance(_) | Type::Array(_) | Type::Tuple(_) | Type::TypedArray(_) => true,
+        Type::Union(members) => {
+            let is_nullish = |it: &&Type| matches!(it, Type::Undefined | Type::Null);
+            let mut others = members.iter().filter(|it| !is_nullish(it)).peekable();
+            others.peek().is_some() && others.all(is_object)
+        }
+        _ => false,
+    }
 }
 
 /// How a name says that its variable is of this type, or `undefined`.
@@ -549,6 +569,8 @@ struct Finder<'s> {
     functions: FxHashMap<u32, (Span, bool)>,
     /// Those of `results` that the functions around have.
     returning: Vec<Option<usize>>,
+    /// The parameters without a default value that patterns don't take apart.
+    parameters: FxHashSet<SymbolId>,
     /// Names that mean something else as well.
     named: FxHashSet<String>,
     /// The parentheses that a comment before them gives another type, as `as` does.
@@ -586,6 +608,7 @@ impl<'s> Finder<'s> {
             properties: FxHashMap::default(),
             functions: FxHashMap::default(),
             returning: Vec::new(),
+            parameters: FxHashSet::default(),
             named: FxHashSet::default(),
             casts,
             has_namespaces: false,
@@ -919,6 +942,11 @@ impl<'a> Visit<'a> for Finder<'_> {
                     self.properties.insert(symbol, body);
                 }
             }
+        }
+        if it.initializer.is_none()
+            && let BindingPattern::BindingIdentifier(id) = &it.pattern
+        {
+            self.parameters.extend(id.symbol_id.get());
         }
         walk::walk_formal_parameter(self, it);
     }

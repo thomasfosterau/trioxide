@@ -1830,13 +1830,15 @@ impl Cx<'_, '_, '_> {
         self.record.declared = Effects::PURE;
         // Hoisted `var`s start out `undefined`; block-scoped bindings are in their TDZ.
         if let Some(symbols) = self.an.world.unit_symbols.get(&self.unit.id) {
-            let scoping = self.module.semantic.scoping();
             for &symbol in symbols {
-                let flags = scoping.symbol_flags(symbol);
-                if flags.contains(oxc_syntax::symbol::SymbolFlags::FunctionScopedVariable)
-                    && !is_parameter(self.module, symbol)
-                {
-                    self.write_symbol(symbol, Val::proven(Type::Undefined), None);
+                if self.module.info(symbol).hoisted && !is_parameter(self.module, symbol) {
+                    let start = Val::proven(Type::Undefined);
+                    if private_local(self.module.info(symbol), self.unit.id) {
+                        // Only counts as one of its values where something reads it.
+                        self.env.vars.insert(symbol, start);
+                    } else {
+                        self.write_symbol(symbol, start, None);
+                    }
                 }
             }
         }
@@ -1875,8 +1877,14 @@ impl Cx<'_, '_, '_> {
             self.always(EffectKind::Throws);
         }
         if info.tracked && info.unit == Some(self.unit.id) {
-            if let Some(value) = self.env.vars.get(symbol) {
-                return value.clone();
+            if let Some(value) = self.env.vars.get(symbol).cloned() {
+                if info.hoisted
+                    && private_local(info, self.unit.id)
+                    && value.ty.members().contains(&Type::Undefined)
+                {
+                    self.keep_value(symbol, &Val::proven(Type::Undefined));
+                }
+                return value;
             }
             // Not yet initialised on any path that got here.
             return Val::never();
@@ -2055,20 +2063,22 @@ impl Cx<'_, '_, '_> {
             // Importers outside the program can read it.
             self.escape_value(&value, Escape::Unknown);
         }
-        let symbol = self.module.symbol(symbol);
         if private_local(&info, self.unit.id) {
             // Only this unit (and the facts) ever read it.
-            let slot = self
-                .an
-                .output
-                .symbols
-                .entry(symbol)
-                .or_insert_with(Val::never);
-            if slot != &value {
-                *slot = slot.join(&value);
-            }
+            self.keep_value(symbol, &value);
         } else {
-            self.an.join_symbol(symbol, &value);
+            self.an.join_symbol(self.module.symbol(symbol), &value);
+        }
+    }
+
+    /// Adds to the values that a private local has in this run.
+    fn keep_value(&mut self, symbol: SymbolId, value: &Val) {
+        let slots = &mut self.an.output.symbols;
+        let slot = slots
+            .entry(self.module.symbol(symbol))
+            .or_insert_with(Val::never);
+        if slot != value {
+            *slot = slot.join(value);
         }
     }
 

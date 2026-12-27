@@ -32,8 +32,12 @@ use oxc_syntax::{
     scope::ScopeFlags,
 };
 use rustc_hash::FxHashSet;
+use trioxide_types::is_primitive_property;
 
-use crate::{declared::untyped_name, statics::member_in_errors};
+use crate::{
+    declared::{OBJECTS, typed_name, untyped_name},
+    statics::member_in_errors,
+};
 
 /// What V8 calls the value of a loop in its errors. No variable of the program has this name.
 const ELEMENT: &str = ".for";
@@ -349,7 +353,12 @@ impl<'a> Lowering<'a> {
             } else {
                 PARAMETER
             };
-            let name = self.name(&format!("{start}{index}"));
+            let name = format!("{start}{index}");
+            let name = if default.is_none() && takes_object(&item.pattern) {
+                self.name(&typed_name(&name, OBJECTS))
+            } else {
+                self.name(&name)
+            };
             let variable = BindingPattern::new_binding_identifier(SPAN, name, &self.ast);
             let pattern = std::mem::replace(&mut item.pattern, variable);
             let value = match default {
@@ -366,6 +375,19 @@ impl<'a> Lowering<'a> {
         let all = declarations.into_iter().chain(statements);
         body.statements = ArenaVec::from_iter_in(all, &self.ast.allocator());
     }
+}
+
+/// Whether a pattern takes apart what is declared to be an object: it has a property that is
+/// declared, and that no primitive value has.
+fn takes_object(it: &BindingPattern<'_>) -> bool {
+    let BindingPattern::ObjectPattern(it) = it else {
+        return false;
+    };
+    it.properties.iter().any(|it| {
+        let name = it.value.get_binding_identifier();
+        matches!(&it.key, PropertyKey::StaticIdentifier(key) if !is_primitive_property(&key.name))
+            && name.is_some_and(|it| untyped_name(&it.name) != it.name)
+    })
 }
 
 fn is_pattern(it: &BindingPattern<'_>) -> bool {

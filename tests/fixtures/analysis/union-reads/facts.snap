@@ -1,0 +1,44 @@
+---
+source: crates/trioxide_analysis/tests/facts.rs
+description: tests/fixtures/analysis/union-reads
+input_file: tests/fixtures/analysis/union-reads/input.ts
+---
+//- input.ts
+functions:
+  <module> (1:1): allocates
+  piece (2:1): reads
+  length (6:1): reads
+  main (10:8) open: reads writes allocates throws calls-unknown
+    calls 11:15 -> piece
+    calls 11:43 -> piece
+    calls 11:58 -> piece
+    calls 12:15 -> length
+    calls 12:38 -> length
+nodes:
+  2:10 bind `piece`: function@proven
+  2:16 bind `it`: 5 | string | {| piece: string |}@proven
+  3:10 member `it.piece`: undefined | string@proven
+  3:10 ref `it`: 5 | string | {| piece: string |}@proven
+  6:10 bind `length`: function@proven
+  6:17 bind `it`: string | {| length: 1 |}@proven
+  7:10 member `it.length`: unknown
+  7:10 ref `it`: string | {| length: 1 |}@proven
+  10:17 bind `main`: function@proven
+  11:3 call `console.log(piece({ piece: 'knight' }...`: unknown
+  11:3 member `console.log`: unknown
+  11:3 ref `console`: unknown
+  11:15 call `piece({ piece: 'knight' })`: undefined | string@proven
+  11:15 ref `piece`: function@proven
+  11:21 object `{ piece: 'knight' }`: {| piece: string |}@proven escape=known stable-shape
+  11:43 call `piece('four')`: undefined | string@proven
+  11:43 ref `piece`: function@proven
+  11:58 call `piece(5)`: undefined | string@proven
+  11:58 ref `piece`: function@proven
+  12:3 call `console.log(length({ length: 1 }), le...`: unknown
+  12:3 member `console.log`: unknown
+  12:3 ref `console`: unknown
+  12:15 call `length({ length: 1 })`: unknown
+  12:15 ref `length`: function@proven
+  12:22 object `{ length: 1 }`: {| length: 1 |}@proven escape=known stable-shape
+  12:38 call `length('four')`: unknown
+  12:38 ref `length`: function@proven

@@ -85,7 +85,7 @@ use crate::{
 };
 pub use crate::{
     declared::{
-        any_receiver, instance_name, instance_result, letter_of, typed_fields, typed_name,
+        OBJECTS, any_receiver, instance_name, instance_result, letter_of, typed_fields, typed_name,
         typed_property,
     },
     environment::{CustomEnvironment, Environment, EnvironmentPreset},

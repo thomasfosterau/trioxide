@@ -9,6 +9,7 @@
 //! TS types, ranges, escape analysis and builtin models (PLAN §2 step 4). Until then
 //! [`analyze`] returns empty tables, so every query answers `Unknown`.
 
+mod block_variables;
 mod builtins;
 mod callgraph;
 mod constants;
@@ -24,6 +25,7 @@ mod threads;
 mod value;
 mod world;
 
+pub use block_variables::is_block_variable;
 pub use constants::Constant;
 pub use facts::{
     AllocKind, Allocation, CallEdge, CallGraph, ClassShape, Effects, Escape, Fact, Facts,

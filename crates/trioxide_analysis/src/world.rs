@@ -22,7 +22,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{ModuleId, NodeId, NodeRef, SymbolRef};
 
-use crate::ModuleInput;
+use crate::{ModuleInput, block_variables::is_block_variable};
 
 /// The code a unit runs.
 #[derive(Clone, Copy)]
@@ -165,12 +165,7 @@ pub struct SymbolInfo {
     pub tainted: bool,
     /// Some other unit reads it.
     pub nested_reads: bool,
-    /// Function-scoped (`var`, a function declaration or a parameter): readable as
-    /// `undefined` before its first write.
-    #[expect(
-        dead_code,
-        reason = "descriptive world data, not read by the interpreter yet"
-    )]
+    /// A `var` or a parameter that may be read as `undefined` before its first write.
     pub hoisted: bool,
     /// An import binding.
     pub import: bool,
@@ -956,8 +951,8 @@ impl<'a> World<'a> {
                         && !in_class_init,
                     tainted,
                     nested_reads,
-                    hoisted: flags
-                        .intersects(SymbolFlags::FunctionScopedVariable | SymbolFlags::Function),
+                    hoisted: flags.contains(SymbolFlags::FunctionScopedVariable)
+                        && !is_block_variable(scoping, module.semantic.nodes(), symbol),
                     import,
                     exported: exported.contains(&symbol),
                     lexical,

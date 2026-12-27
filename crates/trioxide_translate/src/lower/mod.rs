@@ -745,11 +745,17 @@ impl Ex {
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
+            (Type::OptionalNumber, Type::Mixed(_)) => {
+                format!("{}.declared_number()?", self.operand())
+            }
             (Type::OptionalNumber, _) => {
                 format!("js::OptionalNumber::declared({})?", self.passing())
             }
             (Type::OptionalBoolean, Type::Boolean) => {
                 format!("js::OptionalBoolean::from({})", self.code)
+            }
+            (Type::OptionalBoolean, Type::Mixed(_)) => {
+                format!("{}.declared_boolean()?", self.operand())
             }
             (Type::OptionalBoolean, _) => {
                 format!("js::OptionalBoolean::declared({})?", self.passing())
@@ -761,6 +767,9 @@ impl Ex {
                 self.string_owned()
             }
             (Type::String, _) => format!("js::into_string({})", self.owned()),
+            (Type::OptionalString, Type::Mixed(_)) => {
+                format!("{}.declared_text()?", self.operand())
+            }
             (Type::OptionalString, _) => {
                 format!("js::OptionalString::declared({})?", self.owned())
             }
