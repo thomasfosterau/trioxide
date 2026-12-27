@@ -114,7 +114,7 @@ pub use self::{
             object_keys, object_names, object_own_names, object_own_symbols, object_pairs,
             object_prototype, object_prototype_of, object_tag, object_to_string, object_values,
         },
-        events::{self, abort_signal, is_abort_signal, new_abort_signal},
+        events::{self, abort_reason, abort_signal, is_abort_signal, new_abort_signal},
         global::{decode_uri_component, encode_uri_component, parse_float, parse_int},
         iterator::PairIterators,
         json::constants,
@@ -138,6 +138,7 @@ pub use self::{
             Clamped, Holder, TypedView, get_typed_element, get_typed_word, put_typed_element,
         },
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
+        web::forgiving_base64,
         wire::{WireHooks, WireReader, WireSource, WireWriter},
     },
     called::CalledAs,
@@ -211,7 +212,7 @@ pub use self::{
     lasting::Made,
     library::{
         Deferred, ErrorKind, WeakReference, async_iterator_prototype, coded_error, describe,
-        dom_exception, error_object, iterator_prototype, native_class, native_method,
+        dom_exception, error_object, freeze, iterator_prototype, native_class, native_method,
         prototype_for, set_error_code, shared_symbol,
     },
     list::{

@@ -29,7 +29,7 @@ pub(super) struct Sent {
 }
 
 impl Sent {
-    fn new(bytes: Vec<u8>) -> Self {
+    pub fn new(bytes: Vec<u8>) -> Self {
         Self {
             range: 0..bytes.len(),
             bytes: Arc::new(bytes),

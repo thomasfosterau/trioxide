@@ -112,6 +112,16 @@ pub fn prototype_for(call: &Call<'_>, default: &Object) -> Completion<Object> {
     get_prototype_from_constructor(call.new_target.unwrap_or(call.function), default)
 }
 
+/// `Object.freeze(object)` for an object that the library made.
+///
+/// # Errors
+///
+/// Throws what a proxy's traps throw.
+pub fn freeze(object: &Object) -> Completion<()> {
+    crate::operations::set_integrity_level(object, true)?;
+    Ok(())
+}
+
 /// `%AsyncIteratorPrototype%`.
 pub fn async_iterator_prototype() -> Object {
     intrinsics().async_iterator_prototype.clone()

@@ -6,13 +6,13 @@ use trioxide_ecma::{
 };
 
 use super::{
-    classes, construct_with,
+    classes,
     end::{End, Letter, new_channel, new_end, open_mailbox, prepare_to_leave},
     handle::{Handle, Receive, give_handle, handle_of},
     warn_lost,
 };
 use crate::{
-    common::{closure, is_function, object},
+    common::{closure, construct_with, is_function, object},
     mailbox::Id,
 };
 

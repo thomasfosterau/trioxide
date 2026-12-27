@@ -123,3 +123,22 @@ pub(crate) fn name_interface(prototype: &Object, name: &str) {
     let tag = js::Symbol::to_string_tag();
     prototype.define_value(tag, name, js::Attributes::CONFIGURABLE);
 }
+
+/// `new` of the class above one that is made with `new`, whose prototype the object gets.
+pub(crate) fn construct_with(
+    parent: &Object,
+    arguments: &[Value],
+    new_target: &Object,
+) -> Completion<Object> {
+    if !parent.is_constructor() {
+        return Err(js::type_error("Super constructor is not a constructor"));
+    }
+    parent.construct(arguments, new_target)
+}
+
+/// The class that a global names.
+pub(crate) fn global_class(name: Completion) -> Completion<Object> {
+    let class = name?;
+    let class = class.as_object().cloned();
+    class.ok_or_else(|| js::type_error("Super constructor is not a constructor"))
+}

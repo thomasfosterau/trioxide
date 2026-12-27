@@ -6,11 +6,10 @@
 // A handle stands for an object of the engine's (`native:workers`).
 
 import { blobOf, createBlob } from 'internal/blob';
-import { Body, isUnusable } from 'internal/fetch/body';
-import { FormData, isFormData } from 'internal/fetch/formdata';
-import { HeaderList, Headers, HeadersState, createHeaders, fill, headersOf } from 'internal/fetch/headers';
-import { Request, createRequest, requestOf } from 'internal/fetch/request';
-import { Response, createResponse, createState, responseOf, setExtension } from 'internal/fetch/response';
+import {
+  FormData, Headers, Request, Response, createHeaders, createRequest, createResponse, headerPairs, isFormData,
+  replaceHeaders, requestState, responseState, setExtension, takeBody,
+} from 'internal/fetch/bridge';
 import { ReadableStream, isDisturbed, isLocked, isReadableStream } from 'internal/streams/readable';
 import { WritableStream } from 'internal/streams/writable';
 import { BASES, RpcTarget } from 'internal/workers/bases';
@@ -64,7 +63,7 @@ export function toProgram(value, seen = undefined) {
     case 'Set': return new Set(copyArray(invoke(global('Array'), 'from', value), seen ?? []));
     case 'URL': return new URL(get(value, 'href'));
     case 'URLSearchParams': return new URLSearchParams(invoke(value, 'toString'));
-    case 'Headers': return createHeaders(toHeaderList(value), 'none');
+    case 'Headers': return createHeaders(headers(value));
     case 'Request': return toRequest(value);
     case 'Response': return toResponse(value);
     case 'ReadableStream': return remember(value, () => toStream(value, undefined));
@@ -135,20 +134,14 @@ function toError(error) {
   return copy;
 }
 
-function toHeaderList(object) {
-  const list = new HeaderList();
-  fill(new HeadersState(list, 'none'), headers(object));
-  return list;
-}
-
 function toRequest(request) {
   const body = get(request, 'body');
   const own = createRequest(
     get(request, 'method'),
     get(request, 'url'),
-    toHeaderList(get(request, 'headers')),
+    headers(get(request, 'headers')),
     get(request, 'redirect'),
-    body === null ? null : new Body(toStream(body, 'bytes')),
+    body === null ? null : toStream(body, 'bytes'),
   );
   let cf = get(request, 'cf');
   if (cf !== undefined) {
@@ -168,18 +161,16 @@ function toRequest(request) {
 
 function toResponse(response) {
   const body = get(response, 'body');
-  const text = get(response, 'url');
-  const url = text ? new URL(text) : undefined;
-  const state = createState(
+  const socket = get(response, 'webSocket');
+  return createResponse(
     get(response, 'status'),
     get(response, 'statusText'),
-    toHeaderList(get(response, 'headers')),
-    url === undefined ? [] : get(response, 'redirected') ? [url, url] : [url],
-    body === null ? null : new Body(toStream(body, 'bytes')),
+    headers(get(response, 'headers')),
+    get(response, 'url'),
+    get(response, 'redirected'),
+    body === null ? null : toStream(body, 'bytes'),
+    socket == null ? undefined : { webSocket: toProgram(socket) },
   );
-  const socket = get(response, 'webSocket');
-  if (socket != null) state.webSocket = toProgram(socket);
-  return createResponse(state, 'immutable');
 }
 
 setExtension(({ cf, encodeBody, webSocket }, status) => {
@@ -199,7 +190,7 @@ for (const [name, read] of [
     configurable: true,
     enumerable: true,
     get() {
-      return read(responseOf(this));
+      return read(responseState(this));
     },
   });
 }
@@ -334,10 +325,7 @@ function call(args, action) {
   const result = action(own);
   for (let at = 0; at < args.length; at++) {
     if (!(args[at] instanceof Headers)) continue;
-    const { list, guard } = headersOf(args[at]);
-    if (guard === 'immutable') continue;
-    list.clear();
-    fill(new HeadersState(list, 'none'), headers(own[at]));
+    replaceHeaders(args[at], headers(own[at]));
   }
   return result;
 }
@@ -358,7 +346,7 @@ export function toEngine(value, seen = undefined) {
   if (value instanceof RegExp) return make('RegExp', value.source, value.flags);
   if (value instanceof URL) return make('URL', value.href);
   if (value instanceof URLSearchParams) return make('URLSearchParams', value.toString());
-  if (value instanceof Headers) return fromHeaderList(headersOf(value).list);
+  if (value instanceof Headers) return fromHeaderPairs(headerPairs(value));
   if (value instanceof Request) return fromRequest(value);
   if (value instanceof Response) return fromResponse(value);
   if (value instanceof AbortSignal) return fromSignal(value);
@@ -490,45 +478,40 @@ function fromView(view) {
   return name === 'Uint8Array' ? bytes : make(name, get(bytes, 'buffer'));
 }
 
-function fromHeaderList(list) {
+function fromHeaderPairs(pairs) {
   const own = make('Headers');
-  for (const [name, value] of list.toList()) invoke(own, 'append', name, value);
+  for (const [name, value] of pairs) invoke(own, 'append', name, value);
   return own;
 }
 
 /** The body of a request or response, which nothing can use again. */
-function takeBody(body) {
+function fromBody(object) {
+  const body = takeBody(object);
   if (body === null) return null;
-  if (isUnusable(body)) {
-    throw new TypeError('Body has already been used. It can only be used once. Use tee() first if you need to read it twice.');
-  }
-  const { source, stream, length } = body;
-  if (typeof source !== 'string' && !(source instanceof Uint8Array)) {
-    const own = fromStream(stream);
-    // Otherwise it has no `Content-Length`.
-    return length === null ? own : invoke(own, 'pipeThrough', make('FixedLengthStream', length));
-  }
-  stream.getReader();
-  return write_bytes(typeof source === 'string' ? new TextEncoder().encode(source) : source);
+  const { bytes, stream, length } = body;
+  if (bytes !== undefined) return write_bytes(bytes);
+  const own = fromStream(stream);
+  // Otherwise it has no `Content-Length`.
+  return length === null ? own : invoke(own, 'pipeThrough', make('FixedLengthStream', length));
 }
 
 export function fromRequest(request, cf = request.cf) {
-  const state = requestOf(request);
+  const state = requestState(request);
   const init = [
-    'method', state.method, 'headers', fromHeaderList(state.headers), 'redirect', state.redirect,
-    'signal', fromSignal(state.ownSignal),
+    'method', state.method, 'headers', fromHeaderPairs(state.headers), 'redirect', state.redirect,
+    'signal', fromSignal(state.signal),
   ];
-  const body = takeBody(state.body);
+  const body = fromBody(request);
   if (body !== null) init.push('body', body);
   if (cf !== undefined) init.push('cf', toEngine(cf));
-  return make('Request', state.url.href, create_object(init));
+  return make('Request', state.url, create_object(init));
 }
 
 export function fromResponse(response) {
-  const state = responseOf(response);
+  const state = responseState(response);
   const { status, statusText } = state;
-  const body = takeBody(state.body);
-  const init = ['status', status, 'headers', fromHeaderList(state.headers)];
+  const body = fromBody(response);
+  const init = ['status', status, 'headers', fromHeaderPairs(state.headers)];
   // Otherwise it is the usual one for the status.
   if (statusText !== '') init.push('statusText', statusText);
   const { cf, encodeBody, webSocket } = state;

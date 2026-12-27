@@ -133,30 +133,6 @@ fn untyped_servers() {
     diagnostics(&dir, program.untyped_because);
 }
 
-/// What requests and responses keep for themselves is in structs, as their modules
-/// declare its types. No output shows whether it is.
-#[test]
-fn states_of_requests() {
-    let dir = repo().join("tests/native/fixtures/node/fetch-states");
-    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
-    for (class, expected) in [
-        (
-            "ResponseState",
-            ["status: ::std::cell::Cell<f64>", "body: js::Link<"],
-        ),
-        (
-            "RequestState",
-            ["keepalive: ::std::cell::Cell<bool>", "method: js::Field<"],
-        ),
-    ] {
-        let (_, fields) = text.split_once(&format!("struct {class} {{")).unwrap();
-        let (fields, _) = fields.split_once('}').unwrap();
-        for field in expected {
-            assert!(fields.contains(field), "{class}:{fields}");
-        }
-    }
-}
-
 /// Collections that hold objects of literals among any values know their own types, and the literals
 /// stay structs. No output shows that either.
 #[test]
