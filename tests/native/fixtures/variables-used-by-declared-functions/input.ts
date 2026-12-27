@@ -129,6 +129,29 @@ async function awaited(): Promise<unknown[]> {
   return seen;
 }
 
+/** What minifiers make of a bundler's modules: only some of a `var`'s variables are constants. */
+function modules(name: string): unknown {
+  var other,
+    made: Record<string, (module: any, load: any) => void> = {
+      one(module) {
+        module.exports = 1;
+      },
+      two(module, load) {
+        module.exports = load("one") + 1;
+      },
+    },
+    cache: Record<string, { exports: unknown }> = {};
+  function load(it: string): unknown {
+    var found = cache[it];
+    if (found !== undefined) return found.exports;
+    var module = (cache[it] = { exports: {} });
+    made[it]!(module, load);
+    return module.exports;
+  }
+  load.count = 0;
+  return [other, load(name), Object.keys(cache).length, (other = 2)];
+}
+
 /** Functions that use their own name in others that they make. */
 function named(list: unknown[]) {
   return function visit(it: any, depth: number): any {
@@ -147,6 +170,7 @@ export async function main(): Promise<void> {
   counter.next();
   counter.reset();
   console.log(counter.next(), counter.all());
+  console.log(modules("two"), modules("one"));
   console.log(await awaited());
   const seen: unknown[] = [];
   const visit = named(seen);

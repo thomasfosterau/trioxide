@@ -1005,10 +1005,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 statement => statement.as_declaration(),
             };
             match declaration {
-                Some(Declaration::VariableDeclaration(it)) if !it.kind.is_var() => {
+                Some(Declaration::VariableDeclaration(it)) => {
                     for declarator in &it.declarations {
                         ids.extend(declarator.id.get_binding_identifiers());
                     }
+                    // Some of a `var` may be as those of a `let`.
+                    let is_let = |symbol| {
+                        let flags = self.module.scoping.symbol_flags(symbol);
+                        !flags.contains(SymbolFlags::FunctionScopedVariable)
+                    };
+                    ids.retain(|id| !it.kind.is_var() || id.symbol_id.get().is_some_and(is_let));
                 }
                 Some(Declaration::ClassDeclaration(it)) => {
                     ids.extend(&it.id);
