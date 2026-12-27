@@ -66,7 +66,7 @@ const CODE: Code = {
 };
 
 /// How many bytes some text takes in the code.
-pub(super) fn length(text: &[u8]) -> usize {
+pub(crate) fn length(text: &[u8]) -> usize {
     let bits: usize = text
         .iter()
         .map(|&byte| usize::from(LENGTHS[usize::from(byte)]))
@@ -74,7 +74,7 @@ pub(super) fn length(text: &[u8]) -> usize {
     bits.div_ceil(8)
 }
 
-pub(super) fn encode(text: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn encode(text: &[u8], out: &mut Vec<u8>) {
     let (mut pending, mut count) = (0_u64, 0);
     for &byte in text {
         let length = LENGTHS[usize::from(byte)];
@@ -95,7 +95,7 @@ pub(super) fn encode(text: &[u8], out: &mut Vec<u8>) {
 }
 
 /// What some text in the code says. `None` if it isn't valid.
-pub(super) fn decode(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode(input: &[u8]) -> Option<Vec<u8>> {
     let mut text = Vec::with_capacity(input.len() * 8 / SHORTEST);
     let (mut code, mut length) = (0_u32, 0);
     for byte in input {

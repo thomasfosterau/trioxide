@@ -58,14 +58,6 @@ const WINDOWS_1252: [u16; 32] = [
     0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
 ];
 
-/// A string as UTF-8, with U+FFFD for unpaired surrogates.
-fn encode(text: &JsString) -> Vec<u8> {
-    text.as_ascii().map_or_else(
-        || String::from_utf16_lossy(&text.to_units()).into_bytes(),
-        |text| text.as_bytes().to_vec(),
-    )
-}
-
 /// `encodeInto`: as many whole characters as fit.
 fn encode_into(call: &Call<'_>) -> Completion {
     let text = to_string(call.borrowed(0))?;
@@ -264,7 +256,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 Value::Undefined => JsString::empty(),
                 value => to_string(&value)?,
             };
-            Ok(typed_array::from_bytes(encode(&text)).into())
+            Ok(typed_array::from_bytes(text.to_utf8().into_owned()).into())
         }),
         ("encodeInto", 2, encode_into),
     ]);
