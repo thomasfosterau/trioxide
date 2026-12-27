@@ -74,7 +74,7 @@ impl<'a> Visit<'a> for HasEval {
     }
 }
 
-/// Whether there is a direct `eval`, which can have become a call of [`EVAL`].
+/// Whether there is a direct `eval`, before [`crate::with_statements`] lowers them.
 pub fn is_in(program: &Program<'_>) -> bool {
     let mut found = HasEval::default();
     found.visit_program(program);
