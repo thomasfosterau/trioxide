@@ -91,6 +91,12 @@ impl<T: ListElement> Elements<T> {
         }
     }
 
+    /// How many elements there are if all are next to each other, or 0.
+    #[inline]
+    pub(super) fn count(&self) -> usize {
+        self.count.get()
+    }
+
     /// The contents, for reading them.
     #[inline]
     pub(crate) fn borrow(&self) -> Ref<'_, Contents<T>> {

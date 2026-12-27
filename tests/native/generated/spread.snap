@@ -65,18 +65,18 @@ fn spread_direct(count: &js::Value) -> js::Completion<f64> {
     >::collected({
         let mut values = ::std::vec::Vec::new();
         values.push(js::OptionalNumber::from(0.0));
-        values.extend(numbers.clone().iterate());
+        js::spread_into(&mut values, numbers.clone().iterate(), 1);
         values.push(js::OptionalNumber::from(js::to_number(count)?));
         values
     });
     copy.push_items({
         let mut values = ::std::vec::Vec::new();
-        values.extend(numbers.clone().iterate());
+        js::spread_into(&mut values, numbers.clone().iterate(), 1);
         values.push(js::OptionalNumber::from(4.0));
         values
     })?;
     copy.unshift({
-        let mut values = ::std::vec::Vec::new();
+        let mut values = ::std::vec::Vec::with_capacity(1);
         values.push(js::OptionalNumber::from(-1.0));
         values
     })?;
@@ -87,7 +87,7 @@ fn spread_direct(count: &js::Value) -> js::Completion<f64> {
             {
                 let mut values = ::std::vec::Vec::new();
                 values.push(js::OptionalNumber::from(7.0));
-                values.extend(numbers.clone().iterate());
+                js::spread_into(&mut values, numbers.clone().iterate(), 0);
                 values
             },
         )?;

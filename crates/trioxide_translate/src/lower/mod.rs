@@ -1914,7 +1914,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         let list = self.temporary("list");
         let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
-        for argument in arguments {
+        for (index, argument) in arguments.iter().enumerate() {
             let _ = match argument {
                 Argument::SpreadElement(spread)
                     if let Some(slice) = self.slice(&spread.argument) =>
@@ -1929,9 +1929,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 Argument::SpreadElement(spread) => {
                     let iterable = self.iterable(&spread.argument, false).by_ref();
                     let name = quote(&self.describe(&spread.argument));
+                    let more = (arguments[index + 1..].iter())
+                        .filter(|it| !matches!(it, Argument::SpreadElement(_)))
+                        .count();
                     write!(
                         code,
-                        "{list}.extend(js::spread_arguments({iterable}, {name})?);"
+                        "js::add_arguments(&mut {list}, {iterable}, {name}, {more})?;"
                     )
                 }
                 argument => {
