@@ -94,7 +94,7 @@ fn early_direct() -> js::Completion<f64> {
             Ok(js::known_number(later.lasting_of("later")?))
         },
     });
-    let before = read.clone();
+    let before = read;
     later.initialize(js::Value::number(1.0));
     return Ok({ (before.code)(&before.captures)? });
 }

@@ -33,7 +33,7 @@ fn run_direct(count: i64) -> js::Completion<f64> {
                     self::tile_new(index, 3_i64)
                 };
                 (&shape).link(|it| &it.next, last.clone());
-                last = js::Nullable::of(shape.clone());
+                last = js::Nullable::of(shape);
             }
             index = js::rounded_integer(index + 1);
         }
