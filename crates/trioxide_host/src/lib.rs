@@ -9,6 +9,15 @@
 //! event loop and Tokio share one thread: when the event loop has nothing to do it lets Tokio run
 //! until something happened.
 
+#![cfg_attr(
+    not(feature = "default"),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "programs get only the modules they need, and what these share"
+    )
+)]
+
 #[cfg(feature = "asymmetric")]
 pub mod asymmetric;
 #[cfg(feature = "async_context")]
