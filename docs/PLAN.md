@@ -1614,7 +1614,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   there and has the same name, or one like `name$1`. JavaScript files need types in comments
   (`@param {string}`); those in which TypeScript finds a value of another type than declared, or a
   `null`, aren't trusted, as nothing says that their authors use strict types. Files that a
-  framework compiles (`.svelte.ts`) aren't used.
+  framework compiles (`.svelte.ts`) aren't used. Variables, fields and results declared as a class with
+  a `#name` hold its instances (or `null` or `undefined`), as in TypeScript programs, if the bundles
+  have the class once, whatever they call it.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a
