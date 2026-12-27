@@ -24,7 +24,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// What an identifier reads, given away if nothing uses its variable afterwards.
-    pub(super) fn given_away(&self, it: &IdentifierReference<'a>, value: Ex) -> Ex {
+    pub(super) fn given_away(&mut self, it: &IdentifierReference<'a>, value: Ex) -> Ex {
         let Kind::Variable(Some(symbol)) = value.kind else {
             return value;
         };
@@ -35,6 +35,7 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return value;
         }
+        self.empty.insert(symbol);
         Ex {
             kind: Kind::Owned,
             ..value

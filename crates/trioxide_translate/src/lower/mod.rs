@@ -1017,6 +1017,8 @@ struct Lowerer<'g, 'a> {
     consumed: Vec<(NodeId, SymbolId)>,
     /// The variables that others have references into, which can't give away what they hold.
     lenders: FxHashSet<SymbolId>,
+    /// The variables that gave away what they held.
+    empty: FxHashSet<SymbolId>,
     /// The array and object literals that may take over what they copy first.
     renewed: Vec<NodeId>,
     body: Body,
@@ -1318,6 +1320,7 @@ pub fn program(
             frame: PROGRAM,
             consumed: Vec::new(),
             lenders: FxHashSet::default(),
+            empty: FxHashSet::default(),
             renewed: Vec::new(),
             body: Body {
                 is_async: module.is_async,

@@ -132,7 +132,24 @@ function kept(): string {
     return `${list.map((it) => `${it.name}:${it.parts.length}`).join()} ${later()} ${list[1] === list[2]}`;
 }
 
-export function main(): void {
+/** A function that waits after it kept something. */
+async function waiting(count: number): Promise<string> {
+    const steps: Item[] = [];
+    for (let index = 0; index < count; index++) {
+        const step: Item = { name: `step ${index}`, parts: [] };
+        if (index % 2) steps.push(step);
+        else await null;
+        step.name === "step 2" && steps.push(step);
+        const other: Item = { name: `other ${index}`, parts: [] };
+        steps.push(other);
+        await null;
+    }
+    const all = { steps };
+    await null;
+    return all.steps.map((it) => it.name).join();
+}
+
+export async function main(): Promise<void> {
     const queue = new Queue<string>();
     queue.push("a").push("b").push("c");
     console.log([...queue.values()].join(), queue.size);
@@ -157,4 +174,5 @@ export function main(): void {
     console.log(lists.join());
     const holes: (number | undefined)[] = [1, , 3];
     console.log(holes.push(4), holes.push(5, 6), 1 in holes, holes.join());
+    console.log(await waiting(4));
 }
