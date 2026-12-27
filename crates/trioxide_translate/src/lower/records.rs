@@ -3,8 +3,8 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    BinaryExpression, CallExpression, Expression, ForInStatement, ObjectExpression,
-    StaticMemberExpression,
+    BinaryExpression, CallExpression, ComputedMemberExpression, Expression, ForInStatement,
+    ObjectExpression, StaticMemberExpression,
 };
 use oxc_syntax::operator::BinaryOperator;
 
@@ -42,12 +42,106 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("&{tag}.or_name({})", super::tag_of("\"undefined\""))
             };
         }
+        self.text_key(&name)
+    }
+
+    /// A name of a property as a reference to a String.
+    fn text_key(&self, name: &Ex) -> String {
         match name.ty {
             Type::String => name.looked_ref(),
             Type::Number => Ex::number_text(&name.code).looked_ref(),
             Type::OptionalString => format!("&{}.name()", name.operand()),
             _ => format!("&{}", name.converted("to_string")),
         }
+    }
+
+    /// `object[name]` for a struct whose fields have several types.
+    pub(super) fn property_by_name(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let (mut of, _) = self.module.analysis.looked_up(it)?;
+        let ty = self.type_by_name(of.of)?;
+        of.is_nullable &= !it.optional;
+        let mut object = self.object_of(&it.object, it.optional);
+        self.keep(&mut object, &[&it.expression]);
+        let name = self.expression(&it.expression);
+        let is_tag = name.tag.is_some();
+        let key = if is_tag {
+            let tag = name.represented_as(Type::Tag);
+            match name.ty {
+                Type::String => tag,
+                _ => format!("{tag}.or_name(js::Tag::of(&crate::TAGS, \"undefined\"))"),
+            }
+        } else {
+            self.text_key(&name)
+        };
+        let reader = self.reader_by_name(of.of, is_tag, ty);
+        let object = object.by_ref();
+        if !of.is_nullable {
+            return Some(returned(ty, format!("{reader}({object}, {key})?")));
+        }
+        let (place, chosen) = (self.temporary("object"), self.temporary("key"));
+        let text = if is_tag {
+            format!("{chosen}.text(&crate::TAGS).name()")
+        } else {
+            chosen.clone()
+        };
+        Some(returned(
+            ty,
+            format!(
+                "{{ let ({place}, {chosen}) = ({object}, {key}); \
+                 if {place}.is_nullish() {{ {place}.reading(&{text}.to_string())?; }} \
+                 {reader}({place}.reading(\"\")?, {chosen})? }}"
+            ),
+        ))
+    }
+
+    /// What a field that such a name chooses evaluates to.
+    fn type_by_name(&self, of: StructId) -> Option<Type> {
+        Some(super::structs::stored(
+            self.structure(of).0.by_name?.or_undefined(),
+        ))
+    }
+
+    /// The path of the function that reads it, given a tag or a reference to a String.
+    fn reader_by_name(&mut self, of: StructId, is_tag: bool, ty: Type) -> String {
+        if let Some(name) = self.by_name.get(&(of, is_tag)) {
+            return name.clone();
+        }
+        let object = Type::Instance(InstanceType {
+            of,
+            is_nullable: false,
+        });
+        let object = Ex {
+            ty: object,
+            ..Ex::reference("object".to_owned())
+        };
+        let mut code = String::new();
+        for (index, field) in self.structure(of).0.fields.iter().enumerate() {
+            let text = quote(&field.name);
+            let test = if is_tag {
+                format!("name == {}", super::tag_of(&text))
+            } else {
+                format!("name.is({text})")
+            };
+            let value = self.field_access(of, index).read(&object);
+            let value = value.represented_as(ty);
+            let _ = write!(code, "if {test} {{ return Ok({value}); }} ");
+        }
+        let (given, text) = if is_tag {
+            ("js::Tag", "&name.text(&crate::TAGS).name()")
+        } else {
+            ("&js::JsString", "name")
+        };
+        let name = self.item_names.unique("property_by_name".to_owned());
+        let (kind, result) = (self.representation(object.ty), self.representation(ty));
+        let _ = writeln!(
+            self.items,
+            "\n#[inline]\nfn {name}(object: &{kind}, name: {given}) -> js::Completion<{result}> {{ \
+             {code} js::missing({text})?; Ok({}) }}",
+            super::undefined(ty)
+        );
+        let name = format!("self::{name}");
+        self.by_name.insert((of, is_tag), name.clone());
+        name
     }
 
     /// The same for a name that is in the program.

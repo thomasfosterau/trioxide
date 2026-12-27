@@ -10,6 +10,9 @@
 //!
 //! `Object.is(a, b)` is `a === b` unless both can be numbers, which TypeScript knows. A call could
 //! do anything with the objects that it gets.
+//!
+//! `[...(sets.get(name) ?? [])]` goes through a `Set` or an array, which are two kinds of objects.
+//! Nothing sees which of them it is if it is empty, so that can be `new Set()`.
 
 use oxc_ast::{
     AstKind,
@@ -112,6 +115,94 @@ pub(crate) fn declare_comparisons(
             .collect()
     };
     changed(modules, is_affected, edits)
+}
+
+/// The same where a `Set` or `Map` or else an empty array is spread.
+pub(crate) fn declare_empties(
+    oracle: &mut dyn TypeOracle,
+    modules: &[Module],
+) -> Vec<(usize, String)> {
+    let is_affected = |it: &Module| {
+        it.source_type.is_typescript()
+            && it.source.contains("...")
+            && (it.source.contains("?? []") || it.source.contains("|| []"))
+    };
+    let edits = |module: &Module| {
+        let empties: Vec<(Span, Span)> = read(module, |semantic, _| {
+            let is_hidden = |name: &str| {
+                let mut names = semantic.scoping().symbol_names();
+                names.any(|it| it == name)
+            };
+            if is_hidden("Set") || is_hidden("Map") {
+                return Vec::new();
+            }
+            let nodes = semantic.nodes().iter();
+            nodes
+                .filter_map(|node| match node.kind() {
+                    AstKind::SpreadElement(it) => spread_or_nothing(&it.argument),
+                    _ => None,
+                })
+                .collect()
+        });
+        empties
+            .into_iter()
+            .filter_map(|(from, empty)| {
+                let class = collection(&oracle.type_string_at(module.id, from)?)?;
+                let parameters = if class == "Map" {
+                    "never, never"
+                } else {
+                    "never"
+                };
+                Some(Edit {
+                    span: empty,
+                    text: format!("new {class}<{parameters}>()"),
+                })
+            })
+            .collect()
+    };
+    changed(modules, is_affected, edits)
+}
+
+/// The two parts of `from ?? []`.
+fn spread_or_nothing(it: &Expression<'_>) -> Option<(Span, Span)> {
+    let Expression::LogicalExpression(either) = it.get_inner_expression() else {
+        return None;
+    };
+    let is_or = matches!(
+        either.operator,
+        LogicalOperator::Coalesce | LogicalOperator::Or
+    );
+    match &either.right {
+        Expression::ArrayExpression(empty) if is_or && empty.elements.is_empty() => {
+            Some((either.left.span(), empty.span))
+        }
+        _ => None,
+    }
+}
+
+/// `Set` or `Map`, if a type is only that, `null` and `undefined`.
+fn collection(ty: &str) -> Option<&'static str> {
+    let ends = [" | undefined", " | null"];
+    let mut ty = ty;
+    while let Some(rest) = ends.iter().find_map(|it| ty.strip_suffix(it)) {
+        ty = rest;
+    }
+    let classes = [
+        ("Set<", "Set"),
+        ("ReadonlySet<", "Set"),
+        ("Map<", "Map"),
+        ("ReadonlyMap<", "Map"),
+    ];
+    let mut classes = classes.into_iter();
+    let (rest, class) = classes.find_map(|(start, it)| Some((ty.strip_prefix(start)?, it)))?;
+    let mut depth = 1;
+    let end = rest.char_indices().find(|(at, it)| {
+        // `=>` closes nothing.
+        let is_arrow = *it == '>' && rest[..*at].ends_with('=');
+        depth += i32::from(*it == '<') - i32::from(*it == '>' && !is_arrow);
+        depth == 0
+    });
+    (end?.0 + 1 == rest.len()).then_some(class)
 }
 
 fn changed(

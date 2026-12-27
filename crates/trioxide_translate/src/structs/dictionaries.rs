@@ -14,7 +14,7 @@ use oxc_ast_visit::{Visit as _, walk};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use super::{
-    Form, Given, Items, Key, Literals, Part, Primitive, Property, Slot, Ty, Walker,
+    Form, Given, Items, Key, Kinds, Literals, Part, Primitive, Property, Slot, Ty, Walker,
     dictionary_writes::Dictionaries, is_inherited, parts,
 };
 use crate::globals::Pattern;
@@ -445,11 +445,88 @@ impl<'a> Walker<'_, '_, 'a> {
             && self.form(kind) == Form::Object
             && self.is_name(name)
         {
+            self.enumerated.insert(kind);
             self.by_calculated_name
                 .entry(kind)
                 .or_default()
                 .add(written.unwrap_or_default());
         }
+    }
+
+    /// The same for a property that is only read.
+    pub(super) fn note_read_name(&mut self, it: &ComputedMemberExpression<'a>) {
+        let kind = self.ty(&it.object).only();
+        let is_new = kind.is_some_and(|kind| !self.enumerated.contains(&kind));
+        self.note_name(&it.object, &it.expression, self.dictionary(it));
+        if let Some(kind) = kind.filter(|_| is_new) {
+            self.enumerated.remove(&kind);
+        }
+        if !self.ty(&it.expression).is_text() {
+            self.named_freely.extend(kind);
+        }
+    }
+
+    /// Whether the program reads properties of a kind of object by names that it calculates, and
+    /// these are no dictionaries.
+    pub(super) fn is_looked_up(&self, kind: usize) -> bool {
+        let literals = &self.literals.looked_up;
+        !literals.is_empty()
+            && self.form(kind) == Form::Object
+            && !self.is_opened(kind)
+            && !self.is_split(kind)
+            && {
+                let mut own = self.literals_of(kind).into_iter();
+                own.all(|literal| literals.contains(&literal))
+            }
+    }
+
+    /// The kind of such an object that `object[name]` reads a property of.
+    pub(super) fn looked_up(&self, it: &ComputedMemberExpression<'a>) -> Option<usize> {
+        if self.literals.looked_up.is_empty() {
+            return None;
+        }
+        let kind = self.ty(&it.object).only()?;
+        let is_known = self.is_looked_up(kind) && self.is_name(&it.expression);
+        is_known.then_some(kind)
+    }
+
+    /// Goes through such an expression, and returns whether it is one.
+    pub(super) fn walk_looked_up(&mut self, it: &ComputedMemberExpression<'a>) -> bool {
+        let Some(kind) = self.looked_up(it) else {
+            return false;
+        };
+        self.walk(&it.object);
+        self.visit_expression(&it.expression);
+        for name in self.names(kind).unwrap_or_default() {
+            let ty = self.slot(Slot::Field(self.kind(kind), name));
+            self.join(Slot::Element(self.kind(kind)), ty);
+            self.check_fits(ty, Slot::Element(self.kind(kind)), true);
+        }
+        self.join(Slot::Element(self.kind(kind)), Ty::UNDEFINED);
+        true
+    }
+
+    /// Whether objects are better structs than dictionaries if the program reads properties by
+    /// names that it calculates: if the properties have several types, as those of a dictionary have
+    /// one.
+    fn has_several_types(&self, kind: usize) -> bool {
+        let names = self.names(kind).unwrap_or_default();
+        if names.is_empty() || names.len() > MAX_PLACES {
+            return false;
+        }
+        // A table of functions or classes says nothing about its own uses if they are fields.
+        let is_code = |ty: &Ty| {
+            ty.others.has(Kinds::UNKNOWN)
+                || ty.class.is_some_and(|it| self.form(it) == Form::Function)
+        };
+        let own = self.literals_of(kind);
+        let mut held = own.iter().filter_map(|it| self.held.get(it)).flatten();
+        if held.any(is_code) {
+            return false;
+        }
+        let types = names.iter().map(|name| self.slot(Slot::Field(kind, *name)));
+        let ty = types.fold(Ty::default(), Ty::join);
+        ty != Ty::default() && ty.only().is_none() && ty.primitive().is_none()
     }
 
     /// Has the objects be dictionaries of which something calculates the names of properties. If the
@@ -458,6 +535,18 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn turn_named(&mut self) {
         for (kind, dictionaries) in std::mem::take(&mut self.by_calculated_name) {
             let own = self.literals_of(kind);
+            let is_struct = !self.enumerated.contains(&kind)
+                && !self.is_split(kind)
+                // Those can have properties that the program doesn't declare.
+                && (!self.named_freely.contains(&kind)
+                    || !self.parsed.iter().any(|it| self.kind(*it) == kind))
+                && !own.iter().any(|it| self.literals.looked_up.contains(it))
+                && self.has_several_types(kind);
+            if is_struct {
+                self.has_dropped = true;
+                self.looked_up.extend(own);
+                continue;
+            }
             let named: Vec<usize> = own
                 .iter()
                 .copied()
@@ -901,6 +990,7 @@ impl<'a> Walker<'_, '_, 'a> {
             self.join(Slot::Variable((self.module, symbol)), name);
         }
         if record.is_none() {
+            self.enumerated.extend(self.ty(&it.right).class);
             self.guarded(|this| walk::walk_for_in_statement(this, it));
             return true;
         }

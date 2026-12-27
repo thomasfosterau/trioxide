@@ -1085,6 +1085,9 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return Some(self.field_of(it.node_id.get(), &it.object, it.optional, field));
         }
+        if let Some(value) = self.property_by_name(it) {
+            return Some(value);
+        }
         let (object, access) = self.element_access(it)?;
         if self.module.analysis.unchanged.contains(&it.node_id.get())
             && let Some(element) = access.lend(&object)

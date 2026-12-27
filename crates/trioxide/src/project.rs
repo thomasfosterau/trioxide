@@ -641,6 +641,10 @@ impl Project {
         if self.replace_sources(loops) {
             self.analyse();
         }
+        let empties = plainer::declare_empties(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(empties) {
+            self.analyse();
+        }
         let same = plainer::declare_comparisons(&mut *self.oracle, self.graph.modules());
         if self.replace_sources(same) {
             self.analyse();

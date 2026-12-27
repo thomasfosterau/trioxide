@@ -45,8 +45,12 @@ fn is_inherited(name: &JsString) -> bool {
 
 /// A property that isn't one of the object's own. Those that it inherits aren't of the type that
 /// the program gives its properties.
+///
+/// # Errors
+///
+/// Throws a `TypeError` for the name of a property that every object inherits.
 #[cold]
-fn missing(name: &JsString) -> Completion<()> {
+pub fn missing(name: &JsString) -> Completion<()> {
     if is_inherited(name) {
         return Err(error::type_error(&format!(
             "Every object inherits a property '{name}', which isn't of the type that this object's properties have"

@@ -523,6 +523,16 @@ fn objects_compared_by_key() {
     snapshot(&dir, "generated", source);
 }
 
+/// Properties whose names the program chooses are fields of structs, if it only reads them.
+#[test]
+fn properties_by_name() {
+    let dir = repo().join("tests/native/fixtures/properties-by-name");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let mut modules = program.modules.iter();
+    let (_, source) = modules.find(|it| it.0.contains("input")).unwrap();
+    snapshot(&dir, "generated", source);
+}
+
 #[test]
 fn unsupported_programs() {
     let dir = repo().join("tests/native/unsupported-language");

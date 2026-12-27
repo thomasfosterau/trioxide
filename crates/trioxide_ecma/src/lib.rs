@@ -246,6 +246,7 @@ pub use self::{
         when_settled,
     },
     realm::{Realm, define_library_global, hide_globals, host_global},
+    record::missing,
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
     },

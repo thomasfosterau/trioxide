@@ -1071,6 +1071,9 @@ struct Lowerer<'g, 'a> {
     items: String,
     /// The code for each regular expression among them, and its flags: what the macros take.
     regexps: FxHashMap<(String, String), String>,
+    /// The functions among them that read properties of structs by names that the program
+    /// calculates, by whether they get tags.
+    by_name: FxHashMap<(crate::structs::StructId, bool), String>,
     /// The variables that are constants among them.
     constants: FxHashSet<SymbolId>,
     /// What the promises are for that constants [hold](crate::analysis::Analysis::held).
@@ -1377,6 +1380,7 @@ pub fn program(
             next_id: 0,
             items: String::new(),
             regexps: FxHashMap::default(),
+            by_name: FxHashMap::default(),
             constants: FxHashSet::default(),
             tasks: FxHashMap::default(),
             item_names,
