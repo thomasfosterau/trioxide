@@ -214,9 +214,9 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        Deferred, ErrorKind, WeakReference, async_iterator_prototype, coded_error, describe,
-        dom_exception, error_object, freeze, iterator_prototype, native_class, native_method,
-        prototype_for, set_error_code, shared_symbol,
+        Deferred, ErrorKind, WeakReference, WeakValues, async_iterator_prototype, coded_error,
+        create_proxy, describe, dom_exception, error_object, freeze, iterator_prototype,
+        native_class, native_method, prototype_for, set_error_code, shared_symbol,
     },
     list::{
         Elements, List, ListIteration, ListKey, ListPart, ListView, Local, OptionalBigInt,
@@ -257,7 +257,7 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    task::{Element, Group, Promised, Reports, Results, Task, Tasks},
+    task::{Derive, Element, Group, Pass, Promised, Reports, Results, Task, Tasks},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
         concatenation_is, concatenation_length, grow, grow_value, into_string, is_concatenation,

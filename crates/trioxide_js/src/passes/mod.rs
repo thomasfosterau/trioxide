@@ -172,7 +172,7 @@ pub fn default_groups(is_native: bool) -> Vec<PassGroup> {
                 // pipelines still find their callbacks in the calls closure-hoist would lift.
                 Box::new(Licm),
                 Box::new(HiddenClass),
-                Box::new(ForOf),
+                Box::new(ForOf { is_native }),
                 Box::new(Pipelines { is_native }),
                 Box::new(PartialEval),
                 Box::new(Scalar),

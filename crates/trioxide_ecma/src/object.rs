@@ -847,7 +847,7 @@ impl Object {
     }
 
     /// The object's address, unique while it lives.
-    pub(crate) fn address(&self) -> usize {
+    pub fn address(&self) -> usize {
         Rc::as_ptr(&self.0).addr()
     }
 

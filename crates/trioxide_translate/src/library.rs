@@ -1,9 +1,7 @@
-//! Node's own modules: JavaScript in `trioxide_host/lib`, translated with the programs that
-//! import them.
+//! Node's own modules, which are Rust in `trioxide_host`. Here is what each exports.
 //!
-//! As in Node many are written in the language itself, over a few functions in Rust. They import
-//! those from `native:<module>`, which is a module of the `trioxide_host` crate; programs can't.
-//! Others are all Rust: of those there is only a list of what they export here.
+//! The rest of the translator sees a module like the program's own, a few lines of JavaScript that
+//! get the exports from `native:<module>`. Only the library can import those; programs can't.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -22,27 +20,21 @@ use crate::{
 };
 
 macro_rules! sources {
-    ($($name:literal $($typed:ident)? $(= $native:ident::$make:ident [$($export:ident)*])?),* $(,)?) => {
+    ($($name:literal = $native:ident::$make:ident [$($export:ident)*]),* $(,)?) => {
         &[$((
             $name,
             concat!("node:", $name),
-            sources!(@file $name $($typed)? $($native::$make $($export)*)?),
+            sources!(@source $native::$make $($export)*),
         )),*]
     };
-    // One that is all Rust. `make` returns its default export, whose members are the others.
-    (@file $name:literal $native:ident::$make:ident $($export:ident)*) => {
+    // `make` returns its default export, whose members are the others.
+    (@source $native:ident::$make:ident $($export:ident)*) => {
         concat!(
             "import { ", stringify!($make), " as $make } from 'native:", stringify!($native), "';\n",
             "const $own = $make();\n",
             "export default $own;\n",
             "export const { ", $(stringify!($export), ", ",)* "} = $own;\n",
         )
-    };
-    (@file $name:literal) => {
-        include_str!(concat!("../../trioxide_host/lib/", $name, ".js"))
-    };
-    (@file $name:literal ts) => {
-        include_str!(concat!("../../trioxide_host/lib/", $name, ".ts"))
     };
 }
 
@@ -142,7 +134,7 @@ const MODULES: &[Source] = sources![
         Network NetworkResources Session close console open url waitForDebugger
     ],
     "internal/async_hooks" = async_hooks::hooks [],
-    "internal/blob" = blob::exports [Blob File blobOf createBlob],
+    "internal/blob" = blob::exports [Blob File],
     "internal/blocklist" = blocklist::exports [BlockList SocketAddress],
     "internal/broadcast" = broadcast::exports [BroadcastChannel],
     "internal/commonjs" = commonjs::exports [define enter evaluate link pick],
@@ -176,10 +168,6 @@ const MODULES: &[Source] = sources![
     ],
     "internal/events/async_resource" = async_resource::exports [],
     "internal/fetch" = fetch::exports [],
-    "internal/fetch/bridge" = fetch::bridge_exports [
-        FormData Headers Request Response createHeaders createRequest createResponse headerPairs
-        isFormData replaceHeaders requestState responseState setExtension takeBody
-    ],
     "internal/fetch/fetch" = fetch_client::exports [],
     "internal/file_url" = file_url::exports [checkFileUrl isUrl pathOf],
     "internal/fs/blob" = fs_blob::exports [],
@@ -240,14 +228,14 @@ const MODULES: &[Source] = sources![
     "internal/websocket" = websocket::exports [],
     "internal/websocket/events" = web_events::exports [],
     "internal/worker/stdio" = worker_stdio::exports [],
-    "internal/workers/bases",
-    "internal/workers/bridge",
-    "internal/workers/crypto",
-    "internal/workers/entry",
-    "internal/workers/fetch",
-    "internal/workers/globals",
-    "internal/workers/module",
-    "internal/workers/process",
+    "internal/workers/crypto" = workers::crypto [],
+    "internal/workers/entry" = workers::entry [start],
+    "internal/workers/fetch" = workers::fetch [],
+    "internal/workers/globals" = workers::globals [],
+    "internal/workers/module" = workers::module [
+        DurableObject RpcStub RpcTarget WorkerEntrypoint WorkflowEntrypoint env exports waitUntil
+    ],
+    "internal/workers/process" = workers::process [],
     "module" = module::exports [
         Module SourceMap _cache _extensions _load _nodeModulePaths _resolveFilename _resolveLookupPaths builtinModules constants createRequire enableCompileCache findPackageJSON findSourceMap flushCompileCache getCompileCacheDir getSourceMapsSupport globalPaths isBuiltin wrap wrapper
     ],
@@ -411,11 +399,11 @@ const NEEDED: &[(&str, &str)] = &[
     ("domain", "process"),
     ("internal/broadcast", "internal/websocket/events"),
     ("internal/fetch", "internal/blob"),
-    ("internal/fetch/bridge", "internal/blob"),
     ("internal/fetch/fetch", "internal/blob"),
     ("internal/messaging", "internal/websocket/events"),
     ("internal/websocket", "internal/blob"),
     ("internal/websocket", "internal/websocket/events"),
+    ("internal/workers/entry", "internal/blob"),
     ("test", "internal/fs/streams"),
     ("test", "process"),
     ("test/reporters", "process"),

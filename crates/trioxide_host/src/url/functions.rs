@@ -34,6 +34,12 @@ pub(crate) fn url_class() -> Completion {
     crate::common::get(&exports_object()?.into(), "URL")
 }
 
+/// The class `URLSearchParams`.
+#[cfg(feature = "workers")]
+pub(crate) fn params_class() -> Completion {
+    crate::common::get(&exports_object()?.into(), "URLSearchParams")
+}
+
 /// `format(urlObject, options)`.
 fn format(call: &Call<'_>) -> Completion {
     let value = call.borrowed(0);

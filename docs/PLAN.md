@@ -1516,8 +1516,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   Promises that programs keep in variables, fields, lists and `Map`s, or that several `return`s give,
   are of a kind, as what object literals make is (`structs/promised.rs`, `Form::Promise`). If the
   program only awaits and compares those of a kind, also with `Promise.all(list)`, then each is a
-  `js::Promised<T>`, the same as a task but shared. `Promise.resolve(value)` makes one too. Anything
-  else, such as `.then(…)`, gives the kind up, and its promises are objects.
+  `js::Promised<T>`, the same as a task but shared. `Promise.resolve(value)` makes one too.
+  `promise.then(…)`, `catch(…)` and `finally(…)` of such a promise return one of a kind of its own, for
+  what the functions return (`structs/deriving.rs`, `lower/deriving.rs`, `Task::derive`). The functions
+  are of a kind too, or any value: then the promise that the call returns is for any value.
+  Anything else gives the kind up, and its promises are objects.
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - The function in `new Promise((resolve, reject) => …)` is a Rust closure (`js::promise_with`,
@@ -1622,7 +1625,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `Record<string, string>` that has a Number. `trioxide` writes that into the key
   (`errors[trioxide$writes("2", field)]`, `calculated_names.rs`), and `trioxide_translate` takes it out again
   (`structs/dictionary_writes.rs`). An `as` right before the brackets isn't trusted.
-- Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
+- Modules of the library that are JavaScript, of which there are none now, can declare types too, as TypeScript
   (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
   variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or
   `undefined` or `null`, and throws a `TypeError` otherwise (`trioxide_translate`'s
@@ -1695,18 +1698,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
-- Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
+- Node's modules are Rust, in `trioxide_host`: `node:assert`,
   `async_hooks`, `buffer`, `child_process`, `cluster`, `console`, `constants`, `crypto`, `dgram`, `diagnostics_channel`,
   `dns`, `domain`, `events`, `fs` (`watch` is
   only for Linux), `http`, `http2`, `https`, `inspector` (nothing can debug a compiled program, which this says), `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
   `sea`, `stream`, `string_decoder`, `sys`, `test`, `timers`, `tls`, `trace_events`, `tty`, `url`, `util`, `v8`, `worker_threads` and `zlib`, and only
-  those a program reaches are translated and linked with it.
+  those a program reaches are compiled with it: each needs a cargo feature. `library.rs` in
+  `trioxide_translate` lists what each exports.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
   `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`) or,
   for the client of `node:http`, either side of `node:https` and parts of `node:tls`, `node:util` and `node:zlib`, takes one of its exports
-  (`OPTIONAL_EXPORTS`), and throws an error that says so otherwise. They import the few functions
-  that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
-  module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,
+  (`OPTIONAL_EXPORTS`), and throws an error that says so otherwise. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,
   `Response` and the like, `WebSocket`, `MessageChannel`, `BroadcastChannel`, `navigator`, and the
   classes of `node:stream/web` are globals whose use imports their module.
 - A module that a program starts as a process of its own (`fork('./child.js')`,
@@ -1755,18 +1757,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_translate`'s `target.rs`). `native` is this machine. `workers` is Cloudflare Workers.
   A target decides how the program starts, who runs its event loop, which globals come from
   outside, and the environment, unless the options have one (`workers` for Workers).
-  It can also put a module in JavaScript in the place of one of `trioxide_host`'s, so that Workers have
+  It can also put a module in the place of one of `trioxide_host`'s, so that Workers have
   the same `node:process` and `node:util`, and only what those ask the system differs.
 - For Workers the output isn't a binary but a cargo project for `workers-rs`
   (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
   modules when an isolate starts. The program's graph starts with a module that isn't on disk and
-  passes the entry's exports to `lib/internal/workers/entry.js`. `src/index.js`, which has their names,
+  passes the entry's exports to `trioxide_host`'s `workers/modules.rs`. `src/index.js`, which has their names,
   waits for the evaluation and exports to workerd what that makes of them: an object with a function
   for each handler, or a class. The engine around the module runs the event loop
   (`trioxide_ecma::Embedder`): each call into the program runs until nothing but timers and the
   engine's promises are left, and each timer is one of the engine's, so that workerd knows which
   request it belongs to.
-- The program's objects aren't the engine's. `lib/internal/workers/bridge.js` copies what passes
+- The program's objects aren't the engine's. `trioxide_host`'s `workers/` copies what passes
   between them as `structuredClone` would, and makes requests, responses and streams anew, without
   their data passing through the program if it doesn't look at it. Everything else, such as bindings,
   is a proxy, the same one each time, so none needs code of its own. A class that the program
@@ -1775,7 +1777,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   methods and accessors are those of the program's class and all that it extends, and call an
   instance of the program's. `fetch`, `caches`, `crypto`, `HTMLRewriter`,
   `WebSocket`, `FixedLengthStream` and `navigator` are the engine's too. Missing are imports from `cloudflare:` other
-  than those of `cloudflare:workers` in `lib/internal/workers/module.js`, BYOB readers of the
+  than those of `cloudflare:workers` in `workers/modules.rs`, BYOB readers of the
   engine's streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
   processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
 - Web streams (`trioxide_host/src/web_streams`) follow the Streams Standard's abstract
@@ -1818,7 +1820,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   type `gc`, `dns` and `http2`.
 - `node:http2` has its protocol in Rust (`trioxide_host`'s `http2/`): frames, HPACK, the state of
   streams and windows, and what a message may be. It knows no sockets and calls nothing: it's given
-  bytes and has a queue of events and output that `lib/internal/http2/handles.js` takes, which does what
+  bytes and has a queue of events and output that `http2/session.rs` takes, which does what
   `node_http2.cc` does in Node. The classes above it are written as Node's are, and so is the order of
   frames, which programs that count on it would notice. Missing are diagnostics channels and
   counting memory for `maxSessionMemory`.

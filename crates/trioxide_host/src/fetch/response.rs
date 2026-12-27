@@ -153,7 +153,7 @@ fn make_class() -> Class {
     class.tagged(NAME)
 }
 
-pub(super) fn class() -> Object {
+pub(crate) fn class() -> Object {
     CLASS.with(|it| it.constructor.clone())
 }
 
@@ -352,13 +352,13 @@ fn clone(call: &Call<'_>) -> Completion {
 
 /// `setExtension(callback)`.
 #[cfg(feature = "workers")]
-pub(super) fn set_extension(callback: Value) {
+pub(crate) fn set_extension(callback: Value) {
     let _old = EXTEND.replace(Some(callback));
 }
 
 /// A response that the target made, with what it says of its own.
 #[cfg(feature = "workers")]
-pub(super) fn create_extended(reply: Reply, body: Option<Body>, extension: Value) -> Value {
+pub(crate) fn create_extended(reply: Reply, body: Option<Body>, extension: Value) -> Value {
     let own = create(reply, true, body);
     own.start_link_value(|it| &it.extension, extension);
     js::face(&own).into()
@@ -366,11 +366,11 @@ pub(super) fn create_extended(reply: Reply, body: Option<Body>, extension: Value
 
 #[cfg(feature = "workers")]
 impl Response {
-    pub(super) fn reply(&self) -> &Reply {
+    pub(crate) fn reply(&self) -> &Reply {
         &self.reply
     }
 
-    pub(super) fn extension(&self) -> Value {
+    pub(crate) fn extension(&self) -> Value {
         self.extension.get()
     }
 }
