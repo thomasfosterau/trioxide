@@ -12,7 +12,6 @@ use crate::{
     errors::check_function,
     functions::closure,
     net::normalize,
-    optional,
     streams::emit,
 };
 
@@ -98,12 +97,11 @@ pub(crate) fn is_usual_check(check: &Value) -> Completion<bool> {
     if check.is_undefined() {
         return Ok(true);
     }
-    let part = optional::part(&js::text!("certificates"));
-    if part.is_undefined() {
-        return Ok(false);
-    }
-    let library = get!(&part, "checkServerIdentity");
-    Ok(js::is_strictly_equal(&library, check))
+    #[cfg(feature = "tls_certificates")]
+    let is_library = js::is_strictly_equal(&super::certificates::identity_check()?, check);
+    #[cfg(not(feature = "tls_certificates"))]
+    let is_library = false;
+    Ok(is_library)
 }
 
 /// Whether the environment says that certificates needn't be good.

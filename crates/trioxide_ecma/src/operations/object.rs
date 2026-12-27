@@ -734,6 +734,19 @@ impl<'v> Push<'v> {
     }
 }
 
+/// `value.push(argument)`, where nothing could notice that the argument is there before the method
+/// is looked up: [`Push::of`] and [`Push::call`] in one. `source` is as for [`call_method`].
+#[inline(never)]
+pub fn push(value: &Value, site: &'static Site, argument: Value, source: &&str) -> Completion {
+    if let Value::Object(object) = value
+        && object.as_array().is_some()
+        && object.has_only_inherited(&intrinsics().array_prototype)
+    {
+        return push_value(object, argument);
+    }
+    call_method(value, site, only(&argument), source)
+}
+
 /// `value.pop()`, where `site` is the access to the method.
 pub fn pop(value: &Value, site: &'static Site, source: &str) -> Completion {
     if let Value::Object(object) = value
@@ -746,6 +759,7 @@ pub fn pop(value: &Value, site: &'static Site, source: &str) -> Completion {
     Method::member(value, site)?.call(&[], source)
 }
 
+#[inline]
 fn push_value(object: &Object, value: Value) -> Completion {
     if let Some(array) = object.as_array()
         && array.length_writable.get()

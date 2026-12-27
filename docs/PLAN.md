@@ -1781,15 +1781,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   than those of `cloudflare:workers` in `lib/internal/workers/module.js`, BYOB readers of the
   engine's streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
   processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
-- Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
+- Web streams (`trioxide_host/src/web_streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
-  `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.
-- `fetch` (`lib/internal/fetch/fetch.js`) has its own small HTTP/1.1 client over the same sockets
-  (`client.js`). As undici it keeps connections open for the next request, sends the same headers
+  `FormData` (`trioxide_host/src/fetch`) follow the Fetch Standard, with undici's messages.
+- `fetch` (`fetch_client`) has its own small HTTP/1.1 client over the same sockets
+  (`connection.rs`). As undici it keeps connections open for the next request, sends the same headers
   in the same order, follows redirects and decodes `gzip`, `deflate` and `br`. It has no cookies,
   cache or CORS, as in Node. TLS is rustls with Mozilla's certificate authorities and those of
   `NODE_EXTRA_CA_CERTS`. HTTP/2 and proxies aren't supported, as by default in Node.
-- `WebSocket` (`lib/internal/websocket.js`) is a client over `node:net` and `node:tls` that behaves as
+- `WebSocket` (`trioxide_host/src/websocket`) is a client over `node:net` and `node:tls` that behaves as
   undici's, down to its messages and limits. Rust makes and masks its frames, and decompresses
   messages; it doesn't compress its own, as undici. There are no servers, as in Node.
 - Message ports (`trioxide_host`'s `messaging.rs`) and `BroadcastChannel` clone what is sent at once and
@@ -1883,12 +1883,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   data and the mask of PSS, where keys can ask for two, so `pss.rs` encodes that itself. Missing are
   RSA keys below 1024 or above 8192 bits, and ciphers for keys other than AES in CBC mode. `crypto.subtle` says that it doesn't know the algorithms
   that are missing. `X509Certificate` has its own reader of DER (`x509.rs`).
-- `node:tls` (`lib/internal/tls`) is a `net.Socket` whose data goes through a filter in Rust, which is
+- `node:tls` (`trioxide_host/src/tls`) is a `net.Socket` whose data goes through a filter in Rust, which is
   rustls: it takes what arrived and what the program sends, and returns what to send and what the
   program gets. So it works over any stream. A certificate that is wrong doesn't end the handshake:
   JavaScript decides, as in Node. Callbacks that choose certificates or protocols run between the
-  client's first message and the rest. `pfx` is read in
-  JavaScript, if it's encrypted with AES. rustls doesn't write sessions down, so the program gets a
+  client's first message and the rest. `pfx` is read
+  (`tls/pfx.rs`) if it's encrypted with AES. rustls doesn't write sessions down, so the program gets a
   random name for one that `tls/sessions.rs` keeps, and it's only resumed by a connection that trusts
   and shows the same. Missing are TLS below 1.2, pre-shared keys, OCSP, renegotiation, and
   `setServername`; options that change whom a connection trusts and aren't there throw.

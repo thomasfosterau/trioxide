@@ -3169,8 +3169,12 @@ impl<'s, 'a> Draft<'s, 'a> {
                 variable.storage = Storage::Shared;
             }
             let flags = scoping.symbol_flags(*symbol);
+            let declaration = scoping.symbol_declaration(*symbol);
+            // The name of a function expression in itself has its value from the start.
+            let is_own_name = matches!(collector.nodes.kind(declaration), AstKind::Function(it)
+                if it.is_expression());
             // `var`s start as `undefined`, and functions and classes can use themselves.
-            let is_declared_once = !flags.is_function()
+            let is_declared_once = (is_own_name || !flags.is_function())
                 && !flags.intersects(SymbolFlags::Class)
                 && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
                     || flags.intersects(SymbolFlags::CatchVariable)
@@ -6320,6 +6324,11 @@ impl Analysis {
             (_, Some((_, element))) if matches!(it.id, BindingPattern::ArrayPattern(_)) => {
                 element.or_undefined()
             }
+            _ if !structs::is_inherited(taken.name)
+                && let Some((_, ty)) = self.record(init) =>
+            {
+                ty.or_undefined()
+            }
             _ => return self.type_of_getter(taken.node).unwrap_or(Type::Any),
         };
         match taken.default {
@@ -6473,7 +6482,8 @@ fn is_always_initialised(
     });
     match parents.next() {
         Some(AstKind::Program(_) | AstKind::FunctionBody(_)) => true,
-        Some(AstKind::ForStatement(_)) => matches!(
+        // Not `for (…) var last = …;`, whose body may never run.
+        Some(AstKind::ForStatement(it)) if it.body.node_id() != nodes.parent_id(*node) => matches!(
             parents.next(),
             Some(AstKind::Program(_) | AstKind::FunctionBody(_))
         ),

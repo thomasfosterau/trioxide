@@ -80,7 +80,13 @@ fn render_direct(node: &js::Mixed<Object>) -> js::Completion<js::JsString> {
         let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
             let child = value;
-            js::append(&mut out, &[js::Part::text(&self::render_direct(child)?)])?;
+            js::append_written(
+                &mut out,
+                |joined_text| {
+                    self::render_direct_into(child, joined_text)?;
+                    Ok(())
+                },
+            )?;
         }
     }
     return Ok(
@@ -100,6 +106,65 @@ fn render_direct(node: &js::Mixed<Object>) -> js::Completion<js::JsString> {
             ],
         )?,
     );
+}
+fn render_direct_into(
+    node: &js::Mixed<Object>,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let text_start = joined_text.mark();
+    if node.is_text() {
+        return Ok({
+            joined_text.cut(text_start);
+            joined_text.concat(&[js::Part::text(node.known_text())]);
+        });
+    }
+    if node.is_number() {
+        return Ok({
+            joined_text.cut(text_start);
+            joined_text.concat(&[js::Part::number(node.known_number())]);
+        });
+    }
+    joined_text.cut(text_start);
+    joined_text
+        .concat(
+            &[
+                js::Part::ascii("<"),
+                js::Part::text(
+                    &node
+                        .nullable()
+                        .reading("tag")?
+                        .tag
+                        .text(&crate::TAGS)
+                        .known_string(),
+                ),
+                js::Part::ascii(">"),
+            ],
+        );
+    {
+        let list = (&*node.nullable().reading("children")?.children).clone();
+        let mut iterator = list.lend();
+        while let Some(value) = iterator.next() {
+            let child = value;
+            self::render_direct_into(child, joined_text)?;
+        }
+    }
+    joined_text
+        .concat(
+            &[
+                js::Part::ascii("</"),
+                js::Part::text(
+                    &node
+                        .nullable()
+                        .reading("tag")?
+                        .tag
+                        .text(&crate::TAGS)
+                        .known_string(),
+                ),
+                js::Part::ascii(">"),
+            ],
+        );
+    return Ok(());
 }
 /// Creates the module's functions.
 pub fn instantiate() {}

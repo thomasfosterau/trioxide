@@ -4,14 +4,15 @@ use trioxide_ecma::{self as js, Attributes, Call, Completion, Object, Value};
 
 use super::{
     connect::connect,
-    options::{self, DEFAULT_CIPHERS, SUITES, is_view, show_held, unsupported},
+    options::{self, DEFAULT_CIPHERS, SUITES, is_view, unsupported},
     socket::classes,
 };
+#[cfg(feature = "roots")]
+use crate::roots;
 use crate::{
-    access::{call, get, put},
+    access::put,
     buffer,
     errors::{check_string, invalid_value},
-    optional,
 };
 
 fn ciphers() -> Value {
@@ -29,19 +30,27 @@ fn certificates(call: &Call<'_>) -> Completion {
         Value::Undefined => "default".to_owned(),
         kind => check_string(kind, "type")?.to_string(),
     };
-    let roots = optional::required_part(&js::text!("rootCertificates"), "tls.rootCertificates")?;
-    let extra = || Ok(call!(&roots, "extra"));
-    match &*kind {
-        "default" => {
-            let mut all = js::create_list_from_array_like(&get!(&roots, "bundled"))?;
-            all.extend(js::create_list_from_array_like(&extra()?)?);
-            let object = js::host_global_at(js::site!("Object"))?;
-            Ok(call!(&object, "freeze", js::create_array_from_list(all)))
-        }
-        "bundled" => Ok(get!(&roots, "bundled")),
-        "extra" => extra(),
-        "system" => Err(unsupported("tls.getCACertificates('system')")),
-        _ => Err(invalid_value("type", call.borrowed(0), "is invalid")),
+    #[cfg(feature = "roots")]
+    let of_kind = |kind: &str| {
+        Ok(match kind {
+            "default" => {
+                let mut all = js::create_list_from_array_like(&roots::bundled()?.into())?;
+                all.extend(js::create_list_from_array_like(&roots::extra()?.into())?);
+                let all = js::create_array_from_list(all);
+                js::freeze(&all)?;
+                Some(all.into())
+            }
+            "bundled" => Some(roots::bundled()?.into()),
+            "extra" => Some(roots::extra()?.into()),
+            _ => None,
+        })
+    };
+    #[cfg(not(feature = "roots"))]
+    let of_kind = |_: &str| Err(crate::optional::missing("tls.rootCertificates"));
+    match of_kind(&kind)? {
+        Some(list) => Ok(list),
+        None if kind == "system" => Err(unsupported("tls.getCACertificates('system')")),
+        None => Err(invalid_value("type", call.borrowed(0), "is invalid")),
     }
 }
 
@@ -81,16 +90,6 @@ fn convert_protocols(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
-fn check_identity(call: &Call<'_>) -> Completion {
-    let part = optional::required_part(&js::text!("certificates"), "tls.checkServerIdentity")?;
-    Ok(call!(
-        &part,
-        "checkServerIdentity",
-        call.argument(0),
-        call.argument(1)
-    ))
-}
-
 fn create_server(call: &Call<'_>) -> Completion {
     let class = (&classes()?.server.constructor).into();
     js::evaluate_new(&class, &[call.argument(0), call.argument(1)], "Server")
@@ -107,12 +106,10 @@ pub fn exports(_: &Call<'_>) -> Completion {
         exports.define_value("DEFAULT_MIN_VERSION", "TLSv1.2", Attributes::ALL);
         exports.define_value("DEFAULT_MAX_VERSION", "TLSv1.3", Attributes::ALL);
         exports.define_functions(&[("getCiphers", 0, |_| Ok(ciphers()))]);
-        let roots = optional::part(&js::text!("rootCertificates"));
-        let roots = if roots.is_undefined() {
-            roots
-        } else {
-            get!(&roots, "bundled")
-        };
+        #[cfg(feature = "roots")]
+        let roots = roots::bundled()?;
+        #[cfg(not(feature = "roots"))]
+        let roots = Value::Undefined;
         exports.define_value("rootCertificates", roots, Attributes::ALL);
         exports.define_functions(&[
             ("getCACertificates", 0, certificates),
@@ -121,12 +118,12 @@ pub fn exports(_: &Call<'_>) -> Completion {
             }),
             ("convertALPNProtocols", 2, convert_protocols),
         ]);
-        let part = optional::part(&js::text!("certificates"));
-        let check = if part.is_undefined() {
-            js::native_method("checkServerIdentity", 2, check_identity)
-        } else {
-            get!(&part, "checkServerIdentity")
-        };
+        #[cfg(feature = "tls_certificates")]
+        let check = super::certificates::identity_check()?;
+        #[cfg(not(feature = "tls_certificates"))]
+        let check = js::native_method("checkServerIdentity", 2, |_| {
+            Err(crate::optional::missing("tls.checkServerIdentity"))
+        });
         exports.define_value("checkServerIdentity", check, Attributes::ALL);
         exports.define_functions(&[("createSecureContext", 1, options::create)]);
         let classes = classes()?;
@@ -148,16 +145,6 @@ pub fn client_exports(_: &Call<'_>) -> Completion {
     let exports = crate::exports!({
         let exports = Object::new();
         exports.define_functions(&[("connect", 0, connect)]);
-        exports
-    });
-    Ok(exports.into())
-}
-
-/// `internal/tls/options`.
-pub fn option_exports(_: &Call<'_>) -> Completion {
-    let exports = crate::exports!({
-        let exports = Object::new();
-        exports.define_functions(&[("held", 1, show_held)]);
         exports
     });
     Ok(exports.into())

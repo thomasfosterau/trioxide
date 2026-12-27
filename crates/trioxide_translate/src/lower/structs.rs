@@ -398,6 +398,16 @@ impl FieldAccess {
         is_plain.then(|| format!("&{object}.{}", self.name))
     }
 
+    /// The field of `object` that this is, if it holds any value and is always there.
+    pub fn value_cell(&self, object: &str) -> Option<String> {
+        let is_plain = self.place == Place::Struct
+            && self.ty == Type::Any
+            && self.late.is_none()
+            && !(self.is_tag || self.is_fixed)
+            && !(self.is_starting || self.object.is_nullable);
+        is_plain.then(|| format!("&{object}.{}", self.name))
+    }
+
     /// Assigns the field of `object`, code that can be used twice, as a statement.
     pub fn set(&self, object: &str, value: &Ex) -> String {
         let code = value.represented_as(self.stored());
@@ -2221,6 +2231,19 @@ impl<'a> Lowerer<'_, 'a> {
                 quote(taken[0].name)
             );
         }
+        if self.structure(ty.of).0.form == Form::Record {
+            let known = InstanceType {
+                is_nullable: false,
+                ..ty
+            };
+            let record = Ex::instance(source, known);
+            for it in &taken {
+                let value = self.entry_named(&record, it.name);
+                let value = self.or_default(value, it);
+                self.declare(it.symbol, &value, out);
+            }
+            return true;
+        }
         for it in taken {
             let holds = self.variable(it.symbol).map(|it| it.ty);
             let fields = &self.structure(ty.of).0.fields;
@@ -2290,22 +2313,26 @@ impl<'a> Lowerer<'_, 'a> {
                 self.declare(it.symbol, &value, out);
                 continue;
             }
-            let holds = self.variable(it.symbol).map(|it| it.ty);
             let index = INDEXES.iter().position(|name| *name == it.name);
-            let mut value = self.element_of(ty, source, index.unwrap_or_default());
-            if let Some(default) = it.default {
-                let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
-                value = match value.ty {
-                    _ if let Some(ty @ Type::Mixed(_)) = holds => {
-                        self.mixed_or(&value, default, &key, ty)
-                    }
-                    Type::Number | Type::Boolean | Type::String => value,
-                    Type::Instance(field) if !field.is_nullable => value,
-                    Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
-                    _ => self.with_default(&value, default, &key),
-                };
-            }
+            let value = self.element_of(ty, source, index.unwrap_or_default());
+            let value = self.or_default(value, it);
             self.declare(it.symbol, &value, out);
+        }
+    }
+
+    /// What a pattern takes from an array or a dictionary, or its default if that is `undefined`.
+    fn or_default(&mut self, value: Ex, it: &Taken<'_, 'a>) -> Ex {
+        let Some(default) = it.default else {
+            return value;
+        };
+        let holds = self.variable(it.symbol).map(|it| it.ty);
+        let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
+        match value.ty {
+            _ if let Some(ty @ Type::Mixed(_)) = holds => self.mixed_or(&value, default, &key, ty),
+            Type::Number | Type::Boolean | Type::String => value,
+            Type::Instance(field) if !field.is_nullable => value,
+            Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
+            _ => self.with_default(&value, default, &key),
         }
     }
 

@@ -5,7 +5,6 @@
 
 mod connection;
 mod descriptor;
-mod for_fetch;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod large_pages;
 #[cfg(unix)]
@@ -37,7 +36,6 @@ use tokio::{
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
-pub use for_fetch::{addresses, connect_socket, find_addresses, stay_open};
 #[cfg(feature = "ipc")]
 pub(crate) use passing::{expect_descriptors, send_with};
 pub(crate) use passing::{hold, hold_bound, hold_path, listen_held, open_held};

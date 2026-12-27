@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Object, Value};
+use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Object, Throw, Value};
 
 thread_local! {
     static PARTS: RefCell<Vec<(js::JsString, Value)>> = const { RefCell::new(Vec::new()) };
@@ -22,14 +22,16 @@ pub(crate) fn part(name: &js::JsString) -> Value {
 pub(crate) fn required_part(name: &js::JsString, api: &str) -> Completion {
     let part = part(name);
     if part.is_undefined() {
-        let message = format!("Compiled programs only have {api} if they name it in their source");
-        return Err(js::coded_error(
-            ErrorKind::Error,
-            "ERR_METHOD_NOT_IMPLEMENTED",
-            &message,
-        ));
+        return Err(missing(api));
     }
     Ok(part)
+}
+
+/// The error for `api`, whose part the program doesn't have.
+#[cold]
+pub(crate) fn missing(api: &str) -> Throw {
+    let message = format!("Compiled programs only have {api} if they name it in their source");
+    js::coded_error(ErrorKind::Error, "ERR_METHOD_NOT_IMPLEMENTED", &message)
 }
 
 /// Adds a part, or replaces it.

@@ -3,7 +3,8 @@
 
 use trioxide_ecma::{self as js, Call, Completion, Object, Value, events};
 
-use super::{construct_with, global_class, message_event};
+use super::message_event;
+use crate::common::{construct_with, global_class};
 use crate::{
     access::call as call_method,
     common::{needs_new, object},
@@ -47,7 +48,7 @@ fn emit(call: &Call<'_>) -> Completion {
     events::dispatch_value(call.this, kind, value, || {
         let name = kind.to_string();
         if matches!(&*name, "message" | "messageerror") {
-            return message_event(&name, value, None);
+            return message_event(&name, value, &[]);
         }
         let class = js::host_global_at(js::site!("CustomEvent"))?;
         let init = object([("detail", value.clone())]);
