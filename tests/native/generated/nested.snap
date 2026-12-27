@@ -30,13 +30,13 @@ fn count_down_direct(
     if from == 0.0 {
         return Ok(js::Value::Undefined);
     }
-    self::add_direct(&total, step, from)?;
+    self::add_direct(&total, step, from);
     self::count_down_direct(&total, step, from - 1.0)?;
     Ok(js::Value::Undefined)
 }
-fn add_direct(total: &::std::cell::Cell<f64>, step: f64, x: f64) -> js::Completion {
+fn add_direct(total: &::std::cell::Cell<f64>, step: f64, x: f64) -> js::Value {
     total.set(total.get() + (x * step));
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
 fn sums_direct(count: &js::Value) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
@@ -45,12 +45,11 @@ fn sums_direct(count: &js::Value) -> js::Completion<f64> {
     self::count_down_direct(&total, step, js::to_number(count)?)?;
     return Ok(total.get());
 }
-fn early_direct(label: &js::Value) -> js::Completion {
-    let _depth = js::Depth::enter()?;
-    Ok(self::later_direct(label)?)
+fn early_direct(label: &js::Value) -> js::Value {
+    self::later_direct(label)
 }
-fn later_direct(label: &js::Value) -> js::Completion {
-    Ok(label.clone())
+fn later_direct(label: &js::Value) -> js::Value {
+    label.clone()
 }
 fn kept_direct(label: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
@@ -68,7 +67,7 @@ fn kept_direct(label: &js::Value) -> js::Completion {
     );
     return Ok(
         js::Value::Object(
-            js::create_array_from_list([self::early_direct(label)?, passed.clone()]),
+            js::create_array_from_list([self::early_direct(label), passed.clone()]),
         ),
     );
 }
