@@ -33,6 +33,21 @@ class Note {
   about?: Member;
 }
 
+class Link {
+  next: Link | null = null;
+}
+
+/** Links added at the end, from the first to the last. */
+function chain(): [Link, Link] {
+  const first = new Link();
+  let last = first;
+  for (let i = 0; i < 5; i++) {
+    last.next = new Link();
+    last = last.next;
+  }
+  return [first, last];
+}
+
 const cycles: Record<string, () => object> = {
   objects() {
     const first: { next?: object } = {};
@@ -68,6 +83,23 @@ const cycles: Record<string, () => object> = {
     const group = new Group();
     group.first = new Member(group, false);
     return group;
+  },
+  ring() {
+    const [first, last] = chain();
+    last.next = first;
+    return first;
+  },
+  'ring from the middle'() {
+    const [first, last] = chain();
+    last.next = first.next;
+    return last;
+  },
+  'ring closed by a new link'() {
+    const [first, last] = chain();
+    const link = new Link();
+    link.next = first;
+    last.next = link;
+    return first;
   },
   closure() {
     const self = { me: () => self };

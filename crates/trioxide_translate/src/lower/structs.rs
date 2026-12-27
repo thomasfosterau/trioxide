@@ -27,9 +27,9 @@ use crate::{
     older_fields::function_name,
     patterns,
     structs::{
-        ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place,
-        Struct, StructClass, StructId, Taken, element_name, implied_call_at, object_assign, parts,
-        taken_apart,
+        ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, Items, ListMethod, Others, Part,
+        Place, Struct, StructClass, StructId, Taken, element_name, implied_call_at, object_assign,
+        object_items, parts, taken_apart,
     },
 };
 use trioxide_types::BuiltInClass;
@@ -1140,6 +1140,9 @@ impl<'a> Lowerer<'_, 'a> {
             let length = format!("{}.length()?", element.code);
             return Some(Ex::integer(Integer::Unsigned(length)));
         }
+        if let Some(count) = self.names_count(it) {
+            return Some(count);
+        }
         self.module.analysis.list(&it.object)?;
         let object = self.object_of(&it.object, it.optional);
         let around = object.place();
@@ -1150,6 +1153,27 @@ impl<'a> Lowerer<'_, 'a> {
         let list = method_receiver(&list, &it.property.name);
         let length = around.wrap(&format!("{list}.length()"));
         Some(Ex::integer(Integer::Unsigned(length)))
+    }
+
+    /// `Object.keys(object).length`, which needs no list of the names.
+    fn names_count(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        let Expression::CallExpression(call) = it.object.without_parentheses() else {
+            return None;
+        };
+        let (object, Items::Keys) = object_items(call)? else {
+            return None;
+        };
+        let analysis = &self.module.analysis;
+        let is_known = analysis.list(&it.object).is_some()
+            || (analysis.built_in(&self.module.scoping, call))
+                .is_some_and(|it| it.rust == "object_keys");
+        if it.property.name != "length" || !is_known || analysis.record(object).is_some() {
+            return None;
+        }
+        let object = self.expression(object).by_ref();
+        Some(Ex::integer(Integer::Unsigned(format!(
+            "js::count_object_names({object})?"
+        ))))
     }
 
     /// A call of a list's method.

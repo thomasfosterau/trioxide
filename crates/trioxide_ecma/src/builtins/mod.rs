@@ -28,7 +28,7 @@ pub(crate) mod message;
 pub mod number;
 mod object;
 pub(crate) mod own_date;
-mod promise;
+pub(crate) mod promise;
 mod reflect;
 pub(crate) mod regexp;
 #[cfg(feature = "interpret")]
@@ -119,6 +119,8 @@ pub(crate) enum Slots {
     #[cfg(feature = "temporal")]
     Temporal(Box<temporal::TemporalSlots>),
     TextDecoder(Box<web::TextDecoder>),
+    /// What `setTimeout` and the like return.
+    Timer(Box<crate::host::TimerSlots>),
     /// Which has many fields, and every object has room for the largest of these.
     TypedArray(Box<typed_array::TypedArray>),
     WeakMap(collections::WeakTable),
@@ -235,6 +237,7 @@ impl Slots {
             Self::Namespace(it) => it.exports.values().for_each(|export| export.trace(tracer)),
             Self::Promise(promise) => promise.trace(tracer),
             Self::Proxy(proxy) => proxy.trace(tracer),
+            Self::Timer(timer) => timer.trace(tracer),
             Self::TypedArray(array) => array.trace(tracer),
             Self::FinalizationRegistry(table) | Self::WeakMap(table) | Self::WeakSet(table) => {
                 table.trace(tracer);

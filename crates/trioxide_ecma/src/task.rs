@@ -16,6 +16,7 @@ use std::{
 
 use crate::{
     Completion, Coroutine, Object, Throw, Value,
+    builtins::promise::{aggregate_error, settled},
     context::async_context,
     coroutine::{Ending, Suspended, Suspension, Waiting, would_go_on},
     create_array_from_list,
@@ -415,10 +416,21 @@ impl std::fmt::Debug for Element {
     }
 }
 
-/// The promise that `Promise.all` returns.
+/// Which function of `Promise` combines promises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Combinator {
+    #[default]
+    All,
+    AllSettled,
+    Any,
+    Race,
+}
+
+/// The promise that `Promise.all` or another of its kind returns.
 #[derive(Default)]
 pub(crate) struct All {
     settlement: Settlement,
+    combinator: Combinator,
     /// `remainingElementsCount`.
     remaining: Cell<usize>,
     /// What those elements gave that aren't in their tasks, by their numbers.
@@ -446,9 +458,10 @@ impl Settles for All {
 }
 
 impl All {
-    /// What `promise` is resolved with once all of `promises` are, which are ones of `%Promise%`.
-    pub(crate) fn wait_for(promises: &[Object], promise: Object) {
+    /// Has `promise` settled as `combinator` says for `promises`, which are ones of `%Promise%`.
+    pub(crate) fn wait_for(promises: &[Object], promise: Object, combinator: Combinator) {
         let all = Instance::new(Self {
+            combinator,
             remaining: Cell::new(promises.len()),
             values: RefCell::new(vec![Value::Undefined; promises.len()]),
             promise: Some(promise),
@@ -457,14 +470,26 @@ impl All {
         for (index, promise) in promises.iter().enumerate() {
             promise::then_handle(promise, Handler::Element(all.clone(), index));
         }
-        if promises.is_empty() {
-            all.fulfill();
+        if promises.is_empty() && combinator != Combinator::Race {
+            all.finish();
         }
     }
 
     /// The element with this number settled.
     pub(crate) fn element_settled(&self, index: usize, outcome: Completion) {
-        match outcome {
+        let kept = match (self.combinator, outcome) {
+            (Combinator::All, Ok(value)) => Ok(value),
+            (Combinator::AllSettled, outcome) => Ok(settled(outcome)),
+            (Combinator::Any, Err(throw)) => Ok(throw.into_value()),
+            (Combinator::All | Combinator::Race, Err(throw)) => Err(throw),
+            (Combinator::Any | Combinator::Race, Ok(value)) => {
+                if self.settlement.is_pending() {
+                    self.resolve(value);
+                }
+                return;
+            }
+        };
+        match kept {
             Ok(value) => {
                 if !value.is_undefined() {
                     let mut values = self.values.borrow_mut();
@@ -475,7 +500,7 @@ impl All {
                 }
                 self.remaining.set(self.remaining.get() - 1);
                 if self.remaining.get() == 0 && self.settlement.is_pending() {
-                    self.fulfill();
+                    self.finish();
                 }
             }
             Err(throw) if self.settlement.is_pending() => self.reject(throw),
@@ -483,11 +508,23 @@ impl All {
         }
     }
 
-    fn fulfill(&self) {
+    /// Settles it with what all elements gave.
+    fn finish(&self) {
+        if self.combinator == Combinator::Any {
+            self.reject(Throw::new(aggregate_error(self.values.take())));
+            return;
+        }
         self.settle_now(State::Fulfilled(Value::Undefined), Ok(Value::Undefined));
         if let Some(promise) = &self.promise {
             let values = create_array_from_list(self.values.take());
             promise::resolve_promise(promise, values.into());
+        }
+    }
+
+    fn resolve(&self, value: Value) {
+        self.settle_now(State::Fulfilled(Value::Undefined), Ok(Value::Undefined));
+        if let Some(promise) = &self.promise {
+            promise::resolve_promise(promise, value);
         }
     }
 
@@ -593,7 +630,7 @@ impl<E: ExactSizeIterator<Item = Element> + Unpin> Future for Together<'_, E> {
             ..All::default()
         });
         if elements.len() == 0 {
-            all.fulfill();
+            all.finish();
         }
         for (index, element) in elements.enumerate() {
             element.0.settlement().react(Reaction::new(

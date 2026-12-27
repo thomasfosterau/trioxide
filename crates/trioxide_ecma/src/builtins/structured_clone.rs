@@ -272,7 +272,8 @@ impl Cloner {
             | Slots::Event(_)
             | Slots::EventTarget(_)
             | Slots::AbortController(_)
-            | Slots::TextDecoder(_) => Object::new(),
+            | Slots::TextDecoder(_)
+            | Slots::Timer(_) => Object::new(),
             // To Node, those of a host are objects like others.
             Slots::Iterator(iterator) if iterator.is_of_host() => Object::new(),
             _ => return Err(cannot_clone(value)),
