@@ -42,17 +42,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("&{tag}.or_name({})", super::tag_of("\"undefined\""))
             };
         }
-        self.text_key(&name)
-    }
-
-    /// A name of a property as a reference to a String.
-    fn text_key(&self, name: &Ex) -> String {
-        match name.ty {
-            Type::String => name.looked_ref(),
-            Type::Number => Ex::number_text(&name.code).looked_ref(),
-            Type::OptionalString => format!("&{}.name()", name.operand()),
-            _ => format!("&{}", name.converted("to_string")),
-        }
+        text_key(&name)
     }
 
     /// `object[name]` for a struct whose fields have several types.
@@ -71,7 +61,7 @@ impl<'a> Lowerer<'_, 'a> {
                 _ => format!("{tag}.or_name(js::Tag::of(&crate::TAGS, \"undefined\"))"),
             }
         } else {
-            self.text_key(&name)
+            text_key(&name)
         };
         let reader = self.reader_by_name(of.of, is_tag, ty);
         let object = object.by_ref();
@@ -717,5 +707,15 @@ fn record_properties(read: &str, record: &Ex) -> String {
         format!("{object}.object().map(|it| it.properties({read})).unwrap_or_default()")
     } else {
         format!("{object}.properties({read})")
+    }
+}
+
+/// A name of a property as a reference to a String.
+fn text_key(name: &Ex) -> String {
+    match name.ty {
+        Type::String => name.looked_ref(),
+        Type::Number => Ex::number_text(&name.code).looked_ref(),
+        Type::OptionalString => format!("&{}.name()", name.operand()),
+        _ => format!("&{}", name.converted("to_string")),
     }
 }
