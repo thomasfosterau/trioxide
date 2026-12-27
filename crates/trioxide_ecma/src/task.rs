@@ -100,6 +100,26 @@ impl Settlement {
         }
     }
 
+    /// Has `follower` settle in a job once this has.
+    fn follow_later(&self, follower: Box<dyn Follow>) {
+        let context = async_context();
+        if context.is_undefined()
+            && let State::Fulfilled(value) = &*self.state.borrow()
+        {
+            return promise::enqueue_follower(follower, Ok(value.clone()));
+        }
+        self.react(Reaction::new(Handler::Job(follower), context));
+    }
+
+    /// Whether what this is for can lead to others, as far as is known here.
+    fn has_references(&self) -> bool {
+        match &*self.state.borrow() {
+            State::Pending(_) => false,
+            State::Fulfilled(value) => matches!(value, Value::Object(_)),
+            State::Rejected(_) | State::Promise(_) | State::Given(_) => true,
+        }
+    }
+
     /// What `Promise.all` does with something that it is given.
     fn look_at(&self, value: Value, reaction: Reaction) {
         let resolved = match value {
@@ -512,20 +532,31 @@ impl<T: 'static> Task<T> {
 
     /// Has something settle together with this.
     fn follow(&self, follower: impl Follow + 'static) {
-        self.follow_with(Handler::Object(Box::new(follower)));
+        let handler = Handler::Object(Box::new(follower));
+        self.0
+            .settlement
+            .react(Reaction::new(handler, async_context()));
+        self.note_follower();
     }
 
     /// The same in a job of its own.
     fn follow_later(&self, follower: impl Follow + 'static) {
-        self.follow_with(Handler::Job(Box::new(follower)));
+        self.0.settlement.follow_later(Box::new(follower));
+        self.note_follower();
     }
 
-    fn follow_with(&self, handler: Handler) {
-        self.0
-            .settlement
-            .react(Reaction::new(handler, async_context()));
+    fn note_follower(&self) {
         if self.0.settlement.is_pending() {
             // What follows it leads back to it.
+            heap::add_candidate(Reference::instance(&self.0));
+        }
+    }
+
+    /// Tells the collector of this once a job has settled it. What it is for is newer than it, and
+    /// can refer to it.
+    fn note_settled(&self) {
+        let can_lead_back = self.0.reports.get().is_some() || self.0.settlement.has_references();
+        if can_lead_back && self.0.strong_count() > 1 && !self.0.settlement.is_pending() {
             heap::add_candidate(Reference::instance(&self.0));
         }
     }
@@ -607,7 +638,8 @@ impl<T: 'static> Task<T> {
             reports: function_reports,
             run,
         });
-        to.promise()
+        // The job tells the collector of it.
+        to.0
     }
 }
 
@@ -675,6 +707,7 @@ impl<T, U, F> Follow for Derivation<T, U, F> {
         if let Err(throw) = run {
             self.to.0.reject(throw.into_value());
         }
+        self.to.note_settled();
     }
 }
 
@@ -697,6 +730,7 @@ impl<T, U> Follow for Adopting<T, U> {
         if let Err(throw) = passed {
             self.to.0.reject(throw.into_value());
         }
+        self.to.note_settled();
     }
 }
 
@@ -732,6 +766,7 @@ impl<T, U> Follow for After<T, U> {
         if let Err(throw) = passed {
             to.0.reject(throw.into_value());
         }
+        to.note_settled();
     }
 }
 
