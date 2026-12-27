@@ -68,7 +68,6 @@ fn list_new_2<const N: usize>(
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn gcd_direct(mut a: f64, mut b: f64) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
     'l1: loop {
         {
             {
@@ -87,7 +86,6 @@ fn gcd_direct(mut a: f64, mut b: f64) -> js::Completion<f64> {
     }
 }
 fn is_short_direct(text: js::Tag) -> js::Completion<bool> {
-    let _depth = js::Depth::enter()?;
     return Ok(
         f64::from(text.text(&crate::TAGS).known_string().length())
             < self::gcd_direct(12.0, 18.0)?,
