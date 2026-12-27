@@ -1,8 +1,9 @@
 //! Node's own modules: JavaScript in `trioxide_host/lib`, translated with the programs that
 //! import them.
 //!
-//! As in Node they are written in the language itself, over a few functions in Rust. They import
+//! As in Node many are written in the language itself, over a few functions in Rust. They import
 //! those from `native:<module>`, which is a module of the `trioxide_host` crate; programs can't.
+//! Others are all Rust: of those there is only a list of what they export here.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -21,8 +22,21 @@ use crate::{
 };
 
 macro_rules! sources {
-    ($($name:literal $($typed:ident)?),* $(,)?) => {
-        &[$(($name, concat!("node:", $name), sources!(@file $name $($typed)?))),*]
+    ($($name:literal $($typed:ident)? $(= $native:ident::$make:ident [$($export:ident)*])?),* $(,)?) => {
+        &[$((
+            $name,
+            concat!("node:", $name),
+            sources!(@file $name $($typed)? $($native::$make $($export)*)?),
+        )),*]
+    };
+    // One that is all Rust. `make` returns its default export, whose members are the others.
+    (@file $name:literal $native:ident::$make:ident $($export:ident)*) => {
+        concat!(
+            "import { ", stringify!($make), " as $make } from 'native:", stringify!($native), "';\n",
+            "const $own = $make();\n",
+            "export default $own;\n",
+            "export const { ", $(stringify!($export), ", ",)* "} = $own;\n",
+        )
     };
     (@file $name:literal) => {
         include_str!(concat!("../../trioxide_host/lib/", $name, ".js"))
@@ -37,7 +51,10 @@ const MODULES: &[Source] = sources![
     "assert",
     "assert/strict",
     "async_hooks",
-    "buffer",
+    "buffer" = buffer::exports [
+        Blob Buffer File INSPECT_MAX_BYTES SlowBuffer atob btoa constants isAscii isUtf8
+        kMaxLength kStringMaxLength resolveObjectURL transcode
+    ],
     "child_process",
     "cluster",
     "console",
@@ -101,7 +118,7 @@ const MODULES: &[Source] = sources![
     "internal/fetch/request" ts,
     "internal/fetch/response" ts,
     "internal/fetch/webidl",
-    "internal/file_url",
+    "internal/file_url" = file_url::exports [checkFileUrl isUrl pathOf],
     "internal/fs/blob",
     "internal/fs/cp",
     "internal/fs/dir",
@@ -111,7 +128,6 @@ const MODULES: &[Source] = sources![
     "internal/fs/stats",
     "internal/fs/streams",
     "internal/fs/watch",
-    "internal/glob",
     "internal/handles",
     "internal/http/agent",
     "internal/http/client" ts,
@@ -136,9 +152,8 @@ const MODULES: &[Source] = sources![
     "internal/navigator",
     "internal/net/connect",
     "internal/object_urls",
-    "internal/optional",
+    "internal/optional" = optional::exports [builtInModules provide provided required],
     "internal/package_json",
-    "internal/path_globs",
     "internal/performance",
     "internal/performance/histogram",
     "internal/performance/node_timing",
@@ -153,7 +168,7 @@ const MODULES: &[Source] = sources![
     "internal/process/input",
     "internal/process/output",
     "internal/process/usage",
-    "internal/process/warning",
+    "internal/process/warning" = warning::exports [emitWarning],
     "internal/readline/cursor",
     "internal/readline/interface",
     "internal/readline/keys",
@@ -193,10 +208,6 @@ const MODULES: &[Source] = sources![
     "internal/tls/roots",
     "internal/tls/server",
     "internal/tls/socket",
-    "internal/url_bytes",
-    "internal/url_domains",
-    "internal/url_format",
-    "internal/url_legacy",
     "internal/util/color_depth",
     "internal/util/colors",
     "internal/util/comparisons",
@@ -233,13 +244,24 @@ const MODULES: &[Source] = sources![
     "module",
     "net",
     "os",
-    "path",
-    "path/posix",
-    "path/win32",
+    "path" = path::exports [
+        _makeLong basename delimiter dirname extname format isAbsolute join matchesGlob
+        normalize parse posix relative resolve sep toNamespacedPath win32
+    ],
+    "path/posix" = path::posix [
+        _makeLong basename delimiter dirname extname format isAbsolute join matchesGlob
+        normalize parse posix relative resolve sep toNamespacedPath win32
+    ],
+    "path/win32" = path::win32 [
+        _makeLong basename delimiter dirname extname format isAbsolute join matchesGlob
+        normalize parse posix relative resolve sep toNamespacedPath win32
+    ],
     "perf_hooks",
     "process",
-    "punycode",
-    "querystring",
+    "punycode" = punycode::exports [decode encode toASCII toUnicode ucs2 version],
+    "querystring" = querystring::exports [
+        decode encode escape parse stringify unescape unescapeBuffer
+    ],
     "readline",
     "readline/promises",
     "sea",
@@ -248,7 +270,7 @@ const MODULES: &[Source] = sources![
     "stream/consumers",
     "stream/promises",
     "stream/web",
-    "string_decoder",
+    "string_decoder" = string_decoder::exports [StringDecoder],
     "sys",
     "test",
     "test/reporters",
@@ -370,7 +392,6 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ),
     ("internal/ipc/handles", "dgram", &["dgram"]),
     ("net", "internal/blocklist", &["BlockList", "SocketAddress"]),
-    ("path", "internal/path_globs", &["matchesGlob"]),
     // What another program sends this one, or hears from it.
     (
         "process",
@@ -431,8 +452,6 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/object_urls",
         &["createObjectURL", "resolveObjectURL"],
     ),
-    ("url", "internal/url_bytes", &["fileURLToPathBuffer"]),
-    ("url", "internal/url_domains", &["unicode"]),
     ("worker_threads", "global:internal/blob", BLOB_NAMES),
     ("worker_threads", "internal/crypto/asymmetric", ASYMMETRIC),
     ("worker_threads", "internal/crypto/key", &["subtle"]),
@@ -497,16 +516,6 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
         "tls",
         "internal/tls/server",
         &["Server", "TLSSocket", "createServer"],
-    ),
-    (
-        "url",
-        "internal/url_domains",
-        &["domainToASCII", "domainToUnicode"],
-    ),
-    (
-        "url",
-        "internal/url_legacy",
-        &["Url", "format", "parse", "resolve", "resolveObject"],
     ),
     ("util", "internal/util/comparisons", &["isDeepStrictEqual"]),
     ("util", "internal/util/debuglog", &["debug", "debuglog"]),

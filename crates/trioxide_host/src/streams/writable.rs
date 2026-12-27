@@ -21,7 +21,7 @@ pub fn writable_state(call: &Call<'_>) -> Completion {
 
 /// Text in an encoding, as a `Buffer`.
 pub(super) fn bytes_of(text: &Value, encoding: &Value) -> Completion {
-    let (Value::String(text), Some(known)) = (text, Encoding::named(encoding)) else {
+    let (Value::String(text), Some(known)) = (text, Encoding::of_name(encoding)) else {
         return Err(failure!("unknownEncoding", encoding.clone())?);
     };
     Ok(buffer::create(buffer::encode(text, known)))
@@ -60,7 +60,7 @@ fn write_chunk(
     };
     let mut encoding = if !js::to_boolean(encoding) {
         state.default_encoding.get()
-    } else if !js::is_text(encoding, "buffer") && Encoding::named(encoding).is_none() {
+    } else if !js::is_text(encoding, "buffer") && Encoding::of_name(encoding).is_none() {
         return Err(failure!("unknownEncoding", encoding.clone())?);
     } else {
         encoding.clone()

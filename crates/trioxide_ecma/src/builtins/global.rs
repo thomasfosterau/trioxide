@@ -1,7 +1,7 @@
 //! The global object's own functions and values (ECMA-262 §19).
 
 use crate::{
-    Attributes, Call, Code, Completion, JsString, StringBuilder, Value,
+    Attributes, Code, Completion, JsString, StringBuilder, Value,
     builtins::callback,
     digits_to_number, error,
     function::builtin,
@@ -31,10 +31,18 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("isNaN", 1, |call| {
             Ok(to_number(call.borrowed(0))?.is_nan().into())
         }),
-        ("decodeURI", 1, |call| decode(call, b";/?:@&=+$,#")),
-        ("decodeURIComponent", 1, |call| decode(call, b"")),
-        ("encodeURI", 1, |call| encode(call, b";/?:@&=+$,#-_.!~*'()")),
-        ("encodeURIComponent", 1, |call| encode(call, b"-_.!~*'()")),
+        ("decodeURI", 1, |call| {
+            Ok(decode(&to_string(call.borrowed(0))?, b";/?:@&=+$,#")?.into())
+        }),
+        ("decodeURIComponent", 1, |call| {
+            Ok(decode(&to_string(call.borrowed(0))?, b"")?.into())
+        }),
+        ("encodeURI", 1, |call| {
+            Ok(encode(&to_string(call.borrowed(0))?, b";/?:@&=+$,#-_.!~*'()")?.into())
+        }),
+        ("encodeURIComponent", 1, |call| {
+            Ok(encode(&to_string(call.borrowed(0))?, b"-_.!~*'()")?.into())
+        }),
         ("escape", 1, |call| {
             let mut text = StringBuilder::default();
             for unit in to_string(call.borrowed(0))?.to_units() {
@@ -82,7 +90,7 @@ use crate::interpret::evaluate_indirectly as evaluate;
 
 /// `eval`, for programs that seemed not to use it: they have no parser.
 #[cfg(not(feature = "interpret"))]
-fn evaluate(call: &Call<'_>) -> Completion {
+fn evaluate(call: &crate::Call<'_>) -> Completion {
     match call.borrowed(0) {
         Value::String(_) => Err(error::type_error(
             "this program was compiled without support for eval",
@@ -218,15 +226,24 @@ fn hex(units: &[u16], start: usize, count: usize) -> Option<u16> {
         })
 }
 
+/// `encodeURIComponent(text)`.
+pub fn encode_uri_component(text: &JsString) -> Completion<JsString> {
+    encode(text, b"-_.!~*'()")
+}
+
+/// `decodeURIComponent(text)`.
+pub fn decode_uri_component(text: &JsString) -> Completion<JsString> {
+    decode(text, b"")
+}
+
 /// `Encode`.
-fn encode(call: &Call<'_>, unescaped: &[u8]) -> Completion {
+fn encode(text: &JsString, unescaped: &[u8]) -> Completion<JsString> {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    let text = to_string(call.borrowed(0))?;
     let is_kept = |unit: u8| unit.is_ascii_alphanumeric() || unescaped.contains(&unit);
     if let Units::Latin1(units) = text.units()
         && units.iter().all(|unit| is_kept(*unit))
     {
-        return Ok(text.into());
+        return Ok(text.clone());
     }
     let mut encoded = Vec::with_capacity(text.len() + text.len() / 2);
     let mut push = |c: char| {
@@ -249,18 +266,16 @@ fn encode(call: &Call<'_>, unescaped: &[u8]) -> Completion {
             }
         }
     }
-    Ok(JsString::from_latin1(&[&encoded]).into())
+    Ok(JsString::from_latin1(&[&encoded]))
 }
 
 /// `Decode`.
-fn decode(call: &Call<'_>, preserved: &[u8]) -> Completion {
-    let text = to_string(call.borrowed(0))?;
-    Ok(match text.units() {
-        Units::Latin1(units) if !units.contains(&b'%') => text.clone(),
-        Units::Latin1(units) => decode_units(&text, units, preserved)?,
-        Units::Utf16(units) => decode_units(&text, units, preserved)?,
+fn decode(text: &JsString, preserved: &[u8]) -> Completion<JsString> {
+    match text.units() {
+        Units::Latin1(units) if !units.contains(&b'%') => Ok(text.clone()),
+        Units::Latin1(units) => decode_units(text, units, preserved),
+        Units::Utf16(units) => decode_units(text, units, preserved),
     }
-    .into())
 }
 
 fn decode_units<U: Copy + Into<u16>>(

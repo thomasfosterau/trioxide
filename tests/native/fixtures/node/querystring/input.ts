@@ -28,6 +28,12 @@ export function main(): void {
   } catch (error) {
     console.log((error as NodeJS.ErrnoException).name, (error as NodeJS.ErrnoException).code, (error as Error).message);
   }
+  console.log(parse('a=>1<|>b=>2<|>a=>3<|<|>=>', '<|>', '=>'), parse('a%3D1=2+3&+=+', '&', '='));
+  console.log(parse('a=1&b=2', '', ''), parse('aXY1XXYb', 'X', 'XY'), parse('é=ü&\ud800=1&%F0%9F%90%8E=🐎'));
+  console.log(parse('a&b&c', '&', '=', { maxKeys: 1 }), parse('a=1', '&', '=', { maxKeys: -1 }));
+  console.log(stringify([1, , 'x'] as never), stringify(new Map([[1, 2]]) as never), stringify(() => 1 as never));
+  console.log(stringify({ a: [[1, 2], -0, 1.5], b: new Date(0), c: undefined }), stringify({ '': '' }));
+  console.log(querystring.escape({ toString: () => 'é/' } as never), querystring.escape([1, 2] as never));
   console.log(querystring.escape('a b&é'), querystring.escape(5 as never), querystring.unescape('%41%zz'));
   console.log(unescapeBuffer('a%20%4', ), querystring.encode === stringify, querystring.decode === parse);
   querystring.escape = (text: string) => `[${text}]`;

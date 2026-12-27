@@ -130,7 +130,18 @@ fn untyped_servers() {
     assert_eq!(
         program.host,
         [
-            "buffer", "events", "global", "held", "http", "streams", "tcp", "url", "util"
+            "buffer",
+            "errors",
+            "events",
+            "global",
+            "held",
+            "http",
+            "optional",
+            "streams",
+            "string_decoder",
+            "tcp",
+            "url",
+            "util"
         ]
     );
     diagnostics(&dir, program.untyped_because);

@@ -1,10 +1,25 @@
 //! `native:url`: the WHATWG URL Standard, by the `url` crate.
 
+mod functions;
+mod legacy;
 mod ordinary;
 
+use std::cell::OnceCell;
+
+use functions::domain_to_ascii;
+pub use functions::functions;
 use ordinary::Places;
-use trioxide_ecma::{self as js, Call, Completion, JsString, Value};
+use trioxide_ecma::{self as js, Call, Completion, JsString, Object, Value};
 use url::{Url, form_urlencoded, quirks};
+
+/// `Url`, the class of the older API, and its prototype.
+fn legacy_class() -> (Object, Object) {
+    thread_local!(static CLASS: OnceCell<(Object, Object)> = const { OnceCell::new() });
+    CLASS.with(|class| {
+        let made = || legacy::make_class().expect("a class that extends nothing");
+        class.get_or_init(made).clone()
+    })
+}
 
 /// The parts of a URL in the order `node:url` keeps them.
 fn parts(url: &Url) -> Value {
