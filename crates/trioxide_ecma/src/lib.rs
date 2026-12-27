@@ -133,7 +133,9 @@ pub use self::{
             uint8_array_constructor, uint8_view, view_bytes, view_number, viewed_part, with_bytes,
             with_bytes_mut,
         },
-        typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
+        typed_element::{
+            Clamped, Holder, TypedView, get_typed_element, get_typed_word, put_typed_element,
+        },
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
         wire::{WireHooks, WireReader, WireSource, WireWriter},
     },

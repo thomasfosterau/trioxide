@@ -498,6 +498,9 @@ impl<'a> Lowerer<'_, 'a> {
         if self.items(expression).is_some_and(|it| it.view.is_some()) {
             return value.by_ref();
         }
+        if self.is_kept_array(expression) && later.iter().all(|it| self.keeps_arrays(it)) {
+            return value.by_ref();
+        }
         self.keep(&mut value, later);
         // Element accesses only look at an array where it is, if it stays there.
         let stays = matches!(expression, Expression::Identifier(id)
@@ -512,6 +515,51 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.temporary(name);
         let _ = write!(out, "let {name} = {};", value.owned());
         format!("&{name}")
+    }
+
+    /// Whether an expression reads a typed array from a field, where it can be looked at.
+    fn is_kept_array(&self, it: &Expression<'a>) -> bool {
+        matches!(
+            it,
+            Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_)
+        ) && self.elements(it).is_some()
+            && self.keeps_arrays(it)
+    }
+
+    /// Whether evaluating an expression can't change a field that holds a typed array, as it only
+    /// reads and calculates.
+    fn keeps_arrays(&self, whole: &Expression<'a>) -> bool {
+        let is_number = |it: &Expression<'a>| self.type_of(it).defined() == Type::Number;
+        match whole.without_parentheses() {
+            Expression::Identifier(_)
+            | Expression::NumericLiteral(_)
+            | Expression::ThisExpression(_) => true,
+            Expression::BinaryExpression(it) => [&it.left, &it.right]
+                .into_iter()
+                .all(|it| is_number(it) && self.keeps_arrays(it)),
+            Expression::UnaryExpression(it) => {
+                is_number(&it.argument) && self.keeps_arrays(&it.argument)
+            }
+            Expression::ComputedMemberExpression(it) => {
+                self.elements(&it.object).is_some()
+                    && is_number(&it.expression)
+                    && self.keeps_arrays(&it.object)
+                    && self.keeps_arrays(&it.expression)
+            }
+            Expression::StaticMemberExpression(it) => {
+                let analysis = &self.module.analysis;
+                analysis
+                    .struct_field(&it.object, &it.property.name)
+                    .is_some()
+                    && self.keeps_arrays(&it.object)
+            }
+            Expression::PrivateFieldExpression(it) => {
+                let analysis = &self.module.analysis;
+                let name = analysis.private_field(&it.field);
+                analysis.struct_field(&it.object, &name).is_some() && self.keeps_arrays(&it.object)
+            }
+            _ => false,
+        }
     }
 
     /// `GetValue` of a target that holds a value of type `ty`.
