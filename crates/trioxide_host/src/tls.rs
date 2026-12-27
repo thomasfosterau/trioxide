@@ -30,15 +30,20 @@ use rustls::{
     sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey},
     version::{TLS12, TLS13},
 };
-use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Throw, Value};
+use trioxide_ecma::{self as js, Attributes, Completion, ErrorKind, Throw, Value};
 
 use self::options::Context;
-use crate::buffer;
 
+#[cfg(feature = "tls_certificates")]
+pub mod certificates;
 mod connect;
 mod exports;
 mod listener;
 mod options;
+#[cfg(feature = "tls_passphrase")]
+pub mod passphrase;
+#[cfg(feature = "tls_pfx")]
+pub mod pfx;
 mod server;
 mod sessions;
 mod socket;
@@ -49,9 +54,9 @@ pub(crate) fn server() -> Completion<js::Object> {
     Ok(socket::classes()?.server.constructor.clone())
 }
 
-#[cfg(any(feature = "http2_client", feature = "https"))]
+#[cfg(any(feature = "http2_client", feature = "https", feature = "websocket"))]
 pub(crate) use self::connect::connect_with;
-pub use self::exports::{client_exports, exports, option_exports};
+pub use self::exports::{client_exports, exports};
 #[cfg(any(feature = "http2_secure", feature = "https"))]
 pub(crate) use self::listener::start as start_server;
 #[cfg(feature = "https")]
@@ -228,7 +233,7 @@ fn certified(
 }
 
 /// The certificates that `NODE_EXTRA_CA_CERTS` adds.
-fn extra_authorities() -> Vec<CertificateDer<'static>> {
+pub(crate) fn extra_authorities() -> Vec<CertificateDer<'static>> {
     std::env::var_os("NODE_EXTRA_CA_CERTS")
         .and_then(|path| CertificateDer::pem_file_iter(path).ok())
         .map(|certificates| certificates.flatten().collect())
@@ -412,6 +417,7 @@ fn configure(
 }
 
 /// The configuration of `fetch`.
+#[cfg(feature = "fetch_client")]
 fn default_config() -> Result<Arc<ClientConfig>, Error> {
     thread_local!(static CONFIG: OnceCell<Result<Arc<ClientConfig>, Error>> = const { OnceCell::new() });
     CONFIG.with(|config| {
@@ -437,45 +443,20 @@ fn default_config() -> Result<Arc<ClientConfig>, Error> {
     })
 }
 
-/// `client(host)`: a function for one connection to a host, for `fetch`. It takes what arrived from
-/// the socket and what the program sends, data and encodings in turn, each of them or `undefined`,
-/// and returns what to send to the socket, what the program gets, whether the connection is
-/// secure by now, the code and the message of a problem, and whether the other side sends nothing
-/// more. The third argument is whether the program sends nothing more.
-pub fn client(call: &Call<'_>) -> Completion {
-    let host = crate::text(call, 0)?.to_string();
-    let connection = open_connection(&host, default_config());
-    let session = Session::new(host, connection);
-    Ok(js::native_closure("exchange", move |call| {
-        let mut sent = Vec::new();
-        if !call.borrowed(1).is_undefined() {
-            for pair in js::create_list_from_array_like(call.borrowed(1))?.chunks(2) {
-                if let [data, encoding] = pair {
-                    buffer::append(&mut sent, data, encoding);
-                }
-            }
-        }
-        let is_last = js::to_boolean(call.borrowed(2));
-        let done = session.exchange(call.borrowed(0), &sent, is_last);
-        let (code, message) = done.failure.unzip();
-        Ok(js::create_array_from_list([
-            bytes(done.output),
-            bytes(done.plain),
-            done.is_secure.into(),
-            code.map_or(Value::Undefined, Value::from),
-            message.map_or(Value::Undefined, |message| message.as_str().into()),
-            done.has_ended.into(),
-        ])
-        .into())
-    }))
-}
+/// A connection to a host, for `fetch`.
+#[cfg(feature = "fetch_client")]
+pub(crate) struct Client(Rc<Session>);
 
-/// Bytes, or `undefined` if there are none.
-fn bytes(bytes: Vec<u8>) -> Value {
-    if bytes.is_empty() {
-        Value::Undefined
-    } else {
-        js::create_uint8_array(bytes).into()
+#[cfg(feature = "fetch_client")]
+impl Client {
+    pub(crate) fn new(host: &str) -> Self {
+        let connection = open_connection(host, default_config());
+        Self(Session::new(host.to_owned(), connection))
+    }
+
+    /// Takes what arrived from the socket, if anything did, and what the program sends.
+    pub(crate) fn exchange(&self, received: &Value, sent: &[u8]) -> Exchanged {
+        self.0.exchange(received, sent, false)
     }
 }
 
@@ -497,13 +478,13 @@ struct Session {
 
 /// What came of some data for a connection.
 #[derive(Default)]
-struct Exchanged {
+pub(crate) struct Exchanged {
     /// What to send to the other side.
-    output: Vec<u8>,
+    pub(crate) output: Vec<u8>,
     /// What the program gets.
-    plain: Vec<u8>,
-    is_secure: bool,
-    failure: Option<Failure>,
+    pub(crate) plain: Vec<u8>,
+    pub(crate) is_secure: bool,
+    pub(crate) failure: Option<Failure>,
     /// Whether the other side sends nothing more.
     has_ended: bool,
     /// The name of the session if it became possible to resume it.

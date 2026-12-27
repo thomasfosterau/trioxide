@@ -15,7 +15,10 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use rustc_hash::FxHashMap;
 
-use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, Maker, expression::returned, quote};
+use super::{
+    Body, Destructured, Ex, Jump, Kind, Lowerer, Maker, expression::returned, quote,
+    writers::MISSING,
+};
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
@@ -76,6 +79,16 @@ struct Saved {
     generated: Names,
     next_id: u32,
     kept: super::Kept,
+}
+
+/// Which Rust function is made of a function that direct calls call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyKind {
+    Plain,
+    /// It adds what it returns to a text. See [`super::writers`].
+    Writer,
+    /// A generator that calls the body of a loop.
+    Loop,
 }
 
 impl<'g, 'a> Lowerer<'g, 'a> {
@@ -209,11 +222,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if code.len() < LONG_CODE {
             return format!("|call| {{ {code} }}");
         }
+        let rest = format!("(call: &js::Call<'_>) -> js::Completion {{ {code} }}");
+        if self.is_copying
+            && let Some((before, _)) = self.items.split_once(&rest)
+            && let Some((_, name)) = before.rsplit_once("fn ")
+        {
+            return format!("self::{name}");
+        }
         let name = self.item_names.unique("code".to_owned());
-        let _ = writeln!(
-            self.items,
-            "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}"
-        );
+        let _ = writeln!(self.items, "\nfn {name}{rest}");
         format!("self::{name}")
     }
 
@@ -551,7 +568,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     }
                 } else if self.body.returns.is_optional() || self.body.returns == Type::OptionalTag
                 {
-                    if !is_left {
+                    if !is_left && self.body.is_writer {
+                        let _ = write!(run, "{MISSING}; Ok(())");
+                    } else if !is_left {
                         let _ = write!(run, "Ok({})", super::undefined(self.body.returns));
                     }
                 } else if self.body.returns != Type::Any {
@@ -1005,10 +1024,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 statement => statement.as_declaration(),
             };
             match declaration {
-                Some(Declaration::VariableDeclaration(it)) if !it.kind.is_var() => {
+                Some(Declaration::VariableDeclaration(it)) => {
                     for declarator in &it.declarations {
                         ids.extend(declarator.id.get_binding_identifiers());
                     }
+                    // Some of a `var` may be as those of a `let`.
+                    let is_let = |symbol| {
+                        let flags = self.module.scoping.symbol_flags(symbol);
+                        !flags.contains(SymbolFlags::FunctionScopedVariable)
+                    };
+                    ids.retain(|id| !it.kind.is_var() || id.symbol_id.get().is_some_and(is_let));
                 }
                 Some(Declaration::ClassDeclaration(it)) => {
                     ids.extend(&it.id);
@@ -1306,28 +1331,46 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     fn direct_code(&mut self, id: NodeId, code: Code<'_, 'a>, function: &Direct, receiver: Type) {
+        if self.is_copying {
+            return;
+        }
         let place = (self.place, id);
         let generators = &self.names.generators;
         let runs_loop = generators.running.contains(&place);
         if runs_loop {
-            self.direct_code_as(id, code, function, receiver, true);
+            self.direct_copy(id, code, function, receiver, CopyKind::Loop);
         }
         // One that nothing uses has code too, for the errors in it.
-        if !runs_loop || generators.suspending.contains(&place) {
-            self.direct_code_as(id, code, function, receiver, false);
-        }
+        let is_plain = !runs_loop || generators.suspending.contains(&place);
+        let names = self.names;
+        let Some(writer) = names.writers[self.place].get(&id) else {
+            if is_plain {
+                self.direct_copy(id, code, function, receiver, CopyKind::Plain);
+            }
+            return;
+        };
+        // How its variables are held is found out anew.
+        let (borrowed, units) = (self.borrowed.clone(), self.units.clone());
+        self.direct_copy(id, code, function, receiver, CopyKind::Plain);
+        (self.borrowed, self.units) = (borrowed, units);
+        self.text_variables.clone_from(&writer.variables);
+        self.is_copying = true;
+        self.direct_copy(id, code, function, receiver, CopyKind::Writer);
+        self.is_copying = false;
+        self.text_variables.clear();
     }
 
-    /// Lowers one that direct calls call. `runs_loop` is whether it is a generator that calls the
-    /// body of a loop.
-    fn direct_code_as(
+    /// Lowers one that direct calls call.
+    fn direct_copy(
         &mut self,
         id: NodeId,
         code: Code<'_, 'a>,
         function: &Direct,
         receiver: Type,
-        runs_loop: bool,
+        kind: CopyKind,
     ) {
+        let is_writer = kind == CopyKind::Writer;
+        let runs_loop = kind == CopyKind::Loop;
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&id];
         let body = Body {
@@ -1345,10 +1388,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             makes: self.makers.get(&id).copied(),
+            is_joined: is_writer,
+            is_writer,
             ..Body::PLAIN
         };
         let mut signature = Vec::new();
         let mut types = Vec::new();
+        let earlier_items = self.items.len();
         if function.is_method() {
             types.push(format!("&{}", self.representation(receiver)));
             signature.push(format!("this: {}", types[0]));
@@ -1450,6 +1496,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.starting_function(id, &name, public, &types, function, suspends);
             return;
         }
+        if is_writer {
+            // Its closures and objects have the functions that the first copy made.
+            let items = self.items.split_off(earlier_items);
+            let is_whole = self.items.contains(&items)
+                // It returns from a Rust closure, or keeps what it returns.
+                && !code.contains("js::Abrupt")
+                && !code.contains("returned");
+            self.writer_function(id, &signature, public, is_whole.then_some(code));
+            return;
+        }
         if function.passes().is_some() {
             self.object_function((self.place, id), &name, public, &types);
         }
@@ -1458,6 +1514,44 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let _ = write!(
             self.items,
             "\n{public}fn {name}({}) -> js::Completion{returns} {{ {depth} {code} }}\n",
+            signature.join(", ")
+        );
+    }
+
+    /// The copy of a function that adds what it returns to a text.
+    fn writer_function(
+        &mut self,
+        id: NodeId,
+        signature: &[String],
+        public: &str,
+        code: Option<String>,
+    ) {
+        let writer = &self.names.writers[self.place][&id].name;
+        let mut code = code.unwrap_or_else(|| {
+            let names = signature.iter().filter_map(|it| it.split_once(':'));
+            let names = names.map(|(name, _)| name.trim_start_matches("mut "));
+            let arguments: Vec<&str> = names.collect();
+            let result = self.module.analysis.direct[&id].result();
+            let part = if result == Type::String {
+                "text"
+            } else {
+                "optional"
+            };
+            format!(
+                "let text = self::{}({})?; joined_text.concat(&[js::Part::{part}(&text)]); Ok(())",
+                self.names.direct[self.place][&id],
+                arguments.join(", ")
+            )
+        });
+        if code.contains("text_start") {
+            code.insert_str(0, "let text_start = joined_text.mark(); ");
+        }
+        let depth = "let _depth = js::Depth::enter()?;";
+        let mut signature = signature.to_vec();
+        signature.push("joined_text: &mut js::TextWriter".to_owned());
+        let _ = write!(
+            self.items,
+            "\n{public}fn {writer}({}) -> js::Completion<()> {{ {depth} {code} }}\n",
             signature.join(", ")
         );
     }

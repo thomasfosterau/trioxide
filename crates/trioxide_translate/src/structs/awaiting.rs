@@ -23,8 +23,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::analysis::Direct;
 
 use super::{
-    Callback, FieldValues, Form, FunctionPlace, INDEXES, Key, Kinds, ListMethod, Slot, StructId,
-    Structs, Ty, Walker,
+    Assigned, Callback, FieldValues, Form, FunctionPlace, INDEXES, Key, Kinds, ListMethod, Slot,
+    StructId, Structs, Ty, Walker,
 };
 
 /// The `Promise` and the literal of a `Promise.all([…])`. If that is a variable, then this is no
@@ -201,8 +201,9 @@ fn is_only_awaited(
         })
 }
 
-/// The `Promise` and the only argument of a `Promise.all(…)`.
-fn given_to_all<'e, 'a>(
+/// The `Promise` and the only argument of a `Promise.all(…)`. If that is a variable, then this is no
+/// such thing.
+pub fn given_to_all<'e, 'a>(
     call: &'e CallExpression<'a>,
 ) -> Option<(&'e IdentifierReference<'a>, &'e Expression<'a>)> {
     let Expression::StaticMemberExpression(member) = &call.callee else {
@@ -235,7 +236,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// The functions that a call can run, if any of them is async.
-    fn async_functions(&self, it: &CallExpression<'a>) -> Option<Vec<FunctionPlace>> {
+    pub(super) fn async_functions(&self, it: &CallExpression<'a>) -> Option<Vec<FunctionPlace>> {
         let functions = match self.methods(it) {
             Some(targets) => {
                 let places = targets.iter().map(|it| self.place(it.owner, it.function));
@@ -380,10 +381,12 @@ impl<'a> Walker<'_, '_, 'a> {
         kind.is_some_and(|it| self.settles(it))
     }
 
-    /// Something sees the promise that a call makes, if it does. What that is for is then any
-    /// value.
-    pub(super) fn hand_out_result(&mut self, it: &CallExpression<'a>) {
-        if self.is_checking
+    /// Something sees the promise that a call makes, if it does. If that has to be an object, then
+    /// what it is for is any value.
+    pub(super) fn make_promise(&mut self, it: &CallExpression<'a>) {
+        if let Some(kind) = self.promise_of(it) {
+            self.walk_promise(it, kind);
+        } else if self.is_checking
             && let Some(result) = self.async_result(it)
         {
             self.hand_out(result);
@@ -423,7 +426,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Whether what a call of a method runs depends on the instance.
-    fn is_dispatched(&self, it: &CallExpression<'a>) -> bool {
+    pub(super) fn is_dispatched(&self, it: &CallExpression<'a>) -> bool {
         let Some(targets) = self.methods(it) else {
             return false;
         };
@@ -451,6 +454,8 @@ impl<'a> Walker<'_, '_, 'a> {
                 continue;
             };
             let mut ty = self.ty(element);
+            let promised = self.awaited_promise(ty);
+            ty = promised.unwrap_or(ty);
             if ty.others.has(Kinds::UNKNOWN) {
                 // Awaiting it can give something else.
                 ty.others = Kinds::ANY;
@@ -459,7 +464,9 @@ impl<'a> Walker<'_, '_, 'a> {
                 self.drop_class(ty.class);
             }
             let Some(list) = list else {
-                if self.is_checking && ty.class.is_some() {
+                if self.is_checking && promised.is_some() {
+                    self.hand_out(ty);
+                } else if self.is_checking && ty.class.is_some() {
                     self.hand_out_of(element, ty);
                 }
                 self.walk(element);
@@ -470,6 +477,17 @@ impl<'a> Walker<'_, '_, 'a> {
                 Form::Tuple => Slot::Field(list, self.literals.by_name[INDEXES[index]]),
                 _ => Slot::Element(list),
             };
+            if promised.is_some() {
+                self.walk(element);
+                self.join(slot, ty);
+                self.check_fits(ty, slot, true);
+                let value = Assigned::Known(ty.item_type());
+                match slot {
+                    Slot::Field(list, field) => self.value(list, field, value),
+                    _ => self.element_value(list, value),
+                }
+                continue;
+            }
             self.flow_as(element, slot, ty);
         }
         let Some(list) = list.map(|list| self.kind(list)) else {
@@ -518,7 +536,7 @@ impl<'a> Walker<'_, '_, 'a> {
                     .any(|it| candidates[it].field(key).is_some() || candidates[it].has_code(key));
         }
         let is_then = |name: &usize| self.literals.names[*name] == "then";
-        self.form(class) == Form::Record
+        matches!(self.form(class), Form::Record | Form::Promise)
             || self
                 .names(class)
                 .is_some_and(|names| names.iter().any(is_then))

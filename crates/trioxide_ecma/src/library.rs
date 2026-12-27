@@ -23,6 +23,8 @@ pub enum ErrorKind {
     Error,
     /// `RangeError`.
     Range,
+    /// `SyntaxError`.
+    Syntax,
     /// `TypeError`.
     Type,
     /// `URIError`.
@@ -35,6 +37,7 @@ pub fn error_object(kind: ErrorKind, message: &str) -> Object {
     let prototype = match kind {
         ErrorKind::Error => &realm.error_prototype,
         ErrorKind::Range => &realm.range_error_prototype,
+        ErrorKind::Syntax => &realm.syntax_error_prototype,
         ErrorKind::Type => &realm.type_error_prototype,
         ErrorKind::Uri => &realm.uri_error_prototype,
     };
@@ -110,6 +113,16 @@ pub fn native_class(
 /// `default`.
 pub fn prototype_for(call: &Call<'_>, default: &Object) -> Completion<Object> {
     get_prototype_from_constructor(call.new_target.unwrap_or(call.function), default)
+}
+
+/// `Object.freeze(object)` for an object that the library made.
+///
+/// # Errors
+///
+/// Throws what a proxy's traps throw.
+pub fn freeze(object: &Object) -> Completion<()> {
+    crate::operations::set_integrity_level(object, true)?;
+    Ok(())
 }
 
 /// `%AsyncIteratorPrototype%`.

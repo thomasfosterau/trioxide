@@ -34,6 +34,7 @@
     feature = "test_runner",
     feature = "test_timers",
     feature = "tls",
+    feature = "web_events",
     feature = "web_streams",
     feature = "worker_threads"
 ))]
@@ -81,6 +82,7 @@ mod codec;
     feature = "credentials",
     feature = "dgram",
     feature = "diagnostics",
+    feature = "fetch",
     feature = "ipc",
     feature = "messaging",
     feature = "module",
@@ -95,6 +97,7 @@ mod codec;
     feature = "test_runner",
     feature = "test_timers",
     feature = "timers",
+    feature = "web_events",
     feature = "trace_events",
     feature = "url",
     feature = "usage",
@@ -119,16 +122,12 @@ pub mod crypto;
 pub use crypto::streams as crypto_streams;
 #[cfg(feature = "cursor")]
 mod cursor;
-#[cfg(feature = "decode")]
-pub mod decode;
 #[cfg(feature = "compression")]
 mod deflate;
 #[cfg(feature = "dgram")]
 pub mod dgram;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
-#[cfg(feature = "digest")]
-pub mod digest;
 #[cfg(feature = "dns")]
 pub mod dns;
 #[cfg(feature = "domain")]
@@ -142,11 +141,20 @@ pub mod events;
 pub mod exchange;
 #[cfg(any(feature = "tcp", feature = "udp"))]
 mod failure;
+#[cfg(feature = "fetch")]
+pub mod fetch;
+#[cfg(feature = "fetch_client")]
+pub mod fetch_client;
 #[cfg(feature = "file_url")]
 pub mod file_url;
 #[cfg(feature = "fs")]
 pub mod fs;
-#[cfg(any(feature = "events", feature = "streams", feature = "web_streams"))]
+#[cfg(any(
+    feature = "events",
+    feature = "streams",
+    feature = "web_events",
+    feature = "web_streams"
+))]
 mod functions;
 #[cfg(feature = "fs_promises")]
 pub use fs::promises as fs_promises;
@@ -170,7 +178,8 @@ pub mod held;
     feature = "source_map",
     feature = "test_runner",
     feature = "test_timers",
-    feature = "watch"
+    feature = "watch",
+    feature = "websocket"
 ))]
 mod hidden;
 #[cfg(feature = "histogram")]
@@ -266,6 +275,12 @@ pub mod test_timers;
 pub mod timers;
 #[cfg(feature = "tls")]
 pub mod tls;
+#[cfg(feature = "tls_certificates")]
+pub use tls::certificates as tls_certificates;
+#[cfg(feature = "tls_passphrase")]
+pub use tls::passphrase as tls_passphrase;
+#[cfg(feature = "tls_pfx")]
+pub use tls::pfx as tls_pfx;
 #[cfg(feature = "trace_events")]
 pub mod trace_events;
 #[cfg(feature = "tty")]
@@ -290,12 +305,16 @@ pub mod web_adapters;
 pub mod web_classes;
 #[cfg(feature = "web_crypto")]
 pub mod web_crypto;
+#[cfg(feature = "web_events")]
+pub mod web_events;
 #[cfg(feature = "web_keys")]
 pub use web_crypto::keys as web_keys;
 #[cfg(feature = "web_streams")]
 pub mod web_streams;
 #[cfg(feature = "web_transfer")]
 pub mod web_transfer;
+#[cfg(any(feature = "fetch", feature = "web_events"))]
+mod webidl;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 #[cfg(feature = "worker_threads")]

@@ -10,7 +10,7 @@ use std::{
 
 use sha1::{Digest as _, Sha1};
 use sha2::{Sha256, Sha512};
-use trioxide_ecma::{self as js, Attributes, Call, Completion, Object, Value};
+use trioxide_ecma::{self as js, Attributes, Object, Value};
 
 use crate::{
     buffer::{self, Encoding, decode, encode},
@@ -787,48 +787,6 @@ pub(crate) fn canonical_ip(text: &str) -> Option<String> {
     let ip: Ipv6Addr = text.parse().ok()?;
     let groups = ip.segments().map(|group| format!("{group:X}"));
     Some(groups.join(":"))
-}
-
-fn make_exports() -> Object {
-    let exports = Object::new();
-    exports.define_functions(&[
-        ("canonicalIp", 1, |call| {
-            let ip = canonical_ip(&js::to_string(call.borrowed(0))?.to_string());
-            Ok(ip.map_or(Value::Undefined, Value::from))
-        }),
-        ("fromPem", 1, |call| {
-            let found = from_pem(&js::to_string(call.borrowed(0))?.to_string());
-            Ok(js::create_array_from_list(found.into_iter().map(buffer::create)).into())
-        }),
-        ("isIssuedBy", 2, |call| {
-            Ok(certificate(call.borrowed(0))?
-                .is_issued_by(certificate(call.borrowed(1))?)
-                .into())
-        }),
-        ("read", 1, |call| {
-            let own = js::with_bytes(call.borrowed(0), Certificate::read).flatten();
-            Ok(own.map_or(Value::Undefined, |own| {
-                js::host_object(&Value::Null, Box::new(own)).into()
-            }))
-        }),
-        ("toLegacy", 1, |call| {
-            Ok(certificate(call.borrowed(0))?.to_legacy().into())
-        }),
-        ("toPem", 1, |call| {
-            let pem = js::with_bytes(call.borrowed(0), to_pem);
-            Ok(pem.map_or(Value::Undefined, Value::from))
-        }),
-    ]);
-    exports
-}
-
-fn certificate(value: &Value) -> Completion<&Certificate> {
-    js::host_data(value).ok_or_else(|| js::type_error("Not a certificate"))
-}
-
-/// What `node:tls` needs of certificates.
-pub fn exports(_: &Call<'_>) -> Completion {
-    Ok(crate::exports!(make_exports()).into())
 }
 
 /// The whole key in a certificate in DER.

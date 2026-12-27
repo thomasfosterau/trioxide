@@ -27,7 +27,6 @@ use crate::{
     functions::{closure, is_function},
     hidden::state,
     net::{self, socket as plain_socket},
-    optional,
     streams::{Class, constructed_by, emit},
 };
 
@@ -91,6 +90,8 @@ pub(super) struct SecureState {
     /// The callbacks of a server that choose for a connection.
     sni: ValueLink,
     alpn: ValueLink,
+    /// What it trusts, for what certificates say: the option `ca` or a secure context.
+    authorities: ValueLink,
     is_answered: Cell<bool>,
     /// What to connect to, until the handshake starts.
     goal: RefCell<Option<Goal>>,
@@ -122,7 +123,16 @@ state!(
     SECURE,
     SECURES,
     [
-        sni, alpn, inner, plain, name, problem, options, server, timer
+        sni,
+        alpn,
+        authorities,
+        inner,
+        plain,
+        name,
+        problem,
+        options,
+        server,
+        timer
     ],
     |this, links| {
         // Chunks are buffers of the library.
@@ -273,9 +283,7 @@ fn start(socket: &Value, inner: &Value, options: &Value, side: Side) -> Completi
     if authorities.is_nullish() {
         authorities = get!(options, "secureContext");
     }
-    if let Value::Object(socket) = socket {
-        socket.define_value("_authorities", authorities, Attributes::HIDDEN);
-    }
+    state.link_value(|it| &it.authorities, authorities);
     if has_inner {
         adopt(socket, &state, inner)?;
     } else if !is_server {
@@ -769,19 +777,6 @@ fn get_protocol(call: &Call<'_>) -> Completion {
     Ok(version.map_or(Value::Null, Value::from))
 }
 
-/// `_about()`: the certificates of the other side and of this one, for
-/// `internal/tls/certificates`.
-fn about(call: &Call<'_>) -> Completion {
-    let Some(session) = session(call)? else {
-        return Ok(Value::Undefined);
-    };
-    let list = |is_own| -> Value {
-        let chain = session.certificates(is_own).into_iter();
-        js::create_array_from_list(chain.map(|it| buffer::create(it.to_vec()))).into()
-    };
-    Ok(js::create_array_from_list([list(false), list(true)]).into())
-}
-
 fn get_cipher(call: &Call<'_>) -> Completion {
     if is_destroyed(call)? {
         return Ok(Value::Null);
@@ -819,19 +814,43 @@ fn get_key_info(call: &Call<'_>) -> Completion {
     Ok(js::object_literal(keys, [js::string!("ECDH"), name.into(), size.into()]).into())
 }
 
-/// What `internal/tls/certificates` makes of the certificates of the other side (0) or of this one
-/// (1).
-macro_rules! certificate {
-    ($name:literal, $method:literal, $which:literal, $otherwise:expr $(, $detail:expr)?) => {
-        |call: &Call<'_>| {
-            if is_destroyed(call)? {
-                return Ok($otherwise);
-            }
-            let api = concat!($name, "() of tls.TLSSocket");
-            let part = optional::required_part(&js::text!("certificates"), api)?;
-            Ok(call!(&part, $method, call.this.clone(), $which $(, $detail(call))?))
-        }
+/// A certificate of the other side or of this one as an object.
+#[cfg(feature = "tls_certificates")]
+fn describe(call: &Call<'_>, _api: &str, is_own: bool, is_detailed: bool) -> Completion {
+    if is_destroyed(call)? {
+        return Ok(Value::Null);
+    }
+    let state = own_state!(call);
+    let chain = session(call)?.map(|it| it.certificates(is_own));
+    let chain = chain.unwrap_or_default();
+    let known = state.authorities.get();
+    Ok(super::certificates::describe(&chain, &known, is_detailed)?.into())
+}
+
+#[cfg(not(feature = "tls_certificates"))]
+fn describe(call: &Call<'_>, api: &str, _is_own: bool, _is_detailed: bool) -> Completion {
+    if is_destroyed(call)? {
+        return Ok(Value::Null);
+    }
+    Err(crate::optional::missing(api))
+}
+
+/// The same as an `X509Certificate`.
+fn certificate(call: &Call<'_>, is_own: bool) -> Completion {
+    if is_destroyed(call)? {
+        return Ok(Value::Undefined);
+    }
+    let chain = session(call)?.map(|it| it.certificates(is_own));
+    let Some(der) = chain.and_then(|chain| chain.into_iter().next()) else {
+        return Ok(Value::Undefined);
     };
+    #[cfg(feature = "certificate")]
+    return crate::certificate::create(&der);
+    #[cfg(not(feature = "certificate"))]
+    {
+        drop(der);
+        Err(crate::optional::missing("X509Certificate of node:crypto"))
+    }
 }
 
 fn is_session_reused(call: &Call<'_>) -> Completion {
@@ -899,10 +918,6 @@ fn export_material(call: &Call<'_>) -> Completion {
     let context = js::with_bytes(context, <[u8]>::to_vec);
     let material = session.material(length, label.as_bytes(), context.as_deref());
     Ok(material.map_or(Value::Undefined, buffer::create))
-}
-
-fn first_argument(call: &Call<'_>) -> Value {
-    call.argument(0)
 }
 
 /// A method that isn't there yet.
@@ -977,35 +992,18 @@ fn make_class() -> Completion<Class> {
         ("_final", 1, end),
         ("_destroy", 2, destroy),
         ("getProtocol", 0, get_protocol),
-        ("_about", 0, about),
         ("getCipher", 0, get_cipher),
         ("getEphemeralKeyInfo", 0, get_key_info),
-        (
-            "getPeerCertificate",
-            1,
-            certificate!(
-                "getPeerCertificate",
-                "describe",
-                0,
-                Value::Null,
-                first_argument
-            ),
-        ),
-        (
-            "getCertificate",
-            0,
-            certificate!("getCertificate", "describe", 1, Value::Null, |_| true),
-        ),
-        (
-            "getPeerX509Certificate",
-            0,
-            certificate!("getPeerX509Certificate", "create", 0, Value::Undefined),
-        ),
-        (
-            "getX509Certificate",
-            0,
-            certificate!("getX509Certificate", "create", 1, Value::Undefined),
-        ),
+        ("getPeerCertificate", 1, |call| {
+            let is_detailed = js::to_boolean(call.borrowed(0));
+            let api = "getPeerCertificate() of tls.TLSSocket";
+            describe(call, api, false, is_detailed)
+        }),
+        ("getCertificate", 0, |call| {
+            describe(call, "getCertificate() of tls.TLSSocket", true, true)
+        }),
+        ("getPeerX509Certificate", 0, |call| certificate(call, false)),
+        ("getX509Certificate", 0, |call| certificate(call, true)),
         ("isSessionReused", 0, is_session_reused),
         ("getSession", 0, get_session),
         ("getTLSTicket", 0, get_ticket),

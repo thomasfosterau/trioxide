@@ -14,21 +14,22 @@
 
 use std::borrow::Cow;
 
-use oxc_allocator::{Allocator, TakeIn as _};
+use oxc_allocator::{Allocator, CloneIn as _, TakeIn as _};
 use oxc_ast::{
     ast::{
-        Argument, BindingIdentifier, CallExpression, Class, ClassElement, ComputedMemberExpression,
-        Directive, Expression, IdentifierReference, MethodDefinition, Program,
+        Argument, AssignmentTarget, BindingIdentifier, CallExpression, Class, ClassElement,
+        ComputedMemberExpression, Directive, Expression, IdentifierName, IdentifierReference,
+        MethodDefinition, Program, Statement,
     },
     builder::AstBuilder,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_semantic::Scoping;
 use oxc_str::Ident;
-use oxc_syntax::symbol::SymbolId;
+use oxc_syntax::{operator::BinaryOperator, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use oxc_span::{GetSpan as _, Span};
+use oxc_span::{GetSpan as _, SPAN, Span};
 use trioxide_types::{BuiltInClass, Sorts, TypedArrayKind, Written};
 
 use crate::{
@@ -248,6 +249,9 @@ pub fn written_key(written: &Written) -> Option<String> {
     Some(format!("{WRITES}(\"{text}\", "))
 }
 
+/// How many names an assignment can have a branch for each of.
+const MOST_BRANCHES: usize = 4;
+
 /// A name that isn't there, before an array whose type only a declaration says.
 const LIST: &str = "trioxide$list";
 
@@ -269,7 +273,9 @@ pub struct Said {
     pub lists: FxHashSet<Span>,
 }
 
-/// Removes these calls. Returns what they say.
+/// Removes these calls. Returns what they say. Statements that assign one of a few properties,
+/// `content[type] += text`, become `if (type === "head") content.head += text; else content.body +=
+/// text;`, as `content` needs no calculated names then.
 pub fn unwrap_calls<'a>(allocator: &'a Allocator, program: &mut Program<'a>) -> Said {
     let mut said = Said::default();
     if [WRITES, VALUE, LIST]
@@ -278,6 +284,7 @@ pub fn unwrap_calls<'a>(allocator: &'a Allocator, program: &mut Program<'a>) -> 
     {
         let ast = AstBuilder::from_program(allocator, program);
         Unwrapper {
+            allocator,
             ast,
             said: &mut said,
         }
@@ -287,6 +294,7 @@ pub fn unwrap_calls<'a>(allocator: &'a Allocator, program: &mut Program<'a>) -> 
 }
 
 struct Unwrapper<'f, 'a> {
+    allocator: &'a Allocator,
     ast: AstBuilder<'a>,
     said: &'f mut Said,
 }
@@ -342,9 +350,107 @@ impl<'a> Unwrapper<'_, 'a> {
         *it = key;
         Some(written)
     }
+
+    /// The statement with a branch for each name, if this is an assignment to one of a few.
+    fn branches(&mut self, it: &mut Statement<'a>) -> Option<Statement<'a>> {
+        let Statement::ExpressionStatement(statement) = it else {
+            return None;
+        };
+        let statement = &mut **statement;
+        let Expression::AssignmentExpression(assignment) = &mut statement.expression else {
+            return None;
+        };
+        let assignment = &mut **assignment;
+        let AssignmentTarget::ComputedMemberExpression(target) = &mut assignment.left else {
+            return None;
+        };
+        self.unwrap_value(&mut assignment.right);
+        if let Expression::CallExpression(call) = &mut target.expression
+            && let Some(key) = call
+                .arguments
+                .get_mut(1)
+                .and_then(|it| it.as_expression_mut())
+        {
+            self.unwrap_value(key);
+        }
+        // All of this is written, or evaluated, more than once.
+        let is_plain = matches!(target.object, Expression::Identifier(_))
+            && matches!(
+                assignment.right,
+                Expression::Identifier(_)
+                    | Expression::StringLiteral(_)
+                    | Expression::NumericLiteral(_)
+                    | Expression::BooleanLiteral(_)
+            );
+        if !is_plain {
+            return None;
+        }
+        let Expression::CallExpression(call) = &target.expression else {
+            return None;
+        };
+        let most = match call.arguments.get(1)? {
+            Argument::Identifier(_) => MOST_BRANCHES,
+            // A property is only read once.
+            Argument::StaticMemberExpression(it)
+                if matches!(
+                    it.object,
+                    Expression::Identifier(_) | Expression::ThisExpression(_)
+                ) =>
+            {
+                2
+            }
+            _ => return None,
+        };
+        let Some(Argument::StringLiteral(text)) = call.arguments.first() else {
+            return None;
+        };
+        let names: Vec<&'a str> = text.value.as_str()?.strip_prefix('=')?.split(' ').collect();
+        let is_name =
+            |it: &&str| !it.contains('-') && !it.starts_with(|first: char| first.is_ascii_digit());
+        if names.len() > most || !names.iter().all(is_name) {
+            return None;
+        }
+        self.unwrap(&mut target.expression)?;
+        let ast = &self.ast;
+        let assign = |name: &'a str| {
+            let object = target.object.clone_in(self.allocator);
+            let property = IdentifierName::new(SPAN, name, ast);
+            let left = AssignmentTarget::new_static_member_expression(
+                target.span,
+                object,
+                property,
+                false,
+                ast,
+            );
+            let value = Expression::new_assignment_expression(
+                assignment.span,
+                assignment.operator,
+                left,
+                assignment.right.clone_in(self.allocator),
+                ast,
+            );
+            Statement::new_expression_statement(statement.span, value, ast)
+        };
+        let (last, others) = names.split_last()?;
+        let last = assign(last);
+        Some(others.iter().rev().fold(last, |rest, name| {
+            let text = Expression::new_string_literal(SPAN, *name, None, ast);
+            let key = target.expression.clone_in(self.allocator);
+            let equality = BinaryOperator::StrictEquality;
+            let test = Expression::new_binary_expression(SPAN, key, equality, text, ast);
+            Statement::new_if_statement(statement.span, test, assign(name), Some(rest), ast)
+        }))
+    }
 }
 
 impl<'a> VisitMut<'a> for Unwrapper<'_, 'a> {
+    fn visit_statement(&mut self, it: &mut Statement<'a>) {
+        if let Some(branches) = self.branches(it) {
+            *it = branches;
+        }
+        walk_mut::walk_statement(self, it);
+    }
+
     fn visit_computed_member_expression(&mut self, it: &mut ComputedMemberExpression<'a>) {
         if let Some(written) = self.unwrap(&mut it.expression) {
             self.said.written.insert(it.span, written);

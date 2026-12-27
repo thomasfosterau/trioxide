@@ -5,8 +5,9 @@ use crate::{
     Completion, JsString, Value,
     builtins::direct::object_names,
     instance::Instance,
-    list::{JoinedText, List, OptionalString},
+    list::{List, OptionalString},
     properties::Names,
+    text_writer::{Separated, TextWriter},
 };
 
 /// Strings one after the other, with what a list of them can do that needs no list.
@@ -166,16 +167,27 @@ impl<I: Source> Texts<I> {
     pub fn map_parts_joined(
         self,
         joint: &str,
-        mut callback: impl FnMut(OptionalString, f64, &mut JoinedText<'_>) -> Completion<()>,
+        callback: impl FnMut(OptionalString, f64, &mut TextWriter) -> Completion<()>,
     ) -> Completion<JsString> {
-        let mut joined = JoinedText::new(joint, 4);
-        let mut length = 0;
+        let mut text = TextWriter::new();
+        self.write_parts_joined(&mut text, joint, callback)?;
+        text.finish()
+    }
+
+    /// Adds that to a text.
+    #[inline]
+    pub fn write_parts_joined(
+        self,
+        text: &mut TextWriter,
+        joint: &str,
+        mut callback: impl FnMut(OptionalString, f64, &mut TextWriter) -> Completion<()>,
+    ) -> Completion<()> {
+        let mut joined = Separated::new(text, joint);
         for (part, index) in self.zip(0_u32..) {
             joined.separate(index);
-            callback(part, f64::from(index), &mut joined)?;
-            length = index + 1;
+            callback(part, f64::from(index), joined.text)?;
         }
-        joined.finish(length)
+        Ok(())
     }
 }
 

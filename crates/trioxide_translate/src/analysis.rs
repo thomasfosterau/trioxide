@@ -182,6 +182,15 @@ pub(crate) fn home(frames: &[Frame], mut frame: FrameId) -> FrameId {
     frame
 }
 
+/// Whether a function can wait for something.
+fn can_wait(nodes: &AstNodes<'_>, function: NodeId) -> bool {
+    match nodes.kind(function) {
+        AstKind::Function(it) => it.r#async || it.generator,
+        AstKind::ArrowFunctionExpression(it) => it.r#async,
+        _ => false,
+    }
+}
+
 /// The frame around that.
 fn parent(frames: &[Frame], frame: FrameId) -> Option<FrameId> {
     frames[frame.0].parent.map(|parent| home(frames, parent))
@@ -3160,8 +3169,12 @@ impl<'s, 'a> Draft<'s, 'a> {
                 variable.storage = Storage::Shared;
             }
             let flags = scoping.symbol_flags(*symbol);
+            let declaration = scoping.symbol_declaration(*symbol);
+            // The name of a function expression in itself has its value from the start.
+            let is_own_name = matches!(collector.nodes.kind(declaration), AstKind::Function(it)
+                if it.is_expression());
             // `var`s start as `undefined`, and functions and classes can use themselves.
-            let is_declared_once = !flags.is_function()
+            let is_declared_once = (is_own_name || !flags.is_function())
                 && !flags.intersects(SymbolFlags::Class)
                 && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
                     || flags.intersects(SymbolFlags::CatchVariable)
@@ -3854,6 +3867,12 @@ fn find_structs<'a>(
             (is_direct && !is_undefined).then_some(it)
         }));
         let names = math_names::find(collector.scoping, collector.nodes);
+        let waiting: FxHashSet<FrameId> = collector
+            .frame_of
+            .iter()
+            .filter(|(node, _)| can_wait(collector.nodes, **node))
+            .map(|(_, frame)| *frame)
+            .collect();
         modules.push(structs::ModuleContext {
             program: module.program,
             written: &module.said.written,
@@ -3898,6 +3917,12 @@ fn find_structs<'a>(
                 reads.only_reads(node)
             }),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
+            waits: Box::new(move |node| can_wait(collector.nodes, node)),
+            is_waiting: Box::new(move |symbol| {
+                variables
+                    .get(&symbol)
+                    .is_some_and(|it| waiting.contains(&home(&collector.frames, it.frame)))
+            }),
             captures: Box::new(move |node| capturing.contains(&collector.frame_of[&node])),
             itselves,
             takes_only_this: Box::new(move |node| {
@@ -5201,14 +5226,18 @@ impl Analysis {
                     function.returns != Type::Any && function.returns.structure().is_none()
                 })
                 .map(|(id, function)| {
+                    let value = |it: &Expression<'_>| {
+                        let ty = self.type_of(scoping, it);
+                        // An async function waits for a promise that it returns.
+                        let promised = self.promised(ty).filter(|_| function.is_async);
+                        promised.unwrap_or(ty)
+                    };
                     let ty = |node: &NodeId| match nodes.kind(*node) {
-                        AstKind::ReturnStatement(statement) => statement
-                            .argument
-                            .as_ref()
-                            .map_or(Type::Undefined, |it| self.type_of(scoping, it)),
+                        AstKind::ReturnStatement(statement) => {
+                            statement.argument.as_ref().map_or(Type::Undefined, value)
+                        }
                         AstKind::ArrowFunctionExpression(it) => {
-                            let value = it.body.as_expression();
-                            value.map_or(Type::Any, |it| self.type_of(scoping, it))
+                            it.body.as_expression().map_or(Type::Any, value)
                         }
                         _ => Type::Any,
                     };
@@ -5264,6 +5293,7 @@ impl Analysis {
                         .direct
                         .get(&function)
                         .map_or(Type::Any, |it| it.returns),
+                    structs::Assigned::Field(of, index) => self.structs.all[of.0].fields[index].ty,
                     structs::Assigned::Undefined => Type::Undefined,
                 });
                 let ty = ty.unless_found();
@@ -5570,7 +5600,7 @@ impl Analysis {
     /// Whether this is the function given to `map` in such an `await`.
     pub fn gives_tasks(&self, function: &Expression<'_>) -> bool {
         structs::Maker::of(function).is_some_and(|it| match it {
-            structs::Maker::Call(it) => self.is_joined(it.node_id.get()),
+            structs::Maker::Call(it) => self.gives_task(it.node_id.get()),
             structs::Maker::Function(it) => self
                 .direct
                 .get(&it.node_id.get())
@@ -5582,6 +5612,12 @@ impl Analysis {
     pub fn is_joined(&self, call: NodeId) -> bool {
         let is_kept = self.together.contains(&call) && !self.dispatches.contains_key(&call);
         (is_kept || self.structs.forwarded.contains(&call)) && self.is_async_call(call)
+            || self.structs.promises.contains_key(&call)
+    }
+
+    /// The same, unless the promise is a value of the program.
+    pub fn gives_task(&self, call: NodeId) -> bool {
+        self.is_joined(call) && !self.structs.promises.contains_key(&call)
     }
 
     /// Whether a call calls an async function directly.
@@ -5682,6 +5718,7 @@ impl Analysis {
                     let function = self.called_function(call);
                     function.map_or(Type::Any, |(returns, _)| returns)
                 }
+                None if let Some(result) = self.promised(ty(&it.argument)) => result,
                 // Awaiting a primitive value gives that.
                 None => match ty(&it.argument) {
                     Type::Instance(_) | Type::Mixed(_) => Type::Any,
@@ -5712,6 +5749,26 @@ impl Analysis {
             }
             _ => Type::Any,
         }
+    }
+
+    /// The type of what awaiting a promise without an object gives, if `ty` is that of one.
+    pub fn promised(&self, ty: Type) -> Option<Type> {
+        let Type::Instance(ty) = ty else {
+            return None;
+        };
+        let promise = &self.structs.all[ty.of.0];
+        let result = promise.fields.first().map(|it| it.ty);
+        let result = result.filter(|_| promise.form == Form::Promise)?;
+        Some(match result {
+            Type::Unknown => Type::Unknown,
+            Type::Instance(result) => Type::Instance(InstanceType {
+                is_nullable: result.is_nullable || ty.is_nullable,
+                ..result
+            }),
+            Type::Undefined => Type::Any,
+            _ if ty.is_nullable => Type::Any,
+            result => result,
+        })
     }
 
     /// The type of what a call returns.
@@ -6267,6 +6324,11 @@ impl Analysis {
             (_, Some((_, element))) if matches!(it.id, BindingPattern::ArrayPattern(_)) => {
                 element.or_undefined()
             }
+            _ if !structs::is_inherited(taken.name)
+                && let Some((_, ty)) = self.record(init) =>
+            {
+                ty.or_undefined()
+            }
             _ => return self.type_of_getter(taken.node).unwrap_or(Type::Any),
         };
         match taken.default {
@@ -6420,7 +6482,8 @@ fn is_always_initialised(
     });
     match parents.next() {
         Some(AstKind::Program(_) | AstKind::FunctionBody(_)) => true,
-        Some(AstKind::ForStatement(_)) => matches!(
+        // Not `for (…) var last = …;`, whose body may never run.
+        Some(AstKind::ForStatement(it)) if it.body.node_id() != nodes.parent_id(*node) => matches!(
             parents.next(),
             Some(AstKind::Program(_) | AstKind::FunctionBody(_))
         ),

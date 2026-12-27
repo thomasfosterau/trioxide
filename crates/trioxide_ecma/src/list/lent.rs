@@ -5,7 +5,7 @@
 
 use super::{
     Contents, Elements, List,
-    callbacks::{JoinedText, add_elements, no_initial_value},
+    callbacks::{add_elements, no_initial_value},
     copies::Joined,
 };
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
     array::create_array_from_literal,
     instance::Instance,
     task::{Task, Tasks},
+    text_writer::{Separated, TextWriter},
 };
 
 /// How many elements a filtered list has room for at first, if as many are looked at. More only
@@ -157,14 +158,28 @@ impl<'l, L: List> Lent<'l, L> {
     pub fn map_joined(
         &self,
         separator: &str,
-        mut callback: impl FnMut(&L::Element, f64, &mut JoinedText<'_>) -> Completion<()>,
+        callback: impl FnMut(&L::Element, f64, &mut TextWriter) -> Completion<()>,
     ) -> Completion<JsString> {
-        let mut joined = JoinedText::new(separator, self.0.dense.len());
+        let mut text = TextWriter::new();
+        self.write_joined(&mut text, separator, callback)?;
+        text.finish()
+    }
+
+    /// Adds that to a text.
+    #[inline]
+    pub fn write_joined(
+        &self,
+        text: &mut TextWriter,
+        separator: &str,
+        mut callback: impl FnMut(&L::Element, f64, &mut TextWriter) -> Completion<()>,
+    ) -> Completion<()> {
+        let mut joined = Separated::new(text, separator);
         self.visit(|element, index| {
             joined.separate(index);
-            callback(element, f64::from(index), &mut joined)
+            callback(element, f64::from(index), joined.text)
         })?;
-        joined.finish(self.0.length())
+        joined.separate(self.0.length().saturating_sub(1));
+        Ok(())
     }
 
     /// `list.map(callback)`, if that calls async functions whose promises nothing else sees.

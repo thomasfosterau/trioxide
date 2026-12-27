@@ -10,8 +10,8 @@ use crate::{
     builtins::string::{Substitution, get_substitution, lower_case, upper_case},
     environment::{Binding, Slot},
     error,
-    instance::Field,
-    list::{JoinedText, ListKey, OptionalNumber, OptionalString},
+    instance::{Field, ValuePlace},
+    list::{ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string, trimmed},
     string::{Piece, StackText, StringBuilder, Units, latin1_unit},
 };
@@ -216,7 +216,7 @@ fn length_of(pieces: &[Piece<'_>]) -> Completion<usize> {
     reason = "what each part is is only known where it is made"
 )]
 #[inline(always)]
-fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
+pub(crate) fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
     // Unlike a loop, `array::from_fn` isn't always inlined.
     let mut pieces = [Piece::Units(Units::Latin1(&[])); N];
     for (piece, part) in pieces.iter_mut().zip(parts) {
@@ -253,18 +253,6 @@ fn concat_any(pieces: &[Piece<'_>]) -> Completion<JsString> {
         return Ok(JsString::clone(text));
     }
     Ok(JsString::of_pieces(pieces))
-}
-
-impl JoinedText<'_> {
-    /// Adds an element that is the string-concatenation of all parts.
-    #[expect(
-        clippy::inline_always,
-        reason = "what each part is is only known where it is made"
-    )]
-    #[inline(always)]
-    pub fn concat<const N: usize>(&mut self, parts: &[Part<'_>; N]) {
-        self.push_pieces(&pieces(parts));
-    }
 }
 
 /// `text += parts`, where a program's variable holds `text`.
@@ -424,6 +412,35 @@ fn grow_any(place: &impl TextPlace, pieces: &[Piece<'_>]) -> Completion<()> {
     if added > 0 {
         place.update(|text| text.append(pieces));
     }
+    Ok(())
+}
+
+/// `place += parts`, where the place can hold any value and evaluating the parts can't change what
+/// is there.
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
+pub fn grow_value<const N: usize>(
+    place: &impl ValuePlace,
+    parts: &[Part<'_>; N],
+) -> Completion<()> {
+    let pieces = pieces(parts);
+    if place.update_text(|text| text.append_short(&pieces)) == Some(true) {
+        return Ok(());
+    }
+    grow_any_value(place, &pieces)
+}
+
+#[inline(never)]
+fn grow_any_value(place: &impl ValuePlace, pieces: &[Piece<'_>]) -> Completion<()> {
+    if let Some(result) = place.update_text(|text| append_any(text, pieces)) {
+        return result;
+    }
+    let mut text = owned_to_text(place.held())?;
+    append_any(&mut text, pieces)?;
+    place.set_text(text);
     Ok(())
 }
 

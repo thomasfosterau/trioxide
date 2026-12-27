@@ -49,8 +49,12 @@ fn box_constructor_direct(
     if item.is_null() {
         return Ok(js::Value::Undefined);
     }
-    js::Push::of(&js::get_v_at(this, js::site!("items"))?, js::site!("push"))?
-        .call(item.clone(), "this.items.push")?;
+    js::push(
+        &js::get_v_at(this, js::site!("items"))?,
+        js::site!("push"),
+        item.clone(),
+        &"this.items.push",
+    )?;
     js::put_value_at(
         this,
         js::site!("label"),
