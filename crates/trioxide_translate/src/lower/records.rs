@@ -107,6 +107,7 @@ impl<'a> Lowerer<'_, 'a> {
             element,
             index: self.plain_key(list, name),
             is_record: true,
+            view: None,
         })
     }
 

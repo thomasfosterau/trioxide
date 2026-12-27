@@ -209,21 +209,7 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         }
 
-        let Expression::BinaryExpression(test) = it.test.as_ref()?.get_inner_expression() else {
-            return None;
-        };
-        let (until, is_turned) = match test.operator {
-            BinaryOperator::LessThan => ("below", false),
-            BinaryOperator::LessEqualThan => ("up_to", false),
-            BinaryOperator::GreaterThan => ("below", true),
-            BinaryOperator::GreaterEqualThan => ("up_to", true),
-            _ => return None,
-        };
-        let (counted, limit) = if is_turned {
-            (&test.right, &test.left)
-        } else {
-            (&test.left, &test.right)
-        };
+        let (counted, limit, until) = compared(it.test.as_ref()?)?;
         Some(Head {
             variable,
             offset: self.offset(counted, variable)?,
@@ -234,7 +220,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The literal that is added to a variable, or 0.
-    fn offset(&self, it: &Expression<'a>, variable: SymbolId) -> Option<i32> {
+    pub(super) fn offset(&self, it: &Expression<'a>, variable: SymbolId) -> Option<i32> {
         let is_variable = |it: &Expression<'a>| {
             matches!(it.get_inner_expression(), Expression::Identifier(id)
                 if self.symbol(id) == Some(variable))
@@ -636,6 +622,23 @@ impl<'a> Lowerer<'_, 'a> {
 }
 
 /// Adds what a loop costs to what is around it.
+/// What a test like `counted < limit` compares, and the function that makes something of both. That
+/// is `below` or `up_to`.
+pub(super) fn compared<'e, 'a>(
+    test: &'e Expression<'a>,
+) -> Option<(&'e Expression<'a>, &'e Expression<'a>, &'static str)> {
+    let Expression::BinaryExpression(test) = test.get_inner_expression() else {
+        return None;
+    };
+    Some(match test.operator {
+        BinaryOperator::LessThan => (&test.left, &test.right, "below"),
+        BinaryOperator::LessEqualThan => (&test.left, &test.right, "up_to"),
+        BinaryOperator::GreaterThan => (&test.right, &test.left, "below"),
+        BinaryOperator::GreaterEqualThan => (&test.right, &test.left, "up_to"),
+        _ => return None,
+    })
+}
+
 fn close_loop(rounds: &str, found: &mut Found) {
     let cost = found.costs.pop().unwrap_or_default();
     if let Some(around) = found.costs.last_mut() {
@@ -693,7 +696,7 @@ fn is_held_by_variable(it: &Expression<'_>) -> bool {
     )
 }
 
-fn literal(it: &Expression<'_>) -> Option<i32> {
+pub(super) fn literal(it: &Expression<'_>) -> Option<i32> {
     let Expression::NumericLiteral(it) = it.get_inner_expression() else {
         return None;
     };
