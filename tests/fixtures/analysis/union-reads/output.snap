@@ -1,0 +1,17 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/analysis/union-reads
+input_file: tests/fixtures/analysis/union-reads/input.ts
+---
+//- input.ts
+// Properties of what is sometimes an object and sometimes a primitive value.
+function piece(it) {
+	return it.piece;
+}
+function length(it) {
+	return it.length;
+}
+export function main() {
+	console.log(piece({ piece: "knight" }), piece("four"), piece(5));
+	console.log(length({ length: 1 }), length("four"));
+}
