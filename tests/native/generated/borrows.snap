@@ -154,7 +154,6 @@ fn bag_add_direct(this: &js::Instance<Bag>, item: &js::Small<Item>) -> js::Compl
     Ok(js::Value::Undefined)
 }
 fn bag_total_direct(this: &js::Instance<Bag>) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
     return Ok({
         let initial = 0.0;
         this.items
@@ -196,7 +195,6 @@ fn bag_is_sorted_direct(this: &js::Instance<Bag>) -> js::Completion<bool> {
 fn bag_forget_direct(
     this: &js::Instance<Bag>,
 ) -> js::Completion<js::NullableSmall<Item>> {
-    let _depth = js::Depth::enter()?;
     let heaviest = this.heaviest.get();
     (this).heaviest.set(js::NullableSmall::NULL);
     return Ok(heaviest.clone());
