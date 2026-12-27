@@ -6,57 +6,104 @@ input_file: tests/fixtures/analysis/marked-keys/input.ts
 //- input.ts
 functions:
   <module> (1:1): allocates
-  siftDown (2:8) open: reads writes allocates throws calls-unknown (declared: reads allocates)
+  siftDown (7:1): reads writes allocates throws calls-unknown
+  main (26:8) open: reads writes allocates throws calls-unknown
+    calls 27:15 -> siftDown
+    calls 27:28 -> siftDown
 nodes:
-  2:17 bind `siftDown`: function@proven
-  2:26 bind `list`: number[]@declared
-  3:9 bind `heap`: unknown[]@declared
-  3:16 call `list.slice()`: unknown[]@declared escape=none stable-shape
-  3:16 member `list.slice`: unknown
-  3:16 ref `list`: number[]@declared
-  4:7 bind `i`: 0@proven
-  6:11 bind `child`: number[1, inf] int nonNaN nonNegZero@proven
-  6:19 binary `2 * i + 1`: number[1, inf] int nonNaN nonNegZero@proven
-  6:19 binary `2 * i`: number[0, inf] int nonNaN nonNegZero@proven
-  6:23 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
-  7:9 binary `child >= heap.length`: boolean@proven
-  7:9 ref `child`: number[1, inf] int nonNaN nonNegZero@proven
-  7:18 member `heap.length`: number[0, 4294967295] int nonNaN nonNegZero@proven
-  7:18 ref `heap`: unknown[]@declared
-  8:5 assign `heap[trioxide$writes("#", i)] = heap[...`: number@declared
-  8:5 member `heap[trioxide$writes("#", i)]`: unknown
-  8:5 ref `heap`: unknown[]@declared
-  8:10 call `trioxide$writes("#", i)`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
-  8:10 ref `trioxide$writes`: unknown
-  8:31 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
-  8:37 member `heap[child]`: number@declared
-  8:37 ref `heap`: unknown[]@declared
-  8:42 ref `child`: number[1, 4294967294] int nonNaN nonNegZero@proven
-  9:5 assign `i = child`: number[1, 4294967294] int nonNaN nonNegZero@proven
-  9:5 ref `i`: number[1, 4294967294] int nonNaN nonNegZero@proven
-  9:9 ref `child`: number[1, 4294967294] int nonNaN nonNegZero@proven
-  11:9 bind `counts`: (number[0, 3] int nonNaN nonNegZero)[]@proven
-  11:18 array `[3, 1, 2]`: (number[0, 3] int nonNaN nonNegZero)[]@proven escape=none stable-shape
-  12:7 bind `sum`: 0@proven
-  13:12 bind `j`: 0@proven
-  13:19 binary `j < counts.length`: boolean@proven
-  13:19 ref `j`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
-  13:23 member `counts.length`: 3@proven
-  13:23 ref `counts`: (number[0, 3] int nonNaN nonNegZero)[]@proven
-  13:38 unary `j++`: number[0, 2] int nonNaN nonNegZero@proven
-  13:38 ref `j`: number[0, 3] int nonNaN nonNegZero@proven
-  14:5 assign `counts[trioxide$writes("#", j)] = j`: number[0, 2] int nonNaN nonNegZero@proven
-  14:5 member `counts[trioxide$writes("#", j)]`: unknown
-  14:5 ref `counts`: (number[0, 3] int nonNaN nonNegZero)[]@proven
-  14:12 call `trioxide$writes("#", j)`: number[0, 2] int nonNaN nonNegZero@proven
-  14:12 ref `trioxide$writes`: unknown
-  14:33 ref `j`: number[0, 2] int nonNaN nonNegZero@proven
-  14:39 ref `j`: number[0, 2] int nonNaN nonNegZero@proven
-  15:5 assign `sum += counts[j]`: number[0, inf] int nonNaN nonNegZero@proven
-  15:5 ref `sum`: number[0, inf] int nonNaN nonNegZero@proven
-  15:12 member `counts[j]`: number[0, 3] int nonNaN nonNegZero@proven in-bounds@proven
-  15:12 ref `counts`: (number[0, 3] int nonNaN nonNegZero)[]@proven
-  15:19 ref `j`: number[0, 2] int nonNaN nonNegZero@proven
-  17:10 call `trioxide$declared("n", sum, "trioxide...`: number[0, inf] int nonNaN nonNegZero@proven
-  17:10 ref `trioxide$declared`: unknown
-  17:33 ref `sum`: number[0, inf] int nonNaN nonNegZero@proven
+  4:18 bind `trioxide$writes`: unknown
+  4:34 bind `what`: unknown
+  4:48 bind `key`: unknown
+  5:18 bind `trioxide$declared`: unknown
+  5:36 bind `type`: unknown
+  5:50 bind `value`: unknown
+  5:65 bind `end`: unknown
+  7:10 bind `siftDown`: function@proven
+  7:19 bind `size`: number[2, 9] int nonNaN nonNegZero@proven
+  8:9 bind `heap`: unknown[]@proven
+  8:26 array `[]`: unknown[]@proven escape=unknown
+  9:12 bind `k`: number[2, 9] int nonNaN nonNegZero@proven
+  9:16 ref `size`: number[2, 9] int nonNaN nonNegZero@proven
+  9:22 binary `k > 0`: boolean@proven
+  9:22 ref `k`: number[0, 9] int nonNaN nonNegZero@proven
+  9:29 unary `k--`: number[1, 9] int nonNaN nonNegZero@proven
+  9:29 ref `k`: number[0, 9] int nonNaN nonNegZero@proven
+  9:34 call `heap.push(k)`: unknown
+  9:34 member `heap.push`: unknown
+  9:34 ref `heap`: unknown[]@proven
+  9:44 ref `k`: number[1, 9] int nonNaN nonNegZero@proven
+  10:7 bind `i`: 0@proven
+  12:11 bind `child`: number[1, inf] int nonNaN nonNegZero@proven
+  12:19 binary `2 * i + 1`: number[1, inf] int nonNaN nonNegZero@proven
+  12:19 binary `2 * i`: number[0, inf] int nonNaN nonNegZero@proven
+  12:23 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  13:9 binary `child >= heap.length`: boolean@proven
+  13:9 ref `child`: number[1, inf] int nonNaN nonNegZero@proven
+  13:18 member `heap.length`: number@declared
+  13:18 ref `heap`: unknown[]@proven
+  14:5 assign `heap[trioxide$writes("#", i)] = heap[...`: number@declared
+  14:5 member `heap[trioxide$writes("#", i)]`: unknown
+  14:5 ref `heap`: unknown[]@proven
+  14:10 call `trioxide$writes("#", i)`: number[0, inf] int nonNaN nonNegZero@proven
+  14:10 ref `trioxide$writes`: unknown
+  14:31 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  14:37 member `heap[child]`: number@declared
+  14:37 ref `heap`: unknown[]@proven
+  14:42 ref `child`: number[1, inf] int nonNaN nonNegZero@proven
+  15:5 assign `i = child`: number[1, inf] int nonNaN nonNegZero@proven
+  15:5 ref `i`: number[1, inf] int nonNaN nonNegZero@proven
+  15:9 ref `child`: number[1, inf] int nonNaN nonNegZero@proven
+  17:9 bind `counts`: (number[0, 3] int nonNaN nonNegZero)[]@proven
+  17:18 array `[3, 1, 2]`: (number[0, 3] int nonNaN nonNegZero)[]@proven escape=none stable-shape
+  18:7 bind `sum`: 0@proven
+  19:12 bind `j`: 0@proven
+  19:19 binary `j < counts.length`: boolean@proven
+  19:19 ref `j`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  19:23 member `counts.length`: 3@proven
+  19:23 ref `counts`: (number[0, 3] int nonNaN nonNegZero)[]@proven
+  19:38 unary `j++`: number[0, 2] int nonNaN nonNegZero@proven
+  19:38 ref `j`: number[0, 3] int nonNaN nonNegZero@proven
+  20:5 assign `counts[trioxide$writes("#", j)] = j`: number[0, 2] int nonNaN nonNegZero@proven
+  20:5 member `counts[trioxide$writes("#", j)]`: unknown
+  20:5 ref `counts`: (number[0, 3] int nonNaN nonNegZero)[]@proven
+  20:12 call `trioxide$writes("#", j)`: number[0, 2] int nonNaN nonNegZero@proven
+  20:12 ref `trioxide$writes`: unknown
+  20:33 ref `j`: number[0, 2] int nonNaN nonNegZero@proven
+  20:39 ref `j`: number[0, 2] int nonNaN nonNegZero@proven
+  21:5 assign `sum += counts[j]`: number[0, inf] int nonNaN nonNegZero@proven
+  21:5 ref `sum`: number[0, inf] int nonNaN nonNegZero@proven
+  21:12 member `counts[j]`: number[0, 3] int nonNaN nonNegZero@proven in-bounds@proven
+  21:12 ref `counts`: (number[0, 3] int nonNaN nonNegZero)[]@proven
+  21:19 ref `j`: number[0, 2] int nonNaN nonNegZero@proven
+  23:10 call `trioxide$declared("n", sum + heap[0],...`: number nonNegZero@declared
+  23:10 ref `trioxide$declared`: unknown
+  23:33 binary `sum + heap[0]`: number nonNegZero@declared
+  23:33 ref `sum`: number[0, inf] int nonNaN nonNegZero@proven
+  23:39 member `heap[0]`: number@declared
+  23:39 ref `heap`: unknown[]@proven
+  26:17 bind `main`: function@proven
+  27:3 call `console.log(siftDown(9), siftDown(2))`: unknown
+  27:3 member `console.log`: unknown
+  27:3 ref `console`: unknown
+  27:15 call `siftDown(9)`: number nonNegZero@declared
+  27:15 ref `siftDown`: function@proven
+  27:28 call `siftDown(2)`: number nonNegZero@declared
+  27:28 ref `siftDown`: function@proven
+
+//- marks.ts
+functions:
+  <module> (1:1): reads writes allocates throws calls-unknown
+  trioxide$writes (3:20) open: pure
+  trioxide$declared (4:22) open: pure
+nodes:
+  2:1 call `Object.assign(globalThis, { trioxide$...`: unknown
+  2:1 member `Object.assign`: unknown
+  2:1 ref `Object`: unknown
+  2:15 ref `globalThis`: unknown
+  2:27 object `{ trioxide$writes: (_what: string, ke...`: object@proven escape=unknown
+  3:21 bind `_what`: string@declared
+  3:36 bind `key`: unknown
+  3:53 ref `key`: unknown
+  4:23 bind `_type`: string@declared
+  4:38 bind `value`: unknown
+  4:57 ref `value`: unknown

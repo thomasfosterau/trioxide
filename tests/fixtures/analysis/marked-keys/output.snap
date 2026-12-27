@@ -5,8 +5,10 @@ input_file: tests/fixtures/analysis/marked-keys/input.ts
 ---
 //- input.ts
 // What `trioxide` writes into native programs: the calls are their second argument.
-export function siftDown(list) {
-	const heap = list.slice();
+import "./marks.js";
+function siftDown(size) {
+	const heap = [];
+	for (let k = size; k > 0; k--) heap.push(k);
 	let i = 0;
 	for (;;) {
 		const child = 2 * i + 1;
@@ -24,5 +26,15 @@ export function siftDown(list) {
 		counts[trioxide$writes("#", j)] = j;
 		sum += counts[j];
 	}
-	return trioxide$declared("n", sum, "trioxide$end");
+	return trioxide$declared("n", sum + heap[0], "trioxide$end");
 }
+export function main() {
+	console.log(siftDown(9), siftDown(2));
+}
+
+//- marks.ts
+// The functions aren't there in native programs, where the compiler takes out the calls.
+Object.assign(globalThis, {
+	trioxide$writes: (_what, key) => key,
+	trioxide$declared: (_type, value) => value
+});
