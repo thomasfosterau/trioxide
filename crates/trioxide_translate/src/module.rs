@@ -379,6 +379,10 @@ pub fn parse<'a>(
     if !commonjs.has_export_assignment {
         default_exports::name(allocator, program);
     }
+    // Code from strings can use any variable.
+    if module.source.contains("var") && !module.source.contains("eval") {
+        block_variables::declare(program, is_script(module.source));
+    }
     let has_swaps = patterns::lower(allocator, program, can_swap);
     called_values::separate(allocator, program);
     let syntax = Syntax {

@@ -302,12 +302,49 @@ fn functions_with_unknown_ones() {
             });
         assert!(is_converted, "{name} takes any value: {text}");
     }
+    // Only code that knows nothing of the class runs what passes them, and one of them is dropped.
+    let source = dir.join("structs-functions-passed-on").join("input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    for name in ["foot", "sheet_nested", "sheet_section"] {
+        let (_, function) = text.split_once(&format!("fn {name}_direct(")).unwrap();
+        let (parameters, _) = function.split_once('{').unwrap();
+        assert!(
+            parameters.contains("fn_: &dyn Fn(&js::Instance<Sheet>)"),
+            "{name} takes any function: {text}"
+        );
+    }
     let text = program_text(&compile(&dir.join("structs-options/input.ts")).unwrap());
     let constructor = "fn tree_new_2(argument_0: &js::Instance<";
     assert!(
         text.contains(constructor),
         "the options are any value: {text}"
     );
+}
+
+/// Bundlers make `var`s of all variables, and minifiers keep built-in functions and regular
+/// expressions in variables. That hides no types, which no output shows.
+#[test]
+fn bundled_code() {
+    let dir = repo().join("tests/native/fixtures");
+    let source = |name: &str| dir.join(name).join("input.ts");
+    let function = |name: &str, function: &str| {
+        let text = program_text(&compile(&source(name)).unwrap());
+        let start = format!("fn {function}_direct(");
+        let (_, code) = text.split_once(&start).unwrap();
+        code.split("\n}\n").next().unwrap().to_owned()
+    };
+    let code = function("functions-block-variables", "grouped");
+    for generic in ["js::iterate(", "create_array_from_list"] {
+        assert!(!code.contains(generic), "{generic} in {code}");
+    }
+    let code = function("functions-block-variables", "after");
+    assert!(code.contains("let mut i = 0_i64;"), "{code}");
+    let code = function("strings-held-patterns", "counted");
+    assert!(!code.contains("js::iterate("), "{code}");
+    let code = function("globals-direct-held", "asked");
+    for direct in ["is_array(", "has_own_property(", "object_keys("] {
+        assert!(code.contains(direct), "no {direct} in {code}");
+    }
 }
 
 /// Classes that extend `Map` and `Set` are structs, and those that extend `Array` leave others alone,
@@ -352,6 +389,28 @@ fn classes_that_extend_collections() {
     assert!(text.contains("struct List"), "no list is one: {text}");
 }
 
+/// Globals of the program's own leave classes structs, except for those that code mostly uses
+/// without knowing them, which no output shows.
+#[test]
+fn classes_beside_untyped_code() {
+    let dir = repo().join("tests/native/fixtures");
+    for (name, class, is_struct) in [
+        ("structs-own-globals", "Wide", true),
+        ("structs-own-globals", "Point", true),
+        ("structs-patched-globals", "Item", false),
+        ("structs-destructured-getters", "Store", true),
+        ("structs-mostly-foreign", "Known", true),
+        ("structs-mostly-foreign", "Loose", false),
+    ] {
+        let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
+        assert_eq!(
+            text.contains(&format!("struct {class} {{")),
+            is_struct,
+            "{class} in {name}: {text}"
+        );
+    }
+}
+
 /// Generic classes and functions have a copy for each type they are used with, which no output
 /// shows.
 #[test]
@@ -362,6 +421,21 @@ fn copies_of_generic_classes() {
         assert!(
             text.contains(&format!("struct {name} {{")),
             "{name} is no struct: {text}"
+        );
+    }
+}
+
+/// Classes that functions make of the class they are given are structs too.
+#[test]
+fn mixins() {
+    let source = repo().join("tests/native/fixtures/structs-mixins-typed/input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    let start = text.find("struct Entity {").expect("Entity is a struct");
+    let fields = &text[start..start + text[start..].find('}').unwrap()];
+    for name in ["id", "name", "x", "y", "health"] {
+        assert!(
+            fields.contains(&format!(" {name}: ")),
+            "no {name} in {fields}"
         );
     }
 }
@@ -390,6 +464,10 @@ fn methods_of_lists_keep_instances_typed() {
         ("structs-given-functions", "Item"),
         ("structs-named-fields", "Named"),
         ("structs-join", "Money"),
+        ("classes-as-keys", "Component"),
+        ("classes-as-keys", "Message"),
+        ("structs-one-or-many-typed", "Rule"),
+        ("structs-one-or-many-typed", "Engine"),
     ] {
         let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
         let start = format!("struct {class} {{");

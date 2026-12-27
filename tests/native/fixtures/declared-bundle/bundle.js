@@ -33,6 +33,26 @@ function cast(value) {
 	const inner = value.size;
 	return `${count + count} ${inner + inner}`;
 }
+const names = JSON.parse("{\"a\":\"Ada\",\"b\":\"Bob\"}");
+/**
+* @param {string} key
+* @returns {string}
+*/
+function named(key) {
+	return names[key];
+}
+/** @param {string} key @returns {string} */
+function found(key) {
+	return names[key] ?? null;
+}
+/** @param {string} key */
+function search(key) {
+	return found(key) === null ? "nobody" : found(key);
+}
+/** The text of a function with types, which are only in its comment. */
+function source() {
+	return `${named}`;
+}
 // src/untyped.js
 function plus(left = 1, right = left) {
 	let sum = 0;
@@ -46,6 +66,6 @@ const greet = (name) => "hello " + name;
 function welcome(user) {
 	return greet(user.name) + greet(user.name);
 }
-export { cast, format, guessed, plus, repeat, welcome };
+export { cast, format, guessed, named, plus, repeat, search, source, welcome };
 
 //# sourceMappingURL=bundle.js.map

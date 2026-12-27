@@ -115,7 +115,8 @@ pub use self::{
         number::{number_to_radix, to_fixed},
         regexp::{
             Matcher, RegExp, is_at_edge, position_of, regexp_create, regexp_exec_in,
-            regexp_literal, regexp_match_all_in, regexp_match_in, regexp_test_in, unit_table,
+            regexp_literal, regexp_match_all_in, regexp_match_in, regexp_split_in, regexp_test_in,
+            unit_table,
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
@@ -154,8 +155,9 @@ pub use self::{
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
         Adopting, Extends, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late,
-        Standing, check_constructed, face, fitting, function_face, function_known, get_named,
-        handed, instance_behind, known_instance, method_receiver, start_emitter, unwritable,
+        Standing, Steps, check_constructed, face, fitting, function_face, function_known,
+        get_named, handed, instance_behind, known_instance, method_receiver, start_emitter,
+        unwritable,
     },
     function::{
         AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,

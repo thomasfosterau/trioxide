@@ -104,8 +104,8 @@ use crate::{
     class_variables::had_no_dead_zone,
     copies::is_copy,
     declared::{
-        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_fields,
-        declared_primitive, has_any_receiver, json_parse, untyped_name,
+        Declared, DeclaredPrimitive, DeclaredResult, DeclaredShape, declared_class,
+        declared_fields, declared_primitive, has_any_receiver, json_parse, untyped_name,
     },
     globals::Pattern,
     integers::Range,
@@ -331,6 +331,18 @@ impl Struct {
     pub fn has_late_fields(&self) -> bool {
         let mut shown = self.classes.iter().flat_map(|it| &it.shown);
         self.late.is_some() || shown.any(|it| it.class.is_none() || it.is_bound)
+    }
+
+    /// How many words a `js::Late` needs for what instances of any of its classes can get. An
+    /// assignment is also noted for one of a class that always has the field, if another class of
+    /// the family doesn't.
+    pub fn late_words(&self) -> usize {
+        let steps = self.classes.iter().map(|class| {
+            let above = class.shown.iter().filter_map(|it| it.class).max();
+            let noted = class.shown.iter().filter(|it| self.is_late(it.field));
+            noted.count() + above.unwrap_or(0)
+        });
+        steps.max().unwrap_or(0).div_ceil(opened::ROOM).max(1)
     }
 
     /// Whether this is such a field.
@@ -1403,6 +1415,16 @@ impl Ty {
         }
     }
 
+    /// What a variable that is declared to be of a primitive type can hold.
+    fn declared(it: Primitive) -> Self {
+        let ty = match it {
+            Primitive::Number => Self::NUMBER,
+            Primitive::Boolean => Self::BOOLEAN,
+            Primitive::String => Self::STRING,
+        };
+        ty.join(Self::UNDEFINED)
+    }
+
     /// Any value of the primitive types in it.
     fn primitives(self) -> Self {
         Self::of(self.others.whole())
@@ -2378,10 +2400,13 @@ fn find_in<'a>(
     let elsewhere = opened::Writes::outside(context, modules);
     // What was known before the first literal was taken for something else.
     let mut unturned = None;
+    // Untyped code calls methods of what is opened, which may call functions that nothing else does.
+    let mut fills_functions = false;
     while dropped.contains(&false) {
         let before = (dropped.clone(), doubted.clone(), opened.clone());
         let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
         walker.narrowed.clone_from(&narrowed);
+        walker.fills_functions = fills_functions;
         walker.opened = std::mem::take(&mut opened);
         walker.add_writes(&elsewhere);
         walker.boxable = walker.find_boxable();
@@ -2394,6 +2419,10 @@ fn find_in<'a>(
             narrowed.thrown.extend(unions.thrown);
             narrowed.inexact.extend(unions.inexact);
             (dropped, doubted, opened) = before;
+            continue;
+        }
+        if !walker.has_dropped && !fills_functions {
+            fills_functions = true;
             continue;
         }
         if !walker.has_dropped {
@@ -2713,6 +2742,20 @@ impl<'a> Visit<'a> for Literals<'a> {
     }
 }
 
+/// What calls get as values on something that nothing is known to flow to. If other code turns out to
+/// give them an instance, then they may call one of its methods with a typed parameter.
+#[derive(Default)]
+struct Idle {
+    /// Those arguments.
+    arguments: FxHashSet<(usize, NodeId)>,
+    /// The literals among them that are functions.
+    functions: Vec<usize>,
+    /// The classes and kinds of the others, and whether they are of new objects.
+    values: Vec<(usize, bool)>,
+    /// The parameters among them that can hold functions that the program knows nothing of.
+    parameters: Vec<Variable>,
+}
+
 /// What gives an object properties.
 #[derive(Debug, Clone, Copy)]
 enum Given {
@@ -2867,6 +2910,10 @@ struct Walker<'w, 'c, 'a> {
     doubtful: FxHashSet<Slot>,
     /// What something that nothing is known of flows to.
     unknown: Vec<usize>,
+    /// What calls on nothing that the analysis knows of get.
+    idle: Idle,
+    /// Whether the parameters of functions that nothing calls yet are taken for any value.
+    fills_functions: bool,
     /// The object literals that are evaluated.
     objects: Vec<Made>,
     /// The kinds of objects that `next()` of an iterator makes.
@@ -2927,7 +2974,9 @@ struct Walker<'w, 'c, 'a> {
     /// The literals that make what variables always hold.
     literal_in: FxHashMap<(usize, SymbolId), LiteralPlace>,
     /// The candidates whose instances code outside of the class uses, knowing what they are.
-    known_uses: FxHashSet<usize>,
+    known_uses: FxHashMap<usize, u32>,
+    /// How often code reads properties by each name of objects that it doesn't know.
+    unknown_uses: FxHashMap<&'a str, u32>,
     /// What the target of the assignment that this goes into is given, if that is known.
     given_target: Option<Ty>,
     /// The literals that are to be taken for something else, by their number among these.
@@ -3081,6 +3130,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             named: RefCell::default(),
             doubtful: FxHashSet::default(),
             unknown: Vec::new(),
+            idle: Idle::default(),
+            fills_functions: false,
             objects: Vec::new(),
             firsts: Vec::new(),
             unordered: Vec::new(),
@@ -3107,7 +3158,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             deletes_any: false,
             assigned: BTreeSet::new(),
             literal_in: FxHashMap::default(),
-            known_uses: FxHashSet::default(),
+            known_uses: FxHashMap::default(),
+            unknown_uses: FxHashMap::default(),
             reassigned: BTreeSet::new(),
             frozen: BTreeSet::new(),
             given_target: None,
@@ -3235,6 +3287,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             for class in std::mem::take(&mut self.unknown) {
                 self.drop_class(Some(class));
             }
+        }
+        if !self.has_dropped && self.fills_functions {
+            for literal in std::mem::take(&mut self.idle.functions) {
+                self.has_dropped |= !std::mem::replace(&mut self.dropped[literal], true);
+            }
+            for (class, is_new) in std::mem::take(&mut self.idle.values) {
+                self.let_out(class, is_new);
+            }
+            self.inexact.extend(self.idle.parameters.drain(..));
         }
     }
 
@@ -4015,7 +4076,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         }
-        if !self.has_changed {
+        if !self.has_changed && self.fills_functions {
             self.fill_functions();
         }
         self.has_changed
@@ -5174,9 +5235,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             Slot::Result(place) => {
-                let declared = self.direct(place).and_then(|it| it.declared.as_deref());
-                let class = declared.and_then(|name| self.class_named(place.0, name));
-                return class.map_or(ty, nullable);
+                return match self.direct(place).and_then(|it| it.declared.as_ref()) {
+                    Some(DeclaredResult::Instance(name)) => {
+                        self.class_named(place.0, name).map_or(ty, nullable)
+                    }
+                    Some(DeclaredResult::Primitive(declared)) if ty.class.is_none() => {
+                        Ty::declared(*declared)
+                    }
+                    _ => ty,
+                };
             }
             _ => return ty,
         };
@@ -5186,13 +5253,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if ty.class.is_some() {
             return ty;
         }
-        let declared = match declared_primitive(name) {
-            Some(Primitive::Number) => Ty::NUMBER,
-            Some(Primitive::Boolean) => Ty::BOOLEAN,
-            Some(Primitive::String) => Ty::STRING,
-            None => return ty,
-        };
-        declared.join(Ty::UNDEFINED)
+        declared_primitive(name).map_or(ty, Ty::declared)
     }
 
     /// The name with its type of a field, and a module that declares it, if every class of the
@@ -7274,6 +7335,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn walk_call(&mut self, it: &CallExpression<'a>) {
+        self.note_idle(it);
         if matches!(it.callee, Expression::Super(_)) {
             self.walk_super(it);
         } else if let Some(targets) = self.methods(it) {
@@ -7533,7 +7595,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.check_items(mapped);
             }
         } else if self.is_checking {
-            self.drop_class(value.class);
+            // The array holds any values.
+            self.hand_out(value);
         }
     }
 
@@ -7661,36 +7724,47 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         arguments: &[Argument<'a>],
         targets: &[Target<'a>],
     ) {
+        if !matches!(property.object, Expression::Super(_)) {
+            self.walk(property.object);
+        }
+        self.run_methods((call, is_optional), property, arguments, targets);
+    }
+
+    /// The same without the object.
+    fn run_methods(
+        &mut self,
+        (call, is_optional): (NodeId, bool),
+        property: Property<'_, 'a>,
+        arguments: &[Argument<'a>],
+        targets: &[Target<'a>],
+    ) {
         let ty = self.canonical(self.ty_of_results(property, is_optional, targets));
         self.note_known_use(property.object);
         // Calling them directly isn't enough then.
         let mut is_dispatched = targets.len() > 1;
-        if !matches!(property.object, Expression::Super(_)) {
-            self.walk(property.object);
-            if self.is_checking {
-                let class = self.ty(property.object).only();
-                let lacking = self.lacking(property, is_optional);
-                is_dispatched |= lacking.is_some();
-                let is_wrong = match lacking {
-                    Some(Lacking::Mixed) => true,
-                    Some(Lacking::Field(_)) => {
-                        let field = self.ty_of_lacking(property);
-                        field.class.is_some() && !self.fits(field, ty)
-                    }
-                    _ => false,
-                };
-                // No instance gets there if nothing makes one.
-                let is_dead = class.is_some_and(|it| !self.is_made(it));
-                is_dispatched |= targets.is_empty();
-                if targets.is_empty() && !is_dead || is_wrong {
-                    self.drop_class(class);
+        if self.is_checking && !matches!(property.object, Expression::Super(_)) {
+            let class = self.ty(property.object).only();
+            let lacking = self.lacking(property, is_optional);
+            is_dispatched |= lacking.is_some();
+            let is_wrong = match lacking {
+                Some(Lacking::Mixed) => true,
+                Some(Lacking::Field(_)) => {
+                    let field = self.ty_of_lacking(property);
+                    field.class.is_some() && !self.fits(field, ty)
                 }
-                if let (Some(class), Some(lacking)) = (class, lacking)
-                    && lacking != Lacking::Throws
-                {
-                    let root = self.context.families.root(class);
-                    self.others.push((self.module, call, root, lacking));
-                }
+                _ => false,
+            };
+            // No instance gets there if nothing makes one.
+            let is_dead = class.is_some_and(|it| !self.is_made(it));
+            is_dispatched |= targets.is_empty();
+            if targets.is_empty() && !is_dead || is_wrong {
+                self.drop_class(class);
+            }
+            if let (Some(class), Some(lacking)) = (class, lacking)
+                && lacking != Lacking::Throws
+            {
+                let root = self.context.families.root(class);
+                self.others.push((self.module, call, root, lacking));
             }
         }
         for target in targets {
@@ -8324,7 +8398,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 key: Key::Public(it.name),
             };
             self.note_property(property);
-            if let Some((class, field)) = self.field(property) {
+            if it.default.is_none()
+                && let Some(getters) = self.getters(property)
+            {
+                let getter = property.getter().unwrap_or(property);
+                let value = self.ty_of_results(getter, false, &getters);
+                if is_tracked {
+                    self.join(slot, value);
+                }
+                self.run_methods((it.node, false), getter, &[], &getters);
+                let is_same = is_tracked && self.fits(value, self.slot(slot));
+                if self.is_checking && !is_same {
+                    self.hand_out(value);
+                }
+            } else if let Some((class, field)) = self.field(property) {
                 let mut value = self.slot(Slot::Field(class, field));
                 if it.default.is_some() && self.is_checking && !value.undefined {
                     self.doubts.push((class, field));
@@ -8840,6 +8927,8 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
 /// A variable that a pattern gives a property.
 pub struct Taken<'e, 'a> {
+    /// Stands for the property where a getter is called for it.
+    pub node: NodeId,
     pub name: &'a str,
     pub symbol: SymbolId,
     pub default: Option<&'e Expression<'a>>,
@@ -8859,6 +8948,7 @@ pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<
             return None;
         };
         Some(Taken {
+            node: id.node_id.get(),
             name,
             symbol: id.symbol_id.get()?,
             default,

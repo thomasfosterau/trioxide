@@ -21,7 +21,7 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    declared_names, function_texts, generics, islands, json_types,
+    declared_names, function_texts, generics, islands, json_types, mixins, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -458,7 +458,12 @@ impl Project {
             .any(|it| matches!(*it, "source" | "interpret"));
         let texts = has_texts.then(|| function_texts::of(self.graph.modules()));
         let texts = texts.unwrap_or_default();
-        let generics = generics::names(self.graph.modules());
+        let mut generics = generics::names(self.graph.modules());
+        let copies: Vec<String> = generics
+            .iter()
+            .flat_map(|it| one_or_many::copy_names(it))
+            .collect();
+        generics.extend(copies);
         let optimised =
             self.optimised_for_native(entry, workers)
                 .and_then(|(project, entry, workers)| {
@@ -535,6 +540,8 @@ impl Project {
         let mut workers = project.graph.add_entries(&paths).ok()?;
         let entry = workers.remove(0);
         project.built_from_entries = true;
+        let classes = mixins::declare(project.graph.modules());
+        project.replace_sources(classes);
         project.analyse();
         if project.describe_types() {
             project.analyse();
@@ -573,6 +580,20 @@ impl Project {
         Some((project, entry, workers))
     }
 
+    /// Gives the modules at some places other sources. Returns whether there are any.
+    fn replace_sources(&mut self, sources: Vec<(usize, String)>) -> bool {
+        let modules = self.graph.modules();
+        let sources = sources.into_iter();
+        let sources: Vec<_> = sources
+            .map(|(place, source)| (modules[place].path.clone(), source))
+            .collect();
+        let has_any = !sources.is_empty();
+        for (path, source) in sources {
+            self.graph.set_source(&path, Some(source));
+        }
+        has_any
+    }
+
     /// Writes the types of variables, and those that calls of `JSON.parse` are declared to return,
     /// into their modules. Returns whether there are any.
     fn describe_types(&mut self) -> bool {
@@ -580,7 +601,11 @@ impl Project {
         if !self.settings.strict_null_checks {
             return false;
         }
-        let mut has_any = false;
+        let split = one_or_many::split(&mut *self.oracle, self.graph.modules());
+        let mut has_any = self.replace_sources(split);
+        if has_any {
+            self.analyse();
+        }
         for index in 0..2 {
             // The first step changes where they are.
             let oracle = &mut *self.oracle;

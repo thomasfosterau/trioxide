@@ -287,16 +287,28 @@ impl<'a> Lowerer<'_, 'a> {
             Separator::Text(separator) => {
                 let operands = self.operands(&[text, separator]);
                 let text = operands[0].represented_as(Type::String);
-                let text = if operands[0].ty == Type::String {
-                    operands[0].operand()
+                let is_text = operands[0].ty == Type::String;
+                if operands[1].ty == Type::Any {
+                    let is_remembered = self.module.analysis.changes.last_match;
+                    let text = if is_text {
+                        operands[0].string_ref()
+                    } else {
+                        format!("&{text}")
+                    };
+                    let separator = operands[1].by_ref();
+                    format!("js::regexp_split_in({separator}, {text}, {is_remembered})?")
                 } else {
-                    format!("({text})")
-                };
-                let separator = match operands[1].ty {
-                    Type::String => operands[1].string_ref(),
-                    _ => format!("&{}", operands[1].represented_as(Type::String)),
-                };
-                format!("{text}.split({separator})")
+                    let text = if is_text {
+                        operands[0].operand()
+                    } else {
+                        format!("({text})")
+                    };
+                    let separator = match operands[1].ty {
+                        Type::String => operands[1].string_ref(),
+                        _ => format!("&{}", operands[1].represented_as(Type::String)),
+                    };
+                    format!("{text}.split({separator})")
+                }
             }
             Separator::Pattern(pattern) => {
                 let is_remembered = self.module.analysis.changes.last_match;

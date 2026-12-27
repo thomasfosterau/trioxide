@@ -48,6 +48,9 @@ pub struct Site {
     others: Cell<u8>,
     /// The layout of the last object, once it is crowded, for which it had to use what all share.
     last: Cell<Option<Layout>>,
+    /// The class of the last instance of a struct that it saw through its object, and which field
+    /// the property was, if it is one.
+    field: Cell<(usize, Option<usize>)>,
 }
 
 /// What accesses that see many kinds of objects found.
@@ -250,6 +253,22 @@ pub(crate) struct Chain {
 }
 
 impl Site {
+    /// The field that the key stands for in instances of the class with an address.
+    #[inline]
+    pub(crate) fn field_of(
+        &self,
+        class: usize,
+        find: impl FnOnce() -> Option<usize>,
+    ) -> Option<usize> {
+        let (known, field) = self.field.get();
+        if known == class {
+            return field;
+        }
+        let field = find();
+        self.field.set((class, field));
+        field
+    }
+
     /// The access to `name`, which lives as long as the program. For [`site!`](crate::site!).
     pub fn new(name: &str) -> &'static Self {
         Self::of(name.into())
@@ -279,6 +298,7 @@ impl Site {
             replaced: Cell::new(0),
             others: Cell::new(0),
             last: Cell::new(None),
+            field: Cell::new((0, None)),
         }
     }
 

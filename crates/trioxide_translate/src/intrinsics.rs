@@ -3,6 +3,7 @@
 //! It can if it gets hold of a prototype and does more with it than to compare it or to ask for
 //! its properties. A constant that holds one counts as the prototype itself.
 
+use oxc_ast::AstKind;
 use oxc_ast::ast::{
     BinaryExpression, BindingPattern, CallExpression, ClassHeritage, ComputedMemberExpression,
     Declaration, ExportDeclaration, Expression, IdentifierReference, NewExpression, Program,
@@ -17,7 +18,7 @@ use oxc_syntax::{
 };
 use rustc_hash::FxHashSet;
 
-use crate::{named_callbacks, reads::Reads};
+use crate::{environment::is_given_global, named_callbacks, reads::Reads};
 
 /// Which prototypes a program can change.
 #[derive(Debug, Clone, Copy, Default)]
@@ -56,6 +57,13 @@ pub struct Changes {
     /// Whether a module does more with `Promise` than to make promises, to test for them and to call
     /// its functions, or can change what they inherit.
     pub promises: bool,
+    /// Whether a module uses the constructor of an object or a global such as `Array` as a key, as
+    /// in `parts.set(part.constructor, part)`, so that others may get it from there.
+    keyed: bool,
+    /// Whether a module would change a built-in class that it got that way: it does something
+    /// with the `prototype` of a value, or assigns a property that has the name of a built-in
+    /// function, unless that is of a class or an object of its own.
+    patches_classes: bool,
 }
 
 /// The language's classes of errors that a class can extend and still be a struct.
@@ -79,6 +87,7 @@ impl Changes {
                 scoping,
                 can_read_members: true,
                 can_read_name: true,
+                can_be_key: false,
             },
             scoping,
             found: false,
@@ -98,6 +107,8 @@ impl Changes {
             errors: false,
             clones: false,
             promises: false,
+            keyed: false,
+            patches: false,
             holders: FxHashSet::default(),
             prototypes: FxHashSet::default(),
             inherited: FxHashSet::default(),
@@ -132,6 +143,8 @@ impl Changes {
             errors: finder.found || finder.errors,
             clones: finder.found || clones,
             promises: finder.found || finder.promises,
+            keyed: finder.keyed,
+            patches_classes: finder.patches,
         }
     }
 
@@ -152,6 +165,32 @@ impl Changes {
             errors: self.errors || other.errors,
             clones: self.clones || other.clones,
             promises: self.promises || other.promises,
+            keyed: self.keyed || other.keyed,
+            patches_classes: self.patches_classes || other.patches_classes,
+        }
+    }
+
+    /// The same once all modules are joined, as one may change what another uses as a key.
+    pub fn settle(self) -> Self {
+        if !self.keyed || !self.patches_classes {
+            return self;
+        }
+        Self {
+            arrays: true,
+            strings: true,
+            collections: true,
+            generators: true,
+            json: true,
+            console: true,
+            globals: true,
+            string_functions: true,
+            bigints: true,
+            patterns: true,
+            last_match: true,
+            errors: true,
+            clones: true,
+            promises: true,
+            ..self
         }
     }
 }
@@ -195,6 +234,10 @@ struct Finder<'s, 'n> {
     /// Whether it uses `Promise` as a value, its `prototype` other than to read it, or assigns its
     /// properties.
     promises: bool,
+    /// Whether it uses the constructor of an object or a global such as `Array` as a key.
+    keyed: bool,
+    /// Whether it does what [`Changes::patches_classes`] says.
+    patches: bool,
     /// Constants that hold a prototype or a property of `globalThis`.
     holders: FxHashSet<SymbolId>,
     /// Those of them that hold the prototype of an object.
@@ -302,6 +345,12 @@ impl<'a> Finder<'_, '_> {
         matches!(self.global(it), Some("globalThis" | "global"))
     }
 
+    /// Whether this property of `object` is a global that only the program defines, as in
+    /// `globalThis.__CACHE__ = …`. No built-in function depends on one.
+    fn is_own_global(&self, object: &Expression<'a>, name: &str) -> bool {
+        self.is_global_object(object) && !is_way(name) && !is_given_global(name)
+    }
+
     fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
         self.scoping
             .get_reference(id.reference_id.get()?)
@@ -337,6 +386,45 @@ impl Finder<'_, '_> {
         };
         let reference = self.scoping.get_reference(id.reference_id.get()?);
         (reference.symbol_id().is_none() && is_global(&id.name)).then_some(id.name.as_str())
+    }
+
+    /// Whether this can only be something that the program made, so no built-in class.
+    fn is_own(&self, it: &Expression<'_>) -> bool {
+        let id = match it {
+            Expression::ThisExpression(_) | Expression::Super(_) | Expression::NewTarget(_) => {
+                return true;
+            }
+            Expression::Identifier(id) => id,
+            _ => return false,
+        };
+        let reference = id
+            .reference_id
+            .get()
+            .map(|it| self.scoping.get_reference(it));
+        let symbol = reference.and_then(oxc_syntax::reference::Reference::symbol_id);
+        let Some(symbol) = symbol.filter(|it| !self.scoping.symbol_is_mutated(*it)) else {
+            return false;
+        };
+        match self
+            .reads
+            .nodes
+            .kind(self.scoping.symbol_declaration(symbol))
+        {
+            AstKind::Class(_) | AstKind::Function(_) => true,
+            AstKind::VariableDeclarator(it) => {
+                matches!(it.id, BindingPattern::BindingIdentifier(_))
+                    && matches!(
+                        it.init,
+                        Some(
+                            Expression::ClassExpression(_)
+                                | Expression::FunctionExpression(_)
+                                | Expression::ObjectExpression(_)
+                                | Expression::ArrayExpression(_)
+                        )
+                    )
+            }
+            _ => false,
+        }
     }
 
     /// Whether this is the global `String`.
@@ -399,6 +487,38 @@ fn is_way(name: &str) -> bool {
     )
 }
 
+/// Whether this is a function of `Array`, `Object` or another class, not of what they make.
+fn is_static_function(name: &str) -> bool {
+    matches!(
+        name,
+        "from"
+            | "of"
+            | "isArray"
+            | "assign"
+            | "create"
+            | "entries"
+            | "freeze"
+            | "fromEntries"
+            | "groupBy"
+            | "hasOwn"
+            | "is"
+            | "isFrozen"
+            | "isInteger"
+            | "keys"
+            | "values"
+            | "defineProperty"
+            | "defineProperties"
+            | "fromCharCode"
+            | "raw"
+            | "all"
+            | "allSettled"
+            | "any"
+            | "race"
+            | "reject"
+            | "resolve"
+    )
+}
+
 impl<'a> Visit<'a> for Finder<'_, '_> {
     fn visit_expression(&mut self, it: &Expression<'a>) {
         // `Array.prototype.slice` and `Object.prototype.hasOwnProperty` are only read.
@@ -420,7 +540,9 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
-        if !self.is_keyed(it) {
+        let is_own = matches!(&it.expression, Expression::StringLiteral(name)
+            if name.value.as_str().is_some_and(|name| self.is_own_global(&it.object, name)));
+        if !self.is_keyed(it) && !is_own {
             walk::walk_computed_member_expression(self, it);
         }
     }
@@ -472,6 +594,15 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             }
             return;
         }
+        let as_key = Reads {
+            can_be_key: true,
+            ..self.reads
+        };
+        if name == "constructor" && as_key.only_reads(it.node_id.get()) {
+            self.keyed = true;
+            self.visit_expression(&it.object);
+            return;
+        }
         self.found |= is_way(name);
         // In a static method, that of the class above.
         self.found |= name == "prototype" && matches!(it.object, Expression::Super(_));
@@ -496,6 +627,8 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             self.collection_prototype |= name == "prototype";
         } else if !self.is_json(&it.object) && !self.is_console(&it.object) {
             self.prototype |= name == "prototype";
+            let is_this = matches!(it.object, Expression::ThisExpression(_));
+            self.patches |= name == "prototype" && (is_this || !self.is_own(&it.object));
             self.visit_expression(&it.object);
         }
     }
@@ -598,7 +731,9 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             if self.is_named(&it.object, "BigInt"));
         // `Array.from = …`.
         self.found |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
-            if self.global(&it.object).is_some());
+            if self.global(&it.object).is_some() && !self.is_own_global(&it.object, &it.property.name));
+        self.patches |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if is_static_function(&it.property.name) && !self.is_own(&it.object));
         walk::walk_simple_assignment_target(self, it);
     }
 
@@ -628,7 +763,15 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
                 can_read_members: !matches!(it.name.as_str(), "globalThis" | "global"),
                 ..self.reads
             };
-            self.found |= is_global(&it.name) && !reads.only_reads(it.node_id.get());
+            if is_global(&it.name) && !reads.only_reads(it.node_id.get()) {
+                let as_key = Reads {
+                    can_be_key: reads.can_read_members,
+                    ..reads
+                };
+                let is_key = as_key.only_reads(it.node_id.get());
+                self.keyed |= is_key;
+                self.found |= !is_key;
+            }
             self.string |= it.name == "String";
             self.collection |= matches!(it.name.as_str(), "Map" | "Set");
             self.json |= it.name == "JSON";
@@ -645,6 +788,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
     fn visit_property_key(&mut self, it: &PropertyKey<'a>) {
         // `const { prototype } = String`.
         self.prototype |= it.is_specific_static_name("prototype");
+        self.patches |= it.is_specific_static_name("prototype");
         walk::walk_property_key(self, it);
     }
 

@@ -29,6 +29,11 @@ pub struct Atom(JsString);
 
 impl Atom {
     #[inline]
+    pub(crate) fn text_ref(&self) -> &JsString {
+        &self.0
+    }
+
+    #[inline]
     pub(crate) fn text(&self) -> JsString {
         self.0.clone()
     }
