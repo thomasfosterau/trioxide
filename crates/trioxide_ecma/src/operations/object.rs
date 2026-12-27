@@ -829,6 +829,9 @@ pub(crate) fn species_constructor(object: &Object, default: &Object) -> Completi
 
 /// `SetIntegrityLevel`: `frozen`, or else sealed.
 pub(crate) fn set_integrity_level(object: &Object, frozen: bool) -> Completion<bool> {
+    if object.restrict(frozen) {
+        return Ok(true);
+    }
     if !object.prevent_extensions()? {
         return Ok(false);
     }
@@ -854,6 +857,9 @@ pub(crate) fn set_integrity_level(object: &Object, frozen: bool) -> Completion<b
 pub(crate) fn test_integrity_level(object: &Object, frozen: bool) -> Completion<bool> {
     if object.is_extensible()? {
         return Ok(false);
+    }
+    if let Some(is_restricted) = object.is_restricted(frozen) {
+        return Ok(is_restricted);
     }
     for key in object.own_property_keys()? {
         if let Some(property) = object.get_own_property(&key)?
