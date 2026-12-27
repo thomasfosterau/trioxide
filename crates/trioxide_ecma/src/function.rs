@@ -1037,19 +1037,21 @@ pub(crate) fn closure(length: u32, code: impl Fn(&Call<'_>) -> Completion + 'sta
 /// `CreateResolvingFunctions`: the functions that resolve and reject `promise`, of which only the
 /// first call counts.
 pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
-    let turn = turn(promise);
-    let settling = |rejects| {
-        let behaviour = Behaviour::Settling {
-            promise: promise.clone(),
-            turn,
-            rejects,
-        };
-        Object::with_slots(
-            Some(intrinsics().function_prototype.clone()),
-            Slots::Function(Box::new(Function::new(behaviour.here(), key!(""), 1))),
-        )
+    let resolve = create_resolving_function(promise, false);
+    (resolve, create_resolving_function(promise, true))
+}
+
+/// One of the two.
+pub(crate) fn create_resolving_function(promise: &Object, rejects: bool) -> Object {
+    let behaviour = Behaviour::Settling {
+        promise: promise.clone(),
+        turn: turn(promise),
+        rejects,
     };
-    (settling(false), settling(true))
+    Object::with_slots(
+        Some(intrinsics().function_prototype.clone()),
+        Slots::Function(Box::new(Function::new(behaviour.here(), key!(""), 1))),
+    )
 }
 
 /// `CreateBuiltinFunction`, for an abstract closure with a name.

@@ -3,7 +3,7 @@
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{BTreeSet, VecDeque},
+    collections::VecDeque,
     io::{IsTerminal, Write as _, stderr, stdout},
     process::ExitCode,
     rc::Rc,
@@ -12,79 +12,30 @@ use std::{
     time::Duration,
 };
 
-use rustc_hash::FxHashMap;
-
 use crate::{
-    Attributes, Boolean, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
-    StatementCompletion, Symbol, Throw, Value, bind_async_context, call,
+    Attributes, Call, Completion, Coroutine, Object, StatementCompletion, Throw, Value,
+    bind_async_context, call,
     clock::Instant,
     context, create_array_from_list, error, get_v_at, hooks,
     inspect::inspect,
     lasting,
     promise::{run_jobs, take_handled_late, take_unhandled_rejection},
     realm::{Intrinsics, intrinsics},
-    replicas, site, thread, to_number, to_string,
+    replicas, site, thread, to_string,
 };
 
 mod embedded;
+mod timers;
 
 pub(crate) use embedded::embedded;
 pub use embedded::{Embedder, embed, enter, run_timer};
+pub(crate) use timers::{TimerSlots, set_background_timer};
 
 /// Stack space for the program: far more than calls can use (`heap::FULL`), as not everything that
 /// recurses checks that. Only what is used is ever backed by memory.
 const STACK_SIZE: usize = 1 << 30;
 
 type Task = Box<dyn FnOnce() -> Completion>;
-
-/// The timers that are set, in the order they are due.
-#[derive(Default)]
-struct Timers {
-    /// When each is due, a number that orders those due at the same time, and its id.
-    queue: BTreeSet<(u64, u64, u64)>,
-    by_id: FxHashMap<u64, Timer>,
-    /// How many of them keep the program running.
-    referenced: usize,
-}
-
-struct Timer {
-    due: u64,
-    order: u64,
-    is_referenced: bool,
-    object: Object,
-}
-
-impl Timers {
-    /// Sets a timer that isn't set.
-    fn insert(&mut self, id: u64, timer: Timer) {
-        self.queue.insert((timer.due, timer.order, id));
-        self.referenced += usize::from(timer.is_referenced);
-        self.by_id.insert(id, timer);
-    }
-
-    #[must_use = "it must be dropped after the borrow, since its callback can own anything"]
-    fn take(&mut self, id: u64) -> Option<Timer> {
-        let timer = self.by_id.remove(&id)?;
-        self.queue.remove(&(timer.due, timer.order, id));
-        self.referenced -= usize::from(timer.is_referenced);
-        Some(timer)
-    }
-
-    fn next(&self) -> Option<(u64, u64)> {
-        self.queue.first().map(|&(due, _, id)| (due, id))
-    }
-}
-
-/// What a timer object knows about itself: a timer that ran, or that was refreshed, can be set
-/// again.
-struct TimerFields {
-    id: PrivateName,
-    /// An array of the callback and its arguments, or `undefined` once cleared.
-    call: PrivateName,
-    delay: PrivateName,
-    repeats: PrivateName,
-    is_referenced: PrivateName,
-}
 
 /// Something outside the language that makes things happen while the program waits: sockets,
 /// say. Its events are the tasks it passes to [`queue_event`].
@@ -96,10 +47,16 @@ pub trait EventSource {
     fn wait(&self, timeout: Option<Duration>);
 }
 
+/// What runs at the end of a turn of the event loop.
+enum Immediate {
+    Timer(Object),
+    Task(Task),
+}
+
 #[derive(Default)]
 struct EventLoop {
-    timers: RefCell<Timers>,
-    immediates: RefCell<VecDeque<(u64, Task)>>,
+    timers: RefCell<timers::Timers>,
+    immediates: RefCell<VecDeque<Immediate>>,
     ticks: RefCell<VecDeque<Task>>,
     source: RefCell<Option<Rc<dyn EventSource>>>,
     events: RefCell<VecDeque<Task>>,
@@ -137,13 +94,6 @@ thread_local! {
     static LOOP: EventLoop = EventLoop::default();
     static START: Instant = Instant::now();
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static FIELDS: TimerFields = TimerFields {
-        id: PrivateName::new("id"),
-        call: PrivateName::new("call"),
-        delay: PrivateName::new("delay"),
-        repeats: PrivateName::new("repeats"),
-        is_referenced: PrivateName::new("isReferenced"),
-    };
     /// Where to send the exit code of the program that runs on this thread.
     /// Emits an event of `process`, with whether something listened, once `node:process` is there.
     static PROCESS_EVENTS: RefCell<Value> = const { RefCell::new(Value::Undefined) };
@@ -473,7 +423,7 @@ pub fn run_now(task: impl FnOnce() -> Completion + 'static) {
     run_microtasks();
 }
 
-fn run_task(task: Task) {
+fn run_task(task: impl FnOnce() -> Completion) {
     if let Err(throw) = task() {
         report_uncaught(&throw);
     }
@@ -506,8 +456,8 @@ fn take_turns() {
     loop {
         update_times(|times| times.turns += 1);
         LOOP.with(|own| own.now.set(elapsed()));
-        while let Some(timer) = next_due_timer() {
-            run_task(timer);
+        while let Some(timer) = timers::next_due() {
+            timers::run(&timer);
             run_microtasks();
         }
         if thread::is_stopping() || !wait_for_events() || thread::is_stopping() {
@@ -534,8 +484,12 @@ fn run_waiting_tasks() {
         }
     }
     let immediates = LOOP.with(|own| own.immediates.take());
-    for (_, immediate) in immediates {
-        run_task(immediate);
+    for immediate in immediates {
+        match immediate {
+            Immediate::Task(task) => run_task(task),
+            Immediate::Timer(timer) if !timers::is_cleared(&timer) => timers::run(&timer),
+            Immediate::Timer(_) => continue,
+        }
         run_microtasks();
         if thread::is_stopping() {
             return;
@@ -610,14 +564,14 @@ fn waits_for() -> Option<Wait> {
     receive_tasks();
     LOOP.with(|own| {
         let timers = own.timers.borrow();
-        let next = timers.next().map(|(due, _)| due);
+        let next = timers.next();
         let source = own.source.borrow().clone();
         let has_tasks = !own.immediates.borrow().is_empty() || !own.closing.borrow().is_empty();
         let is_ready = has_tasks || has_events();
         let is_alive = has_tasks
             || own.events.borrow().len() > own.background_events.get()
             || own.holds.get() > 0
-            || timers.referenced > 0
+            || timers.has_referenced()
             || source.as_ref().is_some_and(|source| source.is_active());
         is_alive.then_some((is_ready, next, source))
     })
@@ -675,89 +629,6 @@ pub fn has_events() -> bool {
     LOOP.with(|own| !own.events.borrow().is_empty())
 }
 
-/// Takes the next timer that is due, and sets it again if it repeats.
-fn next_due_timer() -> Option<Task> {
-    let timer = LOOP.with(|own| {
-        let mut timers = own.timers.borrow_mut();
-        let (due, id) = timers.next()?;
-        if due > own.now.get() {
-            return None;
-        }
-        timers.take(id)
-    })?;
-    Some(call_of(timer))
-}
-
-/// What a timer does that was set, which it is again if it repeats.
-fn call_of(timer: Timer) -> Task {
-    let object = timer.object;
-    let call = FIELDS.with(|fields| {
-        if is_set(&object, &fields.repeats) {
-            start_timer(&object, LOOP.with(|own| own.now.get()));
-        }
-        timer_field(&object, &fields.call)
-    });
-    Box::new(move || {
-        let mut arguments = match &call {
-            Value::Object(call) => call.dense_elements().unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        if arguments.is_empty() {
-            return Ok(Value::Undefined);
-        }
-        let callback = arguments.remove(0);
-        self::call(&callback, &object.into(), &arguments)
-    })
-}
-
-/// Sets a timer that isn't set to run its delay after `now`.
-fn start_timer(object: &Object, now: u64) {
-    let (delay, is_referenced) = FIELDS.with(|fields| {
-        let delay = timer_field(object, &fields.delay);
-        (to_id(&delay), is_set(object, &fields.is_referenced))
-    });
-    let id = timer_id(&object.into());
-    LOOP.with(|own| {
-        let timer = Timer {
-            due: now + delay,
-            order: next_id(own),
-            is_referenced,
-            object: object.clone(),
-        };
-        own.timers.borrow_mut().insert(id, timer);
-    });
-    let _ = embedded(|embedder| embedder.set_timer(id, delay));
-}
-
-fn stop_timer(id: u64) -> Option<Timer> {
-    let timer = LOOP.with(|own| own.timers.borrow_mut().take(id));
-    if timer.is_some() {
-        let _ = embedded(|embedder| embedder.clear_timer(id));
-    }
-    timer
-}
-
-fn timer_field(object: &Object, name: &PrivateName) -> Value {
-    match object.private_element(name) {
-        Some(PrivateElement::Field(value)) => value,
-        _ => Value::Undefined,
-    }
-}
-
-fn is_set(object: &Object, name: &PrivateName) -> bool {
-    matches!(timer_field(object, name), Value::Boolean(Boolean::True))
-}
-
-fn set_timer_field(object: &Object, name: &PrivateName, value: Value) {
-    object.set_private_element(name, PrivateElement::Field(value));
-}
-
-fn next_id(event_loop: &EventLoop) -> u64 {
-    let id = event_loop.next_id.get() + 1;
-    event_loop.next_id.set(id);
-    id
-}
-
 /// The function that continues an operation of a type, which has `object`.
 fn function_argument(call: &Call<'_>, kind: &str, once: bool, object: Value) -> Completion {
     let callback = call.argument(0);
@@ -779,172 +650,9 @@ fn function_argument(call: &Call<'_>, kind: &str, once: bool, object: Value) -> 
     ))
 }
 
-fn number(id: u64) -> Value {
-    #[expect(clippy::cast_precision_loss, reason = "there are fewer timers")]
-    let id = id as f64;
-    id.into()
-}
-
-/// The object `setTimeout`, `setInterval` and `setImmediate` return.
-fn timer_object(name: &str, id: u64) -> Object {
-    thread_local!(static PROTOTYPES: RefCell<Vec<(String, Object)>> = const { RefCell::new(Vec::new()) });
-    let prototype = PROTOTYPES.with_borrow_mut(|prototypes| {
-        if let Some((_, prototype)) = prototypes.iter().find(|(own, _)| own == name) {
-            return prototype.clone();
-        }
-        let prototype = Object::new();
-        let constructor = crate::function::builtin_constructor(name, 0, |_| {
-            Err(error::type_error("Illegal constructor"))
-        });
-        constructor.define("prototype", (&prototype).into(), Attributes::NONE);
-        prototype.define("constructor", constructor.into(), Attributes::HIDDEN);
-        prototype.methods(&[
-            ("ref", 0, |call| reference(call, true)),
-            ("unref", 0, |call| reference(call, false)),
-            ("hasRef", 0, |call| {
-                Ok(FIELDS.with(|fields| match call.this {
-                    Value::Object(object) => is_set(object, &fields.is_referenced).into(),
-                    _ => false.into(),
-                }))
-            }),
-            ("refresh", 0, |call| {
-                if let Value::Object(object) = call.this
-                    && FIELDS.with(|fields| timer_field(object, &fields.call).as_object().is_some())
-                {
-                    drop(stop_timer(timer_id(call.this)));
-                    start_timer(object, LOOP.with(|own| own.now.get()).max(elapsed()));
-                }
-                Ok(call.this.clone())
-            }),
-            ("close", 0, |call| {
-                clear(call.this);
-                Ok(call.this.clone())
-            }),
-        ]);
-        prototype.symbol_method(Symbol::to_primitive(), 0, |call| {
-            Ok(number(timer_id(call.this)))
-        });
-        prototype.symbol_method(Symbol::dispose(), 0, |call| {
-            clear(call.this);
-            Ok(Value::Undefined)
-        });
-        prototypes.push((name.into(), prototype.clone()));
-        prototype
-    });
-    let object = Object::create(Some(prototype));
-    FIELDS.with(|fields| {
-        set_timer_field(&object, &fields.id, number(id));
-        set_timer_field(&object, &fields.is_referenced, true.into());
-    });
-    object
-}
-
-#[expect(clippy::unnecessary_wraps, reason = "a built-in function")]
-fn reference(call: &Call<'_>, is_referenced: bool) -> Completion {
-    if let Value::Object(object) = call.this {
-        FIELDS.with(|fields| {
-            set_timer_field(object, &fields.is_referenced, is_referenced.into());
-        });
-        let id = timer_id(call.this);
-        LOOP.with(|own| {
-            let mut timers = own.timers.borrow_mut();
-            if let Some(timer) = timers.take(id) {
-                timers.insert(
-                    id,
-                    Timer {
-                        is_referenced,
-                        ..timer
-                    },
-                );
-            }
-        });
-    }
-    Ok(call.this.clone())
-}
-
-/// The id of a timer object, or of a number made from one. 0 is no timer's.
-fn timer_id(value: &Value) -> u64 {
-    match value {
-        Value::Object(object) => to_id(&FIELDS.with(|fields| timer_field(object, &fields.id))),
-        value => to_id(value),
-    }
-}
-
-fn to_id(value: &Value) -> u64 {
-    let id = match value {
-        Value::Number(_) | Value::String(_) => to_number(value).unwrap_or(0.0),
-        _ => 0.0,
-    };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "saturates"
-    )]
-    let id = id as u64;
-    id
-}
-
-fn clear(timer: &Value) {
-    let id = timer_id(timer);
-    let stopped = stop_timer(id);
-    let object = stopped.as_ref().map(|timer| &timer.object);
-    if let Some(object) = timer.as_object().or(object) {
-        FIELDS.with(|fields| {
-            set_timer_field(object, &fields.call, Value::Undefined);
-            set_timer_field(object, &fields.is_referenced, false.into());
-        });
-    }
-    LOOP.with(|own| own.immediates.borrow_mut().retain(|(own, _)| *own != id));
-}
-
-fn set_timer(call: &Call<'_>, repeats: bool) -> Completion {
-    let object = timer_object("Timeout", LOOP.with(next_id));
-    let callback = function_argument(call, "Timeout", !repeats, (&object).into())?;
-    let delay = to_number(call.borrowed(1))?;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "in range"
-    )]
-    let delay = if (1.0..=2_147_483_647.0).contains(&delay) {
-        delay as u64
-    } else {
-        1
-    };
-    let arguments = call.arguments.get(2..).unwrap_or(&[]).iter().cloned();
-    let own_call = create_array_from_list(std::iter::once(callback).chain(arguments));
-    FIELDS.with(|fields| {
-        set_timer_field(&object, &fields.call, own_call.into());
-        set_timer_field(&object, &fields.delay, number(delay));
-        set_timer_field(&object, &fields.repeats, repeats.into());
-    });
-    start_timer(&object, LOOP.with(|own| own.now.get()).max(elapsed()));
-    if embedded(|_| ()).is_some() {
-        // Only Node's timers are objects.
-        return Ok(number(timer_id(&object.into())));
-    }
-    Ok(object.into())
-}
-
 /// Defines the host's globals.
 pub(crate) fn set_up(realm: &Intrinsics) {
-    realm.global.methods(&[
-        ("setTimeout", 2, |call| set_timer(call, false)),
-        ("setInterval", 2, |call| set_timer(call, true)),
-        ("setImmediate", 1, |call| {
-            let id = LOOP.with(next_id);
-            let object = Value::from(timer_object("Immediate", id));
-            let callback = function_argument(call, "Immediate", true, object.clone())?;
-            let arguments = call.arguments[1..].to_vec();
-            let this = object.clone();
-            let task: Task = Box::new(move || self::call(&callback, &this, &arguments));
-            LOOP.with(|own| own.immediates.borrow_mut().push_back((id, task)));
-            Ok(object)
-        }),
-        ("clearTimeout", 1, clear_timer),
-        ("clearInterval", 1, clear_timer),
-        ("clearImmediate", 1, clear_timer),
-    ]);
+    timers::set_up(realm);
     crate::console::set_up(realm);
     set_up_process(realm);
     let performance = Object::create(Some(realm.object_prototype.clone()));
@@ -976,45 +684,8 @@ pub(crate) fn queue_task(task: impl FnOnce() + 'static) {
         Ok(Value::Undefined)
     });
     LOOP.with(|own| {
-        let id = next_id(own);
-        own.immediates.borrow_mut().push_back((id, task));
+        own.immediates.borrow_mut().push_back(Immediate::Task(task));
     });
-}
-
-/// Runs `task` after so many milliseconds and never earlier, unless the program has ended by then.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "saturates"
-)]
-pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
-    // `elapsed` may be a part of a millisecond behind.
-    let due = (now() + delay).ceil() as u64;
-    let callback = crate::function::closure(0, move |_| {
-        task();
-        Ok(Value::Undefined)
-    });
-    let call = create_array_from_list([Value::from(callback)]);
-    let id = LOOP.with(|own| {
-        let id = next_id(own);
-        let object = Object::create(None);
-        FIELDS.with(|fields| set_timer_field(&object, &fields.call, call.into()));
-        let timer = Timer {
-            due,
-            order: id,
-            is_referenced: false,
-            object,
-        };
-        own.timers.borrow_mut().insert(id, timer);
-        id
-    });
-    let _ = embedded(|embedder| embedder.set_timer(id, delay.ceil() as u64));
-}
-
-#[expect(clippy::unnecessary_wraps, reason = "a built-in function")]
-fn clear_timer(call: &Call<'_>) -> Completion {
-    clear(call.borrowed(0));
-    Ok(Value::Undefined)
 }
 
 /// The number of this process, or where there are none, what Cloudflare Workers has.

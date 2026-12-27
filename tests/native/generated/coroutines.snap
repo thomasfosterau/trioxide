@@ -524,6 +524,60 @@ fn boxes_direct_start() -> js::Completion {
         Ok(js::Value::number(self::boxes_direct(&coroutine).await?))
     })
 }
+fn waits_direct(delay: f64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::promise_with(|
+            argument_0: js::Value,
+            argument_1: js::Value,
+        | -> js::Completion<js::Value> {
+            let resolve = argument_0;
+            let reject = argument_1;
+            if delay < 0.0 {
+                js::call_function(
+                    &reject,
+                    js::only(
+                        &*js::passing(
+                            js::evaluate_new(
+                                &js::global_at(js::site!("RangeError"))?,
+                                &[js::string!("delay")],
+                                "RangeError",
+                            )?,
+                        ),
+                    ),
+                    "reject",
+                )?;
+            }
+            js::call_function(
+                &js::global_at(js::site!("setTimeout"))?,
+                &[
+                    js::Value::Object(
+                        js::function_create(
+                            js::FunctionKind::Method,
+                            &js::key!(""),
+                            0,
+                            js::captured([], [&resolve, &js::Value::number(delay)], []),
+                            |call| {
+                                let [resolve, delay] = call.values();
+                                let delay = js::known_number(delay);
+                                Ok(
+                                    js::call_function(
+                                        resolve,
+                                        &[js::Value::number(delay)],
+                                        "resolve",
+                                    )?,
+                                )
+                            },
+                        ),
+                    ),
+                    js::Value::number(delay),
+                ],
+                "setTimeout",
+            )?;
+            Ok(js::Value::Undefined)
+        }),
+    );
+}
 struct ClassBox {
     value: ::std::cell::Cell<i64>,
 }
@@ -597,6 +651,15 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
+                {
+                    let awaited = self::waits_direct(1.0)?;
+                    js::keeping(
+                            &coroutine,
+                            coroutine.await_value(awaited),
+                            js::variables![collect],
+                        )
+                        .await?
+                },
                 js::keeping(
                         &coroutine,
                         coroutine

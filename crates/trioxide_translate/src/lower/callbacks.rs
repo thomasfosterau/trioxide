@@ -3,7 +3,8 @@
 
 use std::fmt::Write as _;
 
-use oxc_ast::ast::{ArrowFunctionBody, CallExpression, Expression, Statement};
+use oxc_ast::ast::{ArrowFunctionBody, CallExpression, Expression, NewExpression, Statement};
+use oxc_syntax::symbol::SymbolId;
 
 use super::{
     Body, Ex, Kind, Lender, Lowerer,
@@ -13,7 +14,7 @@ use super::{
 };
 use crate::{
     analysis::Type,
-    structs::{Callback, InstanceType, ListMethod, Results, parameter_field},
+    structs::{Callback, InstanceType, ListMethod, Results, executor, parameter_field},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -216,6 +217,33 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let _ = write!(code, "{list}.{call}? }}");
         Some(returned(ty, code))
+    }
+
+    /// Lowers `new Promise(…)` if its function can be a Rust closure.
+    pub(super) fn new_promise(&mut self, it: &NewExpression<'a>) -> Option<Ex> {
+        let (_, callback) = executor(it)?;
+        let direct = self
+            .module
+            .analysis
+            .direct
+            .get(&callback.function.node_id());
+        let parameters = direct.filter(|it| it.is_callback())?.parameters();
+        let is_used = |it: &SymbolId| !self.module.scoping.symbol_is_unused(*it);
+        let (make, count) = if parameters.get(1).is_some_and(is_used) {
+            ("promise_with", 2)
+        } else {
+            // Then there needs to be no function to reject it.
+            ("promise_resolved_by", 1)
+        };
+        let given = &[Type::Any; 2][..count];
+        let closure = self.closure(
+            callback.function,
+            given,
+            &|_| false,
+            None,
+            (Type::Any, false),
+        );
+        Some(Ex::value(format!("js::{make}({closure})")))
     }
 
     /// A Rust closure that takes parameters of the types `given`, of which some are references to

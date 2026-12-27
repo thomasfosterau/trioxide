@@ -12,7 +12,10 @@ use crate::{
     context::{self, async_context, bind_async_context, call_in, run_in},
     coroutine::{Waiting, async_generator_go_on},
     error,
-    function::{closure, create_resolving_functions, get_prototype_from_constructor},
+    function::{
+        closure, create_resolving_function, create_resolving_functions,
+        get_prototype_from_constructor,
+    },
     get_v_at, hooks,
     instance::Instance,
     realm::intrinsics,
@@ -748,6 +751,28 @@ pub(crate) fn construct(executor: &Value, new_target: Option<&Object>) -> Comple
         reject.call(&Value::Undefined, &[throw.into_value()])?;
     }
     Ok(promise.into())
+}
+
+/// `new Promise(executor)`, with what a function does that is written there.
+pub fn promise_with(executor: impl FnOnce(Value, Value) -> Completion) -> Value {
+    let promise = new_promise();
+    let (resolve, reject) = create_resolving_functions(&promise);
+    if let Err(throw) = executor(resolve.into(), (&reject).into()) {
+        let _ = reject.call(&Value::Undefined, &[throw.into_value()]);
+    }
+    promise.into()
+}
+
+/// The same for a function that doesn't use its second parameter.
+pub fn promise_resolved_by(executor: impl FnOnce(Value) -> Completion) -> Value {
+    let promise = new_promise();
+    let turn = turn(&promise);
+    if let Err(throw) = executor(create_resolving_function(&promise, false).into())
+        && use_turn(&promise, turn)
+    {
+        reject_promise(&promise, throw.into_value());
+    }
+    promise.into()
 }
 
 /// `promise.then(…)`.

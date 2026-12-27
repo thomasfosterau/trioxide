@@ -60,4 +60,11 @@ async function boxes() {
   return sum;
 }
 
-console.log(await collect(), await together(), await halves([1, 2]), await later(), await boxes());
+function waits(delay: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    if (delay < 0) reject(new RangeError('delay'));
+    setTimeout(() => resolve(delay), delay);
+  });
+}
+
+console.log(await waits(1), await collect(), await together(), await halves([1, 2]), await later(), await boxes());

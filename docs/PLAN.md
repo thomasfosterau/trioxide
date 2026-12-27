@@ -1476,6 +1476,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   same function use it (`held` in `structs/awaiting.rs`, `Coroutine::task`).
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
+- The function in `new Promise((resolve, reject) => …)` is a Rust closure (`js::promise_with`,
+  `walk_executor` in `structs.rs`), as those written in calls of `map` are: what it uses of the code
+  around it needs no bindings. `reject` is only made if the function has it. Timers are Rust structs
+  (`trioxide_ecma/src/host/timers.rs`) that their objects hold, with no properties.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
   a job of the microtask queue runs it, with only other async functions in between, and no other
   job waits (`would_go_on` in `trioxide_ecma/src/coroutine.rs`). Once a program calls

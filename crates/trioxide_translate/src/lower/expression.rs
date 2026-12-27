@@ -1850,6 +1850,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(date) = self.new_date(it) {
             return date;
         }
+        if let Some(promise) = self.new_promise(it) {
+            return promise;
+        }
         let source = quote(&self.describe(&it.callee));
         let mut constructor = self.expression(&it.callee);
         self.keep(&mut constructor, &argument_expressions(&it.arguments));
