@@ -26,6 +26,7 @@ oxc_str.workspace = true
 oxc_syntax.workspace = true
 oxc_transformer.workspace = true
 prettyplease.workspace = true
+proc-macro2.workspace = true
 rustc-hash.workspace = true
 schemars.workspace = true
 serde.workspace = true
