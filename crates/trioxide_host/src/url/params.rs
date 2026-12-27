@@ -74,21 +74,60 @@ fn parsed(text: &JsString) -> Vec<[JsString; 2]> {
     let Some(ascii) = text.as_ascii() else {
         return decoded(&text.to_string()).collect();
     };
+    let bytes = ascii.as_bytes();
     let mut pairs = Vec::new();
     let mut start = 0;
-    for part in ascii.split('&') {
-        let end = start + part.len();
-        if part.bytes().any(|it| matches!(it, b'%' | b'+')) {
-            pairs.extend(decoded(part));
-        } else if !part.is_empty() {
-            // What is as it was given needs no text of its own.
-            let name_end = part.find('=').map_or(end, |it| start + it);
-            let value = (name_end + 1).min(end);
-            pairs.push([text.substring(start, name_end), text.substring(value, end)]);
+    while start < bytes.len() {
+        // Where the name ends, and whether the name and the value need to be decoded.
+        let (mut name_end, mut coded, mut end) = (None, [false; 2], start);
+        while let Some(byte) = bytes.get(end) {
+            match byte {
+                b'&' => break,
+                b'=' if name_end.is_none() => name_end = Some(end),
+                b'%' | b'+' => coded[usize::from(name_end.is_some())] = true,
+                _ => {}
+            }
+            end += 1;
+        }
+        if end > start {
+            let name_end = name_end.unwrap_or(end);
+            let name = (start, name_end);
+            let value = ((name_end + 1).min(end), end);
+            let part = |(start, end): (usize, usize), is_coded| {
+                if is_coded {
+                    decode(&bytes[start..end])
+                } else {
+                    // What is as it was given needs no text of its own.
+                    text.substring(start, end)
+                }
+            };
+            pairs.push([part(name, coded[0]), part(value, coded[1])]);
         }
         start = end + 1;
     }
     pairs
+}
+
+/// The text that a name or value stands for.
+fn decode(text: &[u8]) -> JsString {
+    let digit = |at: usize| char::from(*text.get(at)?).to_digit(16);
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(byte) = text.get(at) {
+        at += 1;
+        out.push(match byte {
+            b'+' => b' ',
+            b'%' => match (digit(at), digit(at + 1)) {
+                (Some(high), Some(low)) => {
+                    at += 2;
+                    u8::try_from(high * 16 + low).unwrap_or_default()
+                }
+                _ => b'%',
+            },
+            byte => *byte,
+        });
+    }
+    (&*String::from_utf8_lossy(&out)).into()
 }
 
 /// The names and values of a form's body.
@@ -110,10 +149,30 @@ fn decoded(text: &str) -> impl Iterator<Item = [JsString; 2]> {
 }
 
 fn encode(text: &JsString, out: &mut String) {
-    match text.as_ascii() {
-        Some(text) => out.extend(form_urlencoded::byte_serialize(text.as_bytes())),
-        None => out.extend(form_urlencoded::byte_serialize(text.to_string().as_bytes())),
+    let own;
+    let text = if let Some(text) = text.as_ascii() {
+        text
+    } else {
+        own = text.to_string();
+        &own
+    };
+    let mut start = 0;
+    for (at, byte) in text.bytes().enumerate() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_') {
+            continue;
+        }
+        if start < at {
+            out.push_str(&text[start..at]);
+        }
+        start = at + 1;
+        if byte == b' ' {
+            out.push('+');
+            continue;
+        }
+        let digit = |it: u8| char::from(b"0123456789ABCDEF"[usize::from(it)]);
+        out.extend(['%', digit(byte >> 4), digit(byte & 15)]);
     }
+    out.push_str(&text[start..]);
 }
 
 #[cold]
