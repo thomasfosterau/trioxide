@@ -733,7 +733,7 @@ async fn main_direct(coroutine: &js::Coroutine) -> js::Completion {
             &{
                 let mut copies = js::Copies::default();
                 let values = [
-                    copies.copy(&js::Nullable::of(added)),
+                    copies.copy(&js::Nullable::of(added.clone())),
                     copies.copy(&js::Nullable::of((&it_2.names).clone())),
                     js::Value::boolean({
                         self::function_code_3(
@@ -827,7 +827,7 @@ async fn main_direct(coroutine: &js::Coroutine) -> js::Completion {
                                         }),
                                     ),
                                 ),
-                            js::variables![rows, it_2],
+                            js::variables![rows, it_2, added],
                         )
                         .await?,
                 ),

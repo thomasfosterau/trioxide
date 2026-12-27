@@ -616,46 +616,6 @@ fn list_new_23<const N: usize>(
 ) -> js::Instance<List_23> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-struct Record_2 {
-    table: js::Table<js::OptionalString, js::Value>,
-}
-impl js::Collection for Record_2 {
-    type Key = js::OptionalString;
-    type Value = js::Value;
-    fn holding(table: js::Table<js::OptionalString, js::Value>) -> Self {
-        Record_2 { table }
-    }
-    fn table(&self) -> &js::Table<js::OptionalString, js::Value> {
-        &self.table
-    }
-}
-struct Record_3 {
-    table: js::Table<js::Tag, js::Value>,
-}
-impl js::Collection for Record_3 {
-    type Key = js::Tag;
-    type Value = js::Value;
-    fn holding(table: js::Table<js::Tag, js::Value>) -> Self {
-        Record_3 { table }
-    }
-    fn table(&self) -> &js::Table<js::Tag, js::Value> {
-        &self.table
-    }
-    #[inline]
-    fn place(name: js::Tag) -> usize {
-        const NAME_0: u32 = js::Tag::of(&crate::TAGS, "name").number();
-        const NAME_1: u32 = js::Tag::of(&crate::TAGS, "tags").number();
-        const NAME_2: u32 = js::Tag::of(&crate::TAGS, "at").number();
-        const NAME_3: u32 = js::Tag::of(&crate::TAGS, "show").number();
-        match name.number() {
-            NAME_0 => 0,
-            NAME_1 => 1,
-            NAME_2 => 2,
-            NAME_3 => 3,
-            _ => usize::MAX,
-        }
-    }
-}
 struct List_24 {
     elements: js::Elements<js::Tag>,
 }
@@ -1065,17 +1025,13 @@ fn change_direct(
     }
     return Ok(settings.clone());
 }
-fn described_direct(limits: &js::Instance<Record_2>) -> js::Completion<js::JsString> {
+fn described_direct(limits: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let parts = js::Local::<js::OptionalString>::new([]);
     {
-        let record = limits.clone();
-        let mut names = record.properties(|key, _| key.clone());
-        while let Some(name_2) = names.next() {
-            if !record.has_own(name_2.known_text()) {
-                continue;
-            }
-            let name = name_2.known_string();
+        let mut keys = js::enumerate_object_properties(limits)?;
+        while let Some(value) = keys.step_value()? {
+            let name = js::into_string(value.clone());
             parts
                 .push(
                     js::OptionalString::from(
@@ -1084,7 +1040,7 @@ fn described_direct(limits: &js::Instance<Record_2>) -> js::Completion<js::JsStr
                                 js::Part::text(&name),
                                 js::Part::ascii(":"),
                                 js::Part::text(
-                                    &js::owned_to_string(limits.property(&name)?)?,
+                                    &js::owned_to_string(js::get_element(limits, &name)?)?,
                                 ),
                             ],
                         )?,
@@ -1095,7 +1051,7 @@ fn described_direct(limits: &js::Instance<Record_2>) -> js::Completion<js::JsStr
     return Ok(parts.join(",")?);
 }
 fn parts_direct(
-    field: &js::Instance<Record_3>,
+    field: &js::Value,
     names: &js::Instance<List_24>,
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
@@ -1106,7 +1062,10 @@ fn parts_direct(
                     List_10,
                 >(|argument_0: js::Tag, _: f64| -> js::Completion<js::Value> {
                     let name = argument_0;
-                    let it = field.property(&name)?;
+                    let it = js::get_element(
+                        field,
+                        &name.text(&crate::TAGS).known_string(),
+                    )?;
                     return Ok(
                         if js::is_type(&it, "function") {
                             js::call_function(&it, &[], "it")?
@@ -1565,70 +1524,59 @@ fn main_direct() -> js::Completion<()> {
             &[
                 js::Value::String(
                     self::described_direct(
-                        &{
-                            let record = js::Instance::<Record_2>::with_properties([])?;
-                            record
-                                .set_property(&js::text!("most"), js::Value::number(3.0))?;
-                            record
-                                .set_property(&js::text!("label"), js::string!("few"))?;
-                            record
-                        },
+                        &js::Value::Object(
+                            js::object_literal(
+                                js::literal![js::key!("most"), js::key!("label"),],
+                                [js::Value::number(3.0), js::string!("few")],
+                            ),
+                        ),
                     )?,
                 ),
                 js::Value::String(
                     self::described_direct(
-                        &{
-                            let record = js::Instance::<Record_2>::with_properties([])?;
-                            record
-                                .set_property(&js::text!("least"), js::Value::number(1.0))?;
-                            record
-                                .set_property(&js::text!("most"), js::Value::number(2.0))?;
-                            record
-                                .set_property(&js::text!("label"), js::string!("some"))?;
-                            record
-                        },
+                        &js::Value::Object(
+                            js::object_literal(
+                                js::literal![
+                                    js::key!("least"), js::key!("most"), js::key!("label"),
+                                ],
+                                [
+                                    js::Value::number(1.0),
+                                    js::Value::number(2.0),
+                                    js::string!("some"),
+                                ],
+                            ),
+                        ),
                     )?,
                 ),
             ],
             "console.log",
         )?;
-    let field = {
-        let record = js::Instance::<Record_3>::with_properties([])?;
-        record
-            .set_property(
-                &const { js::Tag::of(&crate::TAGS, "name") },
+    let field = js::Value::Object(
+        js::object_literal(
+            js::literal![
+                js::key!("name"), js::key!("tags"), js::key!("at"), js::key!("show"),
+            ],
+            [
                 js::string!("f"),
-            )?;
-        record
-            .set_property(
-                &const { js::Tag::of(&crate::TAGS, "tags") },
                 js::Value::Object(js::create_array_from_list([js::string!("a")])),
-            )?;
-        record
-            .set_property(
-                &const { js::Tag::of(&crate::TAGS, "at") },
                 js::Value::Object(
                     js::object_literal(
                         js::literal![js::key!("line"),],
                         [js::Value::number(3.0)],
                     ),
                 ),
-            )?;
-        record
-            .set_property(
-                &const { js::Tag::of(&crate::TAGS, "show") },
                 js::Value::Object(
                     js::function_create(
                         js::FunctionKind::Method,
-                        &js::key!(""),
+                        &js::key!("show"),
                         0,
                         [],
                         |call| { Ok(js::string!("shown")) },
                     ),
                 ),
-            )?;
-        record
-    };
+            ],
+        ),
+    );
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
