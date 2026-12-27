@@ -7,8 +7,8 @@ import {
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 import {
   append_header, append_pairs, append_valid, clear_headers, combine_headers, create_headers, delete_header,
-  find_header, get_header, has_header, has_line_end, header_pairs, is_token as isToken, list_cookies,
-  list_headers, list_texts, next_header, normalize_header_value, set_header, set_valid,
+  find_header, get_header, has_header, has_line_end, header_iterators, header_pairs, is_token as isToken, list_cookies,
+  list_headers, list_texts, normalize_header_value, set_header, set_valid,
 } from 'native:http';
 
 /** A header list, which is in Rust. Headers whose names only differ in case are combined. */
@@ -142,9 +142,12 @@ export class Headers {
     return `Headers ${inspect(headersOf(this).list.toObject(), { ...options, depth: options.depth ?? depth })}`;
   }
 }
-defineIterable(Headers, (value) => headersOf(value), (value, index, part) => {
-  const headers: HeadersState = headersOf(value);
-  return next_header(headers.list, index, part);
+defineIterable(Headers, (value) => headersOf(value), (prototype) => {
+  const iterate = header_iterators(prototype, 'Headers');
+  return (value, part) => {
+    const headers: HeadersState = headersOf(value);
+    return iterate(headers.list, part);
+  };
 });
 defineInterface(Headers, ['append', 'delete', 'get', 'has', 'set', 'getSetCookie']);
 defineClone(Headers, null);

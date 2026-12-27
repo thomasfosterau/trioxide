@@ -686,12 +686,10 @@ impl Function {
         };
         let is_elsewhere = matches!(self.behaviour, Behaviour::Elsewhere(_));
         let _entered = is_elsewhere.then(|| Entered::new(self.behaviour.realm()));
-        let name = initial_name(&name);
+        object.define_length_and_name(length, initial_name(&name));
         let define = |key, value, attributes| {
             object.define_on_map(&key, Property::data(value, attributes));
         };
-        define(key!("length"), length.into(), Attributes::CONFIGURABLE);
-        define(key!("name"), name.into(), Attributes::CONFIGURABLE);
         let writable = Attributes {
             writable: true,
             ..Attributes::NONE
@@ -1121,11 +1119,7 @@ impl BoundFunction {
         let Some((name, length)) = self.initial.take() else {
             return;
         };
-        let define = |key, value| {
-            object.define_on_map(&key, Property::data(value, Attributes::CONFIGURABLE));
-        };
-        define(key!("length"), length.into());
-        define(key!("name"), JsString::from(format!("bound {name}")).into());
+        object.define_length_and_name(length, JsString::from(format!("bound {name}")));
     }
 }
 

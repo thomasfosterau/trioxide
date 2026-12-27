@@ -22,7 +22,8 @@ use crate::{
     trace::{Trace, Tracer},
 };
 
-/// The kinds of built-in iterators: each has its own prototype. The last has no steps of its own.
+/// The kinds of built-in iterators: each has its own prototype. The last two have no steps of their
+/// own here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Brand {
     Array,
@@ -32,6 +33,8 @@ pub(crate) enum Brand {
     RegExpString,
     Helper,
     WrapForValid,
+    /// Over what an interface of the host's has, see [`PairIterators`].
+    Pairs,
 }
 
 /// A key and its value.
@@ -46,7 +49,12 @@ enum Source {
     Entries(Rc<dyn Fn() -> Completion<Option<Entry>>>),
     Helper(Box<dyn FnMut(Resumption) -> Completion<Option<Value>>>),
     Collection(Cursor, Items),
+    /// What is at an index, and the next one. It goes on if there is more after its end.
+    Pairs(PairAt, usize, Items),
 }
+
+/// What an object of an interface with pairs has at an index.
+type PairAt = Box<dyn Fn(usize) -> Option<Entry>>;
 
 /// What an iterator helper, which the specification makes of a generator, is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +112,8 @@ pub(crate) struct BuiltinIterator {
     is_started: Cell<bool>,
     /// What it gives, if it is over a `Map` or `Set`.
     items: Option<Items>,
+    /// The original `next` of its interface, if it is over the pairs of one.
+    next: Option<Object>,
 }
 
 impl BuiltinIterator {
@@ -127,7 +137,15 @@ impl BuiltinIterator {
 
     /// Whether a function is the original `next` of such iterators.
     pub(crate) fn is_original_next(&self, function: &Object) -> bool {
-        self.brand.is_original_next(function)
+        match &self.next {
+            Some(next) => next == function,
+            None => self.brand.is_original_next(function),
+        }
+    }
+
+    /// Whether [`PairIterators`] made it.
+    pub(crate) fn is_of_host(&self) -> bool {
+        self.brand == Brand::Pairs
     }
 
     /// The next value, or `None` when it is done.
@@ -154,6 +172,9 @@ impl BuiltinIterator {
             Some(Source::Helper(resume)) => resume(Resumption::Next),
             Some(Source::Closure(next)) => next(),
             Some(Source::Collection(cursor, items)) => Ok(cursor.next().map(|it| items.of(it))),
+            Some(Source::Pairs(at, index, items)) => {
+                return Ok(next_pair(at, index).map(|it| items.of(it)));
+            }
             Some(Source::Shared(_) | Source::Entries(_)) | None => Ok(None),
         };
         if !matches!(value, Ok(Some(_))) {
@@ -187,7 +208,10 @@ impl BuiltinIterator {
     /// Whether it gives the entries of a `Map`, a `Set` or an array.
     pub(crate) fn has_entries(&self) -> bool {
         self.items.is_some_and(Items::are_entries)
-            || matches!(&*self.source.borrow(), Some(Source::Entries(_)))
+            || matches!(
+                &*self.source.borrow(),
+                Some(Source::Entries(_) | Source::Pairs(.., Items::Entries))
+            )
     }
 
     /// The next entry of one that [has them](Self::has_entries), without an array for it.
@@ -204,6 +228,7 @@ impl BuiltinIterator {
         }
         let entry = match &mut *slot {
             Some(Source::Collection(cursor, items)) => cursor.next().map(|it| items.entry(it)),
+            Some(Source::Pairs(at, index, _)) => return Ok(next_pair(at, index)),
             _ => None,
         };
         if entry.is_none() {
@@ -213,10 +238,65 @@ impl BuiltinIterator {
     }
 }
 
+fn next_pair(at: &PairAt, index: &mut usize) -> Option<Entry> {
+    let pair = at(*index);
+    *index += usize::from(pair.is_some());
+    pair
+}
+
+/// The iterators over the pairs of an interface of the host's (Web IDL §3.7.10).
+#[derive(Debug)]
+pub struct PairIterators {
+    prototype: Object,
+    next: Object,
+}
+
+impl PairIterators {
+    /// Those of the interface `name`, whose prototype gets a `next`.
+    pub fn new(prototype: Object, name: &str) -> Self {
+        let name = name.to_owned();
+        let next = function::native_closure("next", move |call| {
+            match call.this.as_object().map(Object::slots) {
+                Some(Slots::Iterator(iterator))
+                    if iterator.next.as_ref() == Some(call.function) =>
+                {
+                    step(iterator)
+                }
+                _ => Err(error::type_error(&format!(
+                    "'next' called on an object that does not implement interface {name} Iterator."
+                ))),
+            }
+        });
+        let next = next.as_object().expect("a function is one").clone();
+        prototype.define(key!("next"), (&next).into(), Attributes::ALL);
+        Self { prototype, next }
+    }
+
+    /// An iterator over the names (0), the values (1) or both (2) of what `at` gives by index.
+    pub fn over(&self, part: u32, at: impl Fn(usize) -> Option<(Value, Value)> + 'static) -> Value {
+        let items = match part {
+            0 => Items::Keys,
+            1 => Items::Values,
+            _ => Items::Entries,
+        };
+        let iterator = BuiltinIterator {
+            brand: Brand::Pairs,
+            source: RefCell::new(Some(Source::Pairs(Box::new(at), 0, items))),
+            underlying: Vec::new(),
+            is_started: Cell::new(false),
+            items: None,
+            next: Some(self.next.clone()),
+        };
+        let slots = Slots::Iterator(Box::new(iterator));
+        Object::with_slots(Some(self.prototype.clone()), slots).into()
+    }
+}
+
 impl Trace for BuiltinIterator {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         // `source` can't be looked into.
         self.underlying.trace(tracer);
+        self.next.trace(tracer);
     }
 }
 
@@ -308,6 +388,7 @@ fn build(
         Brand::RegExpString => &intrinsics.regexp_string_iterator_prototype,
         Brand::Helper => &intrinsics.iterator_helper_prototype,
         Brand::WrapForValid => &intrinsics.wrap_for_valid_iterator_prototype,
+        Brand::Pairs => unreachable!("`PairIterators` makes these"),
     };
     Object::with_slots(
         Some(prototype.clone()),
@@ -317,6 +398,7 @@ fn build(
             underlying,
             is_started: Cell::new(false),
             items,
+            next: None,
         })),
     )
     .into()

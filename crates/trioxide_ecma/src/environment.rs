@@ -301,6 +301,11 @@ impl Binding {
         checked(&self.0.value, name)
     }
 
+    /// The value, if it has one yet.
+    pub(crate) fn initialized(&self) -> Option<Value> {
+        self.0.value.borrow().as_ref().map(|it| it.value().clone())
+    }
+
     /// Initialises a variable that functions captured before.
     #[cfg(feature = "interpret")]
     pub(crate) fn initialize_shared(&self, value: Value) {

@@ -1297,6 +1297,26 @@ impl Object {
         self.insert(key, property);
     }
 
+    /// Gives a function that has no properties yet its first two.
+    pub(crate) fn define_length_and_name(&self, length: impl Into<Value>, name: JsString) {
+        thread_local!(static SHAPE: Cell<Option<&'static Shape>> = const { Cell::new(None) });
+        let (length, name) = (length.into(), Value::from(name));
+        let is_empty = self.shape_with(0).is_some();
+        if is_empty && let Some(shape) = SHAPE.get() {
+            *self.0.properties.borrow_mut() = Properties::with_shape(shape, [length, name]);
+            self.changed();
+            return;
+        }
+        let define = |key, value| {
+            self.define_on_map(&key, Property::data(value, Attributes::CONFIGURABLE));
+        };
+        define(key!("length"), length);
+        define(key!("name"), name);
+        if is_empty {
+            SHAPE.set(self.shape_with(2));
+        }
+    }
+
     pub(crate) fn weak_entry(&self, map: u64) -> Option<Value> {
         self.0.rare.get()?.borrow().weak.get(&map).cloned()
     }
@@ -3328,6 +3348,18 @@ impl Namespace {
     /// that is resolved with the namespace looks for `then`, which must not run the module.
     fn has_ordinary(&self, key: &PropertyKey) -> bool {
         key.is_symbol() || self.deferred.is_some() && *key == key!("then")
+    }
+
+    /// What a read of the property gives, if that needs nothing to run.
+    pub(crate) fn read(&self, key: &PropertyKey) -> Option<Value> {
+        if self.has_ordinary(key) || self.deferred.is_some() {
+            return None;
+        }
+        match self.exports.get(key) {
+            Some(binding) => binding.initialized(),
+            // It inherits from nothing.
+            None => Some(Value::Undefined),
+        }
     }
 
     /// `GetModuleExportsList`.
