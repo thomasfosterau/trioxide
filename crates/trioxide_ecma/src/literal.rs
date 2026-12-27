@@ -35,7 +35,7 @@ impl Literal {
 
     #[cold]
     fn find_shape(&self) -> Option<&'static Shape> {
-        self.shape.set(Shape::of(&self.keys));
+        self.shape.set(Shape::of_literal(&self.keys));
         self.shape.get()
     }
 }

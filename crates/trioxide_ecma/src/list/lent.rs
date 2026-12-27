@@ -5,11 +5,11 @@
 
 use super::{
     Contents, Elements, List,
-    callbacks::{add_elements, no_initial_value},
+    callbacks::{JoinedText, add_elements, no_initial_value},
     copies::Joined,
 };
 use crate::{
-    Completion, Value,
+    Completion, JsString, Value,
     array::create_array_from_literal,
     instance::Instance,
     task::{Task, Tasks},
@@ -150,6 +150,21 @@ impl<'l, L: List> Lent<'l, L> {
         mapped.lengthen(self.0.length());
         // It is newer than its elements.
         Ok(Instance::new(M::holding(Elements::of(mapped))))
+    }
+
+    /// `list.map(callback).join(separator)`, if that makes a list of primitive values.
+    #[inline]
+    pub fn map_joined(
+        &self,
+        separator: &str,
+        mut callback: impl FnMut(&L::Element, f64, &mut JoinedText<'_>) -> Completion<()>,
+    ) -> Completion<JsString> {
+        let mut joined = JoinedText::new(separator, self.0.dense.len());
+        self.visit(|element, index| {
+            joined.separate(index);
+            callback(element, f64::from(index), &mut joined)
+        })?;
+        joined.finish(self.0.length())
     }
 
     /// `list.map(callback)`, if that calls async functions whose promises nothing else sees.

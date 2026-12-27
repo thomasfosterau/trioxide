@@ -66,6 +66,14 @@ pub fn get_element(value: &Value, property: impl Operand) -> Completion {
 /// The same for what isn't an element of an array, or whose index is a String.
 #[inline(never)]
 fn get_other_element(value: &Value, property: impl Operand) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(array) = object.as_array()
+        && let Some(index) = property.number().and_then(exact_index)
+        && array.lacks(index)
+        && object.inherits_no_elements()
+    {
+        return Ok(Value::Undefined);
+    }
     if let Value::String(text) = value
         && let Some(index) = property.number().and_then(exact_index)
         && let Some(unit) = text.code_unit_at(index as usize)
@@ -1056,6 +1064,7 @@ pub fn host_global_at(site: &'static Site) -> Completion {
 
 /// Lets `site` find a global variable, and reads it.
 fn find_global_at(global: &Object, site: &'static Site) -> Completion {
+    global.share_keys(site);
     let Some(value) = global.get_at(site, &global.into()) else {
         return get_global_of(global, &site.key);
     };

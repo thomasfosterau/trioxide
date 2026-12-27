@@ -16,4 +16,13 @@ export function main(): void {
     const text = `${long.slice(0, at)}"${long.slice(at)}`;
     console.log(JSON.stringify(text).length, JSON.parse(JSON.stringify(text)) === text);
   }
+  // Properties of objects of any type: names and texts of all kinds, and what is left out.
+  const mixed: any = {
+    a: "short", bcdefghij: "a longer text of forty code units, or so", "quo\"te": "x", tab: "a\tb", "é": "ü", "→": "wide", 7: 1.5,
+    left: undefined, called() {}, symbol: Symbol("s"), none: null, yes: true, no: false, nan: NaN, large: 1e21, small: -0, minus: -12,
+    list: [undefined, "x", 1, null, [], {}], boxed: Object("boxed"), date: new Date(0),
+  };
+  console.log(JSON.stringify(mixed), JSON.stringify(mixed, null, 2), JSON.stringify({ left: undefined, a: "→", b: "latin" }));
+  console.log(JSON.stringify(mixed, (key, value) => (typeof value === "string" ? value + key : value)), JSON.stringify(mixed, ["a", "left", "list"]));
+  console.log(JSON.stringify(mixed, (key, value) => (value === undefined ? "was undefined" : value)));
 }

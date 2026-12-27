@@ -21,8 +21,8 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    complete, declared_names, function_texts, generics, groups, islands, json_types, mixins,
-    omitted, one_or_many,
+    complete, declared_names, function_texts, generics, groups, helpers, islands, json_types,
+    mixins, omitted, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -548,7 +548,8 @@ impl Project {
         let copies = omitted::declare(project.graph.modules());
         project.replace_sources(copies);
         project.analyse();
-        if project.describe_types() {
+        let has_types = project.describe_types();
+        if project.copy_helpers() || has_types {
             project.analyse();
         }
         for round in 0..NATIVE_ROUNDS {
@@ -597,6 +598,12 @@ impl Project {
             self.graph.set_source(&path, Some(source));
         }
         has_any
+    }
+
+    /// Copies small functions into the modules that call them. Returns whether there are any.
+    fn copy_helpers(&mut self) -> bool {
+        let copied = helpers::copy(self.graph.modules());
+        self.replace_sources(copied)
     }
 
     /// Writes the types of variables, and those that calls of `JSON.parse` are declared to return,

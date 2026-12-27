@@ -63,6 +63,14 @@ fn list_new_2<const N: usize>(
 ) -> js::Instance<List_2> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
+impl js::CopyStruct for List_2 {
+    fn empty(&self) -> js::Object {
+        js::create_array_from_list([])
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        js::copy_elements(self, object, copies);
+    }
+}
 #[doc = "/^(\\d{4})-\\d{2}$/"]
 fn matches_1(
     text: &[u8],

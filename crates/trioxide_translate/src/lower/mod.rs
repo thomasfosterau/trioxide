@@ -865,6 +865,8 @@ struct Body {
     passes_on: bool,
     /// What the caller does with it.
     results: crate::structs::Results,
+    /// Whether it adds what it returns to `joined_text`, a `js::JoinedText`.
+    is_joined: bool,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
     receiver: Option<Type>,
 }
@@ -881,6 +883,7 @@ impl Body {
         is_started: false,
         passes_on: false,
         results: crate::structs::Results::Value,
+        is_joined: false,
         receiver: None,
     };
 
@@ -977,6 +980,8 @@ struct Lowerer<'g, 'a> {
     destructured: Destructured,
     /// The iterators of the array patterns around what is lowered, in this function.
     patterns: Vec<String>,
+    /// The call of `map` whose list is only joined, and the separator.
+    joined: Option<(NodeId, String)>,
     /// Whether this is a part of a class, which is strict in any code.
     is_in_class: bool,
     /// The strings whose code units the loops around here have at hand.
@@ -1247,6 +1252,7 @@ pub fn program(
             uses_import_meta: false,
             destructured: Destructured::Nested,
             patterns: Vec::new(),
+            joined: None,
             is_in_class: false,
             views: Vec::new(),
             array_views: Vec::new(),
