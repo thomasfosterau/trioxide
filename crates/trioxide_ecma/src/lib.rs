@@ -80,6 +80,7 @@ mod text;
 mod thin;
 mod thread;
 mod trace;
+mod typed_clone;
 mod value;
 
 /// Programs create and free objects all the time, which this does faster than most systems.
@@ -252,5 +253,6 @@ pub use self::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
         start_worker,
     },
+    typed_clone::{CloneStruct, Clones, TypedClone, clone_collection, clone_list, typed_clone},
     value::{Boolean, Number, Symbol, Value, bigint_literal},
 };

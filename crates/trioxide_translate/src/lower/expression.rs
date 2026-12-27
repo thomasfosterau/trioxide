@@ -1132,6 +1132,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(text) = self.stringify(it) {
             return text;
         }
+        if let Some(copy) = self.clone_value(it) {
+            return copy;
+        }
         if let Some(kind) = self.object_tag(it) {
             return kind;
         }
@@ -2539,7 +2542,8 @@ impl<'a> Lowerer<'_, 'a> {
         let right_is_undefined = is_undefined(self, &it.right);
         let ty = self.type_of(&it.left);
         if (right_is_undefined || is_null(&it.right))
-            && matches!(ty, Type::Number | Type::Boolean | Type::String)
+            && (matches!(ty, Type::Number | Type::Boolean | Type::String)
+                || matches!(ty, Type::Instance(ty) if !ty.is_nullable))
             && matches!(it.left, Expression::Identifier(_))
             && self.expression(&it.left).is_simple
         {

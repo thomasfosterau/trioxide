@@ -1175,8 +1175,15 @@ impl<'a> Lowerer<'_, 'a> {
             && matches!(ty, Type::Number | Type::Boolean | Type::String)
         {
             let given = Ex::optional(value.ty, name.clone());
+            let tag = value.tag.as_ref().zip(default.as_tag());
+            let tag = tag.map(|(tag, default)| {
+                format!(
+                    "{{ let {name} = {tag}; if {name}.is_undefined() {{ {default} }} else {{ {name} }} }}"
+                )
+            });
             return Ex {
                 ty,
+                tag,
                 ..Ex::value(format!(
                     "{{ let {name} = {}; if {name}.is_undefined() {{ {} }} else {{ {} }} }}",
                     value.represented_as(value.ty),

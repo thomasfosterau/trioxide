@@ -165,6 +165,8 @@ pub struct Struct {
     pub json_call: Option<(NodeId, bool)>,
     /// Whether `console` prints its instances, which has the fields in their order too.
     pub is_shown: bool,
+    /// Whether `structuredClone` copies its instances.
+    pub is_cloned: bool,
     /// Whether `in` looks for one of its fields by name, so that a variant says which it has.
     pub is_searched: bool,
     /// What calls pass to the only function that this stands for, if that is the one of a
@@ -599,6 +601,18 @@ pub fn json_stringify<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Express
         .as_expression()
         .filter(|_| is_json_call(it, "stringify"))?;
     Some((value, gap))
+}
+
+/// What `structuredClone(value)` is given, with the name. If that is a variable, then this is no
+/// such call.
+pub fn structured_clone<'e, 'a>(
+    it: &'e CallExpression<'a>,
+) -> Option<(&'e IdentifierReference<'a>, &'e Expression<'a>)> {
+    let (Expression::Identifier(id), [value]) = (&it.callee, &it.arguments[..]) else {
+        return None;
+    };
+    let value = value.as_expression()?;
+    (!it.optional && id.name == "structuredClone").then_some((id, value))
 }
 
 /// The `console` of a call that prints its arguments. If that is a variable, then this is no such
@@ -3216,6 +3230,8 @@ struct Walker<'w, 'c, 'a> {
     written: Vec<usize>,
     /// The kinds that `console` prints.
     shown: Vec<usize>,
+    /// The kinds that `structuredClone` copies.
+    cloned: Vec<usize>,
     /// The lists of what the groups of a regular expression matched.
     matches: Vec<usize>,
     /// The lists that hold both instances and something else.
@@ -3449,6 +3465,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             changed: FxHashSet::default(),
             written: Vec::new(),
             shown: Vec::new(),
+            cloned: Vec::new(),
             matches: Vec::new(),
             mixed: Vec::new(),
             dropped,
@@ -4155,6 +4172,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.show(kind, &mut done);
         }
         self.shown = done;
+        let mut done = Vec::new();
+        for kind in std::mem::take(&mut self.cloned) {
+            self.check_cloned(kind, &mut Vec::new(), &mut done);
+        }
+        self.cloned = done;
         self.check_species();
         self.check_searched();
     }
@@ -4227,6 +4249,39 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 } else {
                     self.write(held, path, done);
                 }
+            }
+        }
+        path.pop();
+        done.push(kind);
+    }
+
+    /// Finds every kind that a copy of a value of this kind has. Drops those of which a copy needs
+    /// more than copies of what they hold. `path` leads to this kind.
+    fn check_cloned(&mut self, kind: usize, path: &mut Vec<usize>, done: &mut Vec<usize>) {
+        let kind = self.kind(kind);
+        if done.contains(&kind) {
+            return;
+        }
+        let slots = match (self.form(kind), self.names(kind)) {
+            (Form::Object, Some(names)) => {
+                names.iter().map(|name| Slot::Field(kind, *name)).collect()
+            }
+            (Form::List | Form::Record | Form::Map | Form::Set, _) => self.item_slots(kind),
+            // The copy of an instance of a class is a plain object, and functions have none.
+            _ => return self.hand_out(Ty::instance(kind)),
+        };
+        // An array that a regular expression gives has more properties than its elements.
+        let is_match = self.matches.iter().any(|it| self.kind(*it) == kind);
+        if is_match || self.is_opened(kind) || path.contains(&kind) {
+            return self.hand_out(Ty::instance(kind));
+        }
+        path.push(kind);
+        for slot in slots {
+            let ty = self.slot(slot);
+            if let Some(held) = ty.only() {
+                self.check_cloned(held, path, done);
+            } else if !ty.is_plain() && ty != Ty::default() {
+                self.hand_out(Ty::instance(kind));
             }
         }
         path.pop();
@@ -4423,6 +4478,26 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Some(Form::Class | Form::List | Form::Object | Form::Record)
         );
         let is_known = is_known && ty.class.is_none_or(|it| !self.is_opened(it));
+        (is_known || ty == Ty::default()).then_some((ty.class, value))
+    }
+
+    /// The kind of list or object that a call of `structuredClone` copies, or `None` inside if that
+    /// isn't known yet.
+    fn cloned<'e>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(Option<usize>, &'e Expression<'a>)> {
+        let (id, value) = structured_clone(it)?;
+        if self.symbol(id).is_some() || self.context.changes.globals {
+            return None;
+        }
+        let ty = self.ty(value);
+        let is_known = ty.only().is_some_and(|kind| {
+            matches!(
+                self.form(kind),
+                Form::List | Form::Object | Form::Record | Form::Map | Form::Set
+            ) && !self.is_opened(kind)
+        });
         (is_known || ty == Ty::default()).then_some((ty.class, value))
     }
 
@@ -5148,6 +5223,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .get(&root)
                 .map(|it| (*it, self.may_omit(root))),
             is_shown: self.shown.contains(&root),
+            is_cloned: false,
             called: None,
             has_captures: false,
             is_searched: false,
@@ -5235,6 +5311,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_written: self.written.contains(&kind),
             json_call: None,
             is_shown: self.shown.contains(&kind),
+            is_cloned: self.cloned.contains(&kind),
             called: None,
             has_captures: false,
             boxing: None,
@@ -6665,6 +6742,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Some((None, _)) => return Ty::default(),
             None => {}
         }
+        if let Some((_, value)) = self.cloned(it) {
+            return self.ty(value);
+        }
         if let Some(ty) = self.ty_of_text_call(it) {
             return ty;
         }
@@ -7934,6 +8014,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.has_changed |= !std::mem::replace(&mut self.writes_json, true);
             if self.is_checking {
                 self.written.push(kind);
+            }
+        } else if let Some((Some(kind), value)) = self.cloned(it) {
+            self.walk(value);
+            if self.is_checking {
+                self.cloned.push(kind);
             }
         } else if self.is_print(it) {
             let first = it.arguments.first().and_then(Argument::as_expression);
