@@ -429,7 +429,26 @@ impl<'a> Lowerer<'_, 'a> {
     /// `place += …` as a statement, where a field or a variable that other functions have holds
     /// a String. It can then grow in place.
     pub(super) fn grow(&mut self, place: &Place, value: &Ex) -> Option<String> {
-        value.parts.as_ref()?;
+        let parts = value.parts.as_ref()?;
+        let is_simple = |part: &TextPart| {
+            let part = &part.code;
+            let is_plain =
+                |inner: &str| is_variable(inner.strip_suffix(".known_text()").unwrap_or(inner));
+            part.starts_with("js::Part::ascii(")
+                || part
+                    .split_once('(')
+                    .and_then(|(_, inner)| inner.strip_suffix(')'))
+                    .is_some_and(is_plain)
+        };
+        // Then nothing can change what the place holds meanwhile.
+        let are_simple = parts.iter().skip(1).all(is_simple);
+        if let Place::Field(object, field) = place
+            && let Some(cell) = field.value_cell(object)
+        {
+            // Whatever it holds, all of this is a String.
+            let added = value.added_to(&field.get(object)).filter(|_| are_simple)?;
+            return Some(format!("js::grow_value({cell}, &[{added}])?;"));
+        }
         let (held, cell) = match place {
             Place::Field(object, field) => (field.get(object), field.text_cell(object)?),
             Place::Variable(symbol) => {
@@ -450,16 +469,7 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let added = value.added_to(&held)?;
-        let is_simple = |part: &TextPart| {
-            let part = &part.code;
-            part.starts_with("js::Part::ascii(")
-                || part
-                    .split_once('(')
-                    .and_then(|(_, inner)| inner.strip_suffix(')'))
-                    .is_some_and(is_variable)
-        };
-        // Then nothing can change what the place holds meanwhile.
-        if value.parts.as_ref()?.iter().skip(1).all(is_simple) {
+        if are_simple {
             return Some(format!("js::grow({cell}, &[{added}])?;"));
         }
         let held = held.string_owned();

@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    Completion, Holder, Throw, Value,
+    Completion, Holder, JsString, Throw, Value,
     environment::{Binding, uninitialized},
     error::type_error,
     heap::{self, Freed, Header},
@@ -424,6 +424,24 @@ impl ValueLink {
     #[inline]
     pub fn peek(&self) -> &Value {
         peek_at(&self.0)
+    }
+}
+
+impl ValueLink {
+    /// Has `change` change the String that this holds, if it holds one. It must not run code of
+    /// the program.
+    #[inline]
+    pub(crate) fn update_text<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> Option<R> {
+        // SAFETY: nothing else has a reference to what is in the cell while `change` runs.
+        match unsafe { &mut *self.0.as_ptr() } {
+            Value::String(text) => Some(change(text)),
+            _ => None,
+        }
+    }
+
+    /// Has this hold a String, which is no newer node.
+    pub(crate) fn set_text(&self, text: JsString) {
+        let _old = self.0.replace(Value::String(text));
     }
 }
 

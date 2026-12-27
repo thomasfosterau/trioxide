@@ -249,9 +249,9 @@ pub use self::{
     task::{Element, Group, Results, Task, Tasks},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
-        concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,
-        known_string, owned_string_of, owned_to_string, owned_to_text, string_of, surround,
-        to_text, unit_of,
+        concatenation_is, concatenation_length, grow, grow_value, into_string, is_concatenation,
+        is_string, known_string, owned_string_of, owned_to_string, owned_to_text, string_of,
+        surround, to_text, unit_of,
     },
     text_writer::{TextWriter, append_written},
     thread::{

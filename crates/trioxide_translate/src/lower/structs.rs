@@ -391,6 +391,16 @@ impl FieldAccess {
         is_plain.then(|| format!("&{object}.{}", self.name))
     }
 
+    /// The `js::ValueLink` of `object` that this is, if it always has it.
+    pub fn value_cell(&self, object: &str) -> Option<String> {
+        let is_plain = self.place == Place::Struct
+            && self.ty == Type::Any
+            && self.is_link
+            && self.late.is_none()
+            && !(self.is_starting || self.object.is_nullable);
+        is_plain.then(|| format!("&{object}.{}", self.name))
+    }
+
     /// Assigns the field of `object`, code that can be used twice, as a statement.
     pub fn set(&self, object: &str, value: &Ex) -> String {
         let code = value.represented_as(self.stored());
