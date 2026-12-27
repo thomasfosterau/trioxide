@@ -762,20 +762,18 @@ fn named_direct(
                         js::Task::of_promise(self::half_direct_task(value)?.promise())
                             .derive::<
                                 js::OptionalString,
-                                (js::Instance<Function_4>,),
+                                (Function_4,),
                             >(
                                 ::std::option::Option::None,
                                 (
                                     (
-                                        js::Instance::new(Function_4 {
+                                        Function_4 {
                                             names: names.clone(),
                                             header: js::Header::new(),
-                                        }),
+                                        },
                                     ),
                                     |functions, links| {
-                                        (js::reports!(
-                                            js::Instance < Function_4 >
-                                        ))(&functions.0, links);
+                                        js::Cyclic::trace(&functions.0, links);
                                     },
                                 ),
                                 |functions, from, to, outcome| {
@@ -789,19 +787,17 @@ fn named_direct(
                     )
                     .derive::<
                         js::OptionalString,
-                        (js::Instance<Function_5>,),
+                        (Function_5,),
                     >(
                         ::std::option::Option::None,
                         (
                             (
-                                js::Instance::new(Function_5 {
+                                Function_5 {
                                     header: js::Header::new(),
-                                }),
+                                },
                             ),
                             |functions, links| {
-                                (js::reports!(
-                                    js::Instance < Function_5 >
-                                ))(&functions.0, links);
+                                js::Cyclic::trace(&functions.0, links);
                             },
                         ),
                         |functions, from, to, outcome| {
@@ -825,18 +821,18 @@ fn named_direct(
             )
             .derive::<
                 js::OptionalString,
-                (js::Instance<Function_6>,),
+                (Function_6,),
             >(
                 ::std::option::Option::None,
                 (
                     (
-                        js::Instance::new(Function_6 {
+                        Function_6 {
                             names: names.clone(),
                             header: js::Header::new(),
-                        }),
+                        },
                     ),
                     |functions, links| {
-                        (js::reports!(js::Instance < Function_6 >))(&functions.0, links);
+                        js::Cyclic::trace(&functions.0, links);
                     },
                 ),
                 |functions, from, to, outcome| {
