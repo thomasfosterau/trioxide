@@ -25,12 +25,12 @@ struct Function {
     captures: js::Captures,
     code: fn(&js::Captures) -> js::Completion<js::Value>,
 }
-fn change_direct(scope: &js::Binding) -> js::Completion {
+fn change_direct(scope: &js::Binding) -> js::Value {
     scope.slot(0).initialize(scope.slot(1).value());
     scope.slot(2).initialize(scope.slot(3).value());
     scope.slot(4).initialize(scope.slot(5).value());
     scope.slot(6).initialize(scope.slot(7).value());
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
 fn scoped_direct(all: &js::Value) -> js::Completion<js::Instance<Function>> {
     let _depth = js::Depth::enter()?;
@@ -49,7 +49,7 @@ fn scoped_direct(all: &js::Value) -> js::Completion<js::Instance<Function>> {
             code: |call| {
                 let _depth = js::Depth::enter()?;
                 let [scope] = call.captures();
-                self::change_direct(&scope)?;
+                self::change_direct(&scope);
                 scope
                     .slot(1)
                     .initialize({

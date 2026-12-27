@@ -207,9 +207,10 @@ pub use self::{
         shared_symbol,
     },
     list::{
-        Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,
-        OptionalInteger, OptionalNumber, OptionalString, added, array_length, is_at_least,
-        is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
+        Elements, List, ListIteration, ListKey, ListPart, ListView, OptionalBigInt,
+        OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed, added,
+        array_length, is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value,
+        limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
     mixed::{Mixed, is_newer_mixed},

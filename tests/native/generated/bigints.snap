@@ -27,7 +27,7 @@ js::module_environment! {
 ::std::thread_local! {
     static STATE : ::std::cell::Cell < u64 > = const { ::std::cell::Cell::new(0) };
 }
-fn next_direct() -> js::Completion<i64> {
+fn next_direct() -> i64 {
     CALLS.set(js::rounded_integer(CALLS.get() + 1));
     STATE
         .set(
@@ -36,21 +36,20 @@ fn next_direct() -> js::Completion<i64> {
                 .wrapping_mul(6364136223846793005_u64)
                 .wrapping_add(1442695040888963407_u64),
         );
-    return Ok(((STATE.get() >> 33) as i64));
+    return ((STATE.get() >> 33) as i64);
 }
-fn sum_direct(times: i64) -> js::Completion<i64> {
-    let _depth = js::Depth::enter()?;
+fn sum_direct(times: i64) -> i64 {
     let mut total = 0_i64;
     {
         let mut i = 0_i64;
         while i < times {
             {
-                total = ((total + self::next_direct()?) & 4294967295_i64);
+                total = ((total + self::next_direct()) & 4294967295_i64);
             }
             i += 1;
         }
     }
-    return Ok(total);
+    return total;
 }
 fn fold_direct(words: &js::Value) -> js::Completion<i64> {
     let _depth = js::Depth::enter()?;
@@ -105,7 +104,7 @@ fn main_direct() -> js::Completion {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::from(js::BigInt::from(self::sum_direct(3_i64)?)),
+                js::Value::from(js::BigInt::from(self::sum_direct(3_i64))),
                 js::Value::number((CALLS.get() as f64)),
                 js::Value::from(
                     js::BigInt::from(

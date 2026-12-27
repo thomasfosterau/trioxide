@@ -1,8 +1,7 @@
 // The servers of `node:http2` with TLS, which can also speak HTTP/1 with those that ask for it.
 
-import { _serve, _serverMembers } from 'http';
 import { Server as NetServer } from 'net';
-import { inherit } from 'internal/http/messages';
+import { _serve, _serverMembers, inherit } from 'internal/http/messages';
 import { checkedOptions, initialize, kOptions, serve, serverMembers } from 'internal/http2/server';
 import { provide } from 'internal/optional';
 import { Server as SecureServer, initialize as initializeSecurity } from 'internal/tls/server';

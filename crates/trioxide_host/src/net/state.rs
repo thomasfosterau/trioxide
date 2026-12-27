@@ -2,71 +2,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use trioxide_ecma::{
-    self as js, Attributes, Completion, Cyclic, Face, Faced, FacedClass, Header, Instance, Links,
-    Symbol, Value, ValueLink,
-};
+use trioxide_ecma::{Face, Header, Value, ValueLink};
 
-/// Declares a state that an object keeps under a Symbol, where programs hardly see it.
-macro_rules! state {
-    ($name:ident, $key:ident, $class:ident, [$($link:ident),*], |$this:ident, $links:ident| $more:block) => {
-        thread_local! {
-            pub(super) static $key: Symbol = Symbol::new(Some("kState".into()));
-            static $class: FacedClass = FacedClass::of_literal(Vec::new());
-        }
-
-        impl Cyclic for $name {
-            fn header(&self) -> &Header {
-                &self.header
-            }
-
-            fn trace(&self, $links: &mut Links<'_, '_>) {
-                $links.face(&self.face);
-                $($links.value(&self.$link);)*
-                let $this = self;
-                $more
-            }
-        }
-
-        impl Faced for $name {
-            fn face(&self) -> &Face {
-                &self.face
-            }
-
-            fn class(&self) -> &'static std::thread::LocalKey<FacedClass> {
-                &$class
-            }
-
-            fn read(_: &Instance<Self>, _: usize) -> Value {
-                Value::Undefined
-            }
-
-            fn position(&self, _: &[u8]) -> Option<usize> {
-                None
-            }
-
-            fn write(_: &Instance<Self>, _: usize, _: Value) -> Completion<()> {
-                Ok(())
-            }
-
-            fn is_assigned(&self, _: usize) -> bool {
-                true
-            }
-        }
-
-        impl $name {
-            /// Gives an object a state of its own.
-            pub(super) fn put_into(self, object: &Value) -> Instance<Self> {
-                let state = Instance::new(self);
-                if let Value::Object(object) = object {
-                    let key = $key.with(Clone::clone);
-                    object.define_value(key, js::face(&state), Attributes::HIDDEN);
-                }
-                state
-            }
-        }
-    };
-}
+use crate::hidden::state;
 
 /// The addresses of both ends of a connection, each as its IP address, port and family.
 #[derive(Debug, Clone, Default)]

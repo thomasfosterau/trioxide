@@ -5,9 +5,18 @@
 
 mod connect;
 mod servers;
-mod socket;
+pub(crate) mod socket;
 mod state;
 
+#[cfg(any(feature = "http1", feature = "tls"))]
+pub(crate) use self::servers::start as start_server;
+#[cfg(feature = "http1_client")]
+pub(crate) use self::socket::{can_consume, connect_by, has_pending};
+#[cfg(feature = "http1")]
+pub(crate) use self::{
+    servers::close as close_server,
+    socket::{consume_with, hold_reading as stop_reading, read_on},
+};
 use std::{cell::OnceCell, rc::Rc};
 
 use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Object, Value};
@@ -43,6 +52,24 @@ fn classes() -> Completion<Rc<Classes>> {
         send_waiting: js::native_method("", 0, socket::send_waiting),
     });
     Ok(CLASSES.with(|own| own.get_or_init(|| made).clone()))
+}
+
+/// `Socket`.
+#[cfg(feature = "tls")]
+pub(crate) fn socket() -> Completion<Object> {
+    Ok(classes()?.socket.constructor.clone())
+}
+
+/// `Server`.
+#[cfg(any(feature = "http1", feature = "tls"))]
+pub(crate) fn server() -> Completion<Object> {
+    Ok(classes()?.server.constructor.clone())
+}
+
+/// Whether a text is an address, and not a name.
+#[cfg(feature = "http1_client")]
+pub(crate) fn is_address(text: &str) -> bool {
+    tcp::version_of(text) != 0
 }
 
 /// The addresses that a socket or a server has nothing to do with, if its options have some.
@@ -90,7 +117,7 @@ fn check_port(port: &Value, name: &str) -> Completion<u16> {
 }
 
 /// Sorts out the arguments of `listen` and `connect`: options and a callback.
-fn normalize(arguments: &[Value]) -> Completion<(Value, Option<Value>)> {
+pub(crate) fn normalize(arguments: &[Value]) -> Completion<(Value, Option<Value>)> {
     let inner;
     let list = match arguments {
         [only] if js::is_array(only)? => {
@@ -238,7 +265,7 @@ pub fn internals(_: &Call<'_>) -> Completion {
             ("_consume", 2, socket::consume),
             ("_descriptorOf", 1, socket::descriptor_of),
             ("_detach", 1, socket::detach),
-            ("_hasPending", 1, socket::has_pending),
+            ("_hasPending", 1, socket::has_pending_of),
             ("_hold", 1, servers::hold),
             ("_holdDescriptor", 2, servers::hold_descriptor_of),
             ("_normalize", 1, normalize_list),

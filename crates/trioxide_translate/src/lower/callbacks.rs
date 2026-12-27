@@ -258,7 +258,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// A Rust closure that takes parameters of the types `given`, of which some are references to
     /// where the values are stored. A parameter after those gets `whole`. One that `is_joined` adds
-    /// what it returns to a `js::JoinedText`.
+    /// what it returns to a `js::TextWriter`.
     pub(super) fn closure(
         &mut self,
         function: &Expression<'a>,

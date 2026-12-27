@@ -1670,6 +1670,23 @@ impl StringBuilder {
         }
     }
 
+    /// Appends such a text between double quotes.
+    #[inline]
+    pub(crate) fn push_quoted(&mut self, bytes: &[u8]) {
+        let added = bytes.len() + 2;
+        if self.is_wide || self.length + added > self.capacity {
+            return self.push_bytes_anew(&[b"\"", bytes, b"\""]);
+        }
+        // SAFETY: there is a block then, with room for them after the code units.
+        unsafe {
+            let start = self.start().add(self.length);
+            start.write(b'"');
+            copy(bytes, start.add(1));
+            start.add(added - 1).write(b'"');
+        }
+        self.length += added;
+    }
+
     #[cold]
     #[inline(never)]
     fn push_bytes_anew(&mut self, all: &[&[u8]]) {

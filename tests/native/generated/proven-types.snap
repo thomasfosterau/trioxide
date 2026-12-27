@@ -52,32 +52,27 @@ struct Account {
 fn account_constructor_direct(
     this: &js::Instance<Account>,
     owner: js::Tag,
-) -> js::Completion {
+) -> js::Value {
     (this).owner.set(owner);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
-fn account_deposit_direct(
-    this: &js::Instance<Account>,
-    amount: i64,
-) -> js::Completion<f64> {
+fn account_deposit_direct(this: &js::Instance<Account>, amount: i64) -> f64 {
     (this).balance.set(js::rounded_integer((this).balance.get() + (amount * 2_i64)));
     if this.open.get() && (this.balance.get() > 100_i64) {
         (this).balance.set(js::rounded_integer((this).balance.get() - 1));
     }
-    return Ok(
-        (({
-            let old = (this).balance.get();
-            let updated = js::rounded_integer(old + 1);
-            (this).balance.set(updated);
-            old
-        }) as f64),
-    );
+    return (({
+        let old = (this).balance.get();
+        let updated = js::rounded_integer(old + 1);
+        (this).balance.set(updated);
+        old
+    }) as f64);
 }
-fn account_visit_direct(this: &js::Instance<Account>) -> js::Completion {
+fn account_visit_direct(this: &js::Instance<Account>) -> js::Value {
     (this).count.set(js::OptionalNumber::from((this).count.get().number() + 1.0));
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
-fn account_new_2(argument_0: js::Tag) -> js::Completion<js::Instance<Account>> {
+fn account_new_2(argument_0: js::Tag) -> js::Instance<Account> {
     let this = js::Instance::new(Account {
         balance: ::std::default::Default::default(),
         open: ::std::default::Default::default(),
@@ -86,8 +81,8 @@ fn account_new_2(argument_0: js::Tag) -> js::Completion<js::Instance<Account>> {
     });
     this.balance.set(0_i64);
     this.open.set(true);
-    self::account_constructor_direct(&this, argument_0)?;
-    Ok(this)
+    self::account_constructor_direct(&this, argument_0);
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -95,8 +90,8 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     let account_kind = const { js::Tag::of(&crate::TAGS, "account") };
     let accounts = self::list_new([
-        js::Nullable::of(self::account_new_2(const { js::Tag::of(&crate::TAGS, "a") })?),
-        js::Nullable::of(self::account_new_2(const { js::Tag::of(&crate::TAGS, "b") })?),
+        js::Nullable::of(self::account_new_2(const { js::Tag::of(&crate::TAGS, "a") })),
+        js::Nullable::of(self::account_new_2(const { js::Tag::of(&crate::TAGS, "b") })),
     ]);
     {
         let list = &accounts;
@@ -107,12 +102,12 @@ pub fn evaluate() -> js::Completion<()> {
                 let mut turn = 0_i64;
                 while turn < i64::from(accounts.length()) {
                     {
-                        self::account_deposit_direct(account_2, turn)?;
+                        self::account_deposit_direct(account_2, turn);
                     }
                     turn += 1;
                 }
             }
-            self::account_visit_direct(account_2)?;
+            self::account_visit_direct(account_2);
         }
     }
     let lied = js::call_method(
