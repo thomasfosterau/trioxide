@@ -983,9 +983,18 @@ impl<T: ListElement> Contents<T> {
         old.unwrap_or_default()
     }
 
+    #[inline]
     fn pop(&mut self) -> T {
-        let Some(sparse) = &mut self.sparse else {
+        if self.sparse.is_none() {
             return self.dense.pop().unwrap_or_default();
+        }
+        self.pop_sparse()
+    }
+
+    #[cold]
+    fn pop_sparse(&mut self) -> T {
+        let Some(sparse) = &mut self.sparse else {
+            return T::default();
         };
         let Some(last) = sparse.length.checked_sub(1) else {
             return T::default();
@@ -1313,7 +1322,8 @@ impl<L: List> Instance<L> {
     /// `list.pop()`.
     #[inline]
     pub fn pop(&self) -> L::Element {
-        self.elements().change().pop()
+        let elements = self.elements();
+        elements.pop().unwrap_or_else(|| elements.change().pop())
     }
 
     /// `list.shift()`.
@@ -1487,19 +1497,33 @@ pub struct ListIteration<L> {
     next: u32,
 }
 
-impl<L: List> Iterator for ListIteration<L> {
-    type Item = L::Element;
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        let list = self.list.as_ref()?;
-        let elements = list.elements();
+impl<L: List> ListIteration<L> {
+    /// The next element where the contents have to be looked at for it, or the end.
+    #[inline(never)]
+    fn next_other(&mut self) -> Option<L::Element> {
+        let elements = self.list.as_ref()?.elements();
         let value = (self.next < elements.length()).then(|| elements.get(i64::from(self.next)));
         match value {
             Some(_) => self.next += 1,
             None => self.list = None,
         }
         value
+    }
+}
+
+impl<L: List> Iterator for ListIteration<L> {
+    type Item = L::Element;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let place = self.next;
+        let elements = self.list.as_ref()?.elements();
+        let quick = elements.quick(i64::from(place), L::Element::clone).ok();
+        if let Some(value) = quick {
+            self.next += 1;
+            return Some(value);
+        }
+        self.next_other()
     }
 
     /// How many there are now, without holes and what is stored elsewhere.

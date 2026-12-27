@@ -3309,6 +3309,12 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
             right.to_whole()
         ))
         .simple(),
+        Op::Remainder
+            if let Some(Integer::Optional(code)) = &left.integer
+                && let Some(right) = right.whole() =>
+        {
+            Ex::number(format!("{code}.remainder({right})")).simple()
+        }
         Op::Remainder => Ex::number(format!(
             "js::number_remainder({}, {})",
             left.code, right.code

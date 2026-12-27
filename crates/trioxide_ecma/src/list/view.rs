@@ -101,6 +101,20 @@ impl<T: ListElement> Elements<T> {
         Ok(before)
     }
 
+    /// Removes the last element, if that is all there is to do.
+    #[inline]
+    pub(super) fn pop(&self) -> Option<T> {
+        let mut contents = self.contents.borrow_mut();
+        if contents.sparse.is_some() {
+            return None;
+        }
+        let value = contents.dense.pop()?;
+        let (first, count) = contents.stored();
+        self.first.set(first);
+        self.count.set(count);
+        Some(value)
+    }
+
     /// How many there are.
     #[inline]
     #[expect(clippy::cast_possible_truncation, reason = "arrays aren't longer")]

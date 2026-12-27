@@ -4815,9 +4815,20 @@ fn infer_types(analyses: &mut [Analysis], structs: Vec<Struct>, parts: &[Parts<'
         }
     }
     let all = Rc::make_mut(&mut structs);
-    for field in all.iter_mut().flat_map(|it| &mut it.fields) {
-        field.kept = take_kept(&mut field.ty);
-        settle(&mut field.ty);
+    for structure in all.iter_mut() {
+        let is_known = structure.form == Form::Object
+            && !structure.is_opened
+            && !structure.is_adopting
+            && structure.json_call.is_none();
+        for field in &mut structure.fields {
+            // Like an option that no call gives. Any type that has `undefined` is right, and that of
+            // a Number is the smallest.
+            if is_known && matches!(field.ty, Type::Unknown | Type::Undefined) {
+                field.ty = Type::OptionalNumber;
+            }
+            field.kept = take_kept(&mut field.ty);
+            settle(&mut field.ty);
+        }
     }
     structs::find_cycles(all);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
