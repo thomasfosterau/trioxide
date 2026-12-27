@@ -108,7 +108,7 @@ pub fn repeat_direct(
             index = (index + 1_i64);
         }
     }
-    return Ok(if loud.is_true() { text.to_upper_case() } else { text.clone() });
+    return Ok(if loud.is_true() { text.to_upper_case() } else { text });
 }
 pub fn cast_direct(value: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
@@ -222,8 +222,12 @@ pub fn instantiate() {
 pub fn evaluate() -> js::Completion<()> {
     NAMES
         .initialize(
-            js::Method::member(&js::global_at(js::site!("JSON"))?, js::site!("parse"))?
-                .call(&[js::string!("{\"a\":\"Ada\",\"b\":\"Bob\"}")], "JSON.parse")?,
+            js::call_method(
+                &js::global_at(js::site!("JSON"))?,
+                js::site!("parse"),
+                &[js::string!("{\"a\":\"Ada\",\"b\":\"Bob\"}")],
+                &"JSON.parse",
+            )?,
         );
     Ok(())
 }

@@ -114,7 +114,11 @@ pub fn evaluate() -> js::Completion<()> {
             let callee = self::counter_direct()?;
             (callee.code)(&callee.captures)?
         })) + self::early_direct()?;
-    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
-        .call(&[js::Value::number(total)], "console.log")?;
+    js::call_method(
+        &js::global_at(js::site!("console"))?,
+        js::site!("log"),
+        &[js::Value::number(total)],
+        &"console.log",
+    )?;
     Ok(())
 }

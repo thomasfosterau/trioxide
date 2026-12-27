@@ -108,7 +108,7 @@ impl Default for Entry {
             kind: Cell::new(Kind::Missing),
             position: Cell::new(0),
             chain: Cell::new(Chain {
-                first: std::ptr::null(),
+                first: 0,
                 version: 0,
             }),
             holder: Cell::new(std::ptr::null()),
@@ -275,8 +275,8 @@ pub(crate) enum Known {
 /// What a prototype chain was like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Chain {
-    /// The object's prototype.
-    pub(crate) first: *const Data,
+    /// The object's prototype, as a number that no other has while this one lives.
+    pub(crate) first: usize,
     /// How often any chain that an access looked at had changed.
     pub(crate) version: u64,
 }
@@ -604,7 +604,7 @@ fn get_other_length(value: &Value) -> Completion {
 
 /// The rest of [`get_v_at`]: methods, most often, which a prototype has.
 #[inline(never)]
-fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
+pub(crate) fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value
         && let Some(found) = object.get_known(site, value)
     {

@@ -175,7 +175,7 @@ fn names_direct(branch: &js::Nullable<Branch>) -> js::Completion<js::JsString> {
             js::append(&mut all, &[js::Part::text(&self::names_direct(next)?)])?;
         }
     }
-    return Ok(all.clone());
+    return Ok(all);
 }
 struct Leaf {
     name: ::std::cell::Cell<js::Tag>,

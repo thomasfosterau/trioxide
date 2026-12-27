@@ -97,15 +97,16 @@ fn words_direct(count: &js::Value) -> js::Completion<js::JsString> {
 }
 fn sieve_direct(count: &js::Value) -> js::Completion<i64> {
     let _depth = js::Depth::enter()?;
-    let flags = js::Method::member(
-            &js::evaluate_new(
-                &js::global_at(js::site!("Array"))?,
-                js::only(count),
-                "Array",
-            )?,
-            js::site!("fill"),
-        )?
-        .call(&[js::Value::boolean(true)], "(intermediate value).fill")?;
+    let flags = js::call_method(
+        &js::evaluate_new(
+            &js::global_at(js::site!("Array"))?,
+            js::only(count),
+            "Array",
+        )?,
+        js::site!("fill"),
+        &[js::Value::boolean(true)],
+        &"(intermediate value).fill",
+    )?;
     js::put_element(&flags, 0.0, js::Value::boolean(false))?;
     let mut total = 0_i64;
     {

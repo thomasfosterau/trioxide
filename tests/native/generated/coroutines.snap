@@ -155,14 +155,12 @@ async fn delayed_direct(
                                 &coroutine,
                                 coroutine
                                     .async_yield_value({
-                                        let awaited = js::Method::member(
-                                                &js::global_at(js::site!("Promise"))?,
-                                                js::site!("resolve"),
-                                            )?
-                                            .call(
-                                                &[js::Value::number(value.number() * 2.0)],
-                                                "Promise.resolve",
-                                            )?;
+                                        let awaited = js::call_method(
+                                            &js::global_at(js::site!("Promise"))?,
+                                            js::site!("resolve"),
+                                            &[js::Value::number(value.number() * 2.0)],
+                                            &"Promise.resolve",
+                                        )?;
                                         js::keeping(
                                                 &coroutine,
                                                 coroutine.await_value(awaited),
