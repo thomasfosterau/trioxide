@@ -117,6 +117,13 @@ fn construct(call: &Call<'_>) -> Completion {
     CLASS.with(|class| constructed(call, &create(), &class.prototype))
 }
 
+#[cfg(feature = "workers")]
+impl FormData {
+    pub(crate) fn all(&self) -> Vec<(JsString, Value)> {
+        self.entries.borrow().clone()
+    }
+}
+
 /// The form and the name that a call has.
 fn named(call: &Call<'_>, prefix: &str) -> Completion<(Instance<FormData>, JsString)> {
     let form = this(call)?;
