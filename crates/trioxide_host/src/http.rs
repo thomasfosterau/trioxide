@@ -4,19 +4,11 @@
 //! As strict as Node's parser where a server and a proxy in front of it could disagree on where
 //! a message ends.
 
-mod headers;
-
 use std::cell::RefCell;
 
-use trioxide_ecma::{self as js, Call, Completion, JsString, Value};
+use trioxide_ecma::{self as js, JsString, Value};
 
 use crate::buffer;
-
-pub use self::headers::{
-    append_header, append_pairs, append_valid, clear_headers, combine_headers, create_headers,
-    delete_header, find_header, get_header, has_header, header_iterators, header_pairs,
-    list_cookies, list_headers, list_texts, set_header, set_valid,
-};
 
 /// What a parser reports.
 pub(crate) enum Event {
@@ -30,30 +22,6 @@ pub(crate) enum Event {
     Failed(Problem, Vec<u8>),
     /// The rest is another protocol. These are its bytes.
     Upgrade(Value),
-}
-
-impl Event {
-    /// The values that `fetch` gets for it: its kind and what belongs to it.
-    fn values(self, values: &mut Vec<Value>) {
-        let kind = |kind: u8| Value::from(u32::from(kind));
-        match self {
-            Self::Response(head) => values.extend([
-                kind(0),
-                u32::from(head.status).into(),
-                head.reason.into(),
-                js::create_array_from_list(head.headers).into(),
-                head.stays_open.into(),
-            ]),
-            Self::Body(bytes) => values.extend([kind(1), bytes]),
-            Self::End(trailers) => {
-                values.extend([kind(2), js::create_array_from_list(trailers).into()]);
-            }
-            Self::Failed((code, message), _) => {
-                values.extend([kind(3), code.into(), message.into()]);
-            }
-            Self::Request(_) | Self::Upgrade(_) => {}
-        }
-    }
 }
 
 /// Where a parser is.
@@ -105,37 +73,35 @@ pub(crate) struct Parser {
 /// A problem with a request: Node's code and message for it.
 pub(crate) type Problem = (&'static str, &'static str);
 
-/// `response_parser(maxHeaderSize)`: a function that takes a chunk of the responses of a
-/// connection, or `undefined` at its end, and whether the request was `HEAD`. It returns what the
-/// chunk means: events, each followed by its values.
-pub fn response_parser(call: &Call<'_>) -> Completion {
-    let parser = RefCell::new(Parser {
-        kind: Kind::Response {
+/// What `fetch` reads responses with.
+#[cfg(feature = "fetch_client")]
+impl Parser {
+    pub(crate) fn of_fetch() -> Self {
+        let kind = Kind::Response {
             is_head: false,
             reader: Reader::Fetch,
-        },
-        state: State::Head,
-        input: Vec::new(),
-        max_header_size: crate::size(call, 0, 16 << 10)?,
-        accepts_upgrade: false,
-    });
-    Ok(js::native_closure("parse", move |call| {
-        let mut parser = parser.borrow_mut();
-        parser.kind = Kind::Response {
-            is_head: js::to_boolean(&call.argument(1)),
+        };
+        Self {
+            accepts_upgrade: false,
+            ..Self::new(kind, 16 << 10)
+        }
+    }
+
+    /// What a chunk means, or the end of the connection. `is_head` is whether the request was
+    /// `HEAD`.
+    pub(crate) fn read_for_fetch(&mut self, chunk: Option<&[u8]>, is_head: bool) -> Vec<Event> {
+        self.kind = Kind::Response {
+            is_head,
             reader: Reader::Fetch,
         };
         let mut events = Vec::new();
-        let is_end = js::with_bytes(&call.argument(0), |bytes| {
-            parser.input.extend_from_slice(bytes);
-        })
-        .is_none();
-        let problem = parser.run(&mut events).err().or_else(|| {
-            if !is_end {
+        self.input.extend_from_slice(chunk.unwrap_or_default());
+        let problem = self.run(&mut events).err().or_else(|| {
+            if chunk.is_some() {
                 return None;
             }
-            match parser.state {
-                State::Head if parser.input.is_empty() => None,
+            match self.state {
+                State::Head if self.input.is_empty() => None,
                 State::Failed => None,
                 State::Unsized => {
                     events.push(Event::End(Vec::new()));
@@ -149,52 +115,11 @@ pub fn response_parser(call: &Call<'_>) -> Completion {
             }
         });
         if let Some(problem) = problem {
-            parser.state = State::Failed;
+            self.state = State::Failed;
             events.push(Event::Failed(problem, Vec::new()));
         }
-        let mut values = Vec::new();
-        for event in events {
-            event.values(&mut values);
-        }
-        Ok(js::create_array_from_list(values).into())
-    }))
-}
-
-/// `handshake_parser()`: a function that takes chunks of the answer to a request for another
-/// protocol, for `WebSocket`. Once it is there, it returns its status, raw headers and what follows
-/// them. The status is 0 if it's no answer.
-#[cfg(feature = "websocket")]
-pub fn handshake_parser(_: &Call<'_>) -> Completion {
-    let parser = RefCell::new(Parser::of_response(16 << 10, "GET"));
-    Ok(js::native_closure("parse", move |call| {
-        let mut parser = parser.borrow_mut();
-        let events = js::with_bytes(call.borrowed(0), |bytes| parser.read(Some(bytes), true));
-        let mut answer = None;
-        for event in events.unwrap_or_default() {
-            match event {
-                // Other responses may come before the one that counts.
-                Event::Response(head) if head.status == 101 || head.status >= 200 => {
-                    answer = Some([
-                        u32::from(head.status).into(),
-                        js::create_array_from_list(head.headers).into(),
-                        Value::Undefined,
-                    ]);
-                }
-                Event::Upgrade(rest) => {
-                    if let Some([_, _, own]) = &mut answer {
-                        *own = rest;
-                    }
-                }
-                Event::Failed(..) if answer.is_none() => {
-                    answer = Some([0.into(), Value::Undefined, Value::Undefined]);
-                }
-                _ => {}
-            }
-        }
-        Ok(answer.map_or(Value::Undefined, |answer| {
-            js::create_array_from_list(answer).into()
-        }))
-    }))
+        events
+    }
 }
 
 /// What `node:http` reads messages with.
@@ -773,11 +698,6 @@ fn problem(error: httparse::Error) -> Problem {
     }
 }
 
-/// `date()`, as [`date_now`].
-pub fn date(_: &Call<'_>) -> Completion {
-    Ok(date_now().into())
-}
-
 /// The time for a `Date` header.
 pub(crate) fn date_now() -> JsString {
     thread_local!(static LAST: RefCell<(i64, JsString)> = RefCell::new((i64::MIN, JsString::empty())));
@@ -791,14 +711,13 @@ pub(crate) fn date_now() -> JsString {
     })
 }
 
-/// `is_token(text)`: whether it can be a header's name or a method.
-pub fn is_token(call: &Call<'_>) -> Completion {
-    let text = crate::text(call, 0)?;
-    Ok(is_name(&text).into())
-}
-
 /// Whether a header can have a name, or a request a method.
 pub(crate) fn is_name(text: &JsString) -> bool {
+    text.as_ascii().is_some_and(is_token)
+}
+
+/// The same for a text of Rust.
+pub(crate) fn is_token(text: &str) -> bool {
     const IN_TOKENS: [bool; 256] = {
         let mut all = [false; 256];
         let others = b"!#$%&'*+-.^_`|~";
@@ -814,27 +733,11 @@ pub(crate) fn is_name(text: &JsString) -> bool {
         }
         all
     };
-    text.as_ascii().is_some_and(|text| {
-        !text.is_empty() && text.bytes().all(|byte| IN_TOKENS[usize::from(byte)])
-    })
+    !text.is_empty() && text.bytes().all(|byte| IN_TOKENS[usize::from(byte)])
 }
 
-/// `find_wide_unit(text)`: the index of the first code unit that isn't a byte, or -1.
-pub fn find_wide_unit(call: &Call<'_>) -> Completion {
-    let text = crate::text(call, 0)?;
-    if text.as_ascii().is_some() {
-        return Ok((-1.0).into());
-    }
-    let index = text.to_units().into_iter().position(|unit| unit > 255);
-    Ok(index.map_or(Value::number(-1.0), Value::from))
-}
-
-/// `normalize_header_value(text)`: the value without the spaces and line ends around it.
-pub fn normalize_header_value(call: &Call<'_>) -> Completion {
-    Ok(Value::String(normalized(&crate::text(call, 0)?)))
-}
-
-fn normalized(text: &JsString) -> JsString {
+/// The value of a header without the spaces and line ends around it.
+pub(crate) fn normalized(text: &JsString) -> JsString {
     let is_space = |unit: u16| matches!(unit, 9 | 10 | 13 | 32);
     let is_normal = |at: usize| text.code_unit_at(at).is_none_or(|unit| !is_space(unit));
     if is_normal(0) && is_normal(text.len().saturating_sub(1)) {
@@ -846,22 +749,13 @@ fn normalized(text: &JsString) -> JsString {
     end.map_or_else(JsString::empty, |end| text.substring(start, end + 1))
 }
 
-/// `has_line_end(text)`: whether a header with this value could end early.
-pub fn has_line_end(call: &Call<'_>) -> Completion {
-    Ok(has_line_end_in(&crate::text(call, 0)?).into())
-}
-
-fn has_line_end_in(text: &JsString) -> bool {
+/// Whether a header with this value could end early.
+pub(crate) fn has_line_end(text: &JsString) -> bool {
     let is_end = |unit: u16| matches!(unit, 0 | 10 | 13);
     match text.as_ascii() {
         Some(text) => text.bytes().any(|byte| is_end(byte.into())),
         None => text.to_units().into_iter().any(is_end),
     }
-}
-
-/// `is_header_value(text)`: whether a header can have it.
-pub fn is_header_value(call: &Call<'_>) -> Completion {
-    Ok(is_value(&crate::text(call, 0)?).into())
 }
 
 /// Whether a header can have a value.

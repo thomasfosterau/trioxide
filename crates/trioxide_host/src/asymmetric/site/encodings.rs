@@ -427,7 +427,7 @@ fn from_der(
 
 /// The private key that something is, or a public one unless `wants_private`. A key that is to be
 /// created can't be one already, unless it's a public one of a private one.
-pub(super) fn prepare(value: &Value, wants_private: bool, creates: bool) -> Completion<Key> {
+pub(crate) fn prepare(value: &Value, wants_private: bool, creates: bool) -> Completion<Key> {
     let makes_private = creates && wants_private;
     let expected = || {
         let kinds = if makes_private { VIEWS } else { KEYS };

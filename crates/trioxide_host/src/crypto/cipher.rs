@@ -346,7 +346,7 @@ impl Cipher {
 }
 
 /// Throws the error for what is wrong.
-fn checked<T>(result: Result<T, Problem>, operation: &str) -> Completion<T> {
+pub(crate) fn checked<T>(result: Result<T, Problem>, operation: &str) -> Completion<T> {
     result.map_err(|problem| match problem {
         Problem::Length => {
             openssl_error("1C80006B", "Provider routines", "wrong final block length")

@@ -13,7 +13,7 @@ use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Object,
 
 pub(crate) use self::port::{create_port, is_port, ports_to_send, receive_message};
 use crate::{
-    common::{object, process},
+    common::{construct_with, global_class, object, process},
     optional,
 };
 
@@ -24,22 +24,7 @@ struct Classes {
     port_prototype: Object,
     channel: Object,
     close_event: Object,
-    message_event: Value,
     event_target: Object,
-}
-
-/// `new` of the class above one that is made with `new`, whose prototype the object gets.
-fn construct_with(parent: &Object, arguments: &[Value], new_target: &Object) -> Completion<Object> {
-    if !parent.is_constructor() {
-        return Err(js::type_error("Super constructor is not a constructor"));
-    }
-    parent.construct(arguments, new_target)
-}
-
-fn global_class(name: Completion) -> Completion<Object> {
-    let class = name?;
-    let class = class.as_object().cloned();
-    class.ok_or_else(|| js::type_error("Super constructor is not a constructor"))
 }
 
 /// The event that says that a port was closed.
@@ -87,22 +72,14 @@ fn classes() -> Completion<Classes> {
         port_prototype,
         channel,
         close_event: make_close_event()?,
-        message_event: js::host_global_at(js::site!("MessageEvent"))?,
         event_target: global_class(js::host_global_at(js::site!("EventTarget")))?,
     };
     CLASSES.set(Some(classes.clone()));
     Ok(classes)
 }
 
-/// `new MessageEvent(type, { data, ports })`.
-fn message_event(kind: &str, data: &Value, ports: Option<&[Value]>) -> Completion {
-    let init = object([("data", data.clone())]);
-    if let Some(ports) = ports {
-        let ports = js::create_array_from_list(ports.iter().cloned());
-        init.define_value("ports", ports, Attributes::ALL);
-    }
-    let arguments = [kind.into(), init.into()];
-    js::evaluate_new(&classes()?.message_event, &arguments, "MessageEvent")
+fn message_event(kind: &str, data: &Value, ports: &[Value]) -> Completion {
+    crate::web_events::message_event(kind, data.clone(), js::JsString::empty(), ports.to_vec())
 }
 
 /// Warns that a port was sent through its own channel.

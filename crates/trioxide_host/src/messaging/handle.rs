@@ -74,10 +74,10 @@ fn tell(
 ) -> Completion<()> {
     if is_port {
         return js::events::dispatch_value(owner, &kind.into(), value, || {
-            message_event(kind, value, (kind == "message").then_some(ports))
+            message_event(kind, value, ports)
         });
     }
-    let event = message_event(kind, value, None)?;
+    let event = message_event(kind, value, &[])?;
     dispatch(owner, event)
 }
 

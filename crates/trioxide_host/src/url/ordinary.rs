@@ -5,7 +5,7 @@ use std::ops::Range;
 
 /// Where the parts of a URL are, which has no user, password or fragment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Places {
+pub(crate) struct Places {
     /// Where the host starts, after `http://`.
     host: usize,
     /// Where the host's name ends, before `:` if there is a port.

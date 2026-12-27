@@ -205,9 +205,12 @@ fn btoa(call: &Call<'_>) -> Completion {
     Ok(base64::encode(&bytes, base64::DIGITS, true).into())
 }
 
-fn atob(call: &Call<'_>) -> Completion {
-    let error = |message| dom_exception::throw("InvalidCharacterError", message);
-    let text = to_string(call.borrowed(0))?.to_string();
+/// "Forgiving-base64 decode" (<https://infra.spec.whatwg.org>).
+///
+/// # Errors
+///
+/// Says what is wrong with the text.
+pub fn forgiving_base64(text: &str) -> Result<Vec<u8>, &'static str> {
     let text: Vec<u8> = text
         .bytes()
         .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r'))
@@ -216,15 +219,15 @@ fn atob(call: &Call<'_>) -> Completion {
     let is_padded = text.len().is_multiple_of(4);
     let text = &text[..text.len() - padding.min(2)];
     if text.iter().any(|byte| !base64::DIGITS.contains(byte)) {
-        return Err(error("Invalid character"));
+        return Err("Invalid character");
     }
     if text.len() % 4 == 1 {
-        return Err(error("The string to be decoded is not correctly encoded."));
+        return Err("The string to be decoded is not correctly encoded.");
     }
     if padding > 0 && !is_padded {
-        return Err(error("Invalid character"));
+        return Err("Invalid character");
     }
-    let mut units = Vec::with_capacity(text.len() * 3 / 4);
+    let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
     for chunk in text.chunks(4) {
         let mut bits = 0_u32;
         for index in 0..4 {
@@ -237,10 +240,16 @@ fn atob(call: &Call<'_>) -> Completion {
             };
             bits = bits << 6 | u32::try_from(digit).unwrap_or(0);
         }
-        for index in 0..chunk.len() - 1 {
-            units.push(u16::from(bits.to_be_bytes()[index + 1]));
-        }
+        bytes.extend_from_slice(&bits.to_be_bytes()[1..chunk.len()]);
     }
+    Ok(bytes)
+}
+
+fn atob(call: &Call<'_>) -> Completion {
+    let text = to_string(call.borrowed(0))?.to_string();
+    let bytes = forgiving_base64(&text)
+        .map_err(|message| dom_exception::throw("InvalidCharacterError", message))?;
+    let units: Vec<u16> = bytes.into_iter().map(u16::from).collect();
     Ok(JsString::from_utf16(&units).into())
 }
 

@@ -175,16 +175,12 @@ const MODULES: &[Source] = sources![
         invalidArgumentType invalidArgumentValue outOfRange received systemError
     ],
     "internal/events/async_resource" = async_resource::exports [],
-    "internal/fetch",
-    "internal/fetch/body" ts,
-    "internal/fetch/client",
-    "internal/fetch/fetch" ts,
-    "internal/fetch/formdata",
-    "internal/fetch/headers" ts,
-    "internal/fetch/mime",
-    "internal/fetch/request" ts,
-    "internal/fetch/response" ts,
-    "internal/fetch/webidl",
+    "internal/fetch" = fetch::exports [],
+    "internal/fetch/bridge" = fetch::bridge_exports [
+        FormData Headers Request Response createHeaders createRequest createResponse headerPairs
+        isFormData replaceHeaders requestState responseState setExtension takeBody
+    ],
+    "internal/fetch/fetch" = fetch_client::exports [],
     "internal/file_url" = file_url::exports [checkFileUrl isUrl pathOf],
     "internal/fs/blob" = fs_blob::exports [],
     "internal/fs/operations" = fs::operations [checkDescriptor checkOptions checkPath],
@@ -221,7 +217,6 @@ const MODULES: &[Source] = sources![
     "internal/process/warning" = warning::exports [emitWarning],
     "internal/source_map" = source_map::exports [],
     "internal/streams/adapters" = web_adapters::exports [],
-    "internal/streams/common" ts,
     "internal/streams/duplexify" = duplexify::exports [],
     "internal/streams/readable" = web_streams::readable_exports [
         ReadableStream closeBytes createReadableBytes enqueue isDisturbed isLocked isReadableStream
@@ -231,20 +226,19 @@ const MODULES: &[Source] = sources![
     "internal/streams/transform" = web_streams::transform_exports [TransformStream],
     "internal/streams/writable" = web_streams::writable_exports [WritableStream],
     "internal/test/timers" = test_timers::exports [],
-    "internal/tls/certificates",
+    "internal/tls/certificates" = tls_certificates::exports [checkServerIdentity],
     "internal/tls/client" = tls::client_exports [connect],
-    "internal/tls/options" = tls::option_exports [held],
-    "internal/tls/passphrase",
-    "internal/tls/pfx",
-    "internal/tls/roots",
+    "internal/tls/passphrase" = tls_passphrase::exports [],
+    "internal/tls/pfx" = tls_pfx::exports [],
+    "internal/tls/roots" = roots::exports [],
     "internal/util/colors" = util::colors [hasColors palette],
     "internal/util/comparisons" = util::comparisons [
         isDeepEqual isDeepStrictEqual isPartialStrictEqual
     ],
     "internal/util/deprecate" = util::deprecates [deprecate],
     "internal/util/types" = util::types [types],
-    "internal/websocket",
-    "internal/websocket/events",
+    "internal/websocket" = websocket::exports [],
+    "internal/websocket/events" = web_events::exports [],
     "internal/worker/stdio" = worker_stdio::exports [],
     "internal/workers/bases",
     "internal/workers/bridge",
@@ -254,7 +248,6 @@ const MODULES: &[Source] = sources![
     "internal/workers/globals",
     "internal/workers/module",
     "internal/workers/process",
-    "internal/x509" = x509::exports [canonicalIp fromPem isIssuedBy read toLegacy toPem],
     "module" = module::exports [
         Module SourceMap _cache _extensions _load _nodeModulePaths _resolveFilename _resolveLookupPaths builtinModules constants createRequire enableCompileCache findPackageJSON findSourceMap flushCompileCache getCompileCacheDir getSourceMapsSupport globalPaths isBuiltin wrap wrapper
     ],
@@ -417,7 +410,12 @@ const NEEDED: &[(&str, &str)] = &[
     ("cluster", "process"),
     ("domain", "process"),
     ("internal/broadcast", "internal/websocket/events"),
+    ("internal/fetch", "internal/blob"),
+    ("internal/fetch/bridge", "internal/blob"),
+    ("internal/fetch/fetch", "internal/blob"),
     ("internal/messaging", "internal/websocket/events"),
+    ("internal/websocket", "internal/blob"),
+    ("internal/websocket", "internal/websocket/events"),
     ("test", "internal/fs/streams"),
     ("test", "process"),
     ("test/reporters", "process"),

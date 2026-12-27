@@ -53,7 +53,7 @@ fn not_a_url() -> Throw {
 }
 
 #[cold]
-pub(super) fn invalid(input: Option<&JsString>, base: Option<JsString>) -> Throw {
+pub(crate) fn invalid(input: Option<&JsString>, base: Option<JsString>) -> Throw {
     let error = js::coded_error(ErrorKind::Type, "ERR_INVALID_URL", "Invalid URL").into_value();
     if let Value::Object(error) = &error {
         for (name, value) in [("input", input.cloned()), ("base", base)] {

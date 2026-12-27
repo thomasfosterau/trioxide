@@ -16,7 +16,6 @@ use crate::{
     access::get,
     errors::{check_integer, check_string, invalid_type, invalid_value},
     hidden::state,
-    optional,
     streams::{Class, constructed_by},
 };
 
@@ -325,7 +324,7 @@ pub(crate) fn is_view(value: &Value) -> bool {
     !is_buffer && js::with_bytes(value, |_| ()).is_some()
 }
 
-fn text_of(value: &Value, name: &str) -> Completion<String> {
+pub(super) fn text_of(value: &Value, name: &str) -> Completion<String> {
     if let Value::String(text) = value {
         return Ok(text.to_string());
     }
@@ -337,7 +336,7 @@ fn text_of(value: &Value, name: &str) -> Completion<String> {
 }
 
 /// A list, or one value as one.
-fn listed(value: &Value) -> Completion<Vec<Value>> {
+pub(super) fn listed(value: &Value) -> Completion<Vec<Value>> {
     if js::is_array(value)? {
         js::create_list_from_array_like(value)
     } else {
@@ -360,6 +359,23 @@ fn pem(value: &Value, name: &str) -> Completion<Option<String>> {
 /// Certificates and their key, both as PEM.
 type Pair = (String, String);
 
+/// The certificate and key in a file, and the other certificates.
+#[cfg(feature = "tls_pfx")]
+fn opened(file: &[u8], passphrase: &str) -> Completion<(Pair, Vec<String>)> {
+    use crate::asymmetric::site::encodings::to_pem;
+
+    let found = super::pfx::open(file, passphrase)?;
+    let certificate = |der: &[u8]| to_pem("CERTIFICATE", der, "");
+    let key = to_pem("PRIVATE KEY", &found.key, "");
+    let others = found.others.iter().map(|it| certificate(it)).collect();
+    Ok(((certificate(&found.certificate), key), others))
+}
+
+#[cfg(not(feature = "tls_pfx"))]
+fn opened(_file: &[u8], _passphrase: &str) -> Completion<(Pair, Vec<String>)> {
+    Err(crate::optional::missing("The TLS option \"pfx\""))
+}
+
 /// What the files of `options.pfx` have, each a certificate with its key, and the other
 /// certificates.
 fn files(options: &Value) -> Completion<(Vec<Pair>, Vec<String>)> {
@@ -368,7 +384,6 @@ fn files(options: &Value) -> Completion<(Vec<Pair>, Vec<String>)> {
     if !js::to_boolean(&pfx) {
         return Ok((pairs, others));
     }
-    let open = optional::required_part(&js::text!("pfx"), "The TLS option \"pfx\"")?;
     let shared = get!(options, "passphrase");
     for file in listed(&pfx)? {
         let part = |site| {
@@ -407,17 +422,14 @@ fn files(options: &Value) -> Completion<(Vec<Pair>, Vec<String>)> {
                 "Unable to load PFX certificate",
             ));
         };
-        let mut arguments = vec![crate::buffer::create(bytes)];
-        if !secret.is_nullish() {
-            arguments.push(text_of(&secret, "options.passphrase")?.into());
-        }
-        let found = js::call(&open, &Value::Undefined, &arguments)?;
-        let identity = &get!(&found, "identity");
-        let text = |index| Ok(js::to_string(&js::get_element_at(identity, index)?)?.to_string());
-        pairs.push((text(0)?, text(1)?));
-        for other in js::create_list_from_array_like(&get!(&found, "others"))? {
-            others.push(js::to_string(&other)?.to_string());
-        }
+        let secret = if secret.is_nullish() {
+            String::new()
+        } else {
+            text_of(&secret, "options.passphrase")?
+        };
+        let (pair, more) = opened(&bytes, &secret)?;
+        pairs.push(pair);
+        others.extend(more);
     }
     Ok((pairs, others))
 }
@@ -428,10 +440,11 @@ fn decrypted(key: String, passphrase: &Value) -> Completion<String> {
         return Ok(key);
     }
     check_string(passphrase, "options.passphrase")?;
-    // Whoever gives a passphrase names it, so the part is there.
-    let open = optional::part(&js::text!("passphrase"));
-    let own = js::call(&open, &Value::Undefined, &[key.into(), passphrase.clone()])?;
-    Ok(js::to_string(&own)?.to_string())
+    #[cfg(feature = "tls_passphrase")]
+    return super::passphrase::decrypt(&key, passphrase);
+    // Whoever gives a passphrase names it, so this isn't reached.
+    #[cfg(not(feature = "tls_passphrase"))]
+    Err(crate::optional::missing("The TLS option \"passphrase\""))
 }
 
 /// Certificates with their keys. There can be several, of different algorithms.
@@ -537,7 +550,7 @@ pub(super) struct Context {
     /// The standard names of its cipher suites.
     pub(super) suites: Vec<&'static str>,
     /// The authorities to trust instead of the usual ones, as the program gave them.
-    ca: Option<String>,
+    pub(super) ca: Option<String>,
     pub(super) authorities: Option<Vec<CertificateDer<'static>>>,
     /// Authorities besides those.
     pub(super) more: Vec<CertificateDer<'static>>,
@@ -641,13 +654,6 @@ pub(super) fn held(context: &Value) -> Completion<Rc<Context>> {
             "context must be a SecureContext",
         )
     })
-}
-
-/// `held(context).ca`, for what certificates say.
-pub(super) fn show_held(call: &Call<'_>) -> Completion {
-    let own = held(call.borrowed(0))?;
-    let ca = own.ca.as_deref().map_or(Value::Undefined, Value::from);
-    Ok(js::object_literal(js::literal![js::key!("ca")], [ca]).into())
 }
 
 /// The settings that some options have, which can be in a context already.
