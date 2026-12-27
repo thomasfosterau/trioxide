@@ -1406,6 +1406,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`). The bodies of functions that
   can call themselves are a stack too (`Coroutine::call_recursive`), so going on with one takes as
   long however deep it is.
+- `await Promise.all([f(a), g(b)])` makes no promise objects either. Each call of such an async
+  function starts its body in a coroutine of its own, whose promise is a `js::Task` that only the
+  waiting code has (`trioxide_ecma/src/task.rs`). Its result keeps its Rust type, so instances can
+  go through it and their classes stay structs. The jobs are the promises' in the same order. An
+  element can be any other value, too. If nothing handles a rejection, or a function returns
+  something that can have a method `then`, the task gets a real promise, which it follows. Programs
+  that use `Promise` as a value or change `Promise.prototype` get promises as before
+  (`Changes::promises`). Other calls of `Promise.all` make one promise and a record of what is
+  missing, which the collector can see through.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
   a job of the microtask queue runs it, with only other async functions in between, and no other
   job waits (`would_go_on` in `trioxide_ecma/src/coroutine.rs`). Once a program calls

@@ -15,6 +15,7 @@ use crate::{
     site,
     site::symbol_site,
     species_constructor,
+    task::All,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -262,31 +263,16 @@ fn all_unpatched(call: &Call<'_>) -> Option<Value> {
     if !values.iter().all(is_known) {
         return None;
     }
-    let capability = promise::own_capability(None);
-    let promise = capability.promise.clone();
-    let results = Results::default();
-    results.remaining.set(1);
-    let finish = resolve_with_list(&capability);
-    let is_rejected = Rc::new(Cell::new(false));
-    for value in values {
-        let Ok(Value::Object(element)) = promise_resolve(&constructor, &value) else {
-            unreachable!("primitive values and unpatched promises resolve to promises");
-        };
-        let (index, results, finish) = (results.next(), results.clone(), Rc::clone(&finish));
-        let (capability, is_rejected) = (capability.clone(), Rc::clone(&is_rejected));
-        promise::then_native(&element, move |outcome| {
-            let _ = match outcome {
-                Ok(value) => {
-                    results.values.borrow_mut()[index] = value;
-                    results.finish_one(&finish).map(drop)
-                }
-                Err(throw) if !is_rejected.replace(true) => capability.reject(throw.into_value()),
-                Err(_) => Ok(()),
-            };
-        });
-    }
-    let _ = results.finish_one(&finish);
-    Some(promise)
+    let promise = promise::derived_promise(None);
+    let promises: Vec<Object> = values
+        .into_iter()
+        .map(|value| match promise_resolve(&constructor, &value) {
+            Ok(Value::Object(element)) => element,
+            _ => unreachable!("primitive values and unpatched promises resolve to promises"),
+        })
+        .collect();
+    All::wait_for(&promises, promise.clone());
+    Some(promise.into())
 }
 
 /// `Promise.all`, `allSettled`, `any` and `race`, which differ in what they do with each

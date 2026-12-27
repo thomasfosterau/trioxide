@@ -26,16 +26,16 @@ use std::{
 use oxc_ast::{
     AstKind,
     ast::{
-        Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression,
-        AssignmentPattern, AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression,
-        BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
-        ClassElement, ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement,
-        ForOfStatement, ForStatementInit, ForStatementLeft, FormalParameters, Function,
-        IdentifierReference, NewExpression, NewTarget, ObjectPropertyKind, PrivateFieldExpression,
-        PrivateIdentifier, PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement,
-        StaticBlock, StaticMemberExpression, Super, SwitchCase, SwitchStatement,
-        TaggedTemplateExpression, ThisExpression, UnaryExpression, UpdateExpression,
-        VariableDeclarationKind, VariableDeclarator, YieldExpression,
+        Argument, ArrayExpression, ArrowFunctionBody, ArrowFunctionExpression,
+        AssignmentExpression, AssignmentPattern, AssignmentTarget, AssignmentTargetWithDefault,
+        AwaitExpression, BinaryExpression, BindingIdentifier, BindingPattern, CallExpression,
+        ChainElement, Class, ClassElement, ComputedMemberExpression, ExportSpecifier, Expression,
+        ForInStatement, ForOfStatement, ForStatementInit, ForStatementLeft, FormalParameters,
+        Function, IdentifierReference, NewExpression, NewTarget, ObjectPropertyKind,
+        PrivateFieldExpression, PrivateIdentifier, PropertyDefinition, ReturnStatement,
+        SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, Super, SwitchCase,
+        SwitchStatement, TaggedTemplateExpression, ThisExpression, UnaryExpression,
+        UpdateExpression, VariableDeclarationKind, VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -594,6 +594,8 @@ pub struct Analysis {
     direct_calls: FxHashMap<NodeId, NodeId>,
     /// The calls that `await` gets the result of, with the frame that awaits it.
     pub awaited: FxHashMap<NodeId, FrameId>,
+    /// Each `await Promise.all([…])`, and the calls in the literals of those.
+    pub together: FxHashSet<NodeId>,
     /// The calls whose generator a loop, `yield*`, `...` or `Array.from` goes through right away, or
     /// would if they are of one, with the frame that does.
     pub generating: FxHashMap<NodeId, FrameId>,
@@ -753,6 +755,8 @@ pub(crate) struct Collector<'s, 'a> {
     argument_reads: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
     awaited: FxHashMap<NodeId, FrameId>,
+    /// See [`Analysis::together`].
+    together: FxHashSet<NodeId>,
     generating: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
     hoisted_in_same_frame: Vec<SymbolId>,
@@ -1878,6 +1882,19 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         if let Expression::CallExpression(call) = it.argument.get_inner_expression() {
             self.awaited.insert(call.node_id.get(), self.current);
         }
+        if let Some((promise, all)) = structs::awaited_all(it)
+            && self.symbol(promise).is_none()
+        {
+            self.together.insert(it.node_id.get());
+            let calls = all
+                .elements
+                .iter()
+                .filter_map(|it| match it.as_expression() {
+                    Some(Expression::CallExpression(call)) => Some(call.node_id.get()),
+                    _ => None,
+                });
+            self.together.extend(calls);
+        }
         walk::walk_await_expression(self, it);
     }
 
@@ -2303,6 +2320,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         argument_reads: FxHashMap::default(),
         suspending: FxHashSet::default(),
         awaited: FxHashMap::default(),
+        together: FxHashSet::default(),
         generating: FxHashMap::default(),
         nodes_open: Vec::new(),
         hoisted_in_same_frame: Vec::new(),
@@ -2350,7 +2368,11 @@ pub fn analyse(
             } else {
                 slices::find(module, links)
             };
-            Draft::new(collect(module, slices), links, known)
+            let mut collector = collect(module, slices);
+            if changes.promises {
+                collector.together.clear();
+            }
+            Draft::new(collector, links, known)
         })
         .collect();
     call_directly(&mut drafts);
@@ -3143,6 +3165,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             argument_reads: collector.lasting_argument_reads(),
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
+            together: std::mem::take(&mut collector.together),
             generating: std::mem::take(&mut collector.generating),
             inside: bounds::find(
                 collector.nodes.program(),
@@ -3483,6 +3506,7 @@ fn find_structs<'a>(
             direct: &draft.direct,
             direct_calls: &draft.direct_calls,
             imported_calls: &draft.imported_calls,
+            together: &collector.together,
             is_shared: Box::new(|symbol| {
                 matches!(
                     variables[&symbol].storage,
@@ -4878,6 +4902,23 @@ impl Analysis {
         self.is_async_call(call.node_id.get()).then_some(call)
     }
 
+    /// The literal of an `await Promise.all([…])`, which stands for what that gives.
+    pub fn awaited_all<'e, 'a>(
+        &self,
+        it: &'e AwaitExpression<'a>,
+    ) -> Option<&'e ArrayExpression<'a>> {
+        let is_known = self.together.contains(&it.node_id.get());
+        let all = structs::awaited_all(it).filter(|_| is_known)?;
+        Some(all.1)
+    }
+
+    /// Whether this is a call of an async function whose promise only such an `await` sees.
+    pub fn is_joined(&self, call: NodeId) -> bool {
+        self.together.contains(&call)
+            && !self.dispatches.contains_key(&call)
+            && self.is_async_call(call)
+    }
+
     /// Whether a call calls an async function directly.
     fn is_async_call(&self, call: NodeId) -> bool {
         self.called_function(call)
@@ -4994,6 +5035,10 @@ impl Analysis {
     fn type_of_call(&self, scoping: &Scoping, it: &CallExpression<'_>) -> Type {
         let ty = |expression: &Expression<'_>| self.type_of(scoping, expression);
         match it {
+            it if self.is_joined(it.node_id.get()) => {
+                let function = self.called_function(it.node_id.get());
+                function.map_or(Type::Any, |(returns, _)| returns)
+            }
             // That makes a promise.
             it if self.is_async_call(it.node_id.get()) => Type::Any,
             it if self.math_call(scoping, it).is_some()

@@ -73,14 +73,8 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use self::{
-    boxing::Boxes,
-    dictionaries::Turn,
-    errors::can_give_error,
-    families::{Target, super_call},
-    narrowing::Allowed,
-};
 pub use self::{
+    awaiting::awaited_all,
     claims::{Claim, Uses},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
@@ -94,6 +88,13 @@ pub use self::{
         implied_call, implied_call_at, symbol_function, symbol_in_errors, symbol_key, symbol_name,
     },
     narrowing::Narrowing,
+};
+use self::{
+    boxing::Boxes,
+    dictionaries::Turn,
+    errors::can_give_error,
+    families::{Target, super_call},
+    narrowing::Allowed,
 };
 pub use self::{kept::is_plain, named_writes::NamedWrites};
 use crate::{
@@ -1129,6 +1130,8 @@ pub struct ModuleContext<'c, 'a> {
     pub direct: &'c FxHashMap<NodeId, Direct>,
     pub direct_calls: &'c FxHashMap<NodeId, NodeId>,
     pub imported_calls: &'c FxHashMap<NodeId, FunctionPlace>,
+    /// Each `await Promise.all([…])`, and the calls in the literals of those.
+    pub together: &'c FxHashSet<NodeId>,
     /// Whether closures share a variable.
     pub is_shared: Box<dyn Fn(SymbolId) -> bool + 'c>,
     /// Whether they share the `this` of a function or field definition.
@@ -2627,6 +2630,19 @@ impl<'a> Visit<'a> for Literals<'a> {
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
         self.add_matches(&it.right);
         walk::walk_for_of_statement(self, it);
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        walk::walk_variable_declarator(self, it);
+        // Each variable is of the type of its element then.
+        if let (BindingPattern::ArrayPattern(pattern), Some(Expression::AwaitExpression(init))) =
+            (&it.id, &it.init)
+            && pattern.rest.is_none()
+            && let Some((_, all)) = awaited_all(init)
+            && let Some(literal) = self.by_node.get(&(self.module, all.node_id.get()))
+        {
+            self.turn(*literal);
+        }
     }
 
     fn visit_spread_element(&mut self, it: &SpreadElement<'a>) {
@@ -5319,7 +5335,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if self.is_checking {
             let holds = self.slot(slot);
             if ty.class.is_some() && !self.fits(ty, holds) {
-                self.use_as_value(expression, ty);
+                self.hand_out_of(expression, ty);
             }
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
@@ -5852,6 +5868,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if let Some((_, result)) = self.awaited(it) {
                     return result;
                 }
+                if let Some(all) = self.awaited_all(it) {
+                    let list = self.made(all.node_id.get());
+                    return list.map_or(Ty::MADE, Ty::instance);
+                }
                 // Awaiting a primitive value gives that.
                 let ty = self.ty(&it.argument);
                 let is_primitive = ty.class.is_none() && !ty.others.has(Kinds::UNKNOWN);
@@ -6038,7 +6058,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn ty_of_call(&self, it: &CallExpression<'a>) -> Ty {
         if self.async_result(it).is_some() {
-            return Ty::OTHER;
+            return self.joined_result(it).unwrap_or(Ty::OTHER);
         }
         if let Some(targets) = self.methods(it) {
             let property = self.property(&it.callee);
@@ -6302,6 +6322,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             // Its parts are done then.
             Expression::CallExpression(it) if self.walk_assign(it) => {}
+            Expression::CallExpression(it) if let Some(result) = self.joined_result(it) => {
+                self.walk_awaited(it, result);
+            }
             Expression::CallExpression(it) => {
                 if self.is_checking
                     && let Some(result) = self.async_result(it)
@@ -6315,6 +6338,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::AwaitExpression(it) if let Some((call, result)) = self.awaited(it) => {
                 self.walk_awaited(call, result);
+            }
+            Expression::AwaitExpression(it) if let Some(all) = self.awaited_all(it) => {
+                self.walk_awaited_all(all);
             }
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
