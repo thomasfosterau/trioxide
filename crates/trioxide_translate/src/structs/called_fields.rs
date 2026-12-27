@@ -12,7 +12,7 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Assigned, Form, Passed, Slot, Walker};
-use crate::analysis::{Direct, FunctionPlace};
+use crate::analysis::FunctionPlace;
 
 /// Such a field.
 #[derive(Debug, Clone, Copy)]
@@ -47,10 +47,8 @@ impl Walker<'_, '_, '_> {
             let kind = ty.only().filter(|_| !ty.undefined && !ty.null);
             let kind = kind.map(|it| self.kind(it))?;
             let function = *functions.get(&kind)?;
-            let is_simple = |it: &Direct| !it.gives_promise();
             let is_it = uses.get(&kind) == Some(&1)
                 && !self.is_opened(kind)
-                && self.direct(function).is_some_and(is_simple)
                 && self.only_gets((of, field), function);
             is_it.then_some((kind, function))
         };

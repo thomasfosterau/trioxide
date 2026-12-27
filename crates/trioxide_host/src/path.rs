@@ -238,6 +238,17 @@ pub(crate) fn split(path: &JsString) -> (String, String) {
     )
 }
 
+/// `path.relative(from, to)`.
+#[cfg(feature = "cluster")]
+pub(crate) fn relative(from: &Value, to: &Value) -> Completion<JsString> {
+    let path = if cfg!(windows) {
+        win32::path_between(from, to)
+    } else {
+        posix::path_between(from, to)
+    };
+    js::to_string(&path?)
+}
+
 /// `process.cwd()`, which programs may have replaced.
 fn working_directory() -> Completion<JsString> {
     let process = js::host_global_at(js::site!("process"))?;

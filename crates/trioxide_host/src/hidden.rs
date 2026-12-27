@@ -1,10 +1,9 @@
 //! What Node's modules keep for an object of the program, where programs hardly see it.
 
-/// Declares a state that an object keeps under a Symbol, where programs hardly see it.
-macro_rules! state {
-    ($name:ident, $key:ident, $class:ident, [$($link:ident),*], |$this:ident, $links:ident| $more:block) => {
+/// Makes a struct something that an object of the program can keep.
+macro_rules! faced {
+    ($name:ident, $class:ident, [$($link:ident),*], |$this:ident, $links:ident| $more:block) => {
         thread_local! {
-            pub(crate) static $key: trioxide_ecma::Symbol = trioxide_ecma::Symbol::new(Some("kState".into()));
             static $class: trioxide_ecma::FacedClass = trioxide_ecma::FacedClass::of_literal(Vec::new());
         }
 
@@ -46,6 +45,17 @@ macro_rules! state {
                 true
             }
         }
+    };
+}
+
+/// Declares a state that an object keeps under a Symbol, where programs hardly see it.
+macro_rules! state {
+    ($name:ident, $key:ident, $class:ident, [$($link:ident),*], |$this:ident, $links:ident| $more:block) => {
+        thread_local! {
+            pub(crate) static $key: trioxide_ecma::Symbol = trioxide_ecma::Symbol::new(Some("kState".into()));
+        }
+
+        $crate::hidden::faced!($name, $class, [$($link),*], |$this, $links| $more);
 
         impl $name {
             /// Gives an object a state of its own.
@@ -61,4 +71,5 @@ macro_rules! state {
     };
 }
 
+pub(crate) use faced;
 pub(crate) use state;

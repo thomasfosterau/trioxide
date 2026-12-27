@@ -16,10 +16,16 @@ macro_rules! is {
 
 /// `object.name = value`.
 #[cfg(any(
+    feature = "child_process",
+    feature = "cluster",
+    feature = "credentials",
     feature = "duplexify",
     feature = "http1",
+    feature = "ipc",
+    feature = "process",
     feature = "tls",
-    feature = "web_transfer"
+    feature = "web_transfer",
+    feature = "worker_threads"
 ))]
 macro_rules! put {
     ($object:expr, $name:literal, $value:expr) => {{
@@ -37,10 +43,16 @@ macro_rules! call {
 }
 
 #[cfg(any(
+    feature = "child_process",
+    feature = "cluster",
+    feature = "credentials",
     feature = "duplexify",
     feature = "http1",
+    feature = "ipc",
+    feature = "process",
     feature = "tls",
-    feature = "web_transfer"
+    feature = "web_transfer",
+    feature = "worker_threads"
 ))]
 pub(crate) use put;
 pub(crate) use {call, get, is};

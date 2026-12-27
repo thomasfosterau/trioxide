@@ -45,7 +45,7 @@ struct Function {
     code: fn(
         &js::Captures,
         ::std::option::Option<&js::Coroutine>,
-    ) -> js::Completion<js::Called>,
+    ) -> js::Completion<js::CalledAs<js::Instance<List>>>,
 }
 struct List {
     elements: js::Elements<js::OptionalNumber>,
@@ -61,6 +61,14 @@ impl js::List for List {
 }
 fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+impl js::CopyStruct for List {
+    fn empty(&self) -> js::Object {
+        js::create_array_from_list([])
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        js::copy_elements(self, object, copies);
+    }
 }
 struct List_2 {
     elements: js::Elements<js::OptionalNumber>,
@@ -80,53 +88,53 @@ fn list_new_2<const N: usize>(
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_3 {
-    elements: js::Elements<js::NullableSmall<ClassBox>>,
-}
-impl js::List for List_3 {
-    type Element = js::NullableSmall<ClassBox>;
-    fn holding(elements: js::Elements<js::NullableSmall<ClassBox>>) -> Self {
-        List_3 { elements }
-    }
-    fn elements(&self) -> &js::Elements<js::NullableSmall<ClassBox>> {
-        &self.elements
-    }
-}
-fn list_new_3<const N: usize>(
-    elements: [js::NullableSmall<ClassBox>; N],
-) -> js::Instance<List_3> {
-    js::Instance::new(js::List::holding(js::Elements::new(elements)))
-}
-struct List_4 {
-    elements: js::Elements<js::OptionalInteger>,
-}
-impl js::List for List_4 {
-    type Element = js::OptionalInteger;
-    fn holding(elements: js::Elements<js::OptionalInteger>) -> Self {
-        List_4 { elements }
-    }
-    fn elements(&self) -> &js::Elements<js::OptionalInteger> {
-        &self.elements
-    }
-}
-fn list_new_4<const N: usize>(
-    elements: [js::OptionalInteger; N],
-) -> js::Instance<List_4> {
-    js::Instance::new(js::List::holding(js::Elements::new(elements)))
-}
-struct List_5 {
     elements: js::Elements<js::OptionalNumber>,
 }
-impl js::List for List_5 {
+impl js::List for List_3 {
     type Element = js::OptionalNumber;
     fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
-        List_5 { elements }
+        List_3 { elements }
     }
     fn elements(&self) -> &js::Elements<js::OptionalNumber> {
         &self.elements
     }
 }
-fn list_new_5<const N: usize>(
+fn list_new_3<const N: usize>(
     elements: [js::OptionalNumber; N],
+) -> js::Instance<List_3> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_4 {
+    elements: js::Elements<js::NullableSmall<ClassBox>>,
+}
+impl js::List for List_4 {
+    type Element = js::NullableSmall<ClassBox>;
+    fn holding(elements: js::Elements<js::NullableSmall<ClassBox>>) -> Self {
+        List_4 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::NullableSmall<ClassBox>> {
+        &self.elements
+    }
+}
+fn list_new_4<const N: usize>(
+    elements: [js::NullableSmall<ClassBox>; N],
+) -> js::Instance<List_4> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_5 {
+    elements: js::Elements<js::OptionalInteger>,
+}
+impl js::List for List_5 {
+    type Element = js::OptionalInteger;
+    fn holding(elements: js::Elements<js::OptionalInteger>) -> Self {
+        List_5 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalInteger> {
+        &self.elements
+    }
+}
+fn list_new_5<const N: usize>(
+    elements: [js::OptionalInteger; N],
 ) -> js::Instance<List_5> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
@@ -148,35 +156,52 @@ fn list_new_6<const N: usize>(
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_7 {
-    elements: js::Elements<js::Tag>,
-}
-impl js::List for List_7 {
-    type Element = js::Tag;
-    fn holding(elements: js::Elements<js::Tag>) -> Self {
-        List_7 { elements }
-    }
-    fn elements(&self) -> &js::Elements<js::Tag> {
-        &self.elements
-    }
-}
-fn list_new_7<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_7> {
-    js::Instance::new(js::List::holding(js::Elements::new(elements)))
-}
-struct List_8 {
     elements: js::Elements<js::OptionalNumber>,
 }
-impl js::List for List_8 {
+impl js::List for List_7 {
     type Element = js::OptionalNumber;
     fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
-        List_8 { elements }
+        List_7 { elements }
     }
     fn elements(&self) -> &js::Elements<js::OptionalNumber> {
         &self.elements
     }
 }
-fn list_new_8<const N: usize>(
+fn list_new_7<const N: usize>(
     elements: [js::OptionalNumber; N],
-) -> js::Instance<List_8> {
+) -> js::Instance<List_7> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_8 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_8 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_8 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_8<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_8> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_9 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_9 {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_9 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_9<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_9> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 async fn count_direct(
@@ -328,7 +353,7 @@ fn together_direct_start() -> js::Completion {
 }
 async fn halves_direct(
     coroutine: &js::Coroutine,
-    values: &js::Instance<List_8>,
+    values: &js::Instance<List_9>,
 ) -> js::Completion<f64> {
     let all = {
         let tasks = {
@@ -345,15 +370,15 @@ async fn halves_direct(
             )
             .await?;
         js::Instance::<
-            List,
-        >::collected(tasks.results(|result| js::OptionalNumber::from(result)))
+            List_2,
+        >::collected(tasks.results(|result| Ok(js::OptionalNumber::from(result)))?)
     };
     let sums = {
         let tasks_2 = {
             let captures = js::Captures::new(
                 [],
                 [],
-                [js::Kept::of::<List>(all.as_nullable())],
+                [js::Kept::of::<List_2>(all.as_nullable())],
             );
             values
                 .map_to_tasks(|argument_0: js::OptionalNumber, _: f64| {
@@ -363,7 +388,7 @@ async fn halves_direct(
                         js::Task::start(move |coroutine| async move {
                             let value = argument_0.number();
                             let [all] = call.instances();
-                            let all = &*all.instance::<List>();
+                            let all = &*all.instance::<List_2>();
                             Ok(
                                 js::keeping(
                                         &coroutine,
@@ -386,12 +411,12 @@ async fn halves_direct(
             )
             .await?;
         js::Instance::<
-            List_2,
-        >::collected(tasks_2.results(|result| js::OptionalNumber::from(result)))
+            List_3,
+        >::collected(tasks_2.results(|result| Ok(js::OptionalNumber::from(result)))?)
     };
     return Ok(f64::from(sums.length()));
 }
-fn halves_direct_start(argument_0: &js::Instance<List_8>) -> js::Completion {
+fn halves_direct_start(argument_0: &js::Instance<List_9>) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let argument_0 = argument_0.clone();
     js::async_function_start(move |coroutine| async move {
@@ -430,7 +455,7 @@ fn later_direct_start() -> js::Completion {
 async fn boxed_direct(
     coroutine: &js::Coroutine,
     yields: &js::Yields<js::Small<ClassBox>>,
-    values: &js::Instance<List_4>,
+    values: &js::Instance<List_5>,
 ) -> js::StatementCompletion<js::Value> {
     {
         let mut iterator = values.clone().iterate();
@@ -453,7 +478,7 @@ async fn boxed_direct(
 fn boxed_direct_each<'c>(
     coroutine: &'c js::Coroutine,
     yields: &'c js::Yields<js::Small<ClassBox>>,
-    argument_0: &js::Instance<List_4>,
+    argument_0: &js::Instance<List_5>,
 ) -> js::Completion<
     impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>,
 > {
@@ -473,7 +498,7 @@ async fn pages_direct(
                 coroutine
                     .async_yield_items(
                         &yields,
-                        self::list_new_3([
+                        self::list_new_4([
                                 js::NullableSmall::of(self::box_new_2(page)),
                                 js::NullableSmall::of(self::box_new_2((page + 1_i64))),
                             ])
@@ -490,7 +515,7 @@ async fn pages_direct(
             self::boxed_direct(
                 &coroutine,
                 &yields,
-                &self::list_new_4([js::OptionalInteger::of(count)]),
+                &self::list_new_5([js::OptionalInteger::of(count)]),
             ),
         )
         .await?;
@@ -512,7 +537,7 @@ async fn boxes_direct(coroutine: &js::Coroutine) -> js::Completion<f64> {
         let yields_ = js::Yields::<js::Small<ClassBox>>::default();
         let generator = ::std::pin::pin!(
             self::boxed_direct_each(& coroutine, & yields_, &
-            self::list_new_4([js::OptionalInteger::of(1_i64),
+            self::list_new_5([js::OptionalInteger::of(1_i64),
             js::OptionalInteger::of(2_i64)])) ?
         );
         let mut iterator = js::AsyncGeneration::new(&coroutine, generator);
@@ -634,7 +659,7 @@ fn waits_direct(delay: f64) -> js::Completion {
         }),
     );
 }
-fn named_direct(value: i64, names: &js::Instance<List_7>) -> js::Completion {
+fn named_direct(value: i64, names: &js::Instance<List_8>) -> js::Completion {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::Method::member(
@@ -651,11 +676,11 @@ fn named_direct(value: i64, names: &js::Instance<List_7>) -> js::Completion {
                                     js::captured(
                                         [],
                                         [],
-                                        [js::Kept::of::<List_7>(names.as_nullable())],
+                                        [js::Kept::of::<List_8>(names.as_nullable())],
                                     ),
                                     |call| {
                                         let [names] = call.instances();
-                                        let names = &*names.instance::<List_7>();
+                                        let names = &*names.instance::<List_8>();
                                         let it = js::OptionalNumber::declared(call.borrowed(0))?;
                                         Ok(names.at(it).text(&crate::TAGS).value())
                                     },
@@ -681,10 +706,10 @@ fn named_direct(value: i64, names: &js::Instance<List_7>) -> js::Completion {
                     js::FunctionKind::Method,
                     &js::key!(""),
                     0,
-                    js::captured([], [], [js::Kept::of::<List_7>(names.as_nullable())]),
+                    js::captured([], [], [js::Kept::of::<List_8>(names.as_nullable())]),
                     |call| {
                         let [names] = call.instances();
-                        let names = &*names.instance::<List_7>();
+                        let names = &*names.instance::<List_8>();
                         Ok(
                             js::Value::number(
                                 names.push(const { js::Tag::of(&crate::TAGS, "done") })?,
@@ -696,20 +721,21 @@ fn named_direct(value: i64, names: &js::Instance<List_7>) -> js::Completion {
             )?,
     );
 }
-fn both_direct(value: i64) -> js::Completion<js::Task<js::Instance<List_5>>> {
+fn both_direct(value: i64) -> js::Completion<js::Task<js::Instance<List_6>>> {
     let _depth = js::Depth::enter()?;
     return Ok({
         let task = self::half_direct_task(value)?;
         let task_2 = self::half_direct_task((value + 1_i64))?;
         js::Task::all(
-            (task, (task_2, ())),
-            |(task, (task_2, ())), results| Ok(
-                self::list_new_5([
-                    js::OptionalNumber::from(task.result()),
-                    js::OptionalNumber::from(task_2.result()),
-                ]),
-            ),
-        )
+                (task, (task_2, ())),
+                |(task, (task_2, ())), results| Ok(
+                    self::list_new_6([
+                        js::OptionalNumber::from(task.result()),
+                        js::OptionalNumber::from(task_2.result()),
+                    ]),
+                ),
+            )
+            .tracing(js::reports!(js::Instance < List_6 >))
     });
 }
 fn same_direct(value: i64) -> i64 {
@@ -724,8 +750,8 @@ fn again_direct(value: i64) -> js::Completion<js::Task<f64>> {
 }
 async fn returned_direct(
     coroutine: &js::Coroutine,
-    values: &js::Instance<List_6>,
-) -> js::Completion<js::Instance<List_5>> {
+    values: &js::Instance<List_7>,
+) -> js::Completion<js::Instance<List_6>> {
     if i64::from(values.length()) > 1_i64 {
         return Ok({
             let tasks = {
@@ -742,8 +768,8 @@ async fn returned_direct(
                 )
                 .await?;
             js::Instance::<
-                List_5,
-            >::collected(tasks.results(|result| js::OptionalNumber::from(result)))
+                List_6,
+            >::collected(tasks.results(|result| Ok(js::OptionalNumber::from(result)))?)
         });
     }
     return Ok({
@@ -770,7 +796,7 @@ async fn passed_direct(coroutine: &js::Coroutine) -> js::Completion<f64> {
                     .call(
                         self::returned_direct(
                             &coroutine,
-                            &self::list_new_6([
+                            &self::list_new_7([
                                 js::OptionalNumber::from(1.0),
                                 js::OptionalNumber::from(2.0),
                             ]),
@@ -808,13 +834,15 @@ pub fn instantiate() {}
 pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
     let collect = js::Instance::new(Function {
         captures: js::Captures::new([], [], []),
-        code: |call, caller| {
+        code: |call, caller: ::std::option::Option<&js::Coroutine>| {
             let _depth = js::Depth::enter()?;
             Ok(
-                js::Called::suspends(
+                js::CalledAs::<
+                    js::Instance<List>,
+                >::suspends(
                     caller,
                     move |coroutine| async move {
-                        let all = js::Value::Object(js::create_array_from_list([]));
+                        let all = self::list_new([]);
                         {
                             let generator = ::std::pin::pin!(
                                 self::delayed_direct_each(& coroutine, &
@@ -836,8 +864,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                         &coroutine,
                                         async {
                                             let value = js::OptionalNumber::declared(&value_2)?;
-                                            js::Push::of(&all, js::site!("push"))?
-                                                .call(value.value(), "all.push")?;
+                                            all.push(value)?;
                                             Ok::<(), js::Abrupt>(())
                                         }
                                             .await,
@@ -860,90 +887,99 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
     });
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[
-                js::Value::number(
-                    js::keeping(
-                            &coroutine,
-                            coroutine.call(self::passed_direct(&coroutine)),
-                            js::variables![collect],
-                        )
-                        .await?,
-                ),
-                {
-                    let awaited = self::waits_direct(1.0)?;
-                    js::keeping(
-                            &coroutine,
-                            coroutine.await_value(awaited),
-                            js::variables![collect],
-                        )
-                        .await?
-                },
-                {
-                    let awaited = self::named_direct(
-                        2_i64,
-                        &self::list_new_7([
-                            const { js::Tag::of(&crate::TAGS, "a") },
-                            const { js::Tag::of(&crate::TAGS, "b") },
-                        ]),
-                    )?;
-                    js::keeping(
-                            &coroutine,
-                            coroutine.await_value(awaited),
-                            js::variables![collect],
-                        )
-                        .await?
-                },
-                js::keeping(
-                        &coroutine,
-                        coroutine
-                            .call_value({
-                                (collect.code)(&collect.captures, Some(coroutine.handle()))?
-                            }),
-                        js::variables![collect],
-                    )
-                    .await?,
-                js::Value::number(
-                    js::keeping(
-                            &coroutine,
-                            coroutine.call(self::together_direct(&coroutine)),
-                            js::variables![collect],
-                        )
-                        .await?,
-                ),
-                js::Value::number(
-                    js::keeping(
-                            &coroutine,
-                            coroutine
-                                .call(
-                                    self::halves_direct(
+            &{
+                let mut copies = js::Copies::default();
+                let values = [
+                    js::Value::number(
+                        js::keeping(
+                                &coroutine,
+                                coroutine.call(self::passed_direct(&coroutine)),
+                                js::variables![collect],
+                            )
+                            .await?,
+                    ),
+                    {
+                        let awaited = self::waits_direct(1.0)?;
+                        js::keeping(
+                                &coroutine,
+                                coroutine.await_value(awaited),
+                                js::variables![collect],
+                            )
+                            .await?
+                    },
+                    {
+                        let awaited = self::named_direct(
+                            2_i64,
+                            &self::list_new_8([
+                                const { js::Tag::of(&crate::TAGS, "a") },
+                                const { js::Tag::of(&crate::TAGS, "b") },
+                            ]),
+                        )?;
+                        js::keeping(
+                                &coroutine,
+                                coroutine.await_value(awaited),
+                                js::variables![collect],
+                            )
+                            .await?
+                    },
+                    copies
+                        .copy(
+                            &js::Nullable::of(
+                                js::keeping(
                                         &coroutine,
-                                        &self::list_new_8([
-                                            js::OptionalNumber::from(1.0),
-                                            js::OptionalNumber::from(2.0),
-                                        ]),
+                                        coroutine
+                                            .call_as({
+                                                (collect.code)(&collect.captures, Some(coroutine.handle()))?
+                                            }),
+                                        js::variables![collect],
+                                    )
+                                    .await?,
+                            ),
+                        ),
+                    js::Value::number(
+                        js::keeping(
+                                &coroutine,
+                                coroutine.call(self::together_direct(&coroutine)),
+                                js::variables![collect],
+                            )
+                            .await?,
+                    ),
+                    js::Value::number(
+                        js::keeping(
+                                &coroutine,
+                                coroutine
+                                    .call(
+                                        self::halves_direct(
+                                            &coroutine,
+                                            &self::list_new_9([
+                                                js::OptionalNumber::from(1.0),
+                                                js::OptionalNumber::from(2.0),
+                                            ]),
+                                        ),
                                     ),
-                                ),
-                            js::variables![collect],
-                        )
-                        .await?,
-                ),
-                js::Value::number(
-                    js::keeping(
-                            &coroutine,
-                            coroutine.call(self::later_direct(&coroutine)),
-                            js::variables![collect],
-                        )
-                        .await?,
-                ),
-                js::Value::number(
-                    js::keeping(
-                            &coroutine,
-                            coroutine.call(self::boxes_direct(&coroutine)),
-                            js::variables![collect],
-                        )
-                        .await?,
-                ),
-            ],
+                                js::variables![collect],
+                            )
+                            .await?,
+                    ),
+                    js::Value::number(
+                        js::keeping(
+                                &coroutine,
+                                coroutine.call(self::later_direct(&coroutine)),
+                                js::variables![collect],
+                            )
+                            .await?,
+                    ),
+                    js::Value::number(
+                        js::keeping(
+                                &coroutine,
+                                coroutine.call(self::boxes_direct(&coroutine)),
+                                js::variables![collect],
+                            )
+                            .await?,
+                    ),
+                ];
+                copies.finish(values)
+            },
             "console.log",
         )?;
     Ok(())

@@ -18,17 +18,17 @@ use crate::{
     Completion, Coroutine, Object, Throw, Value,
     builtins::promise::{aggregate_error, settled},
     context::async_context,
-    coroutine::{Ending, Suspended, Suspension, Waiting, would_go_on},
+    coroutine::{Body, Ending, Suspended, Suspension, Waiting, would_go_on},
     create_array_from_list,
     function::closure,
     function_result, get_v_at,
-    heap::Header,
+    heap::{self, Header},
     instance::{Counted, Cyclic, Instance, Links},
     keeping::{Report, Variable},
     promise::{self, Follow, Handler, Reaction, Reactions},
     realm::intrinsics,
     site,
-    trace::{Trace, Tracer},
+    trace::{Reference, Trace, Tracer},
 };
 
 /// `[[PromiseState]]`, with what belongs to it.
@@ -217,16 +217,28 @@ struct Fields<T> {
     settlement: Settlement,
     /// What the function returned, unless that could be a promise.
     result: Cell<Option<T>>,
+    /// Reports what `result` refers to, if that can lead back here.
+    reports: Cell<Option<Reports<T>>>,
 }
+
+/// Passes each counted reference that a value has to the links. [`reports!`](crate::reports) makes
+/// one.
+pub type Reports<T> = fn(&T, &mut Links<'_, '_>);
 
 impl<T: 'static> Cyclic for Fields<T> {
     fn header(&self) -> &Header {
         &self.settlement.header
     }
 
-    // The result may be of any type, and is left out.
     fn trace(&self, links: &mut Links<'_, '_>) {
         links.tracer().cell(&self.settlement.state);
+        if let Some(reports) = self.reports.get()
+            && links.is_visiting()
+            && let Some(result) = self.result.take()
+        {
+            reports(&result, links);
+            self.result.set(Some(result));
+        }
     }
 }
 
@@ -248,18 +260,26 @@ impl<T: 'static> Report for Variable<'_, Task<T>> {
     }
 }
 
-/// Leaves what a body returned in its task.
-fn leave<T>(result: &Cell<Option<T>>, value: T) -> Value {
-    result.set(Some(value));
-    Value::Undefined
-}
-
 impl<T: 'static> Task<T> {
+    /// Leaves what a body returned in its task.
+    pub(crate) fn leave(result: &Cell<Option<T>>, value: T) -> Value {
+        result.set(Some(value));
+        Value::Undefined
+    }
+
     fn of(state: State, result: Option<T>) -> Self {
         Self(Instance::new(Fields {
             settlement: Settlement::of(state),
             result: Cell::new(result),
+            reports: Cell::new(None),
         }))
+    }
+
+    /// Lets the collector see what the result refers to.
+    #[must_use]
+    pub fn tracing(self, reports: Reports<T>) -> Self {
+        self.0.reports.set(Some(reports));
+        self
     }
 
     /// `AsyncFunctionStart`: runs an async function's body up to its first `await`. What it returns
@@ -268,7 +288,7 @@ impl<T: 'static> Task<T> {
     where
         F: Future<Output = Completion<T>> + 'static,
     {
-        Self::start_with(body, leave)
+        Self::start_with(body, Self::leave)
     }
 
     fn start_with<F>(
@@ -288,9 +308,27 @@ impl<T: 'static> Task<T> {
         task
     }
 
+    /// Runs the body that `body` gives up to its first `await`. That leaves what the function
+    /// returned in the place that `body` gets, or returns it if it can be anything.
+    pub(crate) fn start_body(
+        coroutine: Coroutine,
+        body: impl FnOnce(NonNull<Cell<Option<T>>>) -> Body,
+    ) -> Self {
+        let task = Self::of(State::default(), None);
+        // Only a `Waiting` runs the body, and that has the task.
+        let body = body(NonNull::from(&task.0.result));
+        let body = Suspended::of(coroutine, body);
+        Waiting::of_task(body, task.0.clone().into_rc()).start();
+        task
+    }
+
     /// The same for a body that never suspends, which needs no place on the heap.
     pub fn run(body: impl Future<Output = Completion<T>>) -> Self {
-        match run_through(body) {
+        Self::ended(run_through(body))
+    }
+
+    pub(crate) fn ended(result: Completion<T>) -> Self {
+        match result {
             Ok(value) => Self::settled(value),
             Err(throw) => Self::rejected(throw),
         }
@@ -316,7 +354,7 @@ impl<T: 'static> Task<T> {
     /// What a function gives that returns a `Promise.all(…)` which nothing else sees. Once all
     /// promises in `group` are fulfilled, `make` turns what they gave into its value.
     pub fn all<G: Group>(group: G, make: fn(G, &Results) -> Completion<T>) -> Self {
-        Self::all_with(group, make, leave)
+        Self::all_with(group, make, Self::leave)
     }
 
     fn all_with<G: Group>(
@@ -338,6 +376,10 @@ impl<T: 'static> Task<T> {
             Target::Task(Cell::new(Some(Box::new(gathering)))),
         );
         all.start(elements.into_iter());
+        if all.is_pending() {
+            // The tasks lead to it, and it to them.
+            heap::add_candidate(Reference::instance(&all));
+        }
         task
     }
 
@@ -374,16 +416,85 @@ impl<T: 'static> Task<T> {
     fn object_with(self, turn: Option<fn(T) -> Value>) -> Value {
         let promise = promise::new_promise();
         let task = Self(self.0.clone());
-        let follower = Follower {
+        self.follow(Follower {
             task,
             turn,
             promise: promise.clone(),
-        };
+        });
+        promise.into()
+    }
+
+    /// Has something settle together with this.
+    fn follow(&self, follower: impl Follow + 'static) {
         self.0.settlement.react(Reaction::new(
             Handler::Object(Box::new(follower)),
             async_context(),
         ));
-        promise.into()
+        if self.0.settlement.is_pending() {
+            // What follows it leads back to it.
+            heap::add_candidate(Reference::instance(&self.0));
+        }
+    }
+
+    /// The same promise for what `turn` makes of what it is for, which has no method `then`.
+    #[must_use]
+    pub fn turned<U: 'static>(self, turn: fn(T) -> Completion<U>) -> Task<U> {
+        self.turned_with(turn, Task::leave)
+    }
+
+    /// The same for any value.
+    #[must_use]
+    pub fn turned_any(self, turn: fn(T) -> Completion) -> Task<Value> {
+        self.turned_with(turn, |_, value| value)
+    }
+
+    fn turned_with<U: 'static>(
+        self,
+        turn: fn(T) -> Completion<U>,
+        leave: fn(&Cell<Option<U>>, U) -> Value,
+    ) -> Task<U> {
+        let to = Task::of(State::default(), None);
+        let task = Self(self.0.clone());
+        self.follow(Turned {
+            task,
+            turn,
+            leave,
+            to: Task(to.0.clone()),
+        });
+        to
+    }
+}
+
+/// A [`Task`] for something else made of what another is for.
+struct Turned<T: 'static, U: 'static> {
+    task: Task<T>,
+    turn: fn(T) -> Completion<U>,
+    leave: fn(&Cell<Option<U>>, U) -> Value,
+    to: Task<U>,
+}
+
+impl<T, U> Trace for Turned<T, U> {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.instance(&self.task.0);
+        tracer.instance(&self.to.0);
+    }
+}
+
+impl<T, U> Follow for Turned<T, U> {
+    fn settle(self: Box<Self>, outcome: Completion) {
+        let Self {
+            task,
+            turn,
+            leave,
+            to: Task(fields),
+        } = *self;
+        match outcome.and_then(|_| turn(task.result())) {
+            Ok(value) => {
+                let value = leave(&fields.result, value);
+                fields.settlement.fulfill(value);
+            }
+            Err(throw) => fields.settlement.settle(Err(throw)),
+        }
     }
 }
 
@@ -453,18 +564,24 @@ impl<T: 'static> Tasks<T> {
     }
 
     /// What the functions returned, each turned into another type. For holes, that is `undefined`.
-    pub fn results<E: Default>(self, mut turn: impl FnMut(T) -> E) -> Vec<E> {
+    pub fn results<E: Default>(
+        self,
+        mut turn: impl FnMut(T) -> Completion<E>,
+    ) -> Completion<Vec<E>> {
         let tasks = self.0.into_iter();
         tasks
-            .map(|task| task.map_or_else(E::default, |task| turn(task.result())))
+            .map(|task| task.map_or_else(|| Ok(E::default()), |task| turn(task.result())))
             .collect()
     }
 }
 
 impl Tasks<Value> {
     /// The same for functions that can return anything.
-    #[must_use]
-    pub fn values<E>(self, results: &Results, mut turn: impl FnMut(Value) -> E) -> Vec<E> {
+    pub fn values<E>(
+        self,
+        results: &Results,
+        mut turn: impl FnMut(Value) -> Completion<E>,
+    ) -> Completion<Vec<E>> {
         (0..self.0.len())
             .map(|index| turn(results.value(index)))
             .collect()
@@ -642,7 +759,8 @@ impl Cyclic for All {
             Target::None => {}
             Target::Promise(promise) => promise.trace(links.tracer()),
             Target::Task(task) => {
-                if let Some(gathering) = task.take() {
+                let gathering = task.take().filter(|_| !links.tracer().is_clearing());
+                if let Some(gathering) = gathering {
                     gathering.report(links);
                     task.set(Some(gathering));
                 }
@@ -681,6 +799,10 @@ impl All {
         if promises.is_empty() && combinator != Combinator::Race {
             all.finish();
         }
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        self.settlement.is_pending()
     }
 
     /// The element with this number settled.

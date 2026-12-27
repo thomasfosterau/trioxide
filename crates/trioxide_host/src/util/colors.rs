@@ -257,17 +257,12 @@ fn has_so_many(call: &Call<'_>) -> Completion {
     Ok((count <= f64::from(1_u32 << depth)).into())
 }
 
-/// `internal/util/color_depth`: what streams of terminals have.
-pub fn color_depths(_: &Call<'_>) -> Completion {
-    Ok(crate::exports!({
-        let own = Object::new();
-        own.define_functions(&[
-            ("getColorDepth", 0, |call| {
-                Ok(color_depth(&environment(call.borrowed(0))?)?.into())
-            }),
-            ("hasColors", 2, has_so_many),
-        ]);
-        own
-    })
-    .into())
+/// Defines what streams of terminals have.
+pub(crate) fn define_depths(own: &Object) {
+    own.define_functions(&[
+        ("getColorDepth", 0, |call| {
+            Ok(color_depth(&environment(call.borrowed(0))?)?.into())
+        }),
+        ("hasColors", 2, has_so_many),
+    ]);
 }

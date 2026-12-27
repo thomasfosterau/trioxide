@@ -6,4 +6,13 @@ passed 0
 awaited passed 0
 late 0
 late call 0
+value 0
+value with an object 0
+passed value 0
+value for another 0
+value of all 0
+holder 0
+passing holder 0
+through 0
+through a value 0
 together 0

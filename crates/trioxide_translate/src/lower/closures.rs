@@ -19,6 +19,9 @@ use crate::{
     structs::{Field, Form, InstanceType, Part, Passed, Results, StructId, THIS, parameter_field},
 };
 
+/// The type of the parameter for the coroutine that awaits a call.
+const CALLER: &str = "::std::option::Option<&js::Coroutine>";
+
 /// A variable that an object of a literal holds for its functions, which are Rust functions.
 #[derive(Debug)]
 pub(super) struct Held {
@@ -40,11 +43,7 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             }
             let (name, public) = (self.type_name(it.id(index)), public(it));
-            let (mut types, mut returns) = self.signature(it.id(index));
-            if self.names.async_kinds.contains(&it.id(index)) {
-                types.push("::std::option::Option<&js::Coroutine>".to_owned());
-                "js::Called".clone_into(&mut returns);
-            }
+            let (types, returns) = self.signature(it.id(index));
             let mut header = String::new();
             if it.is_cyclic {
                 let _ = write!(header, "{public}header: js::Header,");
@@ -139,12 +138,9 @@ impl<'a> Lowerer<'_, 'a> {
                 ),
             };
         }
-        let call = if self.names.async_kinds.contains(&id) {
-            format!("(this.code)(&this.captures{passed}, None)?.returned()?")
-        } else {
-            format!("(this.code)(&this.captures{passed})?")
-        };
-        let result = returned(fields[0].ty, call).handed().owned();
+        let caller = if self.gives_called(id) { ", None" } else { "" };
+        let call = format!("(this.code)(&this.captures{passed}{caller})?");
+        let result = self.seen_from(id, call).handed().owned();
         let name = self.type_name(id);
         format!(
             "\nimpl js::Standing for {name} {{
@@ -194,11 +190,12 @@ impl<'a> Lowerer<'_, 'a> {
             );
             Ex::value(call).represented_as(fields[0].ty)
         };
-        let is_async = self.names.async_kinds.contains(&id);
-        let code = match call("\"\"") {
-            code if is_async => format!("Ok(js::Called::value({code}))"),
+        // What another function returns can be any value.
+        let result = |source: &str| match call(source) {
+            code if self.gives_called(id) => format!("Ok(js::Called::value({code}))"),
             code => format!("Ok({code})"),
         };
+        let code = result("\"\"");
         let (mut header, mut known) = (String::new(), "");
         if structure.is_cyclic {
             header.push_str("header: js::Header::new(),");
@@ -225,16 +222,16 @@ impl<'a> Lowerer<'_, 'a> {
                 }}\n"
         );
         if is_passed_on {
-            let returns = self.representation(fields[0].ty);
+            let (_, returns) = self.signature(id);
             let _ = write!(
                 out,
                 "{public}fn foreign_closure<'a>(
                     value: &'a js::Value, source: &'a str,
                 ) -> impl Fn({}) -> js::Completion<{returns}> + 'a {{
-                    move |{named}| Ok({})
+                    move |{named}| {}
                 }}\n",
                 types.join(", "),
-                call("source")
+                result("source")
             );
         }
         out.push_str("}\n");
@@ -279,8 +276,77 @@ impl<'a> Lowerer<'_, 'a> {
         let types = Self::receiver_type(&fields[THIS])
             .into_iter()
             .chain(fields[parameter_field(0)..].iter().map(|field| field.ty));
-        let types = types.map(|ty| self.passed_type(ty)).collect();
-        (types, self.representation(fields[0].ty))
+        let mut types: Vec<String> = types.map(|ty| self.passed_type(ty)).collect();
+        if !self.gives_called(of) {
+            return (types, self.representation(fields[0].ty));
+        }
+        types.push(CALLER.to_owned());
+        (types, self.called_type(of))
+    }
+
+    /// Whether calls of a kind of function give a `js::Called` or `js::CalledAs`.
+    fn gives_called(&self, of: StructId) -> bool {
+        self.structure(of).0.settles || self.names.async_kinds.contains(&of)
+    }
+
+    /// Which of these.
+    fn called_type(&self, of: StructId) -> String {
+        match self.settled_type(of) {
+            Type::Any => "js::Called".to_owned(),
+            ty => format!("js::CalledAs::<{}>", self.representation(ty)),
+        }
+    }
+
+    /// The type of what the promises are for that a kind of function returns.
+    fn settled_type(&self, of: StructId) -> Type {
+        match self.structure(of).0.fields[0].ty {
+            Type::Unknown | Type::Undefined => Type::Any,
+            ty => ty,
+        }
+    }
+
+    /// The value of a call of a kind of function for code that sees its promise, given the code of
+    /// the call.
+    fn seen_from(&self, of: StructId, call: String) -> Ex {
+        if !self.gives_called(of) {
+            return returned(self.structure(of).0.fields[0].ty, call);
+        }
+        Ex::value(match self.settled_type(of) {
+            Type::Any => format!("{call}.returned()?"),
+            ty => {
+                let value = returned(ty, "value".to_owned()).handed().owned();
+                format!("{call}.into_task()?.object(|value| {value})")
+            }
+        })
+    }
+
+    /// Code for what a function of the kind `of` returns with `value`, which has a promise.
+    pub(super) fn settled_result(&mut self, value: &Expression<'a>, of: StructId) -> String {
+        let ty = self.settled_type(of);
+        let name = self.called_type(of);
+        let task = match awaits::called_kind(&self.module.analysis, value) {
+            Some((call, from)) if self.structure(from).0.settles => {
+                if self.settled_type(from) == ty {
+                    return self.call_of_kind(call, "caller").unwrap_or_default();
+                }
+                self.call(call)
+            }
+            _ => self.passed_task(value),
+        };
+        let from = match task.ty {
+            Type::Unknown | Type::Undefined => Type::Any,
+            ty => ty,
+        };
+        let value = returned(from, "value".to_owned());
+        let turn = match ty {
+            _ if from == ty => String::new(),
+            Type::Any => format!(".turned_any(|value| Ok({}))", value.handed().owned()),
+            ty => {
+                let value = value.represented_as(ty);
+                format!(".turned(|value| Ok({value})){}", self.tracing(ty))
+            }
+        };
+        format!("{name}::task({}{turn})", task.code)
     }
 
     /// The Rust type of a parameter whose functions stay on the stack: one of its own for each
@@ -425,6 +491,7 @@ impl<'a> Lowerer<'_, 'a> {
         let ty = *analysis.structs.types.get(&id)?;
         let function = analysis.direct.get(&id)?;
         let (structure, names) = self.structure(ty.of);
+        let settles = structure.settles;
         let called = structure.called;
         let called = called.map(|it| (it, names.new.clone(), public(structure)));
         let (is_cyclic, is_opened) = (structure.is_cyclic, structure.is_opened);
@@ -440,13 +507,14 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let is_async = function.is_async();
         let kinds = &self.names.async_kinds;
-        let is_of_async = kinds.contains(&ty.of);
+        let is_of_async = self.gives_called(ty.of);
         let passes_on = awaits::passed_on(self.module, id).is_some_and(|it| kinds.contains(&it));
-        let passes_on = passes_on && is_of_async && !is_on_stack;
+        let passes_on = passes_on && is_of_async && !settles;
         let body = Body {
             is_async,
             is_started: is_async,
             passes_on,
+            settles: (settles && !is_async).then_some(ty.of),
             is_passed: is_on_stack || matches!(called, Some((Passed::Instance, ..))),
             returns: fields[0],
             receiver: receiver.filter(|_| uses_this),
@@ -462,13 +530,28 @@ impl<'a> Lowerer<'_, 'a> {
                 borrowed.push("this".to_owned());
             }
         }
+        let is_uncalled = analysis.structs.uncalled.contains(&id);
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
+            if is_uncalled {
+                let given = fields[parameter_field(0)..].iter();
+                signature.extend(given.map(|given| format!("_: {}", this.passed_type(*given))));
+                return "js::uncalled()".to_owned();
+            }
             if !borrowed.is_empty() {
                 this.kept.names.push("held_this".to_owned());
             }
             if is_async && !analysis.frames[frame.0].captures.is_empty() {
-                this.kept.names.push("call".to_owned());
+                match called {
+                    None => this.kept.names.push("call".to_owned()),
+                    Some((Passed::Nothing, ..)) => {}
+                    Some((Passed::Object, ..)) => borrowed.push("call".to_owned()),
+                    Some((Passed::Instance, ..)) => borrowed.push("this".to_owned()),
+                }
+                if called.is_some() {
+                    let names = borrowed.iter().map(|it| format!("held_{it}"));
+                    this.kept.names.extend(names);
+                }
             }
             for (index, given) in fields[parameter_field(0)..].iter().enumerate() {
                 let symbol = function.parameters().get(index).copied();
@@ -505,8 +588,12 @@ impl<'a> Lowerer<'_, 'a> {
             out.push_str(&this.code(None, None, code));
             out
         });
+        if is_of_async {
+            signature.push(format!("caller: {CALLER}"));
+        }
+        let called_type = self.called_type(ty.of);
         if is_on_stack {
-            let returns = self.representation(fields[0]);
+            let (_, returns) = self.signature(ty.of);
             let code = format!(
                 "|{}| -> js::Completion<{returns}> {{ {around} {code} }}",
                 signature.join(", ")
@@ -532,7 +619,12 @@ impl<'a> Lowerer<'_, 'a> {
                     )
                 }
             };
-            let returns = self.representation(fields[0]);
+            let (_, returns) = self.signature(ty.of);
+            let code = if is_async {
+                started(&code, String::new(), &borrowed, Some(&called_type))
+            } else {
+                code
+            };
             let item = format!(
                 "\n{public}fn {name}({passed} {}) -> js::Completion<{returns}> {{
                     let _depth = js::Depth::enter()?; {code}
@@ -554,15 +646,12 @@ impl<'a> Lowerer<'_, 'a> {
                     "let call = call.owned::<{bindings}, {values}, {instances}>(); "
                 );
             }
-            started(&code, kept, &borrowed, is_of_async)
-        } else if is_of_async && !passes_on {
+            started(&code, kept, &borrowed, is_of_async.then_some(&*called_type))
+        } else if is_of_async && !passes_on && !settles {
             format!("Ok(js::Called::value((|| -> js::Completion<js::Value> {{ {code} }})()?))")
         } else {
             code
         };
-        if is_of_async {
-            signature.push("caller".to_owned());
-        }
         let name = self.type_name(ty.of);
         let mut header = String::new();
         if is_cyclic {
@@ -603,12 +692,30 @@ impl<'a> Lowerer<'_, 'a> {
     /// A call of a function that has no object.
     pub(super) fn function_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let (ty, returns) = self.module.analysis.called_value(it)?;
-        let is_async = self.names.async_kinds.contains(&ty.of);
-        let mut code = self.call_of_kind(it, if is_async { "None" } else { "" })?;
-        if is_async {
-            code.push_str(".returned()?");
+        if !self.gives_called(ty.of) {
+            return Some(returned(returns, self.call_of_kind(it, "")?));
         }
-        Some(returned(returns, code))
+        let id = it.node_id.get();
+        let settled = self.settled_type(ty.of);
+        if self.module.analysis.is_joined(id) {
+            let code = self.call_of_kind(it, "None")?;
+            let task = Ex::value(format!("{code}.into_task()?{}", self.tracing(settled)));
+            return Some(Ex {
+                ty: settled,
+                ..task
+            });
+        }
+        if self.awaited.contains(&id) {
+            let called = self.call_of_kind(it, "Some(coroutine.handle())")?;
+            let method = match settled {
+                Type::Any => "call_value",
+                _ => "call_as",
+            };
+            let future = self.keeping(id, &format!("coroutine.{method}({called})"));
+            return Some(returned(settled, format!("{future}.await?")));
+        }
+        let code = self.call_of_kind(it, "None")?;
+        Some(self.seen_from(ty.of, code))
     }
 
     /// Whether a function that is called stays in the field that it was read from until the call
@@ -692,8 +799,10 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         let is_plain = extra.is_empty() && !(is_nullable && operands.iter().any(|it| !it.is_pure));
         let called = |function: &str, passed: &[String]| {
+            let caller = Some(caller.to_owned()).filter(|it| !it.is_empty());
             if is_closure {
-                return format!("{function}({})?", passed.join(", "));
+                let passed = passed.iter().chain(&caller).map(String::as_str);
+                return format!("{function}({})?", passed.collect::<Vec<_>>().join(", "));
             }
             if let Some((given, method)) = &method {
                 let object = this.as_deref().unwrap_or_default();
@@ -702,15 +811,14 @@ impl<'a> Lowerer<'_, 'a> {
                     Passed::Instance | Passed::Object => Some(object.to_owned()),
                 };
                 let this = this.iter().filter(|_| has_this);
-                let passed = given.iter().chain(this).chain(passed);
+                let passed = given.iter().chain(this).chain(passed).chain(&caller);
                 let passed = passed.map(String::as_str);
                 return format!("{method}({})?", passed.collect::<Vec<_>>().join(", "));
             }
             let captures = format!("&{function}.captures");
             let passed = std::iter::once(&captures).chain(&this).chain(passed);
-            let passed = passed.map(String::as_str);
-            let caller = Some(caller).filter(|it| !it.is_empty());
-            let passed: Vec<&str> = passed.chain(caller).collect();
+            let passed = passed.chain(&caller).map(String::as_str);
+            let passed: Vec<&str> = passed.collect();
             format!("({function}.code)({})?", passed.join(", "))
         };
         let look = format!("let function = {function}.callable({source})?;");
@@ -754,12 +862,10 @@ impl<'a> Lowerer<'_, 'a> {
         (results, returns): (Results, Type),
     ) -> String {
         let fields = &self.structure(ty.of).0.fields;
-        let result = fields[0].ty;
         let parameters: Vec<Type> = fields[parameter_field(0)..]
             .iter()
             .map(|it| it.ty)
             .collect();
-        let is_async = self.names.async_kinds.contains(&ty.of);
         let mut signature = Vec::new();
         let mut passed = vec![format!("&{function}.captures")];
         for (index, ty) in given.iter().enumerate() {
@@ -789,13 +895,11 @@ impl<'a> Lowerer<'_, 'a> {
                 *parameter,
             ));
         }
-        let mut code = format!("({function}.code)({}", passed.join(", "));
-        code.push_str(if is_async {
-            ", None)?.returned()?"
-        } else {
-            ")?"
-        });
-        let value = returned(result, code);
+        if self.gives_called(ty.of) {
+            passed.push("None".to_owned());
+        }
+        let code = format!("({function}.code)({})?", passed.join(", "));
+        let value = self.seen_from(ty.of, code);
         let value = match results {
             Results::Condition => value.condition(),
             Results::Nothing => format!("{{ let _ = {}; js::Value::Undefined }}", value.code),
@@ -902,6 +1006,7 @@ impl<'a> Lowerer<'_, 'a> {
             Type::Any | Type::Unknown => "_any",
             _ => "",
         };
+        let tracing = self.tracing(returns);
         let task = if code.contains("coroutine") {
             let mut lent = String::new();
             for (name, is_lent) in &borrowed {
@@ -909,12 +1014,14 @@ impl<'a> Lowerer<'_, 'a> {
                 let _ = write!(kept, "let held_{name} = {name}{clone}; ");
                 let _ = write!(lent, "let {name} = &held_{name}; ");
             }
-            format!("js::Task::start{any}(move |coroutine| async move {{ {lent} {code} }})")
+            format!(
+                "js::Task::start{any}(move |coroutine| async move {{ {lent} {code} }}){tracing}"
+            )
         } else {
             for (name, _) in borrowed.iter().filter(|(_, is_lent)| !is_lent) {
                 let _ = write!(kept, "let {name} = &{name}; ");
             }
-            format!("js::Task::run{any}(async {{ {code} }})")
+            format!("js::Task::run{any}(async {{ {code} }}){tracing}")
         };
         let closure = format!(
             "|{}| {{ let _depth = js::Depth::enter()?; {kept} Ok({task}) }}",
@@ -1011,13 +1118,12 @@ impl<'a> Lowerer<'_, 'a> {
 }
 
 /// Starts the code of an async function, which uses the references `borrowed` and what `kept`
-/// makes for it. `is_called` says whether calls can be awaited without a promise.
-fn started(code: &str, mut kept: String, borrowed: &[String], is_called: bool) -> String {
+/// makes for it. If calls can be awaited without a promise, they give a `called`.
+fn started(code: &str, mut kept: String, borrowed: &[String], called: Option<&str>) -> String {
     if !code.contains("coroutine") {
-        return if is_called {
-            format!("Ok(js::Called::run(async {{ {code} }}))")
-        } else {
-            format!("js::async_function_run(async {{ {code} }})")
+        return match called {
+            Some(called) => format!("Ok({called}::run(async {{ {code} }}))"),
+            None => format!("js::async_function_run(async {{ {code} }})"),
         };
     }
     let mut lent = String::new();
@@ -1026,10 +1132,9 @@ fn started(code: &str, mut kept: String, borrowed: &[String], is_called: bool) -
         let _ = write!(lent, "let {name} = &held_{name}; ");
     }
     let body = format!("move |coroutine| async move {{ {lent} {code} }}");
-    if is_called {
-        format!("{kept} Ok(js::Called::suspends(caller, {body}))")
-    } else {
-        format!("{kept} js::async_function_start({body})")
+    match called {
+        Some(called) => format!("{kept} Ok({called}::suspends(caller, {body}))"),
+        None => format!("{kept} js::async_function_start({body})"),
     }
 }
 
