@@ -27,6 +27,7 @@ use trioxide_common::{
     sloppy::{is_own_error, is_script, is_sloppy},
     typed_specifier,
 };
+use trioxide_types::Written;
 
 use crate::{
     CODE, LINK_CODE, SourceModule,
@@ -34,7 +35,7 @@ use crate::{
     annotations, arguments, block_functions, block_variables,
     bound_methods::{self, Methods},
     called_values, catch_variables, class_variables, commonjs, comparisons, declared,
-    default_exports, keys, methods,
+    default_exports, direct_evals, keys, methods,
     names::Names,
     namespaces::{Namespaces, given_specifiers},
     older_fields, parameter_scopes, patterns, scripts,
@@ -117,6 +118,8 @@ pub struct Module<'a> {
     pub stars: Vec<String>,
     /// Whether its default export is the value of an `export =`.
     pub has_export_assignment: bool,
+    /// See [`Parsed::written`].
+    pub written: FxHashMap<Span, Written>,
     /// Whether it uses `await` outside functions.
     pub is_async: bool,
     pub is_typescript: bool,
@@ -286,6 +289,9 @@ pub struct Parsed<'a> {
     pub required: Vec<Span>,
     /// Whether its default export is the value of an `export =`.
     pub has_export_assignment: bool,
+    /// What assignments to an `object[key]`, or deleting it, can reach by the program's types, where
+    /// they say so. By where that is.
+    pub written: FxHashMap<Span, Written>,
 }
 
 /// Parses a module and removes its TypeScript. `can_swap` is as for [`patterns::lower`],
@@ -313,6 +319,7 @@ pub fn parse<'a>(
     };
     let path = Some(module.path.to_path_buf());
     let program = allocator.alloc(parsed.program);
+    let written = declared::unwrap_keys(allocator, program);
     if report(
         &mut parsed
             .diagnostics
@@ -362,6 +369,8 @@ pub fn parse<'a>(
     if is_script(module.source) {
         scripts::lower(allocator, program, module.source);
     }
+    // Before the calls look up `eval` in the objects around them.
+    let has_eval = direct_evals::is_in(program);
     with_statements::lower(allocator, program);
     // Strict code can't assign it.
     if is_sloppy(module.source) && module.source.contains("arguments") {
@@ -379,8 +388,8 @@ pub fn parse<'a>(
     if !commonjs.has_export_assignment {
         default_exports::name(allocator, program);
     }
-    // Code from strings can use any variable.
-    if module.source.contains("var") && !module.source.contains("eval") {
+    // Code from strings can use any variable around it.
+    if module.source.contains("var") && !has_eval {
         block_variables::declare(program, is_script(module.source));
     }
     let has_swaps = patterns::lower(allocator, program, can_swap);
@@ -393,7 +402,11 @@ pub fn parse<'a>(
         is_moved: false,
     };
     let parsed = analyse(module, syntax, diagnostics)?;
-    Some(Parsed { methods, ..parsed })
+    Some(Parsed {
+        methods,
+        written,
+        ..parsed
+    })
 }
 
 /// The syntax of a module after all changes.
@@ -455,6 +468,7 @@ pub fn analyse<'a>(
         spans: FxHashMap::default(),
         required: syntax.required,
         has_export_assignment: syntax.has_export_assignment,
+        written: FxHashMap::default(),
     };
     parsed.collect(diagnostics);
     Some(parsed)

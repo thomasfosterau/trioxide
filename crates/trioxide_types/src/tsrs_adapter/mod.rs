@@ -22,6 +22,7 @@
 mod convert;
 mod fs;
 mod spanmap;
+mod written;
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -50,7 +51,7 @@ use self::{
 };
 use crate::{
     CheckerQueries, Declaration, OracleInput, SharedTypeQueries, Signature, SourceText,
-    TsTypeFlags, Type, TypeOracle,
+    TsTypeFlags, Type, TypeOracle, Written,
 };
 
 /// When the oracle discards its incrementally updated program and builds a fresh one.
@@ -830,6 +831,12 @@ impl TypeOracle for TsrsOracle {
             Some(convert_flags(
                 checker.get_type_at_location(annotation(node)),
             ))
+        })
+    }
+
+    fn written_at(&mut self, module: ModuleId, span: Span) -> Option<Written> {
+        self.with_checker(module, span, |checker, node, _| {
+            written::written(checker, node)
         })
     }
 

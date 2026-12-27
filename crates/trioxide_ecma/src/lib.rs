@@ -53,6 +53,7 @@ mod json;
 mod keeping;
 mod key;
 mod lasting;
+mod library;
 mod list;
 mod literal;
 mod mixed;
@@ -111,12 +112,13 @@ pub use self::{
             object_prototype_of, object_tag, object_to_string, object_values,
         },
         events,
-        global::{parse_float, parse_int},
+        global::{decode_uri_component, encode_uri_component, parse_float, parse_int},
         iterator::PairIterators,
         json::constants,
         known_date::Date,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
+        own_date::OwnDate,
         regexp::{
             Matcher, RegExp, is_at_edge, position_of, regexp_create, regexp_exec_in,
             regexp_literal, regexp_match_all_in, regexp_match_in, regexp_split_in, regexp_test_in,
@@ -124,8 +126,9 @@ pub use self::{
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
-            ViewBytes, ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes,
-            view_number, with_bytes, with_bytes_mut,
+            ViewBytes, ViewMethod, from_bytes as create_uint8_array, is_uint8_array, uint8_array,
+            uint8_array_constructor, uint8_view, view_bytes, view_number, viewed_part, with_bytes,
+            with_bytes_mut,
         },
         typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
@@ -193,6 +196,10 @@ pub use self::{
     keeping::{Report, ReportNothing, Variable, keeping},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
+    library::{
+        ErrorKind, coded_error, error_object, native_class, native_method, prototype_for,
+        set_error_code, shared_symbol,
+    },
     list::{
         Elements, JoinedText, List, ListIteration, ListKey, ListPart, OptionalBigInt,
         OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, added, array_length,
@@ -214,7 +221,7 @@ pub use self::{
     parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     passed::{Callable, Passed, PassedCall, passed},
     path::Path,
-    promise::{promise_resolved_by, promise_with},
+    promise::{Deferred, promise_resolved_by, promise_with, set_handled},
     realm::{Realm, define_library_global, hide_globals, host_global},
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,

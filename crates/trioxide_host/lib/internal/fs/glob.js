@@ -8,9 +8,15 @@ import {
 import { isUrl, pathOf } from 'internal/file_url';
 import { lstat, readdir, runPromise, runSync } from 'internal/fs/operations';
 import { Dirent, constants } from 'internal/fs/stats';
-import { GLOBSTAR, matchesGlob, matchesPart, parseGlob } from 'internal/glob';
 import { provide } from 'internal/optional';
+import { compile_glob, matches_glob, parse_glob } from 'native:glob';
 import { basename, dirname, join, resolve } from 'path';
+
+/** `**` as a part of a pattern. The others are strings and regular expressions. */
+const GLOBSTAR = null;
+
+const matchesPart = (part, name) =>
+  typeof part === 'string' ? part === name : name !== '.' && name !== '..' && part.test(name);
 
 const TYPES = [
   ['isDirectory', constants.UV_DIRENT_DIR],
@@ -50,7 +56,7 @@ class Glob {
       exclude.forEach((own, i) => {
         if (typeof own !== 'string') throw invalidArgumentType(`options.exclude[${i}]`, 'of type string', own);
       });
-      this.#excluded = exclude.flatMap((own) => parseGlob(resolve(this.#root, own)));
+      this.#excluded = exclude.map((own) => compile_glob(resolve(this.#root, own)));
     } else if (typeof exclude === 'function') {
       this.#exclude = exclude;
     } else if (exclude != null) {
@@ -62,13 +68,13 @@ class Glob {
     } else {
       checkString(pattern, 'patterns');
     }
-    this.#globs = [pattern].flat().flatMap((own) => parseGlob(own));
+    this.#globs = [pattern].flat().flatMap((own) => parse_glob(own));
   }
 
   #isExcluded(path) {
     if (this.#excluded.length === 0) return false;
     const full = resolve(this.#root, path);
-    return matchesGlob(full, this.#excluded) || matchesGlob(`${full}/`, this.#excluded);
+    return this.#excluded.some((own) => matches_glob(full, own) || matches_glob(`${full}/`, own));
   }
 
   /** What there is at a path. */

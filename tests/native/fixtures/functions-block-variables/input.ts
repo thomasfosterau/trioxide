@@ -76,10 +76,13 @@ function chosen(kind: string): unknown {
   }
 }
 
+/** Only named like `eval`, which could use every variable around it. */
+const retrieval = (text: string): string => text.trim();
+
 /** `Map`s and lists that such loops go through. */
 function grouped(words: string): string[] {
   var places = new Map();
-  for (var word of words.split(" ")) {
+  for (var word of retrieval(words).split(" ")) {
     var known = places.get(word);
     if (known) known.push(word.length);
     else places.set(word, [word.length]);

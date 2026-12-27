@@ -7,16 +7,36 @@
 
 use super::{
     Slots,
-    date::{self, Fields, fields, iso_string, local_time, time_clip, timezone_offset},
+    date::{Fields, fields_again, iso_string, local_time, timezone_offset},
 };
 use crate::{
-    Completion, JsString, Method, Site, Value, error, evaluate_new, list::wrong_type,
-    realm::intrinsics,
+    Completion, JsString, JsValue, Method, Site, Value, error, list::wrong_type, realm::intrinsics,
 };
 
 /// A value that the program's types say is a `Date`.
-#[derive(Debug, Clone, Copy)]
-pub struct Date<'v>(&'v Value);
+#[derive(Debug)]
+pub struct Date<'v, V = Value>(&'v V);
+
+/// What can hold a `Date`.
+pub trait Dated: JsValue {
+    /// The time value, if all that the object has is what each `Date` starts with.
+    fn time(&self) -> Option<f64>;
+}
+
+impl Dated for Value {
+    #[inline]
+    fn time(&self) -> Option<f64> {
+        match self {
+            Self::Object(object)
+                if let Slots::Date(time) = object.slots()
+                    && object.has_only_inherited(&intrinsics().date_prototype) =>
+            {
+                Some(time.get())
+            }
+            _ => None,
+        }
+    }
+}
 
 /// Makes methods that return a part of a time value.
 macro_rules! parts {
@@ -26,7 +46,7 @@ macro_rules! parts {
         pub fn $name(self, source: &str) -> Completion<f64> {
             match self.time() {
                 Some(time) if time.is_nan() => Ok(time),
-                Some(time) => Ok($part(fields(local_time(time)))),
+                Some(time) => Ok($part(fields_again(local_time(time)))),
                 None => self.number(crate::site!($method), source),
             }
         }
@@ -36,42 +56,33 @@ macro_rules! parts {
         pub fn $utc_name(self, source: &str) -> Completion<f64> {
             match self.time() {
                 Some(time) if time.is_nan() => Ok(time),
-                Some(time) => Ok($part(fields(time))),
+                Some(time) => Ok($part(fields_again(time))),
                 None => self.number(crate::site!($utc_method), source),
             }
         }
     )+};
 }
 
-impl<'v> Date<'v> {
+impl<V> Copy for Date<'_, V> {}
+
+impl<V> Clone for Date<'_, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'v, V: Dated> Date<'v, V> {
     /// `value`, which may turn out to be something else.
     #[inline]
     #[must_use]
-    pub const fn of(value: &'v Value) -> Self {
+    pub const fn of(value: &'v V) -> Self {
         Self(value)
     }
 
-    /// `new Date(time)`, where `constructor` is what the program finds under that name.
-    #[inline]
-    pub fn create(constructor: &Value, time: f64) -> Completion {
-        if matches!(constructor, Value::Object(it) if intrinsics().date() == *it) {
-            return Ok(date::create(time_clip(time)).into());
-        }
-        evaluate_new(constructor, &[Value::number(time)], "Date")
-    }
-
-    /// The time value, if all that the object has is what each `Date` starts with.
+    /// The time value, if nothing has to look for the methods.
     #[inline]
     pub(crate) fn time(self) -> Option<f64> {
-        match self.0 {
-            Value::Object(object)
-                if let Slots::Date(time) = object.slots()
-                    && object.has_only_inherited(&intrinsics().date_prototype) =>
-            {
-                Some(time.get())
-            }
-            _ => None,
-        }
+        self.0.time()
     }
 
     /// `date.getTime()`.
@@ -134,7 +145,7 @@ impl<'v> Date<'v> {
     }
 
     fn call(self, site: &'static Site, source: &str) -> Completion {
-        Method::member(self.0, site)?.call(&[], source)
+        Method::member(&self.0.to_value(), site)?.call(&[], source)
     }
 }
 

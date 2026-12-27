@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     BigInt, Completion, Object, Value,
-    builtins::{Slots, is_has_instance},
+    builtins::{Slots, is_has_instance, known_date::Dated as _},
     error,
     html_dda::emulates_undefined,
     site::symbol_site,
@@ -154,6 +154,11 @@ fn compare(x: &Value, y: &Value) -> Completion<Option<std::cmp::Ordering>> {
     match (x, y) {
         (Value::String(x), Value::String(y)) => return Ok(Some(x.cmp(y))),
         (Value::BigInt(x), Value::BigInt(y)) => return Ok(Some(x.cmp(y))),
+        (Value::Object(_), Value::Object(_)) => {
+            if let (Some(x), Some(y)) = (x.time(), y.time()) {
+                return Ok(x.partial_cmp(&y));
+            }
+        }
         _ => {}
     }
     let x = to_primitive(x, Hint::Number)?;
@@ -183,7 +188,7 @@ fn compare(x: &Value, y: &Value) -> Completion<Option<std::cmp::Ordering>> {
 /// `x < y`.
 #[inline]
 pub fn is_less_than<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
-    if let (Some(x), Some(y)) = (x.number(), y.number()) {
+    if let (Some(x), Some(y)) = (x.ordered(), y.ordered()) {
         return Ok(x < y);
     }
     Ok(with_both(x, y, compare)?.is_some_and(std::cmp::Ordering::is_lt))
@@ -192,7 +197,7 @@ pub fn is_less_than<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
 /// `x > y`.
 #[inline]
 pub fn is_greater_than<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
-    if let (Some(x), Some(y)) = (x.number(), y.number()) {
+    if let (Some(x), Some(y)) = (x.ordered(), y.ordered()) {
         return Ok(x > y);
     }
     Ok(with_both(x, y, compare)?.is_some_and(std::cmp::Ordering::is_gt))
@@ -201,7 +206,7 @@ pub fn is_greater_than<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
 /// `x <= y`.
 #[inline]
 pub fn is_less_than_or_equal<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
-    if let (Some(x), Some(y)) = (x.number(), y.number()) {
+    if let (Some(x), Some(y)) = (x.ordered(), y.ordered()) {
         return Ok(x <= y);
     }
     Ok(with_both(x, y, compare)?.is_some_and(std::cmp::Ordering::is_le))
@@ -210,7 +215,7 @@ pub fn is_less_than_or_equal<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<b
 /// `x >= y`.
 #[inline]
 pub fn is_greater_than_or_equal<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
-    if let (Some(x), Some(y)) = (x.number(), y.number()) {
+    if let (Some(x), Some(y)) = (x.ordered(), y.ordered()) {
         return Ok(x >= y);
     }
     Ok(with_both(x, y, compare)?.is_some_and(std::cmp::Ordering::is_ge))

@@ -19,6 +19,12 @@ pub trait Operand: Copy {
         None
     }
 
+    /// The Number that `<` and the others compare, if that is known without calling anything.
+    #[inline]
+    fn ordered(self) -> Option<f64> {
+        self.number()
+    }
+
     /// The String, if it is one.
     #[inline]
     fn text<'s>(self) -> Option<&'s JsString>
