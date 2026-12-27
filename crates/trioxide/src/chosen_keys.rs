@@ -13,6 +13,10 @@
 //!
 //! `node[value < node.value ? "left" : "right"]` becomes one of these too.
 //!
+//! The last name isn't compared, as the key can only be that one then. An assertion such as
+//! `query as keyof Row` can break that, so programs that have one only get this where the key is
+//! made of texts right there.
+//!
 //! That reads the key again for each name, so it has to be a variable or a property without a
 //! getter. Dictionaries keep their keys, and so does what has many names to choose from or would
 //! repeat much.
@@ -21,7 +25,10 @@ use std::{cell::OnceCell, fmt::Write as _};
 
 use oxc_ast::{
     AstKind,
-    ast::{ComputedMemberExpression, Expression, MethodDefinitionKind, ObjectMethodKind},
+    ast::{
+        ComputedMemberExpression, Expression, MethodDefinitionKind, ObjectMethodKind, TSLiteral,
+        TSType, TSTypeName, TSTypeOperatorOperator,
+    },
 };
 use oxc_semantic::Semantic;
 use oxc_span::{GetSpan as _, Span};
@@ -43,6 +50,7 @@ const MOST_REPEATED: usize = 400;
 pub(crate) fn declare(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(usize, String)> {
     let mut changed = Vec::new();
     let getters = OnceCell::new();
+    let asserts_names = OnceCell::new();
     for (place, module) in modules.iter().enumerate() {
         if !module.source_type.is_typescript() || !module.source.contains('[') {
             continue;
@@ -64,6 +72,9 @@ pub(crate) fn declare(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Vec<(u
                     !getters.are_hidden && !getters.names.contains(name)
                 });
                 let names = is_plain.then(|| names(oracle, module.id, &it)).flatten()?;
+                if !it.is_made && *asserts_names.get_or_init(|| asserts_names_in(modules)) {
+                    return None;
+                }
                 (names.len() * it.repeated() <= MOST_REPEATED)
                     .then_some(Choice { access: it, names })
             })
@@ -90,6 +101,8 @@ struct Access {
     test: Option<(Span, [String; 2])>,
     /// Whether the key is a variable that nothing assigns.
     is_constant: bool,
+    /// Whether the key is one of some texts here, whatever types say.
+    is_made: bool,
     /// The name of the property that the key is, if it is one.
     property: Option<String>,
     /// Whether it is a statement of its own.
@@ -117,11 +130,18 @@ fn access(
         return None;
     }
     let mut test = None;
+    let mut is_made = false;
     let (is_constant, property) = match &it.expression {
         Expression::Identifier(id) => {
             let scoping = semantic.scoping();
             let symbol = scoping.get_reference(id.reference_id.get()?).symbol_id()?;
-            (!scoping.symbol_is_mutated(symbol), None)
+            let is_constant = !scoping.symbol_is_mutated(symbol);
+            let declaration = scoping.symbol_declaration(symbol);
+            if let AstKind::VariableDeclarator(it) = semantic.nodes().kind(declaration) {
+                is_made = is_constant && it.id.is_binding_identifier();
+                is_made &= it.init.as_ref().is_some_and(is_text);
+            }
+            (is_constant, None)
         }
         Expression::StaticMemberExpression(key) if !key.optional && is_path(&key.object) => {
             (false, Some(key.property.name.to_string()))
@@ -133,6 +153,7 @@ fn access(
             };
             let names = [name(&it.consequent)?, name(&it.alternate)?];
             test = Some((it.test.span(), names));
+            is_made = true;
             (false, None)
         }
         _ => return None,
@@ -220,6 +241,7 @@ fn access(
         is_optional: it.optional,
         test,
         is_constant,
+        is_made,
         property,
         is_statement,
     })
@@ -315,6 +337,70 @@ fn is_path(it: &Expression<'_>) -> bool {
         Expression::StaticMemberExpression(it) => !it.optional && is_path(&it.object),
         Expression::PrivateFieldExpression(it) => !it.optional && is_path(&it.object),
         Expression::TSNonNullExpression(it) => is_path(&it.expression),
+        _ => false,
+    }
+}
+
+/// Whether this is a text, or one of several.
+fn is_text(it: &Expression<'_>) -> bool {
+    match it.get_inner_expression() {
+        Expression::StringLiteral(_) => true,
+        Expression::ConditionalExpression(it) => is_text(&it.consequent) && is_text(&it.alternate),
+        _ => false,
+    }
+}
+
+/// Whether a program says of a value that it is one of some texts, which it need not be.
+fn asserts_names_in(modules: &[Module]) -> bool {
+    let mut aliases = FxHashSet::default();
+    // An alias can be of one that comes later.
+    for _ in 0..2 {
+        for module in modules {
+            read(module, |semantic, _| {
+                for node in semantic.nodes().iter() {
+                    if let AstKind::TSTypeAliasDeclaration(it) = node.kind()
+                        && names_texts(&it.type_annotation, &aliases)
+                    {
+                        aliases.insert(it.id.name.to_string());
+                    }
+                }
+            });
+        }
+    }
+    modules.iter().any(|module| {
+        read(module, |semantic, _| {
+            semantic.nodes().iter().any(|node| {
+                let (value, ty) = match node.kind() {
+                    AstKind::TSAsExpression(it) => (&it.expression, &it.type_annotation),
+                    AstKind::TSTypeAssertion(it) => (&it.expression, &it.type_annotation),
+                    _ => return false,
+                };
+                !is_text(value) && names_texts(ty, &aliases)
+            })
+        })
+    })
+}
+
+/// Whether a type may be one of some texts. `aliases` are the names of those that are.
+fn names_texts(it: &TSType<'_>, aliases: &FxHashSet<String>) -> bool {
+    match it {
+        TSType::TSTypeOperatorType(it) => it.operator == TSTypeOperatorOperator::Keyof,
+        TSType::TSIndexedAccessType(_) => true,
+        TSType::TSLiteralType(it) => matches!(it.literal, TSLiteral::StringLiteral(_)),
+        TSType::TSUnionType(it) => it.types.iter().any(|it| names_texts(it, aliases)),
+        TSType::TSIntersectionType(it) => it.types.iter().any(|it| names_texts(it, aliases)),
+        TSType::TSParenthesizedType(it) => names_texts(&it.type_annotation, aliases),
+        TSType::TSTypeReference(it) => {
+            let name = match &it.type_name {
+                TSTypeName::IdentifierReference(it) => it.name.as_str(),
+                TSTypeName::QualifiedName(it) => it.right.name.as_str(),
+                TSTypeName::ThisExpression(_) => return false,
+            };
+            // Others only have such types in them.
+            let is_part = matches!(name, "Exclude" | "Extract" | "NonNullable");
+            let mut given = it.type_arguments.iter().flat_map(|it| &it.params);
+            aliases.contains(name) || is_part && given.any(|it| names_texts(it, aliases))
+        }
         _ => false,
     }
 }
