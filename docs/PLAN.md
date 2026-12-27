@@ -1378,6 +1378,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   in the same order as in JavaScript. The result keeps its Rust type. Calls without `await` make a
   promise as before, and so do results that can have a method `then`
   (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`).
+- An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
+  a job of the microtask queue runs it, with only other async functions in between, and no other
+  job waits (`would_go_on` in `trioxide_ecma/src/coroutine.rs`). Once a program calls
+  `AsyncLocalStorage.enterWith` or listens to promises with `async_hooks`, every `await` suspends.
 - An array literal in a constant of which the program only reads the length and elements, which is also what
   `for (const x of [a, b])` becomes, is a Rust array on the stack (`trioxide_translate`'s `stack.rs`), and `[a[i], a[j]] = [a[j], a[i]]` swaps
   the elements in place. `Array.from({ length: n }, f)` fills a list.

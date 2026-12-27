@@ -5,7 +5,7 @@
 //! proposal). Jobs and the event loop's tasks start with none, so a function given while there is
 //! none needs nothing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::{Completion, Value, call, function::closure};
 
@@ -13,6 +13,8 @@ thread_local! {
     static CURRENT: RefCell<Value> = const { RefCell::new(Value::Undefined) };
     /// The context that the last function of [`bind_async_context`] threw in, if it had one.
     static THREW_IN: RefCell<Value> = const { RefCell::new(Value::Undefined) };
+    /// Whether code ever changed the context for what comes after it, and not just for a call.
+    static WAS_ENTERED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The current context, or `undefined`.
@@ -23,6 +25,18 @@ pub fn async_context() -> Value {
 /// Makes another context the current one, and returns the one before.
 pub fn set_async_context(context: Value) -> Value {
     CURRENT.replace(context)
+}
+
+/// The same for the code that comes after what asked for it, as `AsyncLocalStorage.enterWith` does.
+pub fn enter_async_context(context: Value) -> Value {
+    WAS_ENTERED.set(true);
+    set_async_context(context)
+}
+
+/// Whether all code so far left the context as it was when it started.
+#[inline]
+pub(crate) fn is_scoped() -> bool {
+    !WAS_ENTERED.get()
 }
 
 /// Leaves whatever context a job or task ended in.
