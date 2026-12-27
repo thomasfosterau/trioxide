@@ -21,7 +21,9 @@ use trioxide_ecma::{
 };
 
 pub use self::classes::exports;
-use self::state::{ReadableState, WritableState};
+#[cfg(not(feature = "http1"))]
+use self::state::ReadableState;
+use self::state::WritableState;
 #[cfg(feature = "net")]
 pub(crate) use self::{
     classes::{Class, constructed_by, duplex, start_duplex},
@@ -39,7 +41,7 @@ type Writable = Instance<WritableState>;
 /// The state of the readable side of a stream, if it has one of ours.
 macro_rules! readable_of {
     ($stream:expr) => {
-        js::instance_behind::<$crate::streams::state::ReadableState>(&js::get_v_at(
+        js::instance_behind::<$crate::streams::ReadableState>(&js::get_v_at(
             $stream,
             js::site!("_readableState"),
         )?)
@@ -94,8 +96,17 @@ macro_rules! unlisten {
     };
 }
 
+#[cfg(feature = "http1_client")]
+pub(crate) use self::finished::{off_abort_of, on_abort_of};
+#[cfg(feature = "http1")]
+pub(crate) use self::{
+    classes::{readable_class, start_readable, stream_class},
+    finished::finished_once,
+    state::{Flow, ReadableState},
+};
 pub(crate) use emit;
-use {has_listeners, listen, readable_of, unlisten, writable_of};
+pub(crate) use readable_of;
+use {has_listeners, listen, unlisten, writable_of};
 
 /// What still waits to be written to a stream, as chunks and their encodings.
 #[cfg(feature = "net")]

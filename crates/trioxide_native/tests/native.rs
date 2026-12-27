@@ -116,6 +116,8 @@ fn translated_programs() {
         "older-code",
         "shapes",
         "regexps",
+        "infallible",
+        "caught",
     ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();
         snapshot(&dir, name, &program_text(&program));
@@ -127,48 +129,12 @@ fn translated_programs() {
 fn untyped_servers() {
     let dir = repo().join("tests/native/unsupported");
     let program = compile(&dir.join("server.ts")).unwrap();
-    assert_eq!(
-        program.host,
-        [
-            "buffer", "errors", "http", "net", "optional", "streams", "timers", "url"
-        ]
-    );
+    assert_eq!(program.host, ["http1", "timers", "url"]);
     diagnostics(&dir, program.untyped_because);
 }
 
-/// What Node's messages and connections keep for themselves is in structs, as their module declares
-/// its types. No output shows whether it is.
-#[test]
-fn states_of_messages() {
-    let dir = repo().join("tests/native/unsupported");
-    let program = compile(&dir.join("server.ts")).unwrap();
-    let text = program_text(&program);
-    let fields = [
-        (
-            "OutgoingState",
-            ["corked: f64", "is_last: bool", "has_body: bool"],
-        ),
-        (
-            "Connection",
-            [
-                "request_count: f64",
-                "started_at: f64",
-                "is_head_complete: bool",
-            ],
-        ),
-    ];
-    for (class, expected) in fields {
-        let (_, fields) = text.split_once(&format!("struct {class} {{")).unwrap();
-        let (fields, _) = fields.split_once('}').unwrap();
-        for field in expected {
-            let (name, ty) = field.split_once(": ").unwrap();
-            let field = format!(" {name}: ::std::cell::Cell<{ty}>,");
-            assert!(fields.contains(&field), "{class}:{fields}");
-        }
-    }
-}
-
-/// The same for what web streams, requests and responses keep for themselves.
+/// What web streams, requests and responses keep for themselves is in structs, as their modules
+/// declare its types. No output shows whether it is.
 #[test]
 fn states_of_web_streams() {
     let dir = repo().join("tests/native/fixtures/node/fetch-states");
@@ -541,7 +507,11 @@ fn objects_that_do_not_escape() {
 /// The types of a bundle's variables come from the files that its source map leads to.
 #[test]
 fn bundles_with_source_maps() {
-    for name in ["declared-bundle", "declared-bundle-dictionaries"] {
+    for name in [
+        "declared-bundle",
+        "declared-bundle-classes",
+        "declared-bundle-dictionaries",
+    ] {
         let dir = repo().join("tests/native/fixtures").join(name);
         let program = compile(&dir.join("input.ts")).unwrap();
         let mut modules = program.modules.iter();

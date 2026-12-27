@@ -1089,10 +1089,6 @@ pub struct Structs {
     pub calls: Vec<(NodeId, FunctionPlace)>,
     /// The methods that code which doesn't know their class can call.
     pub exposed: FxHashSet<NodeId>,
-    /// The functions that only lists' methods call.
-    pub callbacks: FxHashSet<NodeId>,
-    /// Each `await Promise.all(list.map((it) => f(it)))` whose list and function are known.
-    pub mapped: FxHashSet<NodeId>,
     /// The Strings whose characters go to a list or `Set`, as in `[...text]`.
     pub characters: FxHashSet<NodeId>,
     /// The functions that are values without objects.
@@ -1200,6 +1196,8 @@ pub struct ModuleContext<'c, 'a> {
     pub needs_instance: Box<dyn Fn(SymbolId) -> bool + 'c>,
     pub direct: &'c FxHashMap<NodeId, Direct>,
     pub direct_calls: &'c FxHashMap<NodeId, NodeId>,
+    /// The nodes of each `await Promise.all(list.map((it) => …))`.
+    pub mapped: &'c [[NodeId; 3]],
     pub imported_calls: &'c FxHashMap<NodeId, FunctionPlace>,
     /// Each `await Promise.all([…])`, and the calls in the literals of those.
     pub together: &'c FxHashSet<NodeId>,
@@ -2099,6 +2097,11 @@ impl<'a> Candidate<'a> {
         });
     }
 
+    /// The variable of its class.
+    fn place(&self) -> Variable {
+        (self.module, self.symbol)
+    }
+
     fn node(&self) -> Option<NodeId> {
         self.class.map(|class| class.node_id.get())
     }
@@ -2363,10 +2366,35 @@ fn static_key<'a>(
     }
 }
 
-/// Finds the structs of the program, and what each module has of them.
-pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
-    let candidates = std::mem::take(&mut context.candidates);
-    (context.candidates, context.families) = families::find(candidates, &context.modules);
+/// The structs of the program, and what each module has of them.
+pub type Found<'a> = (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>);
+
+/// Finds the structs of the program, or else what isn't called directly after all (see [`inlined`]).
+/// `before` is how far it got when those were still taken to be called directly.
+pub fn find<'a>(
+    mut context: Context<'_, 'a>,
+    before: &mut Option<Earlier<'a>>,
+) -> Result<Found<'a>, Vec<FunctionPlace>> {
+    let classes: Vec<_> = context.candidates.iter().map(Candidate::place).collect();
+    let earlier = before.take().filter(|it| it.classes == classes);
+    let mut states = FxHashMap::default();
+    if let Some(earlier) = earlier {
+        let found = context.candidates.iter();
+        let is_checked: FxHashMap<_, _> = found.map(|it| (it.place(), it.is_checked)).collect();
+        context.candidates = earlier.candidates;
+        context.families = earlier.families;
+        for it in context
+            .candidates
+            .iter_mut()
+            .filter(|it| it.class.is_some())
+        {
+            it.is_checked = is_checked[&it.place()];
+        }
+        states = earlier.states;
+    } else {
+        let candidates = std::mem::take(&mut context.candidates);
+        (context.candidates, context.families) = families::find(candidates, &context.modules);
+    }
     let members = context.candidates.iter().flat_map(|it| {
         let methods = it.methods.iter().map(|(key, _)| key.property());
         methods.chain(it.fields.iter().map(|field| field.key))
@@ -2376,6 +2404,10 @@ pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, Fie
         _ => None,
     });
     context.names = names.collect();
+    for state in states.values() {
+        // Those that it met on the way.
+        context.names.extend(&state.grown);
+    }
     context.named_writes = NamedWrites::find(&context.modules, &context.candidates);
     context.claims = Uses::find(&context.modules, &context.candidates);
     context.has_plain_classes =
@@ -2383,8 +2415,30 @@ pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, Fie
     let mut all = Vec::new();
     let mut found = Vec::new();
     found.resize_with(context.modules.len(), Default::default);
+    let mut kept = FxHashMap::default();
+    let mut unserved = Vec::new();
     for modules in linked_modules(&context) {
-        find_in(&mut context, &modules, &mut all, &mut found);
+        let mut state = states
+            .remove(&modules)
+            .unwrap_or_else(|| State::new(&context, &modules));
+        state.fit(&context, &modules);
+        unserved.extend(find_in(
+            &mut context,
+            &modules,
+            &mut state,
+            &mut all,
+            &mut found,
+        ));
+        kept.insert(modules, state);
+    }
+    *before = Some(Earlier {
+        classes,
+        candidates: context.candidates,
+        families: context.families,
+        states: kept,
+    });
+    if !unserved.is_empty() {
+        return Err(unserved);
     }
     let mut open: Vec<usize> = (0..all.len()).collect();
     // What a shared one holds is as public as it is.
@@ -2400,7 +2454,7 @@ pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, Fie
             }
         }
     }
-    (all, found)
+    Ok((all, found))
 }
 
 /// Divides the modules into those that use variables of each other.
@@ -2432,89 +2486,190 @@ fn linked_modules(context: &Context<'_, '_>) -> Vec<Vec<usize>> {
     groups
 }
 
-/// Finds the structs of modules that no others are linked to.
+/// How far finding structs got, for the next time with the same classes. What had to be dropped
+/// has to be then too, as nothing is known better.
+pub struct Earlier<'a> {
+    classes: Vec<Variable>,
+    candidates: Vec<Candidate<'a>>,
+    families: Families<'a>,
+    /// By the modules that are linked to each other.
+    states: FxHashMap<Vec<usize>, State<'a>>,
+}
+
+/// What is known of the classes and literals of modules that no others are linked to.
+#[derive(Default)]
+struct State<'a> {
+    /// How many candidates there were.
+    count: usize,
+    literals: Literals<'a>,
+    known: Dropped,
+    /// What was known before the first literal was taken for something else.
+    unturned: Option<Dropped>,
+    narrowed: Narrowed,
+    /// The names of the properties that classes have because of literals.
+    grown: Vec<&'a str>,
+}
+
+/// Which candidates and literals can't be structs, the properties of parsed objects that may be
+/// something else than declared, and the classes that untyped code can see.
+#[derive(Debug, Clone, Default)]
+struct Dropped {
+    kinds: Vec<bool>,
+    doubted: Vec<(usize, usize)>,
+    opened: BTreeSet<usize>,
+}
+
+impl<'a> State<'a> {
+    fn new(context: &Context<'_, 'a>, modules: &[usize]) -> Self {
+        let mut literals = Literals {
+            are_collections_changed: context.changes.collections,
+            ..Literals::default()
+        };
+        if !context.changes.arrays {
+            for &module in modules {
+                literals.module = module;
+                literals.visit_program(context.modules[module].program);
+                let own = context.candidates.iter().filter(|it| it.module == module);
+                for field in own.flat_map(|it| &it.fields) {
+                    literals.number(field.name);
+                }
+            }
+        }
+        let candidates = context.candidates.iter();
+        let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
+        dropped.resize(context.candidates.len() + literals.forms.len(), false);
+        Self {
+            count: context.candidates.len(),
+            literals,
+            known: Dropped {
+                kinds: dropped,
+                ..Dropped::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// Leaves out the candidates of other modules that came later, and the functions that aren't
+    /// called directly any more, and adds those that can be values now.
+    fn fit(&mut self, context: &Context<'_, 'a>, modules: &[usize]) {
+        let first = context.candidates.len();
+        for new in self.count..first {
+            for it in self.unturned.iter_mut().chain([&mut self.known]) {
+                it.make_room(new);
+                it.kinds[new] = true;
+            }
+        }
+        self.count = first;
+        for (&(module, node), &literal) in &self.literals.by_node {
+            let is_function = self.literals.forms[literal] == Form::Function;
+            if is_function && !context.modules[module].direct.contains_key(&node) {
+                for it in self.unturned.iter_mut().chain([&mut self.known]) {
+                    it.kinds[first + literal] = true;
+                }
+            }
+        }
+        if !context.changes.arrays {
+            self.add_functions(context, modules);
+        }
+        for it in self.unturned.iter_mut().chain([&mut self.known]) {
+            it.kinds.resize(first + self.literals.forms.len(), false);
+        }
+    }
+
+    /// Numbers the functions that could be values without objects and have no number yet.
+    fn add_functions(&mut self, context: &Context<'_, 'a>, modules: &[usize]) {
+        let literals = &mut self.literals;
+        let used_this = literals.uses_this.contains(&true);
+        for &module in modules {
+            literals.module = module;
+            literals.add_functions(context.modules[module].direct);
+        }
+        if !used_this && literals.uses_this.contains(&true) {
+            for module in &context.modules {
+                literals.borrows.add(module.program, module.scoping);
+            }
+        }
+    }
+}
+
+/// Finds the structs of modules that no others are linked to, or else what isn't called directly
+/// after all (see [`inlined`]).
 fn find_in<'a>(
     context: &mut Context<'_, 'a>,
     modules: &[usize],
+    state: &mut State<'a>,
     all: &mut Vec<Struct>,
     found: &mut [(Structs, FieldValues<'a>)],
-) {
-    let mut doubted = Vec::new();
-    let mut opened = BTreeSet::new();
-    let mut literals = Literals {
-        are_collections_changed: context.changes.collections,
-        ..Literals::default()
-    };
-    if !context.changes.arrays {
-        for &module in modules {
-            literals.module = module;
-            literals.visit_program(context.modules[module].program);
-            let own = context.candidates.iter().filter(|it| it.module == module);
-            for field in own.flat_map(|it| &it.fields) {
-                literals.number(field.name);
-            }
-            literals.add_functions(context.modules[module].direct.iter());
-        }
-    }
-    if literals.uses_this.contains(&true) {
-        for module in &context.modules {
-            literals.borrows.add(module.program, module.scoping);
-        }
-    }
-    let candidates = context.candidates.iter();
-    let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
-    dropped.resize(context.candidates.len() + literals.forms.len(), false);
-    let mut narrowed = Narrowed::default();
+) -> Vec<FunctionPlace> {
     let elsewhere = opened::Writes::outside(context, modules);
-    // What was known before the first literal was taken for something else.
-    let mut unturned = None;
     // Untyped code calls methods of what is opened, which may call functions that nothing else does.
     let mut fills_functions = false;
-    while dropped.contains(&false) {
-        let before = (dropped.clone(), doubted.clone(), opened.clone());
-        let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
-        walker.narrowed.clone_from(&narrowed);
+    while state.known.kinds.contains(&false) {
+        let before = state.known.clone();
+        let State {
+            count,
+            literals,
+            known,
+            unturned,
+            narrowed,
+            grown: names,
+        } = state;
+        let mut walker = Walker::new(
+            context,
+            modules,
+            literals,
+            (&mut known.kinds, &mut known.doubted),
+        );
+        walker.narrowed.clone_from(narrowed);
         walker.fills_functions = fills_functions;
-        walker.opened = std::mem::take(&mut opened);
+        walker.opened = std::mem::take(&mut known.opened);
         walker.add_writes(&elsewhere);
         walker.boxable = walker.find_boxable();
         walker.solve();
-        let changes = walker.changes(&before.2);
+        let unserved = std::mem::take(&mut walker.unserved);
+        let refused = std::mem::take(&mut walker.refused);
+        let changes = walker.changes(&before.opened);
         if !changes.is_empty() {
             for change in changes {
                 literals.change(change);
             }
-            (dropped, doubted, opened) = before;
+            *known = before;
             continue;
         }
         let unions = walker.tested_unions();
-        opened = std::mem::take(&mut walker.opened);
+        known.opened.clone_from(&walker.opened);
         if !unions.is_empty() {
             narrowed.variables.extend(unions.variables);
             narrowed.fields.extend(unions.fields);
             narrowed.thrown.extend(unions.thrown);
             narrowed.inexact.extend(unions.inexact);
-            (dropped, doubted, opened) = before;
+            *known = before;
             continue;
         }
         if !walker.has_dropped && !fills_functions {
             fills_functions = true;
             continue;
         }
+        if !walker.has_dropped && !unserved.is_empty() {
+            return unserved;
+        }
         if !walker.has_dropped {
-            walker.opened = opened;
             walker.finish(all, found);
-            return;
+            return Vec::new();
         }
         let apart = walker.apart;
         let (turned, met, grown) = (walker.turned, walker.met.into_inner(), walker.grown);
         if turned.is_empty() && met.is_empty() && grown.is_empty() {
-            if literals.turn_back(&dropped[context.candidates.len()..]) {
+            if literals.turn_back(&known.kinds[context.candidates.len()..]) {
                 // What they hold may only have been dropped because of that, in any round since.
-                (dropped, doubted, opened) = unturned.clone().unwrap_or(before);
+                *known = unturned.clone().unwrap_or(before);
                 for literal in literals.no_dictionaries() {
-                    dropped[context.candidates.len() + literal] = true;
+                    known.kinds[context.candidates.len() + literal] = true;
                 }
+            } else if !refused.is_empty() {
+                // What was dropped now may only be because of those.
+                *known = before;
+                return refused;
             }
             continue;
         }
@@ -2522,7 +2677,7 @@ fn find_in<'a>(
         if !turned.is_empty() {
             unturned.get_or_insert_with(|| before.clone());
         }
-        (dropped, doubted, opened) = before;
+        *known = before;
         for (one, other) in met {
             let first = context.candidates.len();
             let Context {
@@ -2531,12 +2686,13 @@ fn find_in<'a>(
                 ..
             } = context;
             // What is open has to be found out again for both.
-            opened.remove(&families.root(one));
-            opened.remove(&families.root(other));
+            known.opened.remove(&families.root(one));
+            known.opened.remove(&families.root(other));
             if families.unite(candidates, one, other) {
-                make_room(first, (&mut dropped, &mut doubted, &mut opened));
-                if let Some((dropped, doubted, opened)) = &mut unturned {
-                    make_room(first, (dropped, doubted, opened));
+                *count += 1;
+                known.make_room(first);
+                if let Some(it) = unturned {
+                    it.make_room(first);
                 }
             }
         }
@@ -2546,24 +2702,42 @@ fn find_in<'a>(
         }
         for (class, name) in grown {
             literals.number(name);
+            names.push(name);
             context.names.insert(name);
             context.families.grow(&mut context.candidates, class, name);
         }
     }
+    inlined(&context.modules, modules).collect()
 }
 
-/// Moves on what is known of literals, which come after all candidates, for a new candidate with the
-/// number `first`.
-fn make_room(
-    first: usize,
-    (dropped, doubted, opened): (&mut Vec<bool>, &mut [(usize, usize)], &mut BTreeSet<usize>),
-) {
-    dropped.insert(first, false);
-    for (kind, _) in doubted {
-        *kind += usize::from(*kind >= first);
+/// The functions in some of the modules that are called directly if a method of a list gets them,
+/// and the `await Promise.all(list.map((it) => …))`s that make no promises if that is a list.
+fn inlined<'c>(
+    all: &'c [ModuleContext<'_, '_>],
+    modules: &'c [usize],
+) -> impl Iterator<Item = FunctionPlace> + 'c {
+    modules.iter().flat_map(|module| {
+        let callbacks = all[*module]
+            .direct
+            .iter()
+            .filter(|(_, it)| it.is_callback());
+        let callbacks = callbacks.map(|(node, _)| *node);
+        let nodes = callbacks.chain(all[*module].mapped.iter().map(|it| it[0]));
+        nodes.map(|node| (*module, node))
+    })
+}
+
+impl Dropped {
+    /// Moves on what is known of literals, which come after all candidates, for a new candidate
+    /// with the number `first`.
+    fn make_room(&mut self, first: usize) {
+        self.kinds.insert(first, false);
+        for (kind, _) in &mut self.doubted {
+            *kind += usize::from(*kind >= first);
+        }
+        let literals = self.opened.split_off(&first);
+        self.opened.extend(literals.into_iter().map(|it| it + 1));
     }
-    let literals = opened.split_off(&first);
-    opened.extend(literals.into_iter().map(|it| it + 1));
 }
 
 /// Numbers the array and object literals, and other expressions that make something new, that
@@ -3205,7 +3379,11 @@ struct Walker<'w, 'c, 'a> {
     calls: Vec<(usize, NodeId, FunctionPlace)>,
     /// The functions that only lists' methods call.
     callbacks: Vec<FunctionPlace>,
-    /// See [`Structs::mapped`].
+    /// See [`Walker::unserved`].
+    unserved: Vec<FunctionPlace>,
+    /// Those of them that a method of something else gets for sure.
+    refused: Vec<FunctionPlace>,
+    /// Each `await Promise.all(list.map((it) => f(it)))` whose list and function are known.
     mapped: Vec<(usize, NodeId)>,
     /// See [`Structs::characters`].
     characters: Vec<(usize, NodeId)>,
@@ -3378,6 +3556,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             types: FxHashMap::default(),
             calls: Vec::new(),
             callbacks: Vec::new(),
+            unserved: Vec::new(),
+            refused: Vec::new(),
             mapped: Vec::new(),
             characters: Vec::new(),
             callees: FxHashSet::default(),
@@ -3450,6 +3630,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
+        self.unserved = self.unserved();
+        self.refused.retain(|it| self.unserved.contains(it));
         self.turn_named();
         self.check_kept();
         if !self.has_dropped {
@@ -3477,6 +3659,27 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.check_written();
             self.drop_mixed();
         }
+    }
+
+    /// Notes a function that a method gets of something that has a type. What has none yet may turn
+    /// out to be a list.
+    fn note_refused(&mut self, it: &CallExpression<'a>) {
+        if self.is_checking
+            && let Some(callback) = Callback::of(it)
+            && let Expression::StaticMemberExpression(member) = &it.callee
+            && self.ty(&member.object) != Ty::default()
+        {
+            self.refused
+                .push((self.module, callback.function.node_id()));
+        }
+    }
+
+    /// See [`inlined`]. These need objects after all.
+    fn unserved(&self) -> Vec<FunctionPlace> {
+        let served = self.callbacks.iter().chain(&self.mapped).copied();
+        let served: FxHashSet<FunctionPlace> = served.collect();
+        let all = inlined(&self.context.modules, self.modules);
+        all.filter(|it| !served.contains(it)).collect()
     }
 
     /// Whether all properties of a kind of object could be values of a dictionary.
@@ -4763,6 +4966,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             it.is_foreign = foreign.iter().any(|it| it.1 == kind);
+            // Any module can catch an instance.
+            it.is_shared |= it.boxing.is_some() && self.context.modules.len() > 1;
             all.push(it);
         }
         if has_primitives {
@@ -4888,12 +5093,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         for &(module, node) in &self.characters {
             found[module].0.characters.insert(node);
-        }
-        for &(module, node) in &self.mapped {
-            found[module].0.mapped.insert(node);
-        }
-        for &(module, function) in &self.callbacks {
-            found[module].0.callbacks.insert(function);
         }
         for &(module, function) in &self.functions {
             found[module].0.functions.insert(function);
@@ -5556,8 +5755,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn class_named(&self, module: usize, name: &str) -> Option<usize> {
         let candidates = self.context.candidates.iter().enumerate();
         let named = candidates.filter(|(_, it)| {
-            let id = it.class.and_then(|it| it.id.as_ref());
-            id.is_some_and(|it| it.name == name)
+            it.class.is_some_and(|class| match &class.id {
+                Some(id) => id.name == name,
+                None => {
+                    self.context.modules[it.module]
+                        .scoping
+                        .symbol_name(it.symbol)
+                        == name
+                }
+            })
         });
         let is_library = |module: usize| self.context.modules[module].is_library;
         let (class, _) = named.max_by_key(|(_, it)| {
@@ -7669,6 +7875,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn walk_call(&mut self, it: &CallExpression<'a>) {
         self.note_idle(it);
+        self.note_refused(it);
         if matches!(it.callee, Expression::Super(_)) {
             self.walk_super(it);
         } else if let Some(targets) = self.methods(it) {

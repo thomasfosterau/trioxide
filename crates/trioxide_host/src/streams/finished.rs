@@ -307,7 +307,7 @@ fn abort_with(watch: &Watching, signal: &Value) -> Completion<()> {
 }
 
 /// `signal.addEventListener('abort', listener, { once: true })`.
-pub(super) fn on_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
+pub(crate) fn on_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
     let once = js::object_literal(js::literal![js::key!("once")], [true.into()]);
     js::Method::member(signal, js::site!("addEventListener"))?.call(
         &[js::string!("abort"), listener.clone(), once.into()],
@@ -317,7 +317,7 @@ pub(super) fn on_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
 }
 
 /// `signal.removeEventListener('abort', listener)`.
-pub(super) fn off_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
+pub(crate) fn off_abort_of(signal: &Value, listener: &Value) -> Completion<()> {
     js::Method::member(signal, js::site!("removeEventListener"))?.call(
         &[js::string!("abort"), listener.clone()],
         "signal.removeEventListener",
@@ -333,6 +333,13 @@ pub(super) fn when_finished(call: &Call<'_>) -> Completion {
     } else {
         finished_any(stream, options, call.borrowed(2))
     }
+}
+
+/// Calls `callback` once a stream has ended, failed or closed.
+#[cfg(feature = "http1")]
+pub(crate) fn finished_once(stream: &Value, callback: &Value) -> Completion<()> {
+    finished_any(stream, &Value::Undefined, callback)?;
+    Ok(())
 }
 
 /// [`finished`] for any value, which may be a web stream or no stream at all.
