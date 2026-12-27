@@ -86,6 +86,14 @@ fn create_view(of: Object, offset: usize, length: usize) -> Value {
     js::uint8_view(of, offset, length, prototype()).into()
 }
 
+/// Whether a value is a `Buffer`, and not of a class that extends it.
+#[cfg(feature = "streams")]
+pub(crate) fn is_plain(value: &Value) -> Completion<bool> {
+    let own = js::object_prototype_of(value)?;
+    let is_buffer = own.as_object() == Some(&prototype());
+    Ok(is_buffer && js::with_bytes(value, |_| ()).is_some())
+}
+
 /// Whether a value is an instance of `Buffer`.
 pub(crate) fn is_buffer(value: &Value) -> Completion<bool> {
     let Value::Object(object) = value else {

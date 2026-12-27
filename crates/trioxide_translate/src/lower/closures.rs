@@ -283,13 +283,24 @@ impl<'a> Lowerer<'_, 'a> {
         (types, self.representation(fields[0].ty))
     }
 
-    /// The Rust type of a parameter whose functions stay on the stack.
-    pub(super) fn callable_type(&self, ty: Type) -> String {
+    /// The Rust type of a parameter whose functions stay on the stack: one of its own for each
+    /// function, so that `rustc` can make calls of it part of the code, where that ends. `symbol`
+    /// is the parameter, of the module at `place`.
+    pub(super) fn callable_type(&self, place: usize, symbol: SymbolId, ty: Type) -> String {
+        let on_stack = &self.graph.0[place].analysis.on_stack;
+        let form = if on_stack.any_function.contains(&symbol) {
+            "dyn"
+        } else {
+            "impl"
+        };
         let Type::Instance(ty) = ty else {
-            return "&dyn js::Callable".to_owned();
+            return format!("&{form} js::Callable");
         };
         let (types, returns) = self.signature(ty.of);
-        format!("&dyn Fn({}) -> js::Completion<{returns}>", types.join(", "))
+        format!(
+            "&{form} Fn({}) -> js::Completion<{returns}>",
+            types.join(", ")
+        )
     }
 
     /// The type of the `this` that calls pass, if a function of the kind uses it.

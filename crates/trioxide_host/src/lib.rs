@@ -80,6 +80,8 @@ mod reactor;
 pub mod roots;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(feature = "streams")]
+pub mod streams;
 #[cfg(feature = "string_decoder")]
 pub mod string_decoder;
 #[cfg(feature = "tcp")]

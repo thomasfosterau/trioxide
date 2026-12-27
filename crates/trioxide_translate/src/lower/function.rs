@@ -217,7 +217,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.in_function(frame, Body::PLAIN, |this| {
                 let captures = captures.iter();
                 captures
-                    .map(|it| (this.captured_name(*it), this.captured_type(*it)))
+                    .map(|it| {
+                        let on_stack = &this.module.analysis.on_stack.parameters;
+                        // A variable can't have the type `impl Fn()`.
+                        let is_function =
+                            matches!(it, Capture::Symbol(it) if on_stack.contains(it));
+                        let ty = if is_function {
+                            "&_".to_owned()
+                        } else {
+                            this.captured_type(*it)
+                        };
+                        (this.captured_name(*it), ty)
+                    })
                     .unzip()
             });
         let (names, types) = (names.join(", "), types.join(", "));
@@ -231,7 +242,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 if self.module.analysis.on_stack.parameters.contains(&symbol) =>
             {
                 let ty = self.variable(symbol).map_or(Type::Any, |it| it.ty);
-                return self.callable_type(ty);
+                return self.callable_type(self.place, symbol, ty);
             }
             Capture::This if self.is_fixed(capture) => {
                 let receiver = self.receiver_of(self.own_frame());
@@ -1170,7 +1181,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 }
                 let (symbol, ty) = analysis.parameter(function, index);
                 if analysis.on_stack.parameters.contains(&symbol) {
-                    return self.callable_type(ty);
+                    return self.callable_type(place, symbol, ty);
                 }
                 self.parameter_type(ty, analysis.by_reference.contains(&symbol))
             })
@@ -1234,7 +1245,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 }
                 let is_reference = analysis.by_reference.contains(&symbol);
                 let representation = if analysis.on_stack.parameters.contains(&symbol) {
-                    this.callable_type(ty)
+                    this.callable_type(this.place, symbol, ty)
                 } else {
                     this.parameter_type(ty, is_reference)
                 };

@@ -39,6 +39,15 @@ impl Encoding {
         }
     }
 
+    /// The encoding that a value names, if it does.
+    #[cfg(feature = "streams")]
+    pub(crate) fn of_name(name: &Value) -> Option<Self> {
+        match name {
+            Value::String(name) => Self::named(name),
+            _ => None,
+        }
+    }
+
     /// The encoding that a name stands for.
     pub(crate) fn named(name: &JsString) -> Option<Self> {
         Self::from_label(name.as_ascii()?)

@@ -963,8 +963,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   default values.
 - A parameter that such a function only calls, or passes on to one that does, gets a function
   expression without an object: a Rust closure on the stack of the caller, which borrows what it
-  uses (`trioxide_translate`'s `analysis/passed.rs`). The parameter is a `&dyn Fn` where the types of
-  the function are known, else a `&dyn js::Callable`, which values are too. Numbers and booleans
+  uses (`trioxide_translate`'s `analysis/passed.rs`). The parameter is an `&impl Fn` where the types
+  of the function are known, else an `&impl js::Callable`, which values are too. So `rustc` makes a
+  copy of the function for each closure, where it can make the closure part of the loop that calls
+  it. If a function passes closures of its own to itself, also through others, there would be no end
+  to those copies, and the parameter is `&dyn` instead. Numbers and booleans
   that such functions change are in a `Cell`, and arrow functions borrow the `this` around them,
   except in constructors of derived classes. A function that is passed so can call such parameters
   of the function around it. It has an object if it is async, a generator or named, if it uses its

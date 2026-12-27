@@ -104,6 +104,7 @@ fn translated_programs() {
         "list-methods",
         "built-ins",
         "callbacks",
+        "passed",
         "nested",
         "spread",
         "shared-loops",
@@ -136,6 +137,7 @@ fn untyped_servers() {
             "held",
             "http",
             "optional",
+            "streams",
             "string_decoder",
             "tcp",
             "url",
@@ -145,22 +147,14 @@ fn untyped_servers() {
     diagnostics(&dir, program.untyped_because);
 }
 
-/// What Node's streams and messages keep for themselves is in structs, as their modules declare
+/// What Node's messages and connections keep for themselves is in structs, as their module declares
 /// its types. No output shows whether it is.
 #[test]
-fn states_of_streams() {
+fn states_of_messages() {
     let dir = repo().join("tests/native/unsupported");
     let program = compile(&dir.join("server.ts")).unwrap();
     let text = program_text(&program);
     let fields = [
-        (
-            "ReadableState",
-            ["length: f64", "ended: bool", "destroyed: bool"],
-        ),
-        (
-            "WritableState",
-            ["length: f64", "ended: bool", "destroyed: bool"],
-        ),
         (
             "OutgoingState",
             ["corked: f64", "is_last: bool", "has_body: bool"],
@@ -334,7 +328,7 @@ fn functions_with_unknown_ones() {
         let (_, function) = text.split_once(&format!("fn {name}_direct(")).unwrap();
         let (parameters, _) = function.split_once('{').unwrap();
         assert!(
-            parameters.contains("fn_: &dyn Fn(&js::Instance<Sheet>)"),
+            parameters.contains("fn_: &impl Fn(&js::Instance<Sheet>)"),
             "{name} takes any function: {text}"
         );
     }

@@ -804,6 +804,16 @@ impl<T: Cyclic> Instance<T> {
     }
 }
 
+impl<T: Cyclic> Instance<T> {
+    /// Tells the collector that the instance now holds a value elsewhere than in a [`ValueLink`].
+    #[inline]
+    pub fn note(&self, value: &Value) {
+        if self.header().is_older_than(value) {
+            heap::add_candidate(Reference::instance(self));
+        }
+    }
+}
+
 /// A counted reference to a [`Cyclic`] instance of any class.
 pub(crate) trait Counted {
     fn header(&self) -> &Header;
