@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use trioxide_ecma::{self as js, Call, Completion, JsString, PropertyKey, Value};
 
-use super::{has_line_end_in, is_token_text, normalized};
+use super::{has_line_end_in, is_name, normalized};
 
 /// A header list. Headers whose names only differ in case are combined.
 #[derive(Default, Clone)]
@@ -183,7 +183,7 @@ pub fn get_header(call: &Call<'_>) -> Completion {
 /// `find_header(list, name)`: its value or `null`, and `undefined` if `name` isn't a name.
 pub fn find_header(call: &Call<'_>) -> Completion {
     match call.borrowed(1) {
-        Value::String(name) if is_token_text(name) => get_header(call),
+        Value::String(name) if is_name(name) => get_header(call),
         _ => Ok(Value::Undefined),
     }
 }
@@ -193,7 +193,7 @@ fn valid_header(call: &Call<'_>) -> Option<(JsString, JsString)> {
     let (Value::String(name), Value::String(value)) = (call.borrowed(1), call.borrowed(2)) else {
         return None;
     };
-    let is_valid = is_token_text(name) && value.as_ascii().is_some();
+    let is_valid = is_name(name) && value.as_ascii().is_some();
     let value = is_valid.then(|| normalized(value))?;
     (!has_line_end_in(&value)).then(|| (name.clone(), value))
 }
@@ -353,7 +353,7 @@ pub fn append_pairs(call: &Call<'_>) -> Completion {
     for (index, [name, value]) in pairs.as_chunks().0.iter().enumerate() {
         let (name, value) = (js::to_string(name)?, js::to_string(value)?);
         let value = normalized(&value);
-        if !is_token_text(&name) || has_line_end_in(&value) {
+        if !is_name(&name) || has_line_end_in(&value) {
             invalid = f64::from(u32::try_from(index * 2).unwrap_or(u32::MAX));
             break;
         }
