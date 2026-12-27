@@ -957,7 +957,7 @@ impl Writer<'_, '_> {
     /// An expression that goes through a chain.
     fn called(&mut self, whole: Span, chain: &Chain<'_, '_>, end: End<'_, '_>) -> Option<String> {
         let before = Span::new(0, whole.start).source_text(self.source);
-        if is_continued(before) || has_wait(chain.from) {
+        if is_continued(before) || is_bound(chain.from) {
             return None;
         }
         Some(format!("(() => {{ {} }})()", self.through(chain, end)))
@@ -1377,14 +1377,18 @@ fn first_type(function: &Expression<'_>) -> Option<Span> {
     Some(first.type_annotation.as_ref()?.type_annotation.span())
 }
 
-/// Whether an expression has an `await` or a `yield` of the function that it is in.
-fn has_wait(it: &Expression<'_>) -> bool {
-    struct Waits(bool);
-    impl<'a> Visit<'a> for Waits {
+/// Whether an expression has an `await`, a `yield` or a `super` of the function that it is in, so
+/// that it has to stay there.
+fn is_bound(it: &Expression<'_>) -> bool {
+    struct Bound(bool);
+    impl<'a> Visit<'a> for Bound {
         fn visit_await_expression(&mut self, _: &oxc_ast::ast::AwaitExpression<'a>) {
             self.0 = true;
         }
         fn visit_yield_expression(&mut self, _: &oxc_ast::ast::YieldExpression<'a>) {
+            self.0 = true;
+        }
+        fn visit_super(&mut self, _: &oxc_ast::ast::Super) {
             self.0 = true;
         }
         fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {}
@@ -1394,9 +1398,9 @@ fn has_wait(it: &Expression<'_>) -> bool {
         ) {
         }
     }
-    let mut waits = Waits(false);
-    waits.visit_expression(it);
-    waits.0
+    let mut bound = Bound(false);
+    bound.visit_expression(it);
+    bound.0
 }
 
 /// Whether there is a function in an expression.
