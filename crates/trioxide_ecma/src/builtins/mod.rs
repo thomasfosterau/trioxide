@@ -43,6 +43,7 @@ pub(crate) mod typed_array;
 pub(crate) mod typed_element;
 pub(crate) mod visit;
 mod web;
+pub(crate) mod wire;
 
 pub(crate) use self::symbol::symbol_for;
 

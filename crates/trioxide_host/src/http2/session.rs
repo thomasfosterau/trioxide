@@ -1,684 +1,1042 @@
-//! One side of an HTTP/2 connection (RFC 9113), without the connection.
-//!
-//! It is given what arrives, says what happened (`Event`s), and writes what has to be sent. Where
-//! the specification leaves a choice this does as nghttp2, which Node uses, so that programs see
-//! the same.
+//! `Http2Session`: one side of a connection, and what both sides do with what happens on it.
 
-use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
-    mem,
-    time::Instant,
+use trioxide_ecma::{
+    self as js, Attributes, Call, Completion, ErrorKind, JsString, Object, Symbol, Value,
 };
 
 use super::{
-    frame::{self, After, Category, Fault, Frame, code},
-    hpack::{Decoder, Encoder, Header},
-    messaging::Message,
-    stream::{Body, Chunk, Flow, Priority, Schedule, State, Stream},
+    classes,
+    connection::{cancel_ping, window_size},
+    errors::{self, check_optional_object},
+    headers::{list_of, object_of},
+    protocol::{
+        frame::{Category, END_STREAM},
+        hpack::Header,
+    },
+    server,
+    settings::{self, check_settings, pairs_of},
+    state::{Session, SessionState, Stream, copy_of, later, soon},
+    stream::{CANCEL, INTERNAL_ERROR, NO_ERROR, REFUSED_STREAM, shown},
+    timeout::set_timeout,
+};
+use crate::{
+    access::{call, get, is},
+    common::{self, is_function, is_object},
+    errors::{check_function, check_integer, check_number, invalid_type, out_of_range},
+    events,
+    functions::closure,
+    streams::{Class, emit, readable_of, writable_of},
+    util::types::is_view,
 };
 
-mod receive;
-mod send;
+const UINT32: f64 = 4_294_967_295.0;
+const MISDIRECTED_REQUEST: i32 = 421;
 
-const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-
-/// How many frames may continue a block of headers.
-const MOST_CONTINUATIONS: usize = 8;
-
-/// How many acknowledgements may wait to be sent.
-const MOST_ACKS: usize = 1000;
-
-/// Numbers of settings, as they are sent.
-pub(super) mod setting {
-    pub const HEADER_TABLE_SIZE: u16 = 1;
-    pub const ENABLE_PUSH: u16 = 2;
-    pub const MAX_CONCURRENT_STREAMS: u16 = 3;
-    pub const INITIAL_WINDOW_SIZE: u16 = 4;
-    pub const MAX_FRAME_SIZE: u16 = 5;
-    pub const MAX_HEADER_LIST_SIZE: u16 = 6;
-    pub const ENABLE_CONNECT_PROTOCOL: u16 = 8;
+thread_local! {
+    /// The key under which a socket has its session.
+    static OWNER: Symbol = Symbol::new(Some("kSession".into()));
 }
 
-/// What one side allows the other.
-#[derive(Clone)]
-pub(super) struct Settings {
-    pub header_table_size: u32,
-    pub enable_push: u32,
-    pub max_concurrent_streams: u32,
-    pub initial_window_size: u32,
-    pub max_frame_size: u32,
-    pub max_header_list_size: u32,
-    pub enable_connect_protocol: u32,
-    /// Settings that this doesn't know.
-    pub custom: BTreeMap<u16, u32>,
+fn session_of(socket: &Value) -> Completion<Option<Session>> {
+    Session::of(&js::get_v_at(
+        socket,
+        js::site!(symbol OWNER.with(Clone::clone)),
+    )?)
 }
 
-impl Settings {
-    fn new() -> Self {
+fn own_socket(socket: &Value, session: Value) {
+    if let Value::Object(socket) = socket {
+        socket.define_value(OWNER.with(Clone::clone), session, Attributes::HIDDEN);
+    }
+}
+
+/// What sockets tell their sessions, by functions that all of them share.
+pub(super) struct Listeners {
+    error: Value,
+    close: Value,
+    ignore: Value,
+}
+
+impl Listeners {
+    pub(super) fn new() -> Self {
         Self {
-            header_table_size: 4096,
-            enable_push: 1,
-            max_concurrent_streams: u32::MAX,
-            initial_window_size: 65535,
-            max_frame_size: 16384,
-            max_header_list_size: u32::MAX,
-            enable_connect_protocol: 0,
-            custom: BTreeMap::new(),
+            error: js::native_method("", 1, on_socket_error),
+            close: js::native_method("", 0, on_socket_close),
+            ignore: js::native_method("", 0, |_| Ok(Value::Undefined)),
         }
     }
+}
 
-    fn set(&mut self, id: u16, value: u32) {
-        *match id {
-            setting::HEADER_TABLE_SIZE => &mut self.header_table_size,
-            setting::ENABLE_PUSH => &mut self.enable_push,
-            setting::MAX_CONCURRENT_STREAMS => &mut self.max_concurrent_streams,
-            setting::INITIAL_WINDOW_SIZE => &mut self.initial_window_size,
-            setting::MAX_FRAME_SIZE => &mut self.max_frame_size,
-            setting::MAX_HEADER_LIST_SIZE => &mut self.max_header_list_size,
-            setting::ENABLE_CONNECT_PROTOCOL => &mut self.enable_connect_protocol,
-            _ => self.custom.entry(id).or_default(),
-        } = value;
+// What happens on a connection
+impl Session {
+    /// Whether a session is still there to know of something.
+    fn is_alive(&self) -> bool {
+        if self.state.is_destroyed.get() {
+            return false;
+        }
+        self.refresh();
+        true
     }
-}
 
-/// How frames are made longer, to hide how long their content is.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Padding {
-    None,
-    /// To a multiple of eight bytes.
-    Aligned,
-    Most,
-}
+    /// Makes the object of a stream that the other side opened.
+    fn accept(&self, id: u32, headers: &Value, is_end: bool) -> Completion<Stream> {
+        #[cfg(feature = "http2_client")]
+        if !self.state.is_server.get() {
+            return crate::http2_client::accept(self, id, is_end);
+        }
+        server::accept(self, id, headers, is_end)
+    }
 
-pub(super) struct Options {
-    pub max_deflate_table_size: usize,
-    /// How many streams the other side allows, until it says so.
-    pub peer_max_concurrent_streams: u32,
-    pub max_send_header_block_length: usize,
-    pub max_settings: usize,
-    pub padding: Padding,
-    /// How many streams the other side may reset at once, and in a second after that.
-    pub reset_burst: f64,
-    pub reset_rate: f64,
-    pub max_header_pairs: usize,
-    /// How many promises may wait for their responses.
-    pub max_reserved_streams: u32,
-    /// Whether the values of headers may begin and end with blanks.
-    pub allows_blanks: bool,
-}
-
-/// The most that a block of headers may count for.
-const LARGEST_HEADERS: usize = 16_777_215;
-
-/// What happened, for the program to know.
-#[derive(Debug)]
-pub(super) enum Event {
-    Headers {
+    pub(super) fn on_headers(
+        &self,
         id: u32,
         category: Category,
         flags: u8,
-        headers: Vec<Header>,
-    },
-    Data {
-        id: u32,
-        bytes: Vec<u8>,
-    },
-    /// A frame of data ended.
-    DataEnd {
-        id: u32,
-        is_empty: bool,
-        ends: bool,
-    },
-    Settings {
-        is_ack: bool,
-    },
-    Ping {
-        is_ack: bool,
-        payload: [u8; 8],
-    },
-    GoAway {
-        last: u32,
-        code: u32,
-        data: Vec<u8>,
-    },
-    Alternative {
-        id: u32,
-        origin: Vec<u8>,
-        value: Vec<u8>,
-    },
-    Origin(Vec<Vec<u8>>),
-    /// A frame that isn't valid.
-    Invalid(Fault),
-    StreamClosed {
-        id: u32,
-        code: u32,
-    },
-    NotSent {
-        id: u32,
-        kind: u8,
-        fault: Fault,
-    },
-    /// The body of a stream is sent, and its trailers may be.
-    WantsTrailers(u32),
-    /// A write of nothing had its turn.
-    Written(u32),
-}
-
-/// The start of a frame.
-#[derive(Clone, Copy)]
-struct Head {
-    length: usize,
-    kind: u8,
-    flags: u8,
-    id: u32,
-}
-
-impl Head {
-    fn has(self, flag: u8) -> bool {
-        self.flags & flag != 0
-    }
-}
-
-/// What the next bytes are.
-enum Input {
-    /// What a client begins with, of which so many bytes were there.
-    Preface(usize),
-    Head,
-    Payload(Head),
-    /// Data, which is passed on as it arrives.
-    Data {
-        head: Head,
-        left: usize,
-        padding: usize,
-        is_ignored: bool,
-    },
-    Padding(Head),
-}
-
-/// A block of headers of which more frames follow.
-struct Block {
-    head: Head,
-    payload: Vec<u8>,
-    count: usize,
-}
-
-/// Limits how often something may happen: a bucket that fills with time.
-struct Bucket {
-    tokens: f64,
-    burst: f64,
-    rate: f64,
-    filled: Instant,
-}
-
-impl Bucket {
-    fn take(&mut self) -> bool {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.filled).as_secs_f64();
-        self.tokens = (self.tokens + elapsed * self.rate).min(self.burst);
-        self.filled = now;
-        self.tokens -= 1.0;
-        self.tokens >= 0.0
-    }
-}
-
-pub(super) struct Session {
-    is_server: bool,
-    options: Options,
-    encoder: Encoder,
-    decoder: Decoder,
-    /// What this side allows, as far as the other side acknowledged it.
-    pub local: Settings,
-    pub remote: Settings,
-    has_remote_settings: bool,
-    unacknowledged: VecDeque<Vec<(u16, u32)>>,
-    /// What this side allows once its settings are acknowledged.
-    pending_concurrency: u32,
-    pending_connect_protocol: bool,
-    streams: HashMap<u32, Stream>,
-    bodies: HashMap<u32, Body>,
-    schedule: Schedule,
-    pub flow: Flow,
-    outgoing_count: u32,
-    incoming_count: u32,
-    reserved_count: u32,
-    pub next_id: u32,
-    last_received: u32,
-    pub last_processed: u32,
-    /// The last streams that this side and the other one handle, as they said.
-    local_last: u32,
-    remote_last: u32,
-    /// Whether an end of the session was sent, or is about to be.
-    is_ending: bool,
-    has_ended: bool,
-    sent_go_away: bool,
-    received_go_away: bool,
-    /// Settings and pings, everything else, and headers that open streams, which are limited.
-    urgent: VecDeque<Frame>,
-    regular: VecDeque<Frame>,
-    openings: VecDeque<Frame>,
-    input: Input,
-    is_first_frame: bool,
-    buffer: Vec<u8>,
-    block: Option<Block>,
-    resets: Bucket,
-    pub events: VecDeque<Event>,
-    /// What is to be sent, and the numbers of the writes that are done once it is.
-    pub output: Vec<u8>,
-    pub writes: Vec<u32>,
-}
-
-type Outcome<T = ()> = Result<T, Fault>;
-
-impl Session {
-    pub fn new(is_server: bool, options: Options) -> Self {
-        let remote = Settings {
-            max_concurrent_streams: options.peer_max_concurrent_streams,
-            ..Settings::new()
-        };
-        let initial = 65535;
-        Self {
-            is_server,
-            encoder: Encoder::new(options.max_deflate_table_size),
-            decoder: Decoder::new(),
-            local: Settings::new(),
-            remote,
-            has_remote_settings: false,
-            unacknowledged: VecDeque::new(),
-            pending_concurrency: u32::MAX,
-            pending_connect_protocol: false,
-            streams: HashMap::new(),
-            bodies: HashMap::new(),
-            schedule: Schedule::default(),
-            flow: Flow::new(initial, initial),
-            outgoing_count: 0,
-            incoming_count: 0,
-            reserved_count: 0,
-            next_id: if is_server { 2 } else { 1 },
-            last_received: 0,
-            last_processed: 0,
-            local_last: LARGEST_ID,
-            remote_last: LARGEST_ID,
-            is_ending: false,
-            has_ended: false,
-            sent_go_away: false,
-            received_go_away: false,
-            urgent: VecDeque::new(),
-            regular: VecDeque::new(),
-            openings: VecDeque::new(),
-            input: if is_server {
-                Input::Preface(0)
-            } else {
-                Input::Head
-            },
-            is_first_frame: true,
-            buffer: Vec::new(),
-            block: None,
-            resets: Bucket {
-                tokens: options.reset_burst,
-                burst: options.reset_burst,
-                rate: options.reset_rate,
-                filled: Instant::now(),
-            },
-            events: VecDeque::new(),
-            output: if is_server {
-                Vec::new()
-            } else {
-                PREFACE.to_vec()
-            },
-            writes: Vec::new(),
-            options,
+        headers: &[Header],
+    ) -> Completion<()> {
+        if !self.is_alive() {
+            return Ok(());
         }
-    }
-
-    pub fn stream(&self, id: u32) -> Option<&Stream> {
-        self.streams.get(&id)
-    }
-
-    /// How much the tables of both directions take.
-    pub fn table_sizes(&self) -> (usize, usize) {
-        (self.encoder.table_size(), self.decoder.table_size())
-    }
-
-    /// How many frames wait to be sent.
-    pub fn queue_length(&self) -> usize {
-        self.urgent.len() + self.regular.len() + self.openings.len()
-    }
-
-    fn is_mine(&self, id: u32) -> bool {
-        id != 0 && id.is_multiple_of(2) == self.is_server
-    }
-
-    /// Whether no stream with this number was there yet.
-    fn is_idle(&self, id: u32) -> bool {
-        if self.is_mine(id) {
-            self.next_id <= id
-        } else {
-            self.last_received < id
-        }
-    }
-
-    pub fn wants_read(&self) -> bool {
-        !self.has_ended
-            && (!self.streams.is_empty() || !(self.sent_go_away || self.received_go_away))
-    }
-
-    pub fn wants_write(&self) -> bool {
-        !self.has_ended
-            && (!self.urgent.is_empty()
-                || !self.regular.is_empty()
-                || (!self.schedule.is_empty() && self.flow.send > 0)
-                || (!self.openings.is_empty() && !self.is_full()))
-    }
-
-    /// Whether the other side allows no more streams.
-    fn is_full(&self) -> bool {
-        self.outgoing_count >= self.remote.max_concurrent_streams
-    }
-}
-
-const LARGEST_ID: u32 = i32::MAX as u32;
-
-// Its streams.
-impl Session {
-    fn open(&mut self, id: u32, state: State, message: Message) {
-        let is_mine = self.is_mine(id);
-        let is_reserved = state == State::Reserved;
-        if is_reserved {
-            self.reserved_count += u32::from(!is_mine);
-        } else if is_mine {
-            self.outgoing_count += 1;
-        } else {
-            self.incoming_count += 1;
-        }
-        let mut message = message;
-        message.allows_blanks = self.options.allows_blanks;
-        let stream = Stream {
-            state,
-            // Only one side sends in a stream that is promised.
-            is_read_shut: is_reserved && is_mine,
-            is_write_shut: is_reserved && !is_mine,
-            flow: Flow::new(
-                self.remote.initial_window_size.into(),
-                self.local.initial_window_size.into(),
-            ),
-            message,
-            priority: Priority::default(),
-            is_counted: !is_reserved,
-        };
-        self.streams.insert(id, stream);
-    }
-
-    fn shut_read(&mut self, id: u32) {
-        if let Some(stream) = self.streams.get_mut(&id) {
-            stream.is_read_shut = true;
-            if stream.is_write_shut {
-                self.close(id, code::NO_ERROR);
+        let is_end = flags & END_STREAM != 0;
+        let (object, list) = (object_of(headers)?, list_of(headers));
+        let flags = u32::from(flags).into();
+        if let Some(stream) = self.stream(id)? {
+            let status = get!(&object, ":status");
+            let status = matches!(status, Value::Number(_)).then(|| js::to_int32(&status));
+            let status = status.transpose()?;
+            if status == Some(MISDIRECTED_REQUEST) {
+                let origin = stream.state.origin.get();
+                self.with_origins(|origins| {
+                    origins
+                        .retain(|own| !js::is_strictly_equal(&Value::from(own.clone()), &origin));
+                })?;
             }
-        }
-    }
-
-    fn shut_write(&mut self, id: u32) {
-        if let Some(stream) = self.streams.get_mut(&id) {
-            stream.is_write_shut = true;
-            if stream.is_read_shut {
-                self.close(id, code::NO_ERROR);
-            }
-        }
-    }
-
-    fn close(&mut self, id: u32, code: u32) {
-        let Some(stream) = self.streams.remove(&id) else {
-            return;
-        };
-        let count = match (self.is_mine(id), stream.is_counted) {
-            (true, true) => Some(&mut self.outgoing_count),
-            (true, false) => None,
-            (false, true) => Some(&mut self.incoming_count),
-            (false, false) => Some(&mut self.reserved_count),
-        };
-        if let Some(count) = count {
-            *count -= 1;
-        }
-        self.schedule.remove(id);
-        if let Some(body) = self.bodies.get_mut(&id) {
-            body.is_attached = false;
-        }
-        self.events.push_back(Event::StreamClosed { id, code });
-    }
-
-    /// Closes the streams that one side opened and the other one won't handle.
-    fn close_after(&mut self, last: u32, is_mine: bool) {
-        let is_unhandled = |id: &&u32| self.is_mine(**id) == is_mine && **id > last;
-        let mut ids: Vec<u32> = self.streams.keys().filter(is_unhandled).copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            self.close(id, code::REFUSED_STREAM);
-        }
-    }
-
-    fn consume(&mut self, id: u32, amount: usize) {
-        self.consume_connection(amount);
-        self.consume_stream(id, amount);
-    }
-
-    pub fn consume_connection(&mut self, amount: usize) {
-        if let Some(increment) = self.flow.consume(amount) {
-            self.regular
-                .push_back(Frame::WindowUpdate { id: 0, increment });
-        }
-    }
-
-    pub fn consume_stream(&mut self, id: u32, amount: usize) {
-        if let Some(stream) = self.streams.get_mut(&id)
-            && let Some(increment) = stream.flow.consume(amount)
-        {
-            self.regular
-                .push_back(Frame::WindowUpdate { id, increment });
-        }
-    }
-}
-
-// What the program asks for.
-impl Session {
-    pub fn request(&mut self, headers: Vec<Header>, after: After) -> Outcome<u32> {
-        if self.is_server {
-            return Err(Fault::Protocol);
-        }
-        let id = self.take_id()?;
-        self.openings.push_back(Frame::Headers {
-            id,
-            is_request: true,
-            headers,
-            after,
-        });
-        Ok(id)
-    }
-
-    fn take_id(&mut self) -> Outcome<u32> {
-        let id = self.next_id;
-        if id > LARGEST_ID {
-            return Err(Fault::NoStreamId);
-        }
-        self.next_id += 2;
-        Ok(id)
-    }
-
-    /// Sends headers in a stream that is there.
-    pub fn send_headers(&mut self, id: u32, headers: Vec<Header>, after: After) {
-        let stream = self.streams.get(&id);
-        let queue = if stream.is_some_and(|stream| stream.state == State::Reserved) {
-            &mut self.openings
-        } else {
-            &mut self.regular
-        };
-        queue.push_back(Frame::Headers {
-            id,
-            is_request: false,
-            headers,
-            after,
-        });
-    }
-
-    pub fn push(&mut self, id: u32, headers: Vec<Header>) -> Outcome<u32> {
-        if !self.is_server {
-            return Err(Fault::Protocol);
-        }
-        let promised = self.take_id()?;
-        let method = headers.iter().find(|header| &*header.name == b":method");
-        let message = Message::answer_to(method.map_or(b"GET", |header| &*header.value));
-        self.open(promised, State::Reserved, message);
-        self.regular.push_back(Frame::PushPromise {
-            id,
-            promised,
-            headers,
-        });
-        Ok(promised)
-    }
-
-    pub fn send_settings(&mut self, settings: Vec<(u16, u32)>) {
-        for &(id, value) in &settings {
-            if id == setting::MAX_CONCURRENT_STREAMS {
-                self.pending_concurrency = value;
-            } else if id == setting::ENABLE_CONNECT_PROTOCOL {
-                self.pending_connect_protocol = value == 1;
-            }
-        }
-        self.unacknowledged.push_back(settings.clone());
-        self.urgent.push_back(Frame::Settings(settings));
-    }
-
-    pub fn send_ping(&mut self, payload: [u8; 8]) {
-        self.urgent.push_back(Frame::Ping {
-            is_ack: false,
-            payload,
-        });
-    }
-
-    pub fn send_alternative(&mut self, id: u32, origin: Vec<u8>, value: Vec<u8>) {
-        self.regular
-            .push_back(Frame::Alternative { id, origin, value });
-    }
-
-    pub fn send_origins(&mut self, origins: Vec<Vec<u8>>) {
-        self.regular.push_back(Frame::Origin(origins));
-    }
-
-    pub fn go_away(&mut self, last: u32, code: u32, data: Vec<u8>, is_final: bool) {
-        if self.is_ending {
-            return;
-        }
-        self.is_ending = is_final;
-        self.regular.push_back(Frame::GoAway {
-            last,
-            code,
-            data,
-            is_final,
-        });
-    }
-
-    /// Ends the session: after saying why, nothing is sent or read.
-    pub fn terminate(&mut self, code: u32, reason: &str) {
-        self.go_away(self.last_processed, code, reason.into(), true);
-    }
-
-    pub fn reset(&mut self, id: u32, code: u32) {
-        // A request that wasn't sent needn't be.
-        if self.is_mine(id)
-            && let Some(index) = self.openings.iter().position(
-                |frame| matches!(frame, Frame::Headers { id: opening, .. } if *opening == id),
-            )
-            && !self.streams.contains_key(&id)
-        {
-            self.openings.remove(index);
-            self.events.push_back(Event::NotSent {
-                id,
-                kind: frame::HEADERS,
-                fault: Fault::StreamClosing,
+            let name = event_of(category, status, is_end);
+            let arguments = [&stream.object, &Value::from(name), &object, &flags, &list];
+            let emit = closure(arguments, |call| {
+                let [stream, name, headers, flags, list] = call.values().clone();
+                js::next_tick(move || Ok(call!(&stream, "emit", name, headers, flags, list)));
+                Ok(Value::Undefined)
             });
-            self.events.push_back(Event::StreamClosed { id, code });
-            return;
-        }
-        if let Some(stream) = self.streams.get_mut(&id) {
-            if stream.state == State::Closing {
-                return;
+            let scope = stream.state.scope.get();
+            if scope.is_undefined() {
+                js::call(&emit, &Value::Undefined, &[])?;
+            } else {
+                js::call(&scope, &Value::Undefined, &[emit])?;
             }
-            stream.state = State::Closing;
-            self.schedule.remove(id);
+            if is_end {
+                stream.push_end()?;
+            }
+            return Ok(());
         }
-        self.regular.push_back(Frame::Reset { id, code });
-    }
-
-    /// Changes how much may arrive in the connection before the other side has to wait.
-    pub fn resize_window(&mut self, size: u32) {
-        if let Some(increment) = self.flow.resize(size.into()) {
-            self.regular
-                .push_back(Frame::WindowUpdate { id: 0, increment });
+        if self.state.is_closed.get() {
+            self.refuse(id, REFUSED_STREAM);
+            return Ok(());
         }
-    }
-
-    /// What a stream has to send. It may be there before the stream is.
-    pub fn body(&mut self, id: u32) -> &mut Body {
-        self.bodies.entry(id).or_default()
-    }
-
-    pub fn write(&mut self, id: u32, bytes: Vec<u8>, write: Option<u32>) {
-        let body = self.body(id);
-        body.available += bytes.len();
-        body.chunks.push_back(Chunk { bytes, write });
-        self.resume(id);
-    }
-
-    /// Nothing more is written to a stream.
-    pub fn end_body(&mut self, id: u32) {
-        self.body(id).is_ended = true;
-        self.resume(id);
-    }
-
-    /// Sends the end of a stream, after its body was sent without.
-    pub fn send_end(&mut self, id: u32) -> Outcome {
-        let body = self.body(id);
-        if body.is_attached {
-            return Err(Fault::DataExists);
+        let stream = self.accept(id, &object, is_end)?;
+        stream.state.end_after_headers.set(is_end);
+        let (own, object_of_stream) = (self.clone(), stream.object.clone());
+        soon(move || {
+            let socket = own.state.socket.get();
+            if !socket.is_undefined() && is!(&socket, "destroyed") {
+                // Nobody could answer any more.
+                let ignore = classes()?.session_listeners.ignore.clone();
+                call!(&object_of_stream, "on", js::string!("error"), ignore);
+                call!(&object_of_stream, "destroy");
+            } else {
+                emit!(&own.object, "stream", object_of_stream, object, flags, list)?;
+            }
+            Ok(())
+        });
+        if is_end {
+            stream.push_end()?;
         }
-        body.has_trailers = false;
-        self.attach(id);
         Ok(())
     }
 
-    /// Forgets what a stream has to send. Returns the writes that never will be done.
-    pub fn drop_body(&mut self, id: u32) -> Vec<u32> {
-        self.schedule.remove(id);
-        let body = self.bodies.remove(&id);
-        body.map_or(Vec::new(), |body| {
-            body.chunks.iter().filter_map(|chunk| chunk.write).collect()
-        })
-    }
-
-    /// The headers were sent, so the body may be.
-    fn attach(&mut self, id: u32) {
-        self.body(id).is_attached = true;
-        self.resume(id);
-    }
-
-    fn resume(&mut self, id: u32) {
-        if let Some(stream) = self.streams.get(&id)
-            && stream.state != State::Closing
-            && let Some(body) = self.bodies.get(&id)
-            && body.is_attached
-            && !body.is_blocked
-        {
-            self.schedule.add(id, stream.priority);
+    pub(super) fn on_settings(&self) -> Completion<()> {
+        if !self.is_alive() {
+            return Ok(());
         }
+        self.state
+            .link_value(|it| &it.remote_settings, Value::Undefined);
+        let name = js::string!("remoteSettings");
+        let count = call!(&self.object, "listenerCount", name);
+        if js::to_number(&count)? > 0.0 {
+            let settings = get!(&self.object, "remoteSettings");
+            emit!(&self.object, "remoteSettings", settings)?;
+        }
+        Ok(())
     }
 
-    fn unblock(&mut self, id: u32) {
-        if let Some(body) = self.bodies.get_mut(&id)
-            && mem::take(&mut body.is_blocked)
-        {
-            self.resume(id);
+    /// The other side knows the settings of this one now.
+    pub(super) fn on_acknowledged(&self, callback: &Value, duration: f64) -> Completion<()> {
+        let state = &self.state;
+        state.pending_acks.update(|count| count.saturating_sub(1));
+        state.link_value(|it| &it.local_settings, Value::Undefined);
+        let settings = get!(&self.object, "localSettings");
+        if js::to_boolean(callback) {
+            let arguments = [Value::Null, settings.clone(), duration.into()];
+            js::call(callback, &Value::Undefined, &arguments)?;
         }
+        emit!(&self.object, "localSettings", settings)?;
+        Ok(())
+    }
+
+    pub(super) fn on_ping(&self, payload: Value) -> Completion<()> {
+        if self.is_alive() {
+            emit!(&self.object, "ping", payload)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn on_frame_error(&self, id: u32, kind: u8, code: i32) -> Completion<()> {
+        if self.state.is_destroyed.get() {
+            return Ok(());
+        }
+        let stream = self.stream(id)?;
+        let emitter = if let Some(stream) = &stream {
+            stream.refresh()?;
+            &stream.object
+        } else {
+            self.refresh();
+            &self.object
+        };
+        let kind = u32::from(kind).into();
+        emit!(emitter, "frameError", kind, code.into(), id.into())?;
+        let own = self.object.clone();
+        later(move || {
+            if let Some(stream) = stream {
+                call!(&stream.object, "close", code);
+            }
+            call!(&own, "close");
+            Ok(())
+        });
+        Ok(())
+    }
+
+    pub(super) fn on_goaway(&self, code: u32, last: u32, data: Value) -> Completion<()> {
+        let state = &self.state;
+        if state.is_destroyed.get() {
+            return Ok(());
+        }
+        state.goaway_code.set(Some(code));
+        state.goaway_last.set(Some(last));
+        emit!(&self.object, "goaway", code.into(), last.into(), data)?;
+        if code == NO_ERROR {
+            call!(&self.object, "close");
+            return Ok(());
+        }
+        let error = errors::session_error(&code.to_string()).into_value();
+        self.destroy(error, Some(NO_ERROR))
+    }
+
+    pub(super) fn on_alternative(&self, arguments: [Value; 3]) -> Completion<()> {
+        if self.is_alive() {
+            let [value, origin, id] = arguments;
+            emit!(&self.object, "altsvc", value, origin, id)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn on_origins(&self, origins: &[JsString]) -> Completion<()> {
+        if !self.is_alive() || self.state.encrypted.get() != Some(true) {
+            return Ok(());
+        }
+        let most = self.state.most_origins.get();
+        let is_too_many = self.with_origins(|known| {
+            for origin in origins {
+                #[expect(clippy::cast_precision_loss, reason = "there are few")]
+                if known.len() as f64 >= most {
+                    return true;
+                }
+                if !known.contains(origin) {
+                    known.push(origin.clone());
+                }
+            }
+            false
+        })?;
+        if is_too_many {
+            let error = errors::too_many_origins(&js::to_string(&most.into())?.to_string());
+            return self.destroy(error.into_value(), None);
+        }
+        let origins = origins.iter().cloned().map(Value::from);
+        let origins = js::create_array_from_list(origins).into();
+        emit!(&self.object, "origin", origins)?;
+        Ok(())
+    }
+
+    /// Reads or changes the origins that the other side may answer for.
+    fn with_origins<R>(&self, action: impl FnOnce(&mut Vec<JsString>) -> R) -> Completion<R> {
+        if self.state.origins.borrow().is_none() {
+            let socket = &self.state.socket.get();
+            let mut host = get!(socket, "servername");
+            if host.is_null() || js::is_strictly_equal(&host, false) {
+                host = get!(socket, "remoteAddress");
+                if js::is_text(&get!(socket, "remoteFamily"), "IPv6") {
+                    host = format!("[{}]", js::to_string(&host)?).into();
+                }
+            }
+            let mut address = format!("https://{}", js::to_string(&host)?);
+            let port = get!(socket, "remotePort");
+            if !port.is_nullish() {
+                address = format!("{address}:{}", js::to_string(&port)?);
+            }
+            let origin = crate::url::origin_of(&address.into())?;
+            *self.state.origins.borrow_mut() = Some(vec![origin]);
+        }
+        let mut origins = self.state.origins.borrow_mut();
+        Ok(action(origins.get_or_insert_default()))
     }
 }
 
-#[cfg(test)]
-mod tests;
+fn event_of(category: Category, status: Option<i32>, is_end: bool) -> &'static str {
+    let is_information = matches!(status, Some(100..200));
+    match category {
+        Category::Response if !is_end && is_information => "headers",
+        Category::Response => "response",
+        Category::PushResponse => "push",
+        _ if status.is_some_and(|status| status >= 200) => "response",
+        _ if is_end => "trailers",
+        _ => "headers",
+    }
+}
+
+// The connection
+
+fn on_socket_error(call: &Call<'_>) -> Completion {
+    let (Some(session), error) = (session_of(call.this)?, call.borrowed(0)) else {
+        return Ok(Value::Undefined);
+    };
+    // The other side may go away without waiting for this one.
+    let is_gone = js::is_text(&get!(error, "code"), "ECONNRESET")
+        && session.state.goaway_code.get().is_some();
+    if is_gone {
+        session.destroy_as(NO_ERROR)?;
+    } else {
+        session.destroy(error.clone(), None)?;
+    }
+    Ok(Value::Undefined)
+}
+
+fn on_socket_close(call: &Call<'_>) -> Completion {
+    let Some(session) = session_of(call.this)? else {
+        return Ok(Value::Undefined);
+    };
+    let state = &session.state;
+    let error = if state.is_ready.get() {
+        Value::Null
+    } else {
+        let message = "Socket is closed";
+        js::coded_error(ErrorKind::Error, "ERR_SOCKET_CLOSED", message).into_value()
+    };
+    let close_all = |streams: Vec<Value>| {
+        for stream in streams {
+            call!(&stream, "close", CANCEL);
+        }
+        Ok(())
+    };
+    let pending = state.pending.borrow().clone();
+    close_all(pending)?;
+    // Streams that have everything stay readable if the session was only waiting for them.
+    let is_over = state.is_ready.get()
+        && state.is_closed.get()
+        && state.is_open.get()
+        && !session.has_pending();
+    let mut detached = Vec::new();
+    if is_over {
+        let streams = state.streams.borrow().clone();
+        for (id, stream) in streams {
+            if is_done(&stream)? {
+                state.streams.borrow_mut().remove(&id);
+                detached.push((id, stream));
+            }
+        }
+    }
+    let streams = state.streams.borrow().values().cloned().collect();
+    close_all(streams)?;
+    call!(&session.object, "close");
+    session.close_with(NO_ERROR, error)?;
+    for (_, stream) in detached {
+        if let Some(stream) = Stream::of(&stream)? {
+            session.forget(&stream);
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+/// Whether a stream has everything, and sent everything.
+fn is_done(stream: &Value) -> Completion<bool> {
+    let is_closed = Stream::this(stream)?.state.is_closed.get();
+    Ok(is_closed
+        && readable_of!(stream).is_some_and(|it| it.ended.get())
+        && writable_of!(stream).is_some_and(|it| it.length.get() == 0.0))
+}
+
+impl Session {
+    /// Starts the protocol, once there is a connection.
+    fn start(&self) -> Completion<()> {
+        let (state, own) = (&self.state, self.clone());
+        let socket = state.socket.get();
+        let given = socket.clone();
+        let tell = move || {
+            emit!(&own.object, "connect", own.object.clone(), given)?;
+            Ok(())
+        };
+        if state.is_destroyed.get() {
+            soon(tell);
+            return Ok(());
+        }
+        state.is_ready.set(true);
+        self.open()?;
+        let encrypted = is!(&socket, "encrypted");
+        state.encrypted.set(Some(encrypted));
+        let protocol = if encrypted {
+            get!(&socket, "alpnProtocol")
+        } else {
+            js::string!("h2c")
+        };
+        state.link_value(|it| &it.alpn, protocol);
+        let options = &state.options.get();
+        let mut settings = get!(options, "settings");
+        if !is_object(&settings) && !settings.is_null() {
+            settings = Object::new().into();
+        }
+        call!(&self.object, "settings", settings);
+        let origins = get!(options, "origins");
+        if state.is_server.get() && js::is_array(&origins)? {
+            let origins = js::create_list_from_array_like(&origins)?;
+            js::Method::member(&self.object, js::site!("origin"))?
+                .call(&origins, "session.origin")?;
+        }
+        soon(tell);
+        Ok(())
+    }
+
+    /// Lets go of the socket, whose end is that of the session.
+    pub(super) fn finish_close(&self) -> Completion<()> {
+        let state = &self.state;
+        let (socket, error) = (state.socket.get(), state.close_error.get());
+        state.link_value(|it| &it.shown_socket, Value::Undefined);
+        state.link_value(|it| &it.socket, Value::Undefined);
+        state.is_open.set(false);
+        own_socket(&socket, Value::Undefined);
+        if is!(&socket, "destroyed") {
+            let own = self.object.clone();
+            soon(move || emit_close(&own, &error));
+            return Ok(());
+        }
+        let on_close = closure([&self.object, &error], |call| {
+            let [session, error] = call.values();
+            emit_close(session, error)?;
+            Ok(Value::Undefined)
+        });
+        call!(&socket, "on", js::string!("close"), on_close);
+        // Finds out when the other side closes the connection.
+        if state.is_closed.get() {
+            call!(&socket, "resume");
+        }
+        let on_end = closure([&self.object, &socket, &error], |call| {
+            let [session, socket, error] = call.values().clone();
+            if !Session::this(&session)?.state.is_closed.get() {
+                later(move || {
+                    call!(&socket, "destroy", error);
+                    Ok(())
+                });
+            }
+            Ok(Value::Undefined)
+        });
+        call!(&socket, "end", on_end);
+        Ok(())
+    }
+
+    fn close_with(&self, code: u32, error: Value) -> Completion<()> {
+        let state = &self.state;
+        call!(&self.object, "setTimeout", 0);
+        state.is_destroyed.set(true);
+        state.destroy_code.set(code);
+        call!(&self.object, "removeAllListeners", js::string!("timeout"));
+        let pending = state.pending.borrow().clone();
+        let streams: Vec<_> = state.streams.borrow().values().cloned().collect();
+        if !pending.is_empty() || !streams.is_empty() {
+            let cancelled = errors::stream_cancelled(&error)?;
+            for stream in pending {
+                call!(&stream, "destroy", cancelled.clone());
+            }
+            for stream in streams {
+                call!(&stream, "destroy", error.clone());
+            }
+        }
+        state.link_value(|it| &it.close_error, error);
+        if state.is_open.get() {
+            let is_socket_closed = is!(&state.socket.get(), "destroyed");
+            return self.end(code, is_socket_closed);
+        }
+        self.finish_close()
+    }
+
+    /// Ends the session with an error, or without if that is `null` or `undefined`.
+    pub(crate) fn destroy(&self, error: Value, code: Option<u32>) -> Completion<()> {
+        if self.state.is_destroyed.get() {
+            return Ok(());
+        }
+        let otherwise = if error.is_nullish() {
+            NO_ERROR
+        } else {
+            INTERNAL_ERROR
+        };
+        self.close_with(code.unwrap_or(otherwise), error)
+    }
+
+    /// The same with only a code.
+    fn destroy_as(&self, code: u32) -> Completion<()> {
+        let error = if code == NO_ERROR {
+            Value::Undefined
+        } else {
+            errors::session_error(&code.to_string()).into_value()
+        };
+        self.destroy(error, Some(code))
+    }
+
+    /// Destroys a session that is closed and has nothing left to do.
+    pub(super) fn maybe_destroy(&self) -> Completion<()> {
+        let state = &self.state;
+        let is_busy = !state.pending.borrow().is_empty()
+            || !state.streams.borrow().is_empty()
+            || state.is_open.get() && self.has_pending();
+        if !state.is_closed.get() || is_busy {
+            return Ok(());
+        }
+        self.destroy(Value::Undefined, None)
+    }
+
+    /// Does something once there is a connection.
+    fn once_connected(&self, action: fn(&Call<'_>) -> Completion, value: &Value) -> Completion<()> {
+        let action = closure([&self.object, value], action);
+        if self.state.is_ready.get() {
+            js::call(&action, &Value::Undefined, &[])?;
+        } else {
+            call!(&self.object, "once", js::string!("connect"), action);
+        }
+        Ok(())
+    }
+
+    /// Makes the object of a class one side of the connection of a socket.
+    pub(crate) fn new(
+        class: &Class,
+        is_server: bool,
+        options: Value,
+        socket: &Value,
+    ) -> Completion<Self> {
+        let object = Value::from(Object::create(Some(class.prototype.clone())));
+        events::start(&object, &Value::Undefined)?;
+        if session_of(socket)?.is_some() {
+            return Err(errors::socket_bound());
+        }
+        own_socket(socket, object.clone());
+        let listeners = &classes()?.session_listeners;
+        call!(socket, "on", js::string!("error"), listeners.error.clone());
+        call!(socket, "on", js::string!("close"), listeners.close.clone());
+        let state = SessionState::default().put_into(&object);
+        state.is_server.set(is_server);
+        state.link_value(|it| &it.socket, socket.clone());
+        state.link_value(|it| &it.shown_socket, Value::Null);
+        state.link_value(|it| &it.options, options);
+        if is_function(&get!(socket, "setNoDelay")) {
+            call!(socket, "setNoDelay");
+        }
+        if is_function(&get!(socket, "disableRenegotiation")) {
+            call!(socket, "disableRenegotiation");
+        }
+        let session = Self { object, state };
+        if is!(socket, "connecting") || is!(socket, "secureConnecting") {
+            let start = closure([&session.object, socket], |call| {
+                let [session, socket] = call.values();
+                if let Err(error) = Session::this(session)?.start() {
+                    call!(socket, "destroy", error.into_value());
+                }
+                Ok(Value::Undefined)
+            });
+            let name = if is!(socket, "encrypted") {
+                js::string!("secureConnect")
+            } else {
+                js::string!("connect")
+            };
+            call!(socket, "once", name, start);
+        } else {
+            session.start()?;
+        }
+        // The socket may have read something already.
+        let (own, socket) = (session.clone(), socket.clone());
+        soon(move || {
+            if !js::to_boolean(&get!(&socket, "readableLength")) {
+                return Ok(());
+            }
+            loop {
+                let bytes = call!(&socket, "read");
+                if bytes.is_null() {
+                    return Ok(());
+                }
+                if own.state.is_open.get() {
+                    own.receive(bytes)?;
+                }
+            }
+        });
+        Ok(session)
+    }
+}
+
+fn emit_close(session: &Value, error: &Value) -> Completion<()> {
+    if js::to_boolean(error) {
+        emit!(session, "error", error.clone())?;
+    }
+    emit!(session, "close")?;
+    Ok(())
+}
+
+// What programs see of the socket
+
+fn is_forbidden(name: &Value) -> bool {
+    let names = [
+        "destroy",
+        "emit",
+        "end",
+        "pause",
+        "read",
+        "resume",
+        "write",
+        "setEncoding",
+        "setKeepAlive",
+        "setNoDelay",
+    ];
+    matches!(name, Value::String(name) if name.as_ascii().is_some_and(|it| names.contains(&it)))
+}
+
+/// Whether the session does this itself.
+fn is_own(name: &Value) -> bool {
+    matches!(name, Value::String(name)
+        if matches!(name.as_ascii(), Some("setTimeout" | "ref" | "unref")))
+}
+
+/// A property, which is bound to its object if it's a function.
+pub(super) fn bound(object: &Value, name: &Value) -> Completion {
+    let value = js::get_element(object, name)?;
+    if !is_function(&value) {
+        return Ok(value);
+    }
+    Ok(call!(&value, "bind", object.clone()))
+}
+
+fn socket_of(session: &Value) -> Completion {
+    let socket = Session::this(session)?.state.socket.get();
+    if socket.is_undefined() {
+        return Err(errors::socket_unbound());
+    }
+    Ok(socket)
+}
+
+/// What programs may do with the socket of a session.
+pub(super) fn socket_traps() -> Value {
+    let traps = Object::new();
+    traps.define_functions(&[
+        ("get", 2, |call| {
+            let (session, name) = (call.borrowed(0), call.borrowed(1));
+            if is_own(name) {
+                return bound(session, name);
+            }
+            if is_forbidden(name) {
+                return Err(errors::socket_manipulation());
+            }
+            bound(&socket_of(session)?, name)
+        }),
+        ("getPrototypeOf", 1, |call| {
+            prototype_of(&socket_of(call.borrowed(0))?)
+        }),
+        ("set", 3, |call| {
+            let (session, name) = (call.borrowed(0), call.borrowed(1));
+            if is_own(name) {
+                js::put_element(session, name, call.argument(2))?;
+            } else if is_forbidden(name) {
+                return Err(errors::socket_manipulation());
+            } else {
+                js::put_element(&socket_of(session)?, name, call.argument(2))?;
+            }
+            Ok(true.into())
+        }),
+    ]);
+    traps.into()
+}
+
+pub(super) fn prototype_of(object: &Value) -> Completion {
+    let prototype = match object {
+        Value::Object(object) => object.get_prototype_of()?,
+        _ => None,
+    };
+    Ok(prototype.map_or(Value::Null, Value::from))
+}
+
+pub(super) fn proxy_of(target: &Value, traps: &Value) -> Completion {
+    let class = js::host_global_at(js::site!("Proxy"))?;
+    js::evaluate_new(&class, &[target.clone(), traps.clone()], "Proxy")
+}
+
+fn shown_socket(call: &Call<'_>) -> Completion {
+    let state = Session::this(call.this)?.state;
+    if state.shown_socket.peek().is_null() {
+        let proxy = proxy_of(call.this, &classes()?.socket_traps)?;
+        state.link_value(|it| &it.shown_socket, proxy);
+    }
+    Ok(state.shown_socket.get())
+}
+
+// The methods
+
+/// The session of a method, unless it's destroyed.
+fn usable(call: &Call<'_>) -> Completion<Session> {
+    let session = Session::this(call.this)?;
+    if session.state.is_destroyed.get() {
+        return Err(errors::invalid_session());
+    }
+    Ok(session)
+}
+
+/// The bytes of a view.
+fn check_bytes(value: &Value, name: &str) -> Completion<Vec<u8>> {
+    let view = js::with_bytes(value, <[u8]>::to_vec);
+    view.filter(|_| is_view(value)).ok_or_else(|| {
+        let expected = "an instance of Buffer, TypedArray, or DataView";
+        invalid_type(name, expected, value)
+    })
+}
+
+fn set_next_id(call: &Call<'_>) -> Completion {
+    let (session, id) = (usable(call)?, call.borrowed(0));
+    let number = check_number(id, "id", f64::NEG_INFINITY, f64::INFINITY)?;
+    if number <= 0.0 || number > UINT32 {
+        let range = format!("> 0 and <= {UINT32}");
+        return Err(out_of_range("id", &range, id));
+    }
+    let id = js::to_uint32(id)?;
+    session.protocol(|protocol| {
+        if id >= protocol.next_id && id % 2 == protocol.next_id % 2 && id < 1 << 31 {
+            protocol.next_id = id;
+        }
+    });
+    Ok(Value::Undefined)
+}
+
+fn set_window(call: &Call<'_>) -> Completion {
+    let (session, size) = (usable(call)?, call.borrowed(0));
+    check_integer(size, "windowSize", 0.0, f64::from(i32::MAX))?;
+    let size = js::to_uint32(size)?;
+    session.with(|protocol| protocol.resize_window(size));
+    Ok(Value::Undefined)
+}
+
+/// `ping(payload, callback)`.
+fn ping(call: &Call<'_>) -> Completion {
+    let session = usable(call)?;
+    let (payload, callback) = if is_function(call.borrowed(0)) {
+        (&Value::Undefined, call.borrowed(0))
+    } else {
+        (call.borrowed(0), call.borrowed(1))
+    };
+    let payload = if js::to_boolean(payload) {
+        let bytes = check_bytes(payload, "payload")?;
+        let bytes: Result<[u8; 8], _> = bytes.try_into();
+        Some(bytes.map_err(|_| errors::ping_length())?)
+    } else {
+        None
+    };
+    check_function(callback, "callback")?;
+    if !session.state.is_ready.get() || session.state.is_closed.get() {
+        let callback = callback.clone();
+        soon(move || cancel_ping(&callback));
+        return Ok(Value::Undefined);
+    }
+    Ok(session.ask_ping(payload, callback)?.into())
+}
+
+/// `settings(settings, callback)`.
+fn send_settings(call: &Call<'_>) -> Completion {
+    let (session, given, callback) = (usable(call)?, call.borrowed(0), call.borrowed(1));
+    check_optional_object(given, "settings")?;
+    check_settings(given)?;
+    if js::to_boolean(callback) {
+        check_function(callback, "callback")?;
+    }
+    session.state.pending_acks.update(|count| count + 1);
+    let own = copy_of(given)?;
+    let asked = common::object([("settings", own.into()), ("callback", callback.clone())]);
+    session.once_connected(
+        |call| {
+            let [session, asked] = call.values();
+            let session = Session::this(session)?;
+            if !session.is_alive() {
+                return Ok(Value::Undefined);
+            }
+            let pairs = pairs_of(&get!(asked, "settings"))?;
+            if !session.ask_settings(pairs, get!(asked, "callback")) {
+                session.destroy(errors::too_many_settings().into_value(), None)?;
+            }
+            Ok(Value::Undefined)
+        },
+        &asked.into(),
+    )?;
+    Ok(Value::Undefined)
+}
+
+/// `goaway(code, last, data)`. A `last` of 0 stands for the last stream there was.
+fn goaway(call: &Call<'_>) -> Completion {
+    let session = usable(call)?;
+    let data = call.borrowed(2);
+    if !data.is_undefined() {
+        check_bytes(data, "opaqueData")?;
+    }
+    let mut numbers = [Value::from(0), Value::from(0)];
+    for (index, name) in ["code", "lastStreamID"].into_iter().enumerate() {
+        let given = call.borrowed(index);
+        if !given.is_undefined() {
+            check_number(given, name, f64::NEG_INFINITY, f64::INFINITY)?;
+            numbers[index] = given.clone();
+        }
+    }
+    let [code, last] = numbers;
+    let given = js::create_array_from_list([code, last, data.clone()]);
+    session.once_connected(
+        |call| {
+            let [session, given] = call.values();
+            let session = Session::this(session)?;
+            if !session.is_alive() {
+                return Ok(Value::Undefined);
+            }
+            let code = js::to_uint32(&js::get_element_at(given, 0)?)?;
+            let last = js::to_uint32(&js::get_element_at(given, 1)?)?;
+            let data = js::with_bytes(&js::get_element_at(given, 2)?, <[u8]>::to_vec);
+            session.with(|protocol| {
+                let last = if last == 0 {
+                    protocol.last_processed
+                } else {
+                    last
+                };
+                protocol.go_away(last, code, data.unwrap_or_default(), false);
+            });
+            Ok(Value::Undefined)
+        },
+        &given.into(),
+    )?;
+    Ok(Value::Undefined)
+}
+
+/// `destroy(error, code)`, where the error can be a code.
+fn destroy(call: &Call<'_>) -> Completion {
+    let (session, reason) = (Session::this(call.this)?, call.borrowed(0));
+    if let Value::Number(_) | Value::Undefined = reason {
+        session.destroy_as(js::to_uint32(reason)?)?;
+        return Ok(Value::Undefined);
+    }
+    let code = match call.borrowed(1) {
+        Value::Undefined => None,
+        code => Some(js::to_uint32(code)?),
+    };
+    session.destroy(reason.clone(), code)?;
+    Ok(Value::Undefined)
+}
+
+/// `close(callback)`: lets the streams that are there finish.
+fn close(call: &Call<'_>) -> Completion {
+    let (session, callback) = (Session::this(call.this)?, call.borrowed(0));
+    let state = &session.state;
+    if state.is_destroyed.get() || state.is_closed.replace(true) {
+        return Ok(Value::Undefined);
+    }
+    if is_function(callback) {
+        call!(call.this, "once", js::string!("close"), callback.clone());
+    }
+    call!(call.this, "goaway");
+    state.is_closing.set(state.is_open.get());
+    session.maybe_destroy()?;
+    Ok(Value::Undefined)
+}
+
+/// What happens when a listener returns a promise that is rejected.
+fn on_rejection(call: &Call<'_>) -> Completion {
+    let (error, event) = (call.borrowed(0), call.borrowed(1));
+    if js::is_text(event, "stream") {
+        return Ok(call!(call.borrowed(2), "destroy", error.clone()));
+    }
+    Ok(call!(call.this, "destroy", error.clone()))
+}
+
+/// Calls a method of the socket, if it has it.
+fn on_socket(call: &Call<'_>, name: &str) -> Completion {
+    let socket = &Session::this(call.this)?.state.socket.get();
+    if !socket.is_nullish() {
+        let method = common::get(socket, name)?;
+        if !method.is_nullish() {
+            js::call(&method, socket, &[])?;
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+/// `state`.
+fn numbers(call: &Call<'_>) -> Completion {
+    let session = Session::this(call.this)?;
+    let state = &session.state;
+    let count = |length: usize| Value::from(length);
+    let numbers = session.protocol(|protocol| {
+        let (deflate, inflate) = protocol.table_sizes();
+        Some([
+            window_size(protocol.flow.local),
+            window_size(protocol.flow.received),
+            protocol.next_id.into(),
+            window_size(protocol.flow.local),
+            protocol.last_processed.into(),
+            window_size(protocol.flow.send),
+            count(protocol.queue_length()),
+            count(deflate),
+            count(inflate),
+        ])
+    });
+    let is_there = state.is_ready.get() && !state.is_destroyed.get();
+    let Some(numbers) = numbers.filter(|_| is_there) else {
+        return Ok(Object::new().into());
+    };
+    let literal = js::literal![
+        js::key!("effectiveLocalWindowSize"),
+        js::key!("effectiveRecvDataLength"),
+        js::key!("nextStreamID"),
+        js::key!("localWindowSize"),
+        js::key!("lastProcStreamID"),
+        js::key!("remoteWindowSize"),
+        js::key!("outboundQueueSize"),
+        js::key!("deflateDynamicTableSize"),
+        js::key!("inflateDynamicTableSize")
+    ];
+    Ok(js::object_literal(literal, numbers).into())
+}
+
+/// `localSettings` or `remoteSettings`.
+fn settings_of(call: &Call<'_>, is_local: bool) -> Completion {
+    let session = Session::this(call.this)?;
+    let state = &session.state;
+    let known = if is_local {
+        state.local_settings.get()
+    } else {
+        state.remote_settings.get()
+    };
+    if !known.is_undefined() {
+        return Ok(known);
+    }
+    let settings = session.protocol(|protocol| {
+        Some(if is_local {
+            protocol.local.clone()
+        } else {
+            protocol.remote.clone()
+        })
+    });
+    let is_there = state.is_ready.get() && !state.is_destroyed.get();
+    let Some(settings) = settings.filter(|_| is_there) else {
+        return Ok(Object::new().into());
+    };
+    let object = if is_local {
+        settings::object_of(&settings, None)?
+    } else {
+        let mut custom = get!(&state.options.get(), "remoteCustomSettings");
+        if custom.is_undefined() {
+            custom = js::create_array_from_list([]).into();
+        }
+        settings::object_of(&settings, Some(&custom))?
+    };
+    if is_local {
+        state.link_value(|it| &it.local_settings, object.clone());
+    } else {
+        state.link_value(|it| &it.remote_settings, object.clone());
+    }
+    Ok(object)
+}
+
+fn show(call: &Call<'_>) -> Completion {
+    let object = call.this;
+    shown(call, "Http2Session", || {
+        Ok(common::object([
+            ("type", get!(object, "type")),
+            ("closed", get!(object, "closed")),
+            ("destroyed", get!(object, "destroyed")),
+            ("state", get!(object, "state")),
+            ("localSettings", get!(object, "localSettings")),
+            ("remoteSettings", get!(object, "remoteSettings")),
+        ]))
+    })
+}
+
+/// Getters that return something of a session.
+macro_rules! getters {
+    ($prototype:expr, $($name:literal => |$session:ident| $value:expr;)*) => {$(
+        $prototype.define_accessor(
+            $name,
+            |call| {
+                let $session = Session::this(call.this)?;
+                Ok($value.into())
+            },
+            None,
+            Attributes::CONFIGURABLE,
+        );
+    )*};
+}
+
+pub(super) fn make_class() -> Completion<Class> {
+    let parent = events::class()?;
+    let (constructor, prototype) = js::native_class("Http2Session", 3, Some(&parent), |_| {
+        Err(common::illegal_constructor())
+    })?;
+    getters!(prototype,
+        "encrypted" => |it| it.state.encrypted.get().map_or(Value::Undefined, Value::from);
+        "alpnProtocol" => |it| it.state.alpn.get();
+        "connecting" => |it| !it.state.is_ready.get();
+        "closed" => |it| it.state.is_closed.get();
+        "destroyed" => |it| it.state.is_destroyed.get();
+        "type" => |it| i32::from(!it.state.is_server.get());
+        "goawayCode" => |it| it.state.goaway_code.get().unwrap_or(NO_ERROR);
+        "goawayLastStreamID" => |it| it.state.goaway_last.get().unwrap_or(0);
+        "pendingSettingsAck" => |it| it.state.pending_acks.get() > 0;
+    );
+    let more: [(&str, js::Code); 5] = [
+        ("originSet", |call| {
+            let session = Session::this(call.this)?;
+            let state = &session.state;
+            if state.encrypted.get() != Some(true) || state.is_destroyed.get() {
+                return Ok(Value::Undefined);
+            }
+            let origins = session.with_origins(|origins| origins.clone())?;
+            Ok(js::create_array_from_list(origins.iter().cloned().map(Value::from)).into())
+        }),
+        ("socket", shown_socket),
+        ("state", numbers),
+        ("localSettings", |call| settings_of(call, true)),
+        ("remoteSettings", |call| settings_of(call, false)),
+    ];
+    for (name, get) in more {
+        prototype.define_accessor(name, get, None, Attributes::CONFIGURABLE);
+    }
+    prototype.define_methods(&[
+        ("setNextStreamID", 1, set_next_id),
+        ("setLocalWindowSize", 1, set_window),
+        ("ping", 0, ping),
+        ("settings", 2, send_settings),
+        ("goaway", 0, goaway),
+        ("destroy", 0, destroy),
+        ("close", 1, close),
+        ("ref", 0, |call| on_socket(call, "ref")),
+        ("unref", 0, |call| on_socket(call, "unref")),
+    ]);
+    let inspect: Symbol = js::shared_symbol("nodejs.util.inspect.custom");
+    prototype.define_symbol_method(inspect, 1, show);
+    prototype.define_symbol_method(js::shared_symbol("nodejs.rejection"), 2, on_rejection);
+    prototype.define_functions(&[("setTimeout", 2, set_timeout)]);
+    Ok(Class {
+        constructor,
+        prototype,
+    })
+}

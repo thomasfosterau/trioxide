@@ -177,16 +177,17 @@ fn names_direct(branch: &js::Nullable<Branch>) -> js::Completion<js::JsString> {
     }
     return Ok(all);
 }
+#[derive(Clone)]
 struct Leaf {
     name: ::std::cell::Cell<js::Tag>,
     weight: ::std::cell::Cell<i64>,
 }
-fn leaf_constructor_direct(this: &js::Instance<Leaf>, name: js::Tag) -> js::Value {
+fn leaf_constructor_direct(this: &js::Small<Leaf>, name: js::Tag) -> js::Value {
     (this).name.set(name);
     js::Value::Undefined
 }
-fn leaf_new_2(argument_0: js::Tag) -> js::Instance<Leaf> {
-    let this = js::Instance::new(Leaf {
+fn leaf_new_2(argument_0: js::Tag) -> js::Small<Leaf> {
+    let this = js::Small::new(Leaf {
         name: ::std::default::Default::default(),
         weight: ::std::default::Default::default(),
     });
@@ -199,7 +200,7 @@ struct Tree {
     key: ::std::cell::Cell<i64>,
     left: js::Link<Tree>,
     right: js::Link<Tree>,
-    leaf: js::Field<js::Nullable<Leaf>>,
+    leaf: js::Field<js::NullableSmall<Leaf>>,
 }
 impl js::Cyclic for Tree {
     fn header(&self) -> &js::Header {
@@ -404,7 +405,7 @@ pub fn evaluate() -> js::Completion<()> {
         (&object)
             .leaf
             .set(
-                js::Nullable::of(
+                js::NullableSmall::of(
                     self::leaf_new_2(const { js::Tag::of(&crate::TAGS, "three") }),
                 ),
             );

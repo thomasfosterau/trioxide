@@ -9,7 +9,9 @@ use crate::{
     function::{
         Code, builtin, builtin_constructor, get_prototype_from_constructor, native_closure,
     },
-    get_v_at, key, promise,
+    get_v_at, key,
+    object::WeakObject,
+    promise,
     realm::intrinsics,
     site, to_string,
 };
@@ -115,6 +117,11 @@ pub fn async_iterator_prototype() -> Object {
     intrinsics().async_iterator_prototype.clone()
 }
 
+/// A value as V8's own error messages show it.
+pub fn describe(value: &Value) -> String {
+    error::describe(value)
+}
+
 /// `%IteratorPrototype%`, for the iterators of a library.
 pub fn iterator_prototype() -> Object {
     intrinsics().iterator_prototype.clone()
@@ -182,6 +189,25 @@ impl Deferred {
             Ok(value) => self.resolve(value),
             Err(throw) => self.reject(throw.into_value()),
         }
+    }
+}
+
+/// A reference that doesn't keep its object alive, as a `WeakRef` does it.
+#[derive(Debug, Clone)]
+pub struct WeakReference(WeakObject);
+
+impl WeakReference {
+    /// A reference to an object.
+    #[must_use]
+    pub fn new(object: &Object) -> Self {
+        object.will_matter();
+        Self(object.downgrade())
+    }
+
+    /// The object, unless it's gone.
+    #[must_use]
+    pub fn get(&self) -> Option<Object> {
+        self.0.upgrade()
     }
 }
 

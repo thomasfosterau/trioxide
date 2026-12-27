@@ -149,8 +149,15 @@ pub(crate) fn describe_object(object: &Object) -> String {
         return "[object Module]".into();
     }
     // Looking for its constructor would call its traps.
-    if matches!(object.slots(), Slots::Proxy(_)) {
-        return "#<Object>".into();
+    if let Slots::Proxy(proxy) = object.slots() {
+        let target = proxy.target();
+        return target.map_or_else(|| "[object Object]".into(), |it| describe_object(&it));
+    }
+    if let Slots::TypedArray(array) = object.slots() {
+        return format!("[object {}]", array.element.name());
+    }
+    if matches!(object.slots(), Slots::Symbol(_)) {
+        return "[object Symbol]".into();
     }
     if crate::builtins::regexp::literal(object).is_some() {
         return "[object RegExp]".into();

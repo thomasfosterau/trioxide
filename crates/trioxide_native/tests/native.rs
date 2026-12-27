@@ -204,7 +204,7 @@ fn exports_read_from_namespaces() {
     let text = program_text(&compile(&dir.join("input.ts")).unwrap());
     for expected in [
         "fn half_direct(side: i64)",
-        "fn size_direct(it: &js::Instance<",
+        "fn size_direct(it: &js::Small<",
     ] {
         assert!(text.contains(expected), "{expected}");
     }
@@ -258,6 +258,19 @@ fn functions_called_through_objects() {
         "let node = call;",
     ] {
         assert!(text.contains(expected), "{expected} is missing: {text}");
+    }
+}
+
+/// Functions that use the constant that holds them are no reference cycle, which no output shows.
+#[test]
+fn functions_that_use_themselves() {
+    let dir = repo().join("tests/native/fixtures/functions-own-name");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for name in ["cancel", "generate", "tick"] {
+        let own = format!("let itself_{name} = js::Value::from(call.function);");
+        assert!(text.contains(&own), "{own} is missing: {text}");
+        let binding = format!("let {name} = js::Binding::uninitialized();");
+        assert!(!text.contains(&binding), "{name} has a binding: {text}");
     }
 }
 

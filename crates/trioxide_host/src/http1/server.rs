@@ -199,7 +199,7 @@ fn set_timeout(call: &Call<'_>) -> Completion {
     Ok(call.this.clone())
 }
 
-fn close(call: &Call<'_>) -> Completion {
+pub(crate) fn close(call: &Call<'_>) -> Completion {
     call!(call.this, "closeIdleConnections");
     stop_checking(call.this)?;
     net::close_server(call)?;
@@ -213,7 +213,7 @@ fn close_all(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
-fn close_idle(call: &Call<'_>) -> Completion {
+pub(crate) fn close_idle(call: &Call<'_>) -> Completion {
     for socket in sockets(call.this)? {
         if connection::is_idle(&socket)? && !is!(&socket, "destroyed") {
             call!(&socket, "destroy");
@@ -240,17 +240,4 @@ pub(super) fn make_class() -> Completion<Class> {
         constructor,
         prototype,
     })
-}
-
-/// `_serve(server, options, event)`, for the servers with TLS.
-pub(super) fn serve_any(call: &Call<'_>) -> Completion {
-    serve(call.borrowed(0), call.borrowed(1), call.borrowed(2))?;
-    Ok(Value::Undefined)
-}
-
-/// `_serverMembers`: the methods for the same.
-pub(super) fn members() -> Value {
-    let members = Object::new();
-    define_methods(&members);
-    members.into()
 }
