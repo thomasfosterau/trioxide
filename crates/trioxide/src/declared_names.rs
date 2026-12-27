@@ -10,9 +10,10 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     AssignmentTargetPropertyIdentifier, BinaryExpression, BindingIdentifier, BindingPattern,
-    BindingProperty, CallExpression, ChainElement, Class, ClassBody, ClassElement, Expression,
-    ForOfStatement, ForStatementLeft, FormalParameter, Function, FunctionBody, IdentifierReference,
-    LogicalExpression, MethodDefinition, NewExpression, ObjectProperty, PrivateIdentifier, Program,
+    BindingProperty, CallExpression, ChainElement, Class, ClassBody, ClassElement, Declaration,
+    ExportDeclaration, ExportSpecifier, Expression, ForOfStatement, ForStatementLeft,
+    FormalParameter, Function, FunctionBody, IdentifierReference, LogicalExpression,
+    MethodDefinition, ModuleExportName, NewExpression, ObjectProperty, PrivateIdentifier, Program,
     PropertyDefinition, PropertyKey, ReturnStatement, TSAccessibility, TSNamespaceDeclaration,
     TSThisParameter, TSType, TSTypeName, TSTypePredicateName, UnaryExpression, VariableDeclarator,
 };
@@ -431,7 +432,17 @@ fn describe(
         .build(&parsed.program)
         .semantic;
     let scoping = semantic.scoping();
-    let finder = Finder::of(&parsed.program, scoping);
+    let mut finder = Finder::of(&parsed.program, scoping);
+    let Finder {
+        exports, exported, ..
+    } = &mut finder;
+    exports.retain(|(span, symbols)| {
+        let is_plain = span.source_text(source).starts_with("export ");
+        if !is_plain {
+            exported.extend(symbols);
+        }
+        is_plain
+    });
     if finder.has_namespaces {
         return None;
     }
@@ -449,11 +460,10 @@ fn describe(
     let mut names: FxHashMap<SymbolId, String> = FxHashMap::default();
     for symbol in scoping.symbol_ids() {
         let name = scoping.symbol_name(symbol);
-        // Other modules can use those of the module itself.
         let is_known = scoping
             .symbol_flags(symbol)
             .intersects(SymbolFlags::Variable)
-            && scoping.symbol_scope_id(symbol) != scoping.root_scope_id()
+            && !finder.exported.contains(&symbol)
             && scoping.symbol_redeclarations(symbol).is_empty()
             && !of_catches.contains(&scoping.symbol_span(symbol))
             && !finder.doubted.contains(&symbol)
@@ -493,6 +503,24 @@ fn describe(
                 typed.clone(),
             ));
         }
+    }
+    // `export const a = 1` becomes `const typed = 1; export { typed as a };`.
+    for (span, symbols) in &finder.exports {
+        if !symbols.iter().any(|it| names.contains_key(it)) {
+            continue;
+        }
+        let exports = symbols.iter().map(|it| {
+            let name = scoping.symbol_name(*it);
+            match names.get(it) {
+                Some(typed) => format!("{typed} as {name}"),
+                None => name.to_owned(),
+            }
+        });
+        let exports: Vec<String> = exports.collect();
+        places.push((span.start, 0, "export ".to_owned(), String::new()));
+        let text = format!("\nexport {{ {} }};", exports.join(", "));
+        // After what ends there and before what starts there, as `nesting` orders them.
+        places.push((span.end, -(1 << 39), String::new(), text));
     }
     for field in &finder.fields {
         if made_by_language(&field.class) {
@@ -854,6 +882,10 @@ struct Finder<'s> {
     /// The parentheses that a comment before them gives another type, as `as` does.
     casts: FxHashSet<u32>,
     has_namespaces: bool,
+    /// The variables that `export { name }` names.
+    exported: FxHashSet<SymbolId>,
+    /// Where each `export const` starts and ends, and its variables.
+    exports: Vec<(Span, Vec<SymbolId>)>,
 }
 
 impl<'s> Finder<'s> {
@@ -884,6 +916,8 @@ impl<'s> Finder<'s> {
             any_receivers: Vec::new(),
             constructor: None,
             constructors: Vec::new(),
+            exported: FxHashSet::default(),
+            exports: Vec::new(),
             classes: Vec::new(),
             properties: FxHashMap::default(),
             functions: FxHashMap::default(),
@@ -1166,6 +1200,29 @@ impl Finder<'_> {
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
+    fn visit_export_declaration(&mut self, it: &ExportDeclaration<'a>) {
+        if let Declaration::VariableDeclaration(variables) = &it.declaration {
+            let declarations = variables.declarations.iter();
+            let ids = declarations.flat_map(|it| it.id.get_binding_identifiers());
+            let symbols = ids.filter_map(|it| it.symbol_id.get()).collect();
+            if variables.declare {
+                self.exported.extend::<Vec<_>>(symbols);
+            } else {
+                self.exports.push((it.span, symbols));
+            }
+        }
+        walk::walk_export_declaration(self, it);
+    }
+
+    fn visit_export_specifier(&mut self, it: &ExportSpecifier<'a>) {
+        if let ModuleExportName::IdentifierReference(id) = &it.local {
+            let reference = id.reference_id.get();
+            let symbol = reference.and_then(|it| self.scoping.get_reference(it).symbol_id());
+            self.exported.extend(symbol);
+        }
+        walk::walk_export_specifier(self, it);
+    }
+
     fn visit_class(&mut self, it: &Class<'a>) {
         for element in &it.body.body {
             if let ClassElement::MethodDefinition(method) = element

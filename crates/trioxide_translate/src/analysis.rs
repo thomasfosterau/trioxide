@@ -5891,7 +5891,7 @@ impl Analysis {
         scoping: &Scoping,
         it: &ComputedMemberExpression<'_>,
     ) -> Option<Range> {
-        if it.optional || self.type_of(scoping, &it.expression) != Type::Number {
+        if it.optional || self.type_of(scoping, &it.expression).defined() != Type::Number {
             return None;
         }
         self.elements(scoping, &it.object)?.small_range()
@@ -5919,7 +5919,11 @@ impl Analysis {
             [Type::Numbers(elements), Type::Number] if elements.are_bigints() => {
                 Type::OptionalBigInt(Width::Unknown)
             }
-            [Type::Numbers(_), Type::Number] => Type::OptionalNumber,
+            // The program says that the index is there, so `undefined` isn't a name here.
+            [Type::Numbers(elements), Type::OptionalNumber] if elements.are_bigints() => {
+                self.type_of_element(it)
+            }
+            [Type::Numbers(_), Type::Number | Type::OptionalNumber] => Type::OptionalNumber,
             _ => self.type_of_element(it),
         }
     }

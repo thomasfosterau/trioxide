@@ -616,6 +616,42 @@ impl<'a> Walker<'_, '_, 'a> {
         self.made(it.node_id.get()).filter(|_| is_known)
     }
 
+    /// The list that `Object.entries(object)` makes for something that is no dictionary, and the kind
+    /// of its elements.
+    pub(super) fn entries_list(&self, it: &CallExpression<'a>) -> Option<(usize, usize)> {
+        let (object, items) = object_items(it)?;
+        let is_known = matches!(items, Items::Entries)
+            && !self.context.changes.globals
+            && self.is_global_call(it)
+            && self.record(object).is_none();
+        let list = self.made(it.node_id.get()).filter(|_| is_known)?;
+        let made = self.literals.by_node.get(&(self.module, it.node_id.get()));
+        let tuple = self.context.candidates.len() + self.literals.entries.get(made?)?;
+        (!self.dropped[tuple]).then(|| (list, self.kind(tuple)))
+    }
+
+    /// Goes through such a call.
+    pub(super) fn walk_entries_list(&mut self, it: &CallExpression<'a>, tuple: usize) {
+        walk::walk_call_expression(self, it);
+        // It may turn out to be a dictionary.
+        if object_items(it).is_none_or(|(object, _)| self.ty(object) == Ty::default()) {
+            return;
+        }
+        for (index, ty) in [Ty::STRING, Ty::OTHER].into_iter().enumerate() {
+            self.join_element(self.kind(tuple), index, ty);
+        }
+        self.finish_tuple(self.kind(tuple), 2);
+        let Some(list) = self.made(it.node_id.get()) else {
+            return;
+        };
+        let ty = Ty::instance(self.kind(tuple));
+        self.join(Slot::Element(list), ty);
+        self.check_fits(ty, Slot::Element(self.kind(list)), true);
+        if self.is_checking {
+            self.check_items(self.kind(list));
+        }
+    }
+
     /// Goes through such a call.
     pub(super) fn walk_object_items(&mut self, it: &CallExpression<'a>) {
         let Some((object, items)) = object_items(it) else {
@@ -766,6 +802,19 @@ impl<'a> Walker<'_, '_, 'a> {
         let is_known = self.is_global_call(it) && !self.context.changes.globals;
         let record = self.made(it.node_id.get()).filter(|_| is_known)?;
         Some((record, entries))
+    }
+
+    /// The list of keys and values that `Object.fromEntries(list)` goes through, if it makes an
+    /// object that is no dictionary.
+    pub(super) fn loose_entries<'e>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, Ty)> {
+        let from = from_entries(it)?;
+        let is_known = self.is_global_call(it) && !self.context.changes.globals;
+        let list = self.list(from).filter(|_| is_known)?;
+        let [(key, _), (value, _)] = self.entry_of(list)?;
+        (key.primitive() == Some(Primitive::String)).then_some((from, value))
     }
 
     /// Goes through such a call.

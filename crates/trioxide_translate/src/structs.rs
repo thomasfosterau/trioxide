@@ -6758,6 +6758,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(list) = self.names_list(it) {
             return Ty::instance(list);
         }
+        if let Some((list, _)) = self.entries_list(it) {
+            return Ty::instance(list);
+        }
         if let Some((ty, _)) = self.split_list(it) {
             return ty;
         }
@@ -7963,6 +7966,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if self.is_checking {
                 self.check_items(self.kind(list));
             }
+        } else if let Some((_, tuple)) = self.entries_list(it) {
+            self.walk_entries_list(it, tuple);
         } else if let Some((ty, has_groups)) = self.split_list(it) {
             walk::walk_call_expression(self, it);
             let Some(list) = ty.class.or_else(|| self.made(it.node_id.get())) else {
@@ -8124,6 +8129,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         } else if let Some((record, from)) = self.record_from(it) {
             self.walk_record_from(record, from);
+        } else if let Some((from, value)) = self.loose_entries(it) {
+            self.walk_keeper(from);
+            if self.is_checking {
+                self.hand_out(value);
+            }
         } else if self.walk_iterating_call(it) || self.walk_text_call(it) {
             // Those go through their arguments.
         } else {
