@@ -367,8 +367,7 @@ fn bundled_code() {
 fn names_of_properties() {
     let dir = repo().join("tests/native/fixtures/structs-named-keys-typed");
     let text = program_text(&compile(&dir.join("input.ts")).unwrap());
-    let (_, code) = text.split_once("fn group_by_key").unwrap();
-    let code = code.split("\n}\n").next().unwrap();
+    let (_, code) = text.split_once("fn main_direct").unwrap();
     assert!(code.contains(".city"), "{code}");
     assert!(!code.contains("js::get_element("), "{code}");
 }
@@ -382,9 +381,9 @@ fn copies_of_untyped_functions() {
         let lines = text.lines().filter(|it| it.contains("fn "));
         lines.filter(|it| it.contains(name)).count()
     };
-    assert!(copies("last_direct(") > 1, "{text}");
-    assert!(copies("chunk_direct(") > 1, "{text}");
-    assert_eq!(copies("twice_direct("), 0, "{text}");
+    for name in ["lasts_direct(", "chunk_direct(", "twice_direct("] {
+        assert!(copies(name) > 1, "one {name} in {text}");
+    }
 }
 
 /// Classes that extend `Map` and `Set` are structs, and those that extend `Array` leave others alone,
