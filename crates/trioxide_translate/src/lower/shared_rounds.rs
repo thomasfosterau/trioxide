@@ -21,7 +21,7 @@ use oxc_syntax::{
 use rustc_hash::FxHashMap;
 
 use super::{Capture, Lowerer};
-use crate::analysis::{Storage, Type};
+use crate::analysis::{MathFunction, Storage, Type};
 
 /// How many rounds a loop is taken to have if nothing tells before it runs.
 const UNKNOWN_ROUNDS: &str = "8.0";
@@ -443,7 +443,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::CallExpression(it) => {
                 let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
-                analysis.math_call(scoping, it)?;
+                // Each thread has random numbers of its own, which the others don't take from.
+                let function = analysis.math_call(scoping, it)?;
+                (!matches!(function, MathFunction::Random)).then_some(())?;
                 found.add_cost(MATH);
                 for it in &it.arguments {
                     self.shares_value(it.as_expression()?, found)?;

@@ -117,6 +117,7 @@ pub use self::{
         iterator::PairIterators,
         json::constants,
         known_date::Date,
+        math::random,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
         own_date::OwnDate,
