@@ -4850,6 +4850,14 @@ impl Analysis {
         Some((imported.module, imported.function))
     }
 
+    /// The calls and `new`s that call functions directly, in the module at `place`, and these.
+    pub fn calls(&self, place: usize) -> impl Iterator<Item = (NodeId, FunctionPlace)> {
+        let own = self.direct_calls.iter();
+        let imported = self.imported_calls.iter();
+        own.map(move |(call, it)| (*call, (place, *it)))
+            .chain(imported.map(|(call, it)| (*call, (it.module, it.function))))
+    }
+
     /// The function that `call` can call directly.
     pub fn direct_call(&self, call: &CallExpression<'_>) -> Option<(NodeId, &Direct)> {
         let function = self.direct_calls.get(&call.node_id.get())?;

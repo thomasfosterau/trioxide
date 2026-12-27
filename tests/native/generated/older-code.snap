@@ -22,8 +22,7 @@ js::module_environment! {
     NAMESPACE
 }
 struct Function {
-    captures: js::Captures,
-    code: fn(&js::Captures) -> js::Completion<js::Value>,
+    scope: js::Binding,
 }
 fn change_direct(scope: &js::Binding) -> js::Value {
     scope.slot(0).initialize(scope.slot(1).value());
@@ -31,6 +30,10 @@ fn change_direct(scope: &js::Binding) -> js::Value {
     scope.slot(4).initialize(scope.slot(5).value());
     scope.slot(6).initialize(scope.slot(7).value());
     js::Value::Undefined
+}
+fn function_code(call: &Function) -> js::Completion<js::Value> {
+    let _depth = js::Depth::enter()?;
+    js::uncalled()
 }
 fn scoped_direct(all: &js::Value) -> js::Completion<js::Instance<Function>> {
     let _depth = js::Depth::enter()?;
@@ -43,15 +46,7 @@ fn scoped_direct(all: &js::Value) -> js::Completion<js::Instance<Function>> {
     scope.slot(5).initialize(js::get_v_at(all, js::site!("f"))?);
     scope.slot(6).initialize(js::get_v_at(all, js::site!("g"))?);
     scope.slot(7).initialize(js::get_v_at(all, js::site!("h"))?);
-    return Ok(
-        js::Instance::new(Function {
-            captures: js::Captures::new([&scope], [], []),
-            code: |call| {
-                let _depth = js::Depth::enter()?;
-                js::uncalled()
-            },
-        }),
-    );
+    return Ok(js::Instance::new(Function { scope: scope.clone() }));
 }
 fn first_direct(list: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
