@@ -21,7 +21,7 @@ use crate::{
     context, create_array_from_list, error, get_v_at, hooks,
     inspect::inspect,
     lasting,
-    promise::{run_jobs, take_unhandled_rejection},
+    promise::{run_jobs, take_handled_late, take_unhandled_rejection},
     realm::{Intrinsics, intrinsics},
     replicas, site, thread, to_number, to_string,
 };
@@ -425,12 +425,18 @@ fn run_microtasks() {
             break;
         }
     }
-    if let Some((promise, throw, context)) = take_unhandled_rejection() {
+    let mut is_heard = false;
+    for promise in take_handled_late() {
+        is_heard |= tell_process("rejectionHandled", &[promise.into()]);
+        context::clear();
+    }
+    while let Some((promise, throw, context)) = take_unhandled_rejection() {
+        is_heard = true;
         drop(crate::set_async_context(context));
         let arguments = [throw.value().clone(), promise.into()];
         if tell_process("unhandledRejection", &arguments) {
             context::clear();
-            return run_microtasks();
+            continue;
         }
         report_uncaught(&match throw.value() {
             Value::Object(reason) if reason.is_error() => throw,
@@ -438,6 +444,9 @@ fn run_microtasks() {
             _ => throw,
         });
         context::clear();
+    }
+    if is_heard {
+        run_microtasks();
     }
 }
 

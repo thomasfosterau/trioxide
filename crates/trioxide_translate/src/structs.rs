@@ -64,7 +64,7 @@ use oxc_ast::ast::{
     YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::Scoping;
+use oxc_semantic::{AstNodes, Scoping};
 use oxc_syntax::{
     node::NodeId,
     operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
@@ -74,7 +74,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use self::{
-    awaiting::{Maker, MappedAll, awaited_all},
+    awaiting::{Maker, MappedAll, awaited_all, held},
     claims::{Claim, Uses},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
@@ -1146,6 +1146,9 @@ pub struct ModuleContext<'c, 'a> {
     pub imported_calls: &'c FxHashMap<NodeId, FunctionPlace>,
     /// Each `await Promise.all([…])`, and the calls in the literals of those.
     pub together: &'c FxHashSet<NodeId>,
+    pub nodes: &'c AstNodes<'a>,
+    /// See [`held`].
+    pub held: &'c FxHashMap<SymbolId, NodeId>,
     /// Whether closures share a variable.
     pub is_shared: Box<dyn Fn(SymbolId) -> bool + 'c>,
     /// Whether they share the `this` of a function or field definition.
@@ -5945,6 +5948,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     let list = self.made(map.node_id.get());
                     return list.map_or(Ty::MADE, Ty::instance);
                 }
+                if let Some(result) = self.held_result(&it.argument) {
+                    return result;
+                }
                 // Awaiting a primitive value gives that.
                 let ty = self.ty(&it.argument);
                 let is_primitive = ty.class.is_none() && !ty.others.has(Kinds::UNKNOWN);
@@ -6418,6 +6424,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::AwaitExpression(it) if self.mapped_all(it).is_some() => {
                 self.walk_mapped_all(it);
             }
+            // Going through the call did all there is.
+            Expression::AwaitExpression(it) if self.held_result(&it.argument).is_some() => {}
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
