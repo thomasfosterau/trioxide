@@ -12,7 +12,6 @@ use crate::{
     analysis::{Analysis, Type},
     globals::GlobalFunction,
     integers::{Range, Ranges, Source},
-    structs::ListMethod,
 };
 
 /// The largest values followed: an `i128` holds the sum and difference of two of them.
@@ -373,10 +372,7 @@ impl Analysis {
                     return None;
                 };
                 let (list, _) = self.list(&member.object)?;
-                let is_element = matches!(
-                    method,
-                    ListMethod::At | ListMethod::Pop | ListMethod::Shift | ListMethod::Find
-                );
+                let is_element = method.gives_element();
                 ranges(Source::Field(list.of, 0))
                     .filter(|_| is_element && self.is_bigint_source(Source::Field(list.of, 0)))
             }

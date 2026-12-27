@@ -230,12 +230,18 @@ pub(crate) fn run_jobs() {
                 hooks::within_promise(promise.as_ref(), || run_reaction(*reaction, outcome));
             }
             Job::GoOn(waiting, context, value) => {
-                run_in(context, || waiting.go_on(Ok(value)));
+                run_in(context, || waiting.go_on_in_job(Ok(value)));
             }
             Job::Other(job) => job(),
         }
         context::clear();
     }
+}
+
+/// Whether no job waits, so that the next one enqueued would be the next to run.
+#[inline]
+pub(crate) fn is_idle() -> bool {
+    JOBS.with_borrow(VecDeque::is_empty)
 }
 
 /// Forgets every job and rejection, for a program that ends.
@@ -543,6 +549,20 @@ pub(crate) fn then_go_on(promise: &Object, waiting: Waiting) {
     }
 }
 
+/// What awaiting a value gives, if that is known already and takes only one job to find out.
+pub(crate) fn ready_value(value: &Value) -> Option<Value> {
+    let Value::Object(object) = value else {
+        return Some(value.clone());
+    };
+    if !is_unpatched(object) {
+        return None;
+    }
+    match &*slots(object).state.borrow() {
+        State::Fulfilled(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
 /// `Await` of what isn't a promise or a fulfilled one.
 pub(crate) fn go_on(waiting: Waiting, value: Value) {
     let job = Job::GoOn(waiting, async_context(), value);
@@ -564,10 +584,10 @@ fn enqueue_reaction(reaction: Box<Reaction>, outcome: Completion) {
 }
 
 impl Handler {
-    /// Runs a handler of the runtime.
+    /// Runs a handler of the runtime, in a job of its own.
     pub(crate) fn run(self, outcome: Completion) {
         match self {
-            Self::Await(waiting) => waiting.go_on(outcome),
+            Self::Await(waiting) => waiting.go_on_in_job(outcome),
             Self::Native(handler) => handler(outcome),
             Self::Adopt(promise) => match outcome {
                 Ok(value) => resolve_promise(&promise, value),

@@ -337,6 +337,23 @@ fn classes_that_extend_collections() {
 }
 
 #[test]
+fn methods_of_lists_keep_instances_typed() {
+    let dir = repo().join("tests/native/fixtures");
+    for (name, class) in [
+        ("structs-list-methods", "M"),
+        ("structs-list-loops", "M"),
+        ("structs-list-methods-unusual", "P"),
+    ] {
+        let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
+        let start = format!("struct {class} {{");
+        assert!(
+            text.contains(&start),
+            "{class} is no struct in {name}: {text}"
+        );
+    }
+}
+
+#[test]
 fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");
     let program = compile(&dir.join("scalars.ts")).unwrap();

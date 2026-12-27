@@ -488,7 +488,7 @@ impl Program {
                 if it.r#await {
                     return Some(Effect::Suspend);
                 }
-                is_inert(&it.right)
+                source.analysis.numbered_loop(it).is_some() || is_inert(&it.right)
             }
             AstKind::VariableDeclarator(it) => {
                 matches!(it.id, BindingPattern::BindingIdentifier(_))
@@ -512,6 +512,13 @@ impl Program {
     fn effect_of_call(&self, source: &Source<'_, '_>, it: &CallExpression<'_>) -> Option<Effect> {
         let (analysis, scoping) = (source.analysis, source.scoping);
         let are_inert = source.are_inert(&it.arguments);
+        if let AstKind::ForOfStatement(parent) =
+            source.nodes.kind(source.nodes.parent_id(it.node_id.get()))
+            && analysis.numbered_loop(parent).is_some()
+            && parent.right.node_id() == it.node_id.get()
+        {
+            return None;
+        }
         if let Expression::StaticMemberExpression(member) = &it.callee
             && analysis
                 .structs
@@ -528,7 +535,7 @@ impl Program {
                     method if method.takes_elements() => true,
                     // These need the text of each element.
                     ListMethod::Join => has_primitives && are_inert,
-                    ListMethod::Sort if it.arguments.is_empty() => has_primitives,
+                    method if method.is_sort() && it.arguments.is_empty() => has_primitives,
                     _ => are_inert,
                 };
                 if !is_quiet {
@@ -731,9 +738,11 @@ impl<'a> Uses<'_, 'a> {
                 }
                 AstKind::ForOfStatement(it) => {
                     let body = it.body.node_id();
+                    let numbered = source.analysis.numbered_loop(it);
+                    let goes_through = numbered.map_or(&it.right, |(_, _, object, _)| object);
                     if matches!(it.left, ForStatementLeft::VariableDeclaration(_))
                         && !it.r#await
-                        && let Some((list, _)) = source.analysis.list(&it.right)
+                        && let Some((list, _)) = source.analysis.list(goes_through)
                         && !self.program.can_change(
                             self.effects,
                             (body, source.end(body)),
@@ -741,7 +750,7 @@ impl<'a> Uses<'_, 'a> {
                         )
                     {
                         self.found.insert(id);
-                        self.path(&it.right, (body, source.end(body)));
+                        self.path(goes_through, (body, source.end(body)));
                     }
                 }
                 AstKind::CallExpression(it) if source.analysis.calls_directly(id) => {

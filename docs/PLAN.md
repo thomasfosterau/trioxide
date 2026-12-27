@@ -1206,7 +1206,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
   `pop`, `shift`, `unshift`, `splice`, `concat`, `at`, `indexOf`, `includes`, `slice`, `fill`,
   `reverse` and, except for instances, `join` and `sort` without a function. Its elements can be
-  assigned with `+=`, `??=` and so on. A list that would hold instances and other values makes
+  assigned with `+=`, `??=` and so on. The methods that return changed copies (`with`, `toSorted`,
+  `toReversed`, `toSpliced`), `lastIndexOf`, `flat` of a list of lists, `[first, ...rest] = list`, and
+  loops over `list.entries()` and `list.keys()` work as well. A list that would hold instances and other values makes
   objects of the instances (`Walker::check_list`), and stays a list. Assigning its `length` works too,
   and one that isn't 0 may leave holes. It can be spread into another array literal, into `push`,
   `unshift` and `splice`, and into `Math.max` and the like (`trioxide_ecma`'s
@@ -1233,12 +1235,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `BigInt.asUintN(64, …)`, `asIntN` or a mask keeps only needs the lowest bits of its operands,
   so that is calculated with wrapping operators on `u64`s, however large the `BigInt`s would get.
   Those with no such range, such as a factorial, can be of any size.
-- A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
-  `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
+- A function in the source that a call passes to `forEach`, `some`, `every`, `find`, `findLast`,
+  `findIndex`, `findLastIndex`, `map`, `flatMap`, `filter`, `reduce`, `reduceRight`, `sort` or
+  `toSorted` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
   which stay on the stack, and `this` directly, as nothing calls it once the method is done.
-  `map` makes a list of what the function returns, if anything is known of that. Functions
-  that are async, take the array itself, or have patterns, default values or `var`s stay
+  `map` makes a list of what the function returns, if anything is known of that, and `flatMap` does
+  if that is always a list. A last parameter can get the list itself. `Boolean`, `Number` and
+  `String` count as such functions (`global_function` in `statics.rs`). Functions
+  that are async or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
 - What only ever holds a few literals (`'asc' | 'desc'`), or tells the kinds of a union apart
@@ -1373,6 +1378,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   in the same order as in JavaScript. The result keeps its Rust type. Calls without `await` make a
   promise as before, and so do results that can have a method `then`
   (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`).
+- An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
+  a job of the microtask queue runs it, with only other async functions in between, and no other
+  job waits (`would_go_on` in `trioxide_ecma/src/coroutine.rs`). Once a program calls
+  `AsyncLocalStorage.enterWith` or listens to promises with `async_hooks`, every `await` suspends.
 - An array literal in a constant of which the program only reads the length and elements, which is also what
   `for (const x of [a, b])` becomes, is a Rust array on the stack (`trioxide_translate`'s `stack.rs`), and `[a[i], a[j]] = [a[j], a[i]]` swaps
   the elements in place. `Array.from({ length: n }, f)` fills a list.

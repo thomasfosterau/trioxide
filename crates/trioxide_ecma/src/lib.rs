@@ -134,7 +134,7 @@ pub use self::{
     closure::{Captures, Kept, OwnCaptures},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
-    context::{async_context, bind_async_context, set_async_context},
+    context::{async_context, bind_async_context, enter_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct},
     coroutine::{
         Called, Coroutine, Generation, Yields, async_function_run, async_function_start,

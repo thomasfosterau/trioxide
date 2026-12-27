@@ -4,10 +4,14 @@
 
 use std::ops::ControlFlow;
 
-use super::{Contents, Elements, List, ListElement, MOST_HOLES, lent::FEW};
+use super::{Contents, Elements, List, ListElement, MOST_HOLES, copies::Joined, lent::FEW};
 use crate::{
-    Completion, Value, array::create_array_from_literal, builtins::array::merge_sort, error,
+    Completion, Value,
+    array::create_array_from_literal,
+    builtins::array::{for_each_present, merge_sort},
+    error,
     instance::Instance,
+    is_array, length_of_array_like,
 };
 
 impl<T: ListElement> Contents<T> {
@@ -57,10 +61,19 @@ impl<L: List> Instance<L> {
     #[inline]
     fn visit<B>(
         &self,
+        visit: impl FnMut(L::Element, u32) -> Completion<ControlFlow<B>>,
+    ) -> Completion<Option<B>> {
+        self.visit_at(0..self.length(), visit)
+    }
+
+    /// The same for the elements at some indexes.
+    #[inline]
+    fn visit_at<B>(
+        &self,
+        indexes: impl Iterator<Item = u32>,
         mut visit: impl FnMut(L::Element, u32) -> Completion<ControlFlow<B>>,
     ) -> Completion<Option<B>> {
-        let length = self.length();
-        for index in 0..length {
+        for index in indexes {
             let element = match self.elements().quick(i64::from(index), L::Element::clone) {
                 Ok(element) => Some(element),
                 Err(_) => self.elements().borrow().present_at(index),
@@ -116,10 +129,10 @@ impl<L: List> Instance<L> {
     #[inline]
     fn find_with(
         &self,
+        indexes: impl Iterator<Item = u32>,
         mut test: impl FnMut(L::Element, f64) -> Completion<bool>,
     ) -> Completion<Option<(L::Element, f64)>> {
-        let length = self.length();
-        for index in 0..length {
+        for index in indexes {
             let index = f64::from(index);
             let element = self.at(index);
             if test(element.clone(), index)? {
@@ -135,7 +148,17 @@ impl<L: List> Instance<L> {
         &self,
         test: impl FnMut(L::Element, f64) -> Completion<bool>,
     ) -> Completion<L::Element> {
-        let found = self.find_with(test)?;
+        let found = self.find_with(0..self.length(), test)?;
+        Ok(found.map_or_else(L::Element::default, |(element, _)| element))
+    }
+
+    /// `list.findLast(test)`.
+    #[inline]
+    pub fn find_last(
+        &self,
+        test: impl FnMut(L::Element, f64) -> Completion<bool>,
+    ) -> Completion<L::Element> {
+        let found = self.find_with((0..self.length()).rev(), test)?;
         Ok(found.map_or_else(L::Element::default, |(element, _)| element))
     }
 
@@ -145,7 +168,18 @@ impl<L: List> Instance<L> {
         &self,
         test: impl FnMut(L::Element, f64) -> Completion<bool>,
     ) -> Completion<f64> {
-        Ok(self.find_with(test)?.map_or(-1.0, |(_, index)| index))
+        let found = self.find_with(0..self.length(), test)?;
+        Ok(found.map_or(-1.0, |(_, index)| index))
+    }
+
+    /// `list.findLastIndex(test)`.
+    #[inline]
+    pub fn find_last_index(
+        &self,
+        test: impl FnMut(L::Element, f64) -> Completion<bool>,
+    ) -> Completion<f64> {
+        let found = self.find_with((0..self.length()).rev(), test)?;
+        Ok(found.map_or(-1.0, |(_, index)| index))
     }
 
     /// `list.map(callback)`, if that makes a list.
@@ -182,6 +216,34 @@ impl<L: List> Instance<L> {
         Ok(create_array_from_literal(mapped).into())
     }
 
+    /// `list.flatMap(callback)`, if that returns lists.
+    #[inline]
+    pub fn flat_map<M: List>(
+        &self,
+        mut callback: impl FnMut(L::Element, f64) -> Completion<Instance<M>>,
+    ) -> Completion<Instance<M>> {
+        let mut joined = Joined::default();
+        self.visit(|element, index| {
+            joined.add(&callback(element, f64::from(index))?)?;
+            Ok(ControlFlow::<()>::Continue(()))
+        })?;
+        Ok(joined.list())
+    }
+
+    /// `list.flatMap(callback)`, if that returns any other values.
+    pub fn flat_map_to_values(
+        &self,
+        mut callback: impl FnMut(L::Element, f64) -> Completion<Value>,
+    ) -> Completion<Value> {
+        let mut joined = Vec::new();
+        self.visit(|element, index| {
+            let value = callback(element, f64::from(index))?;
+            add_elements(&mut joined, value)?;
+            Ok(ControlFlow::<()>::Continue(()))
+        })?;
+        Ok(create_array_from_literal(joined).into())
+    }
+
     /// `list.filter(test)`.
     #[inline]
     pub fn filter(
@@ -206,8 +268,19 @@ impl<L: List> Instance<L> {
         initial: A,
         callback: impl FnMut(A, L::Element, f64) -> Completion<A>,
     ) -> Completion<A> {
-        let reduced = self.reduce_from(Some(initial), |_| unreachable!(), callback)?;
-        reduced.ok_or_else(no_initial_value)
+        let indexes = 0..self.length();
+        self.reduce_from(indexes, Some(initial), |_| unreachable!(), callback)
+    }
+
+    /// `list.reduceRight(callback, initial)`.
+    #[inline]
+    pub fn reduce_right<A>(
+        &self,
+        initial: A,
+        callback: impl FnMut(A, L::Element, f64) -> Completion<A>,
+    ) -> Completion<A> {
+        let indexes = (0..self.length()).rev();
+        self.reduce_from(indexes, Some(initial), |_| unreachable!(), callback)
     }
 
     /// `list.reduce(callback)`. `first` represents the first element like the results.
@@ -217,25 +290,35 @@ impl<L: List> Instance<L> {
         first: impl FnMut(L::Element) -> A,
         callback: impl FnMut(A, L::Element, f64) -> Completion<A>,
     ) -> Completion<A> {
-        self.reduce_from(None, first, callback)?
-            .ok_or_else(no_initial_value)
+        self.reduce_from(0..self.length(), None, first, callback)
+    }
+
+    /// `list.reduceRight(callback)`. `first` represents the last element like the results.
+    #[inline]
+    pub fn reduce_right_all<A>(
+        &self,
+        first: impl FnMut(L::Element) -> A,
+        callback: impl FnMut(A, L::Element, f64) -> Completion<A>,
+    ) -> Completion<A> {
+        self.reduce_from((0..self.length()).rev(), None, first, callback)
     }
 
     #[inline]
     fn reduce_from<A>(
         &self,
+        indexes: impl Iterator<Item = u32>,
         mut reduced: Option<A>,
         mut first: impl FnMut(L::Element) -> A,
         mut callback: impl FnMut(A, L::Element, f64) -> Completion<A>,
-    ) -> Completion<Option<A>> {
-        self.visit(|element, index| {
+    ) -> Completion<A> {
+        self.visit_at(indexes, |element, index| {
             reduced = Some(match reduced.take() {
                 Some(reduced) => callback(reduced, element, f64::from(index))?,
                 None => first(element),
             });
             Ok(ControlFlow::<()>::Continue(()))
         })?;
-        Ok(reduced)
+        reduced.ok_or_else(no_initial_value)
     }
 
     /// `list.sort(compare)`, which compares copies of the elements, so that the function can change
@@ -286,6 +369,22 @@ impl<L: List> Instance<L> {
         }
         Ok(self.clone())
     }
+}
+
+/// Adds what `flatMap` does for a result: its elements if it is an array, or itself.
+pub(super) fn add_elements(joined: &mut Vec<Option<Value>>, value: Value) -> Completion<()> {
+    let Value::Object(array) = &value else {
+        joined.push(Some(value));
+        return Ok(());
+    };
+    if !is_array(&value)? {
+        joined.push(Some(value));
+        return Ok(());
+    }
+    for_each_present(array, length_of_array_like(array)?, |_, element| {
+        joined.push(Some(element));
+        Ok(())
+    })
 }
 
 #[cold]

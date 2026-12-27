@@ -17,7 +17,7 @@ use oxc_syntax::{
 };
 use rustc_hash::FxHashSet;
 
-use crate::reads::Reads;
+use crate::{named_callbacks, reads::Reads};
 
 /// Which prototypes a program can change.
 #[derive(Debug, Clone, Copy, Default)]
@@ -87,6 +87,7 @@ impl Changes {
             json: false,
             console: false,
             globals: false,
+            is_converter: false,
             string_function: false,
             bigints: false,
             pattern: false,
@@ -105,7 +106,9 @@ impl Changes {
         let others = finder.inherited.difference(&finder.prototypes);
         finder.escaped.extend(others.copied());
         finder.found |= !finder.holders.is_disjoint(&finder.escaped);
-        let strings = finder.string_prototype || finder.string && finder.prototype;
+        let has_string = finder.string || finder.is_converter;
+        let strings = finder.string_prototype || has_string && finder.prototype;
+        finder.globals |= finder.is_converter && finder.prototype;
         let collections = finder.collection_prototype || finder.collection && finder.prototype;
         Self {
             arrays: finder.found,
@@ -167,6 +170,8 @@ struct Finder<'s, 'n> {
     console: bool,
     /// Whether it assigns a global, or does more with `Number` than to call it or its functions.
     globals: bool,
+    /// Whether it gives a method such as `map` `Number` or `String`, which that then calls.
+    is_converter: bool,
     /// Whether it assigns a property of `String`.
     string_function: bool,
     /// Whether it does more with `BigInt` than to call it or its functions.
@@ -525,6 +530,15 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             && !self.is_error(&it.callee)
         {
             self.visit_expression(&it.callee);
+        }
+        if let Some((function, _)) = named_callbacks::argument(it)
+            && (self.is_string(function) || self.is_named(function, "Number"))
+        {
+            self.is_converter = true;
+            for argument in it.arguments.iter().skip(1) {
+                self.visit_argument(argument);
+            }
+            return;
         }
         self.visit_arguments(&it.arguments);
     }

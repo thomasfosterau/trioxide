@@ -3,7 +3,11 @@
 //! The function gets references to the elements where the list has them, so nothing counts another
 //! reference to each.
 
-use super::{Contents, Elements, List, callbacks::no_initial_value};
+use super::{
+    Contents, Elements, List,
+    callbacks::{add_elements, no_initial_value},
+    copies::Joined,
+};
 use crate::{Completion, Value, array::create_array_from_literal, instance::Instance};
 
 /// How many elements a filtered list has room for at first, if as many are looked at. More only
@@ -44,9 +48,10 @@ impl<'l, L: List> Lent<'l, L> {
     fn find_with(
         &self,
         mut test: impl FnMut(&L::Element, f64) -> Completion<bool>,
+        indexes: impl Iterator<Item = u32>,
         has_holes: bool,
     ) -> Completion<Option<(&'l L::Element, f64)>> {
-        for index in 0..self.0.length() {
+        for index in indexes {
             let key = f64::from(index);
             if !has_holes && !self.0.has(key) {
                 continue;
@@ -74,7 +79,7 @@ impl<'l, L: List> Lent<'l, L> {
     /// `list.some(test)`.
     #[inline]
     pub fn some(&self, test: impl FnMut(&L::Element, f64) -> Completion<bool>) -> Completion<bool> {
-        Ok(self.find_with(test, false)?.is_some())
+        Ok(self.find_with(test, 0..self.0.length(), false)?.is_some())
     }
 
     /// `list.every(test)`.
@@ -92,7 +97,17 @@ impl<'l, L: List> Lent<'l, L> {
         &self,
         test: impl FnMut(&L::Element, f64) -> Completion<bool>,
     ) -> Completion<L::Element> {
-        let found = self.find_with(test, true)?;
+        let found = self.find_with(test, 0..self.0.length(), true)?;
+        Ok(found.map_or_else(L::Element::default, |(element, _)| element.clone()))
+    }
+
+    /// `list.findLast(test)`.
+    #[inline]
+    pub fn find_last(
+        &self,
+        test: impl FnMut(&L::Element, f64) -> Completion<bool>,
+    ) -> Completion<L::Element> {
+        let found = self.find_with(test, (0..self.0.length()).rev(), true)?;
         Ok(found.map_or_else(L::Element::default, |(element, _)| element.clone()))
     }
 
@@ -102,7 +117,17 @@ impl<'l, L: List> Lent<'l, L> {
         &self,
         test: impl FnMut(&L::Element, f64) -> Completion<bool>,
     ) -> Completion<f64> {
-        let found = self.find_with(test, true)?;
+        let found = self.find_with(test, 0..self.0.length(), true)?;
+        Ok(found.map_or(-1.0, |(_, index)| index))
+    }
+
+    /// `list.findLastIndex(test)`.
+    #[inline]
+    pub fn find_last_index(
+        &self,
+        test: impl FnMut(&L::Element, f64) -> Completion<bool>,
+    ) -> Completion<f64> {
+        let found = self.find_with(test, (0..self.0.length()).rev(), true)?;
         Ok(found.map_or(-1.0, |(_, index)| index))
     }
 
@@ -136,6 +161,29 @@ impl<'l, L: List> Lent<'l, L> {
         })?;
         mapped.resize(self.0.length() as usize, None);
         Ok(create_array_from_literal(mapped).into())
+    }
+
+    /// `list.flatMap(callback)`, if that returns lists.
+    #[inline]
+    pub fn flat_map<M: List>(
+        &self,
+        mut callback: impl FnMut(&L::Element, f64) -> Completion<Instance<M>>,
+    ) -> Completion<Instance<M>> {
+        let mut joined = Joined::default();
+        self.visit(|element, index| joined.add(&callback(element, f64::from(index))?))?;
+        Ok(joined.list())
+    }
+
+    /// `list.flatMap(callback)`, if that returns any other values.
+    pub fn flat_map_to_values(
+        &self,
+        mut callback: impl FnMut(&L::Element, f64) -> Completion<Value>,
+    ) -> Completion<Value> {
+        let mut joined = Vec::new();
+        self.visit(|element, index| {
+            add_elements(&mut joined, callback(element, f64::from(index))?)
+        })?;
+        Ok(create_array_from_literal(joined).into())
     }
 
     /// `list.filter(test)`.
@@ -173,6 +221,53 @@ impl<'l, L: List> Lent<'l, L> {
         callback: impl FnMut(A, &L::Element, f64) -> Completion<A>,
     ) -> Completion<A> {
         self.reduce_from(None, first, callback)
+    }
+
+    /// `list.reduceRight(callback, initial)`.
+    #[inline]
+    pub fn reduce_right<A>(
+        &self,
+        initial: A,
+        callback: impl FnMut(A, &L::Element, f64) -> Completion<A>,
+    ) -> Completion<A> {
+        self.reduce_right_from(Some(initial), |_| unreachable!(), callback)
+    }
+
+    /// `list.reduceRight(callback)`. `first` represents the last element like the results.
+    #[inline]
+    pub fn reduce_right_all<A>(
+        &self,
+        first: impl FnMut(&L::Element) -> A,
+        callback: impl FnMut(A, &L::Element, f64) -> Completion<A>,
+    ) -> Completion<A> {
+        self.reduce_right_from(None, first, callback)
+    }
+
+    #[inline]
+    fn reduce_right_from<A>(
+        &self,
+        mut reduced: Option<A>,
+        mut first: impl FnMut(&L::Element) -> A,
+        mut callback: impl FnMut(A, &L::Element, f64) -> Completion<A>,
+    ) -> Completion<A> {
+        let mut visit = |element: &L::Element, index: u32| {
+            reduced = Some(match reduced.take() {
+                Some(reduced) => callback(reduced, element, f64::from(index))?,
+                None => first(element),
+            });
+            Ok(())
+        };
+        if self.0.sparse.is_some() {
+            let present: Vec<_> = self.0.present().collect();
+            for (index, element) in present.into_iter().rev() {
+                visit(element, index)?;
+            }
+        } else {
+            for (index, element) in (0..self.0.length()).zip(self.0.dense.iter()).rev() {
+                visit(element, index)?;
+            }
+        }
+        reduced.ok_or_else(no_initial_value)
     }
 
     #[inline]

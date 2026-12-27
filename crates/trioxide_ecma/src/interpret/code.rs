@@ -1,11 +1,15 @@
 //! What source text is compiled to before it runs: instructions for a stack machine.
 
-use std::{cell::RefCell, fmt, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    rc::Rc,
+};
 
 use super::declarations::Destination;
 use crate::{
-    Binding, FunctionKind, Instance, JsString, Nullable, Object, PropertyKey, Value,
-    builtins::regexp::RegExp,
+    Binding, FunctionKind, Instance, JsString, Nullable, Object, PropertyKey, Site, Value,
+    builtins::regexp::RegExp, properties::Shape,
 };
 
 /// The body of a script, `eval` or function.
@@ -23,7 +27,10 @@ pub(super) struct Code {
     pub(super) source: JsString,
     pub(super) ops: Vec<Op>,
     pub(super) keys: Vec<PropertyKey>,
+    /// The reads and assignments of properties with fixed names.
+    pub(super) accesses: Vec<Access>,
     pub(super) values: Vec<Value>,
+    pub(super) literals: Vec<Literal>,
     pub(super) functions: Vec<Compiled>,
     pub(super) layouts: Vec<Rc<Layout>>,
     pub(super) regexps: Vec<Rc<RegExp>>,
@@ -42,6 +49,95 @@ impl fmt::Debug for Code {
         f.debug_struct("Code")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+/// An object literal whose keys are all fixed.
+#[derive(Debug)]
+pub(super) struct Literal {
+    pub(super) keys: Vec<PropertyKey>,
+    /// The shape its objects have, once it made one. Stays empty if a key is an array index, or
+    /// there twice.
+    shape: Cell<Option<&'static Shape>>,
+}
+
+impl Literal {
+    pub(super) fn new(keys: Vec<PropertyKey>) -> Self {
+        Self {
+            keys,
+            shape: Cell::new(None),
+        }
+    }
+
+    /// The literal's object.
+    pub(super) fn make(&self, values: impl Iterator<Item = Value>) -> Object {
+        if self.shape.get().is_none() {
+            self.shape.set(Shape::of_keys(&self.keys, false));
+        }
+        if let Some(shape) = self.shape.get() {
+            return Object::with_values(shape, values);
+        }
+        let object = Object::new();
+        for (key, value) in self.keys.iter().zip(values) {
+            object.literal_property(key.clone(), value);
+        }
+        object
+    }
+}
+
+/// A read or assignment of a property with a fixed name.
+#[derive(Debug)]
+pub(super) struct Access {
+    /// The index of its key.
+    key: u32,
+    /// How often it ran, up to `OFTEN`.
+    uses: Cell<u8>,
+    site: Cell<Option<&'static Site>>,
+}
+
+/// How often an access runs before it remembers where its property is.
+const OFTEN: u8 = 8;
+/// How many accesses of a thread can do so, as what they remember is never freed.
+const MAX_SITES: usize = 4096;
+
+thread_local! {
+    /// How many accesses do.
+    static SITES: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Access {
+    pub(super) fn new(key: u32) -> Self {
+        Self {
+            key,
+            uses: Cell::new(0),
+            site: Cell::new(None),
+        }
+    }
+
+    pub(super) fn key<'c>(&self, code: &'c Code) -> &'c PropertyKey {
+        &code.keys[self.key as usize]
+    }
+
+    /// Where the property was before, once this ran often.
+    #[inline]
+    pub(super) fn site(&self, code: &Code) -> Option<&'static Site> {
+        self.site.get().or_else(|| self.count(code))
+    }
+
+    #[inline(never)]
+    fn count(&self, code: &Code) -> Option<&'static Site> {
+        let uses = self.uses.get();
+        if uses < OFTEN {
+            self.uses.set(uses + 1);
+            return None;
+        }
+        let count = SITES.get();
+        if count >= MAX_SITES || matches!(self.key(code), PropertyKey::Index(_)) {
+            return None;
+        }
+        SITES.set(count + 1);
+        self.site.set(Some(Site::of(self.key(code).clone())));
+        self.site.get()
     }
 }
 
@@ -275,9 +371,9 @@ pub(super) enum Op {
     Decrement,
 
     // Properties.
-    /// object → value
+    /// object → value; the index of an [`Access`]
     GetNamed(u32),
-    /// object value → value
+    /// object value → value; the index of an [`Access`]
     PutNamed(u32),
     /// object key → value
     GetElement,
@@ -340,6 +436,8 @@ pub(super) enum Op {
 
     // Objects.
     NewObject,
+    /// values… → object; the index of a [`Literal`]
+    Literal(u32),
     /// object value → object
     DefineNamed(u32),
     /// object key value → object
@@ -458,6 +556,20 @@ pub(super) enum Op {
 }
 
 const _: () = assert!(size_of::<Op>() <= 16);
+
+impl Op {
+    /// Whether functions or other code can keep the scopes that there are at this instruction.
+    pub(super) fn can_capture(&self) -> bool {
+        matches!(
+            self,
+            Self::Function(_)
+                | Self::FunctionForKey(..)
+                | Self::StartClass { .. }
+                | Self::Evaluate(..)
+                | Self::EvaluateList(_)
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BinaryOp {

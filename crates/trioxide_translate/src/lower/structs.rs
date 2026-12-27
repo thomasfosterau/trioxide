@@ -920,12 +920,17 @@ impl<'a> Lowerer<'_, 'a> {
             self.spread_values(items, element, true)
         };
         match (method, &others[..]) {
-            (ListMethod::Splice, [start, rest @ ..]) => {
+            (ListMethod::Splice | ListMethod::ToSpliced, [start, rest @ ..]) => {
                 let count = rest.first().map_or_else(
                     || "f64::INFINITY".to_owned(),
                     |count| format!("js::ListKey::number({count})"),
                 );
-                format!("{list}.splice(js::ListKey::number({start}), {count}, {items})?")
+                let name = if method == ListMethod::Splice {
+                    "splice"
+                } else {
+                    "to_spliced"
+                };
+                format!("{list}.{name}(js::ListKey::number({start}), {count}, {items})?")
             }
             (ListMethod::Unshift, _) => format!("{list}.unshift({items})?"),
             _ => format!("{list}.push_items({items})?"),
@@ -1172,7 +1177,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let has_spread = it.arguments.iter().any(Argument::is_spread);
         match method {
-            ListMethod::Splice | ListMethod::Concat => {
+            ListMethod::Splice | ListMethod::ToSpliced | ListMethod::Concat => {
                 let code = self.list_change(it, method, &list, element);
                 return Some(Ex::instance(code, list_type));
             }
@@ -1185,6 +1190,18 @@ impl<'a> Lowerer<'_, 'a> {
                 return Some(Ex::number(code).simple());
             }
             _ => {}
+        }
+        if let (ListMethod::With, [index, value]) = (method, &arguments[..]) {
+            // The value can change what the index is read from.
+            let index = self.list_indexes(&[*index]).remove(0);
+            let name = self.temporary("index");
+            let value = self.expression(value).represented_as(element);
+            return Some(Ex::instance(
+                format!(
+                    "{{ let {name} = js::ListKey::number({index}); {list}.with({name}, {value})? }}"
+                ),
+                list_type,
+            ));
         }
         if method.takes_indexes() {
             let arguments = self.list_indexes(&arguments);
@@ -1202,7 +1219,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let values = if method.takes_elements() {
             match (method, &arguments[..]) {
-                (ListMethod::IndexOf | ListMethod::Includes, [sought]) => {
+                (method, [sought]) if method.is_search() => {
                     self.expression(sought).sought_as(element)
                 }
                 _ => self.list_values(&arguments, element),
@@ -1212,10 +1229,29 @@ impl<'a> Lowerer<'_, 'a> {
         };
         Some(match method {
             ListMethod::IndexOf => Ex::number(format!("{list}.index_of({values})")).simple(),
+            ListMethod::LastIndexOf => {
+                Ex::number(format!("{list}.last_index_of({values})")).simple()
+            }
             ListMethod::Includes => Ex::boolean(format!("{list}.includes({values})")).simple(),
             ListMethod::Fill => Ex::instance(format!("{list}.fill(&{values})"), list_type),
             ListMethod::Reverse => Ex::instance(format!("{list}.reverse()"), list_type),
             ListMethod::Sort => Ex::instance(format!("{list}.sort_as_text()?"), list_type),
+            ListMethod::ToSorted => {
+                Ex::instance(format!("{list}.without_holes().sort_as_text()?"), list_type)
+            }
+            ListMethod::ToReversed => {
+                Ex::instance(format!("{list}.without_holes().reverse()"), list_type)
+            }
+            ListMethod::Flat => {
+                let Type::Instance(inner) = element else {
+                    return None;
+                };
+                let inner = InstanceType {
+                    is_nullable: false,
+                    ..inner
+                };
+                Ex::instance(format!("{list}.flat()?"), inner)
+            }
             ListMethod::Join => {
                 let separator = match arguments.first() {
                     Some(Expression::StringLiteral(it)) => it.value.as_str().map(quote),
@@ -1928,6 +1964,15 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) {
         for it in taken {
+            if let Some(start) = it.rest {
+                let list = InstanceType {
+                    is_nullable: false,
+                    ..ty
+                };
+                let value = Ex::instance(format!("{source}.rest({start}.0)"), list);
+                self.declare(it.symbol, &value, out);
+                continue;
+            }
             let holds = self.variable(it.symbol).map(|it| it.ty);
             let index = INDEXES.iter().position(|name| *name == it.name);
             let mut value = self.element_of(ty, source, index.unwrap_or_default());

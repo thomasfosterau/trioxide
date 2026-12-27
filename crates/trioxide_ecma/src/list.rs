@@ -7,6 +7,7 @@
 mod bigint;
 mod callbacks;
 mod changes;
+mod copies;
 mod dense;
 mod integer;
 mod lent;

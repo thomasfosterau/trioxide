@@ -487,6 +487,16 @@ pub fn iterator_call<'e, 'a>(it: &'e Expression<'a>) -> Option<(&'e Expression<'
     (is_plain && matches!(name, "keys" | "values" | "entries")).then_some((&member.object, name))
 }
 
+/// The array that a loop goes through with `array.entries()` or `array.keys()`, and what the loop
+/// gives its variables then. If that is something else, then this is no such loop.
+pub fn numbered_loop<'e, 'a>(
+    it: &'e ForOfStatement<'a>,
+) -> Option<(&'e Expression<'a>, LoopVariables)> {
+    let (object, name) = iterator_call(&it.right)?;
+    let variables = LoopVariables::of(it)?;
+    (name == variables.numbered_method()).then_some((object, variables))
+}
+
 /// The same for `collection.keys().next()`, which finds the first key, or value.
 pub fn first_call<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Expression<'a>, &'e str)> {
     let Expression::StaticMemberExpression(member) = &it.callee else {
@@ -609,10 +619,17 @@ pub enum ListMethod {
     Concat,
     At,
     IndexOf,
+    LastIndexOf,
     Includes,
     Slice,
     Fill,
     Reverse,
+    /// Of lists.
+    Flat,
+    With,
+    ToReversed,
+    ToSorted,
+    ToSpliced,
     /// Not of instances.
     Join,
     ForEach,
@@ -620,9 +637,13 @@ pub enum ListMethod {
     Every,
     Find,
     FindIndex,
+    FindLast,
+    FindLastIndex,
     Map,
+    FlatMap,
     Filter,
     Reduce,
+    ReduceRight,
     Sort,
 }
 
@@ -647,7 +668,43 @@ impl ListMethod {
     pub fn takes_elements(self) -> bool {
         matches!(
             self,
-            Self::Push | Self::Unshift | Self::Fill | Self::IndexOf | Self::Includes
+            Self::Push
+                | Self::Unshift
+                | Self::Fill
+                | Self::IndexOf
+                | Self::LastIndexOf
+                | Self::Includes
+        )
+    }
+
+    /// Whether it looks for something among the elements.
+    pub fn is_search(self) -> bool {
+        matches!(self, Self::IndexOf | Self::LastIndexOf | Self::Includes)
+    }
+
+    /// Whether it calls its function for holes too.
+    pub fn visits_holes(self) -> bool {
+        matches!(
+            self,
+            Self::Find | Self::FindIndex | Self::FindLast | Self::FindLastIndex
+        )
+    }
+
+    /// Whether it gives its function the last result, and can be given what to start with.
+    pub fn is_reduction(self) -> bool {
+        matches!(self, Self::Reduce | Self::ReduceRight)
+    }
+
+    /// Whether it gives its function two elements.
+    pub fn is_sort(self) -> bool {
+        matches!(self, Self::Sort | Self::ToSorted)
+    }
+
+    /// Whether it returns one of the elements.
+    pub fn gives_element(self) -> bool {
+        matches!(
+            self,
+            Self::At | Self::Pop | Self::Shift | Self::Find | Self::FindLast
         )
     }
 
@@ -655,7 +712,7 @@ impl ListMethod {
     pub fn items<'e, 'a>(self, arguments: &'e [Argument<'a>]) -> &'e [Argument<'a>] {
         match self {
             Self::Push | Self::Unshift => arguments,
-            Self::Splice => arguments.get(2..).unwrap_or_default(),
+            Self::Splice | Self::ToSpliced => arguments.get(2..).unwrap_or_default(),
             _ => &[],
         }
     }
@@ -665,12 +722,11 @@ impl ListMethod {
     pub fn callback(self) -> Option<(usize, Results)> {
         Some(match self {
             Self::ForEach => (2, Results::Nothing),
-            Self::Some | Self::Every | Self::Find | Self::FindIndex | Self::Filter => {
-                (2, Results::Condition)
-            }
-            Self::Map => (2, Results::Value),
-            Self::Reduce => (3, Results::Value),
-            Self::Sort => (2, Results::Number),
+            Self::Some | Self::Every | Self::Filter => (2, Results::Condition),
+            _ if self.visits_holes() => (2, Results::Condition),
+            Self::Map | Self::FlatMap => (2, Results::Value),
+            _ if self.is_reduction() => (3, Results::Value),
+            _ if self.is_sort() => (2, Results::Number),
             _ => return None,
         })
     }
@@ -685,19 +741,29 @@ impl ListMethod {
             "concat" => Self::Concat,
             "at" => Self::At,
             "indexOf" => Self::IndexOf,
+            "lastIndexOf" => Self::LastIndexOf,
             "includes" => Self::Includes,
             "slice" => Self::Slice,
             "fill" => Self::Fill,
             "reverse" => Self::Reverse,
+            "flat" => Self::Flat,
+            "with" => Self::With,
+            "toReversed" => Self::ToReversed,
+            "toSorted" => Self::ToSorted,
+            "toSpliced" => Self::ToSpliced,
             "join" => Self::Join,
             "forEach" => Self::ForEach,
             "some" => Self::Some,
             "every" => Self::Every,
             "find" => Self::Find,
             "findIndex" => Self::FindIndex,
+            "findLast" => Self::FindLast,
+            "findLastIndex" => Self::FindLastIndex,
             "map" => Self::Map,
+            "flatMap" => Self::FlatMap,
             "filter" => Self::Filter,
             "reduce" => Self::Reduce,
+            "reduceRight" => Self::ReduceRight,
             "sort" => Self::Sort,
             _ => return None,
         })
@@ -723,7 +789,7 @@ impl<'e, 'a> Callback<'e, 'a> {
         method.callback()?;
         let (function, initial) = match &call.arguments[..] {
             [function] => (function, None),
-            [function, initial] if method == ListMethod::Reduce => {
+            [function, initial] if method.is_reduction() => {
                 (function, Some(initial.as_expression()?))
             }
             _ => return None,
@@ -2540,7 +2606,8 @@ impl<'a> Visit<'a> for Literals<'a> {
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        let is_map = Callback::of(it).is_some_and(|it| it.method == ListMethod::Map);
+        let is_map = Callback::of(it)
+            .is_some_and(|it| matches!(it.method, ListMethod::Map | ListMethod::FlatMap));
         if is_map
             || split_call(it).is_some()
             || match_call(it).is_some_and(|it| it.method != MatchMethod::MatchAll)
@@ -4832,7 +4899,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         let method = ListMethod::named(&member.property.name)?;
         let list = self.list_with(&member.object, &member.property.name)?;
-        if method == ListMethod::Sort && it.arguments.is_empty() && !it.optional {
+        if method.is_sort() && it.arguments.is_empty() && !it.optional {
             return Some((list, method));
         }
         if method.callback().is_some() {
@@ -4853,17 +4920,25 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         let has_right_arguments = match method {
             ListMethod::Push | ListMethod::Unshift => has_right_items,
-            ListMethod::Splice => {
+            ListMethod::Splice | ListMethod::ToSpliced => {
                 has_right_items && !arguments.is_empty() && arguments.iter().all(is_index)
             }
             // It adds `null` and `undefined`.
             ListMethod::Concat => arguments
                 .iter()
                 .all(|it| self.list(it).is_none() || !self.ty(it).null),
-            ListMethod::Pop | ListMethod::Shift | ListMethod::Reverse => arguments.is_empty(),
+            ListMethod::Pop | ListMethod::Shift | ListMethod::Reverse | ListMethod::ToReversed => {
+                arguments.is_empty()
+            }
+            ListMethod::Flat => {
+                let element = self.slot(Slot::Element(list));
+                arguments.is_empty() && (element == Ty::default() || self.flattened(list).is_some())
+            }
+            ListMethod::With => arguments.len() == 2 && is_index(&arguments[0]),
             ListMethod::At => arguments.len() == 1 && arguments.iter().all(is_index),
             ListMethod::Slice => arguments.len() <= 2 && arguments.iter().all(is_index),
-            ListMethod::Fill | ListMethod::IndexOf | ListMethod::Includes => arguments.len() == 1,
+            ListMethod::Fill => arguments.len() == 1,
+            method if method.is_search() => arguments.len() == 1,
             ListMethod::Join => {
                 let is_text = |it: &Expression<'a>| matches!(it, Expression::StringLiteral(it) if it.value.as_str().is_some());
                 let element = self.slot(Slot::Element(list));
@@ -4874,6 +4949,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             _ => false,
         };
         (!it.optional && has_right_arguments).then_some((list, method))
+    }
+
+    /// The kind of the lists that a list holds, if it holds nothing else.
+    fn flattened(&self, list: usize) -> Option<usize> {
+        let element = self.slot(Slot::Element(list));
+        let inner = element
+            .only()
+            .filter(|_| !element.null && !element.undefined);
+        inner.filter(|inner| self.form(*inner) == Form::List)
     }
 
     /// Whether an expression evaluates to a list, or to `null` or `undefined`, or to a generator that
@@ -4897,7 +4981,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     .called_kind(call)
                     .is_some_and(|kind| self.parameter_count(kind) <= most)
         });
+        // Another parameter gets the array.
+        let has_array = function.is_some_and(|it| it.parameters().len() > most);
+        let is_plain = is_plain
+            && (!has_array
+                || named_callbacks::relayed(callback.function, most).is_some()
+                || self.is_own_list(it));
         (is_plain && function.is_some_and(Direct::is_callback)).then_some(callback)
+    }
+
+    /// Whether the object of a call is a list, not an instance that keeps one, as far as is known.
+    fn is_own_list(&self, it: &CallExpression<'a>) -> bool {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return false;
+        };
+        let ty = self.ty(&member.object);
+        ty == Ty::default() || ty.only().is_some_and(|kind| self.form(kind) == Form::List)
     }
 
     /// The list whose element, or the dictionary whose property, a member expression reads or
@@ -5856,14 +5955,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ListMethod::Push
                 | ListMethod::Unshift
                 | ListMethod::IndexOf
-                | ListMethod::FindIndex,
+                | ListMethod::LastIndexOf
+                | ListMethod::FindIndex
+                | ListMethod::FindLastIndex,
             )) => {
                 return Ty::NUMBER;
             }
-            Some((
-                list,
-                ListMethod::Pop | ListMethod::Shift | ListMethod::At | ListMethod::Find,
-            )) => {
+            Some((list, method)) if method.gives_element() => {
                 return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
             }
             Some((_, ListMethod::Includes | ListMethod::Some | ListMethod::Every)) => {
@@ -5871,10 +5969,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Some((_, ListMethod::Join)) => return Ty::STRING,
             Some((_, ListMethod::ForEach)) => return Ty::OTHER,
-            Some((_, ListMethod::Map)) => {
+            Some((list, ListMethod::Flat)) => {
+                return self.flattened(list).map_or(Ty::default(), Ty::instance);
+            }
+            Some((_, ListMethod::Map | ListMethod::FlatMap)) => {
                 return self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance);
             }
-            Some((_, ListMethod::Reduce)) => {
+            Some((_, ListMethod::Reduce | ListMethod::ReduceRight)) => {
                 let function = self.callback(it).map(|it| it.function.node_id());
                 return function.map_or(Ty::OTHER, |function| {
                     self.slot(Slot::Result((self.module, function)))
@@ -6224,17 +6325,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// Goes through an expression whose value something converts to a Boolean, not to branch.
+    fn walk_negated(&mut self, it: &Expression<'a>) {
+        // Which looks whether it is missing, except for a Boolean.
+        if self.ty(it).item_type() != Type::Boolean && !self.reads_union(it) {
+            self.doubt_nullish(it);
+        }
+        self.condition(it);
+    }
+
     fn walk_unary(&mut self, it: &UnaryExpression<'a>) {
         match it.operator {
-            UnaryOperator::LogicalNot => {
-                // Which looks whether it is missing, except for a Boolean.
-                if self.ty(&it.argument).item_type() != Type::Boolean
-                    && !self.reads_union(&it.argument)
-                {
-                    self.doubt_nullish(&it.argument);
-                }
-                self.condition(&it.argument);
-            }
+            UnaryOperator::LogicalNot => self.walk_negated(&it.argument),
             UnaryOperator::Typeof => {
                 if !self.reads_union(it.argument.get_inner_expression()) {
                     self.doubt(&it.argument);
@@ -6627,7 +6729,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Form::Set => key,
                 _ => self.slot(Slot::Element(kind)),
             };
-            self.give(callback.function.node_id(), [value, key, Ty::default()]);
+            self.give(callback.function.node_id(), &[value, key]);
             self.enter_callback(callback.function, ListMethod::ForEach);
             return;
         }
@@ -7077,7 +7179,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.walk_callback(it.node_id.get(), list, callback);
                 return;
             }
-            if method == ListMethod::Sort && self.is_checking {
+            if method.is_sort() && self.is_checking {
                 // Instances have no text to sort by.
                 let element = self.slot(Slot::Element(list));
                 if !element.is_value() {
@@ -7099,11 +7201,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                             if self.ty(argument).undefined {
                                 self.join(Slot::Element(list), Ty::UNDEFINED);
                             }
-                        } else if matches!(method, ListMethod::IndexOf | ListMethod::Includes) {
+                        } else if method.is_search() {
                             self.seek(argument, Slot::Element(list));
                         } else if method.takes_elements()
                             || method == ListMethod::Concat
-                            || method == ListMethod::Splice && index >= first_item
+                            || method == ListMethod::With && index == 1
+                            || index >= first_item
                         {
                             self.flow(argument, Slot::Element(list));
                         } else {
@@ -7204,6 +7307,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if matches!(&member.object, Expression::Identifier(id) if self.symbol(id).is_none()))
     }
 
+    /// The kind of list that a function returns whose results `flatMap` joins.
+    fn flat_result(&self, value: Ty) -> Option<usize> {
+        let is_nullish = value.null || value.undefined;
+        let list = value.only().filter(|_| !is_nullish);
+        list.filter(|list| self.form(*list) == Form::List)
+    }
+
     /// Goes through a function that a method of a list calls.
     fn walk_callback(&mut self, call: NodeId, list: usize, callback: Callback<'_, 'a>) {
         let Callback {
@@ -7212,7 +7322,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let place = (self.module, function.node_id());
         let result = Slot::Result(place);
         let element = self.slot(Slot::Element(list));
-        if method == ListMethod::Reduce {
+        if method.is_reduction() {
             match callback.initial {
                 Some(initial) => self.flow(initial, result),
                 None => self.join(result, element),
@@ -7220,20 +7330,37 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.check_fits(element, result, callback.initial.is_none());
         }
         let given = match method {
-            ListMethod::Sort => [element, element, Ty::default()],
-            ListMethod::Reduce => [self.slot(result), element, Ty::NUMBER],
-            // These don't leave out holes.
-            ListMethod::Find | ListMethod::FindIndex => {
-                [element.join(Ty::UNDEFINED), Ty::NUMBER, Ty::default()]
+            method if method.is_sort() => vec![element, element],
+            method if method.is_reduction() => {
+                vec![self.slot(result), element, Ty::NUMBER, Ty::instance(list)]
             }
-            _ => [element, Ty::NUMBER, Ty::default()],
+            method if method.visits_holes() => {
+                vec![element.join(Ty::UNDEFINED), Ty::NUMBER, Ty::instance(list)]
+            }
+            _ => vec![element, Ty::NUMBER, Ty::instance(list)],
         };
-        self.give(function.node_id(), given);
+        self.give(function.node_id(), &given);
         self.enter_callback(function, method);
+        let value = self.slot(result);
+        if method == ListMethod::FlatMap {
+            match (self.made(call), self.flat_result(value)) {
+                (Some(mapped), Some(list)) => {
+                    self.either(Ty::instance(list), Ty::instance(mapped));
+                    if self.is_checking {
+                        self.check_items(self.kind(mapped));
+                    }
+                }
+                (mapped, _) if self.is_checking => {
+                    self.drop_class(mapped);
+                    self.drop_class(value.class);
+                }
+                _ => {}
+            }
+            return;
+        }
         if method != ListMethod::Map {
             return;
         }
-        let value = self.slot(result);
         if let Some(mapped) = self.made(call) {
             self.widen(Slot::Element(mapped), value);
             let given = match function {
@@ -7257,13 +7384,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Gives the parameters of a function that only a list's or collection's method calls values of
     /// these types.
-    fn give(&mut self, function: NodeId, given: [Ty; 3]) {
+    fn give(&mut self, function: NodeId, given: &[Ty]) {
         let place = (self.module, function);
         if self.is_checking {
             self.callbacks.push(place);
         }
         let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
-        for (parameter, ty) in parameters.iter().zip(given) {
+        for (parameter, ty) in parameters.iter().zip(given.iter().copied()) {
             let variable = (self.module, *parameter);
             let slot = Slot::Variable(variable);
             if self.is_tracked(variable) {
@@ -8082,7 +8209,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let slot = Slot::Variable(variable);
             let index = INDEXES.iter().position(|name| *name == it.name);
             let element = kind.zip(index);
-            let element = element.and_then(|(kind, index)| self.element_of(kind, index));
+            let element = match it.rest {
+                // It is another list of the same kind.
+                Some(_) => kind
+                    .filter(|kind| self.form(*kind) == Form::List)
+                    .map(|kind| (Ty::instance(kind), Slot::Element(kind))),
+                None => element.and_then(|(kind, index)| self.element_of(kind, index)),
+            };
             if let Some((mut value, from)) = element {
                 if it.default.is_some() {
                     value.undefined = false;
@@ -8452,6 +8585,25 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             self.visit_statement(&it.body);
             return;
         }
+        if let Some((object, variables)) = numbered_loop(it)
+            && let name = variables.numbered_method()
+            && let Some(list) = self.list_with(object, name)
+        {
+            self.walk_keeper_of(object, name);
+            let items = [Ty::NUMBER, self.slot(Slot::Element(list))];
+            for (variable, item) in variables.symbols().zip(items) {
+                let Some(symbol) = variable.map(|symbol| (self.module, symbol)) else {
+                    continue;
+                };
+                let slot = Slot::Variable(symbol);
+                if self.is_tracked(symbol) {
+                    self.join(slot, item);
+                }
+                self.check_fits(item, slot, true);
+            }
+            self.visit_statement(&it.body);
+            return;
+        }
         // Arrays with a key and a value.
         if let Some(list) = self.list(&it.right)
             && let Some(variables) = variables
@@ -8521,6 +8673,8 @@ pub struct Taken<'e, 'a> {
     pub name: &'a str,
     pub symbol: SymbolId,
     pub default: Option<&'e Expression<'a>>,
+    /// The index of the first of the elements that `...` gives it, all in an array.
+    pub rest: Option<usize>,
 }
 
 /// What a pattern takes from an object, if that is only properties with fixed names, or elements
@@ -8538,18 +8692,26 @@ pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<
             name,
             symbol: id.symbol_id.get()?,
             default,
+            rest: None,
         })
     };
     let pattern = match pattern {
         BindingPattern::ObjectPattern(pattern) => pattern,
         BindingPattern::ArrayPattern(pattern) => {
-            if pattern.rest.is_some() || pattern.elements.len() > INDEXES.len() {
+            if pattern.elements.len() > INDEXES.len() {
                 return None;
             }
+            let rest = pattern.rest.as_ref().map(|it| {
+                let taken = taken("", &it.argument)?;
+                Some(Taken {
+                    rest: Some(pattern.elements.len()),
+                    ..taken
+                })
+            });
             let elements = INDEXES.into_iter().zip(&pattern.elements);
             let elements =
                 elements.filter_map(|(name, it)| Some(taken(name, it.as_binding_pattern()?)));
-            let all: Option<Vec<_>> = elements.collect();
+            let all: Option<Vec<_>> = elements.chain(rest).collect();
             return all.filter(|all| !all.is_empty());
         }
         _ => return None,
@@ -8600,6 +8762,15 @@ impl LoopVariables {
                 Some(Self::Entry(symbols))
             }
             _ => None,
+        }
+    }
+
+    /// The method of arrays that makes an iterator over the indexes, or with the elements too, for
+    /// these.
+    pub fn numbered_method(self) -> &'static str {
+        match self {
+            Self::Item(_) => "keys",
+            Self::Entry(_) => "entries",
         }
     }
 
