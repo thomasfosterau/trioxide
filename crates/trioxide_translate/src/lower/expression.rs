@@ -1711,6 +1711,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::math::{name}({})", arguments.join(", "))
             }
             MathFunction::List(name) => format!("js::math::{name}(&[{}])", arguments.join(", ")),
+            MathFunction::Random => "js::random()".to_owned(),
         };
         if !code.is_empty() {
             code.push_str(&result);

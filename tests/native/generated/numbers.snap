@@ -146,6 +146,10 @@ fn mix_direct(hash: i64, word: i64) -> js::Completion<i64> {
         ),
     );
 }
+fn roll_direct(sides: i64) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(js::math::floor(js::random() * (sides as f64)));
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -186,5 +190,7 @@ pub fn evaluate() -> js::Completion<()> {
             ],
             "console.log",
         )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(&[js::Value::number(self::roll_direct(1_i64)?)], "console.log")?;
     Ok(())
 }
