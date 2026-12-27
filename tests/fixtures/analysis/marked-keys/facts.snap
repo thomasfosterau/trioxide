@@ -93,17 +93,14 @@ nodes:
 //- marks.ts
 functions:
   <module> (1:1): reads writes allocates throws calls-unknown
-  trioxide$writes (3:20) open: pure
-  trioxide$declared (4:22) open: pure
 nodes:
-  2:1 call `Object.assign(globalThis, { trioxide$...`: unknown
-  2:1 member `Object.assign`: unknown
-  2:1 ref `Object`: unknown
-  2:15 ref `globalThis`: unknown
-  2:27 object `{ trioxide$writes: (_what: string, ke...`: object@proven escape=unknown
-  3:21 bind `_what`: string@declared
-  3:36 bind `key`: unknown
-  3:53 ref `key`: unknown
-  4:23 bind `_type`: string@declared
-  4:38 bind `value`: unknown
-  4:57 ref `value`: unknown
+  3:7 bind `second`: unknown
+  3:16 new `new Function("_", "value", "return va...`: unknown escape=unknown
+  3:20 ref `Function`: unknown
+  4:1 call `Object.assign(globalThis, { trioxide$...`: unknown
+  4:1 member `Object.assign`: unknown
+  4:1 ref `Object`: unknown
+  4:15 ref `globalThis`: unknown
+  4:27 object `{ trioxide$writes: second, trioxide$d...`: object@proven escape=unknown
+  4:46 ref `second`: unknown
+  4:73 ref `second`: unknown
