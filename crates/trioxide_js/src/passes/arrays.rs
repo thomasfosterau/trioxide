@@ -1,10 +1,11 @@
 //! What the speed passes (PLAN §4 passes 6, 7, 9 and 10) share: fresh readable names, the
 //! functions they leave alone, and the proof that a value is a plain array.
 
-use oxc_ast::ast::{Expression, Program, Statement};
+use oxc_ast::ast::{Argument, BindingPattern, Expression, Program, Statement, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
 use oxc_span::Span;
-use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::{scope::ScopeFlags, symbol::SymbolId};
 use rustc_hash::FxHashSet;
 use trioxide_analysis::{AllocKind, Escape, Trust};
 use trioxide_common::NodeRef;
@@ -135,6 +136,69 @@ impl Kept {
             .iter()
             .any(|kept| kept.start <= span.start && span.end <= kept.end)
     }
+}
+
+/// The expressions that list the properties of an object that a variable has: `Object.keys(object)`,
+/// and variables with that. Native code does what goes through those for each property that the
+/// object is known to have, so it needs them as they are.
+pub struct ObjectNames {
+    is_native: bool,
+    variables: FxHashSet<SymbolId>,
+}
+
+impl ObjectNames {
+    /// Why a pass leaves what goes through them.
+    pub const REASON: &'static str =
+        "native code writes this out where it knows the properties of the object";
+
+    pub fn new(program: &Program<'_>, is_native: bool) -> Self {
+        struct Find(FxHashSet<SymbolId>);
+        impl<'a> Visit<'a> for Find {
+            fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+                if let BindingPattern::BindingIdentifier(id) = &it.id
+                    && it.init.as_ref().is_some_and(lists_properties)
+                {
+                    self.0.extend(id.symbol_id.get());
+                }
+                walk::walk_variable_declarator(self, it);
+            }
+        }
+        let mut find = Find(FxHashSet::default());
+        if is_native {
+            find.visit_program(program);
+        }
+        Self {
+            is_native,
+            variables: find.0,
+        }
+    }
+
+    /// Whether this is one, in native code.
+    pub fn has(&self, it: &Expression<'_>, scoping: &Scoping) -> bool {
+        let it = it.get_inner_expression();
+        let is_variable = || {
+            let Expression::Identifier(id) = it else {
+                return false;
+            };
+            let reference = id.reference_id.get();
+            let symbol = reference.and_then(|it| scoping.get_reference(it).symbol_id());
+            symbol.is_some_and(|it| self.variables.contains(&it))
+        };
+        self.is_native && (lists_properties(it) || is_variable())
+    }
+}
+
+/// Whether this is `Object.keys(variable)`.
+fn lists_properties(it: &Expression<'_>) -> bool {
+    let Expression::CallExpression(it) = it.get_inner_expression() else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return false;
+    };
+    let is_keys = member.property.name == "keys"
+        && matches!(&member.object, Expression::Identifier(id) if id.name == "Object");
+    is_keys && matches!(it.arguments.as_slice(), [Argument::Identifier(_)])
 }
 
 /// What is proven about a value the passes treat as a plain array.

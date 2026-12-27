@@ -217,6 +217,9 @@ pub struct Struct {
     /// The names that a literal gives a dictionary, in their order, if they are chosen among the
     /// texts of the program. Others can have been added or deleted.
     pub first_names: Vec<String>,
+    /// The names that the literals give a dictionary, in their order, if they could have made
+    /// objects that always have the same.
+    pub turned: Vec<String>,
 }
 
 /// The number of [`Struct::primitives`] among the kinds, and where that is in the graph.
@@ -255,6 +258,7 @@ impl Struct {
             late: None,
             reassigned: Vec::new(),
             first_names: Vec::new(),
+            turned: Vec::new(),
         }
     }
 
@@ -2727,6 +2731,13 @@ fn find_in<'a>(
         walker.add_writes(&elsewhere);
         walker.boxable = walker.find_boxable();
         walker.solve();
+        let plain = walker.found_plain();
+        if plain != walker.literals.plain {
+            // Values that were taken to be promises until then have made other types unknown.
+            literals.plain = plain;
+            *known = before;
+            continue;
+        }
         let unserved = std::mem::take(&mut walker.unserved);
         let refused = std::mem::take(&mut walker.refused);
         let changes = walker.changes(&before.opened);
@@ -5481,6 +5492,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_fixed: self.is_fixed(root),
             }),
             given: Vec::new(),
+            turned: Vec::new(),
             late: None,
             is_opened: self.opened.contains(&root),
             is_foreign: false,
@@ -5587,6 +5599,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .filter_map(reassigned)
                 .collect(),
             first_names: self.first_names(kind),
+            turned: self.turned_names(kind),
         }
     }
 

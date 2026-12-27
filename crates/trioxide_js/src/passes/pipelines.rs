@@ -77,7 +77,7 @@ use trioxide_types::Type;
 
 use super::{
     Decisions, Position,
-    arrays::{ArrayProof, FunctionNames, Kept, NamesIn, prove_array},
+    arrays::{ArrayProof, FunctionNames, Kept, NamesIn, ObjectNames, prove_array},
     for_of::{length_of, stable_binding, zero},
     track_position,
     util::{Query, is_global_constant, is_global_name, is_inert, never_nullish, weak},
@@ -106,6 +106,7 @@ impl Pass for Pipelines {
             query,
             is_native: self.is_native,
             kept: Kept::new(program, ctx.keep, query),
+            object_names: ObjectNames::new(program, self.is_native),
             names: FunctionNames::new(program),
             position: Position::default(),
             decisions: Decisions::new(self.name()),
@@ -123,6 +124,7 @@ impl Pass for Pipelines {
 struct Visitor<'f> {
     query: Query<'f>,
     is_native: bool,
+    object_names: ObjectNames,
     kept: Kept,
     names: FunctionNames,
     position: Position,
@@ -445,6 +447,13 @@ impl<'a> Visitor<'_> {
             (Form::Statement, Method::ForEach) => {}
             (Form::Statement, _) | (_, Method::ForEach) => return None,
             _ => {}
+        }
+        if matches!(terminal, Method::Some | Method::Every | Method::ForEach)
+            && calls.len() == 1
+            && self.object_names.has(receiver, ctx.scoping())
+        {
+            self.decisions.skipped(span, ObjectNames::REASON);
+            return None;
         }
         let plan = match self.check(&calls, receiver, ctx.scoping()) {
             Ok(plan) => plan,
