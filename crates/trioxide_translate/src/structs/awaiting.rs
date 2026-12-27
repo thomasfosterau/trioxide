@@ -411,7 +411,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Whether instances may have a method `then`, which makes a promise wait for it.
-    fn has_then(&self, class: usize) -> bool {
+    pub(super) fn has_then(&self, class: usize) -> bool {
         let candidates = &self.context.candidates;
         if let Some(candidate) = candidates.get(class) {
             let families = &self.context.families;

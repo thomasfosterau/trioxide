@@ -2,7 +2,7 @@
 
 use std::{fmt, rc::Rc};
 
-use crate::{BigInt, JsString, Object};
+use crate::{BigInt, JsString, Object, name::Name};
 
 /// A language value: one variant per language type.
 ///
@@ -240,17 +240,31 @@ impl<T: Into<Self>> From<Option<T>> for Value {
 
 /// A Symbol value: equal only to itself.
 #[derive(Clone)]
-pub struct Symbol(Rc<Option<JsString>>);
+pub struct Symbol(Rc<SymbolData>);
+
+struct SymbolData {
+    description: Option<JsString>,
+    name: Name,
+}
 
 impl Symbol {
     /// A new symbol.
     pub fn new(description: Option<JsString>) -> Self {
-        Self(Rc::new(description))
+        Self(Rc::new(SymbolData {
+            description,
+            name: Name::default(),
+        }))
     }
 
     /// Its `[[Description]]`.
     pub fn description(&self) -> Option<&JsString> {
-        self.0.as_ref().as_ref()
+        self.0.description.as_ref()
+    }
+
+    /// What is known of it as a name of properties.
+    #[inline]
+    pub(crate) fn name(&self) -> &Name {
+        &self.0.name
     }
 
     /// `SymbolDescriptiveString`.

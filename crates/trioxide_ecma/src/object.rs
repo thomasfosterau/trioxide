@@ -24,7 +24,7 @@ use crate::{
     heap::{self, Header},
     key,
     operations::exact_index,
-    properties::{Layout, Properties, Shape, Slot},
+    properties::{Extended, Layout, Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
     site::{Chain, InstanceSite, Known, Place, Run, Site},
@@ -565,7 +565,6 @@ impl Object {
     }
 
     /// The same for values whose number isn't known when the program is compiled.
-    #[cfg(feature = "interpret")]
     pub(crate) fn with_values(shape: &'static Shape, values: impl Iterator<Item = Value>) -> Self {
         let prototype = intrinsics().object_prototype.clone();
         Self::instance(prototype, shape, values, None)
@@ -1135,34 +1134,47 @@ impl Object {
         if !matches!(source.slots(), Slots::Ordinary) || !matches!(self.slots(), Slots::Ordinary) {
             return false;
         }
-        let copies = {
-            let Some((shape, values)) = source.0.properties.borrow().copied() else {
-                return false;
-            };
-            let is_empty = self.shape_with(0).is_some();
-            let is_whole = is_empty
-                && excluded.is_empty()
-                && shape.entries().iter().all(|(_, it)| *it == Attributes::ALL);
-            if is_whole {
+        if excluded.is_empty() && self.shape_with(0).is_some() {
+            let copy = source.0.properties.borrow().duplicate();
+            if let Some(copy) = copy {
                 if self.strong_count() == 1 {
                     // Nothing else can refer to the literal yet.
                     self.0.header.renew();
                 } else {
-                    for value in &values {
+                    for value in copy.values() {
                         self.will_hold(value);
                     }
                 }
-                *self.0.properties.borrow_mut() = Properties::with_values(shape, values);
+                *self.0.properties.borrow_mut() = copy;
                 return true;
             }
-            let entries = shape.entries().iter().zip(values);
-            entries
-                .filter(|((key, it), _)| it.enumerable && !excluded.contains(key))
-                .map(|((key, _), value)| (key, value))
-                .collect::<Vec<_>>()
+        }
+        // Only where nothing else can refer to the literal yet.
+        let before = if excluded.is_empty() {
+            self.literal_shape()
+        } else {
+            None
         };
-        for (key, value) in copies {
-            self.literal_property(key.clone(), value);
+        if before.is_some() {
+            let mut own = self.0.properties.borrow_mut();
+            let replaced = own.merge(&source.0.properties.borrow());
+            // Freeing the old values can run into this object again.
+            drop(own);
+            if replaced.is_some() {
+                self.0.header.renew();
+                return true;
+            }
+        }
+        let Some((shape, values)) = source.0.properties.borrow().copied() else {
+            return false;
+        };
+        for ((key, attributes), value) in shape.entries().iter().zip(values) {
+            if attributes.enumerable && !excluded.contains(key) {
+                self.literal_property(key.clone(), value);
+            }
+        }
+        if let Some(before) = before {
+            self.0.properties.borrow().remember_merged(before, shape);
         }
         true
     }
@@ -1237,6 +1249,24 @@ impl Object {
         self.define(key, value, Attributes::ALL);
     }
 
+    /// The shape of what an object literal makes, if nothing else refers to it yet.
+    #[inline]
+    pub(crate) fn literal_shape(&self) -> Option<&'static Shape> {
+        if self.strong_count() != 1 {
+            return None;
+        }
+        self.0.properties.borrow().shape()
+    }
+
+    /// Adds properties an object literal declares to an object with a
+    /// [`literal_shape`](Self::literal_shape).
+    #[inline]
+    pub(crate) fn extend_literal<const N: usize>(&self, known: &Extended, mut values: [Value; N]) {
+        // Newer than the values, it can't be what closes a cycle.
+        self.0.header.renew();
+        self.0.properties.borrow_mut().extend(known, &mut values);
+    }
+
     /// Adds a getter an object literal declares, which doesn't use `super`: it doesn't know its
     /// object, with which it would be a cycle.
     pub fn literal_getter(&self, key: &PropertyKey, getter: Object) {
@@ -1295,6 +1325,26 @@ impl Object {
     pub(crate) fn define_on_map(&self, key: &PropertyKey, property: Property) {
         self.will_hold_property(&property);
         self.insert(key, property);
+    }
+
+    /// Gives a function that has no properties yet its first two.
+    pub(crate) fn define_length_and_name(&self, length: impl Into<Value>, name: JsString) {
+        thread_local!(static SHAPE: Cell<Option<&'static Shape>> = const { Cell::new(None) });
+        let (length, name) = (length.into(), Value::from(name));
+        let is_empty = self.shape_with(0).is_some();
+        if is_empty && let Some(shape) = SHAPE.get() {
+            *self.0.properties.borrow_mut() = Properties::with_shape(shape, [length, name]);
+            self.changed();
+            return;
+        }
+        let define = |key, value| {
+            self.define_on_map(&key, Property::data(value, Attributes::CONFIGURABLE));
+        };
+        define(key!("length"), length);
+        define(key!("name"), name);
+        if is_empty {
+            SHAPE.set(self.shape_with(2));
+        }
     }
 
     pub(crate) fn weak_entry(&self, map: u64) -> Option<Value> {
@@ -3328,6 +3378,18 @@ impl Namespace {
     /// that is resolved with the namespace looks for `then`, which must not run the module.
     fn has_ordinary(&self, key: &PropertyKey) -> bool {
         key.is_symbol() || self.deferred.is_some() && *key == key!("then")
+    }
+
+    /// What a read of the property gives, if that needs nothing to run.
+    pub(crate) fn read(&self, key: &PropertyKey) -> Option<Value> {
+        if self.has_ordinary(key) || self.deferred.is_some() {
+            return None;
+        }
+        match self.exports.get(key) {
+            Some(binding) => binding.initialized(),
+            // It inherits from nothing.
+            None => Some(Value::Undefined),
+        }
     }
 
     /// `GetModuleExportsList`.

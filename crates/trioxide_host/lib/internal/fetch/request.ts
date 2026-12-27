@@ -8,7 +8,7 @@ import {
   toDOMString, toUSVString,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
-import { observe_listeners } from 'native:events';
+import { follow_signal, observe_listeners } from 'native:events';
 import { is_token as isToken } from 'native:http';
 import { TransformStream } from 'internal/streams/transform';
 
@@ -129,11 +129,7 @@ export class Request {
     applyOptions(state, options);
     const signal = options.signal === undefined ? other?.ownSignal : options.signal;
     this.#state = state;
-    if (signal != null) {
-      const controller = new AbortController();
-      state.signal = controller.signal;
-      follow(controller, signal);
-    }
+    if (signal != null) state.signal = follow(signal);
 
     const isRestricted = (options.mode ?? (other === undefined ? 'cors' : undefined)) === 'no-cors';
     if (isRestricted && !SIMPLE.includes(state.method)) {
@@ -272,9 +268,7 @@ export class Request {
     if (isUnusable(state.body)) throw new TypeError('unusable');
     const copy: RequestState = copyState(state);
     if (state.body !== null) copy.body = cloneBody(state.body);
-    const controller = new AbortController();
-    follow(controller, state.ownSignal);
-    copy.signal = controller.signal;
+    copy.signal = follow(state.ownSignal);
     return new Request(INTERNAL, { state: copy, guard: headersOf(this.#headers).guard });
   }
 
@@ -366,18 +360,19 @@ function checkedMethod(method) {
   return NORMALIZED.includes(upper) ? upper : method;
 }
 
-/**
- * Aborts a controller once a signal aborts. The signal keeps the controller alive only while
- * something listens to it.
- */
-function follow(controller, signal) {
+const { addEventListener } = EventTarget.prototype;
+
+/** A signal that aborts once another one does, which keeps it alive only while something listens to it. */
+function follow(signal) {
   if (typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function') {
     throw new TypeError("Failed to construct 'Request': member signal is not of type AbortSignal.");
   }
-  if (signal.aborted) {
-    controller.abort(signal.reason);
-    return;
+  if (signal.aborted) return AbortSignal.abort(signal.reason);
+  if (signal.addEventListener === addEventListener) {
+    const own = follow_signal(signal);
+    if (own !== undefined) return own;
   }
+  const controller = new AbortController();
   const own = new WeakRef(controller.signal);
   controllers.set(controller.signal, controller);
   let listened;
@@ -388,6 +383,7 @@ function follow(controller, signal) {
     const followed = listened ?? own.deref();
     if (followed !== undefined) controllers.get(followed).abort(signal.reason);
   }, { once: true });
+  return controller.signal;
 }
 
 const controllers = new WeakMap();

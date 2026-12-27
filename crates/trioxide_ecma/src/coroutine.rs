@@ -22,6 +22,7 @@ use crate::{
     function::too_deep,
     function_result, get_v_at, heap, hooks,
     instance::Links,
+    keeping::{Report, Variable},
     promise::{self, Capability, Handler, Reaction},
     realm::{Entered, Intrinsics, intrinsics},
     site,
@@ -404,6 +405,22 @@ impl Coroutine {
         self.suspend(Suspension::Turn).await
     }
 
+    /// `Yield` in an async generator that only an [`AsyncGeneration`] goes through. The value can't be
+    /// a promise.
+    pub async fn async_yield_into<T>(
+        &self,
+        yields: &Yields<T>,
+        value: T,
+    ) -> StatementCompletion<Value> {
+        self.turn().await;
+        yields.0.set(Some(value));
+        let resumed = self.suspend(Suspension::Yield(Value::Undefined)).await;
+        if let Err(Abrupt::Return(_)) = &resumed {
+            self.turn().await;
+        }
+        resumed
+    }
+
     /// `yield*` of a call of a generator function, whose code runs as part of the generator that
     /// this is of.
     pub fn delegate_to<F>(&self, body: F) -> impl Future<Output = StatementCompletion<Value>>
@@ -727,6 +744,156 @@ impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
                 Err(abrupt)
             }
         }
+    }
+}
+
+/// The code of an async generator that a `for await` goes through and nothing else sees, so that it
+/// needs no object. It suspends together with that of the loop.
+pub struct AsyncGeneration<'c, F> {
+    coroutine: &'c Coroutine,
+    /// Unless it runs.
+    body: Cell<Option<Pin<&'c mut F>>>,
+}
+
+impl<F> fmt::Debug for AsyncGeneration<'_, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AsyncGeneration").finish_non_exhaustive()
+    }
+}
+
+impl<'c, F: Future<Output = StatementCompletion<Value>>> AsyncGeneration<'c, F> {
+    /// One for a `body` that suspends with `coroutine`, which is that of the loop.
+    pub fn new(coroutine: &'c Coroutine, body: Pin<&'c mut F>) -> Self {
+        Self {
+            coroutine,
+            body: Cell::new(Some(body)),
+        }
+    }
+
+    /// The next value, or `None` when it is done.
+    pub fn step_value(&self) -> impl Future<Output = Completion<Option<Value>>> {
+        self.resume(Ok(Value::Undefined), Some)
+    }
+
+    /// The next value of one that [yields into](Coroutine::async_yield_into) `yields`.
+    pub fn step_into<T>(&self, yields: &Yields<T>) -> impl Future<Output = Completion<Option<T>>> {
+        self.resume(Ok(Value::Undefined), |_| yields.0.take())
+    }
+
+    /// Goes on with the body until it yields again or ends, and lets the jobs run that are waiting,
+    /// as awaiting the promise of `next()` does.
+    fn resume<T, G: Fn(Value) -> Option<T>>(
+        &self,
+        with: StatementCompletion<Value>,
+        take: G,
+    ) -> AsyncStep<'_, 'c, F, T, G> {
+        AsyncStep {
+            generation: self,
+            with: Some(with),
+            take,
+            context: CallerContext::new(),
+            ended: None,
+        }
+    }
+
+    /// Ends one iteration whose body completed with `completion`, and closes this if the loop is
+    /// left: `AsyncIteratorClose`.
+    pub async fn close_after_async(
+        &self,
+        _: &Coroutine,
+        completion: StatementCompletion,
+    ) -> StatementCompletion {
+        let Err(abrupt) = completion else {
+            return Ok(());
+        };
+        let closed = self.resume(Err(Abrupt::Return(Value::Undefined)), Some);
+        match (abrupt, closed.await) {
+            (Abrupt::Throw(value), _) => Err(Abrupt::Throw(value)),
+            (_, Err(throw)) => Err(throw.into()),
+            (abrupt, Ok(_)) => Err(abrupt),
+        }
+    }
+}
+
+impl<F: Future<Output = StatementCompletion<Value>>> Report
+    for Variable<'_, AsyncGeneration<'_, F>>
+{
+    fn report(&self, links: &mut Links<'_, '_>) {
+        let Some(mut body) = self.0.body.take() else {
+            return;
+        };
+        let tracer = &self.0.coroutine.0.tracer;
+        let outer = tracer.replace(Some(NonNull::from(links.tracer()).cast()));
+        let polled = body.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        debug_assert!(polled.is_pending(), "a suspended body stays suspended");
+        tracer.set(outer);
+        self.0.body.set(Some(body));
+    }
+}
+
+/// [`AsyncGeneration::resume`].
+struct AsyncStep<'g, 'c, F, T, G> {
+    generation: &'g AsyncGeneration<'c, F>,
+    /// Until it starts.
+    with: Option<StatementCompletion<Value>>,
+    /// What to do with what the body yields.
+    take: G,
+    context: CallerContext,
+    /// Once the body has yielded or ended.
+    ended: Option<Completion<Option<T>>>,
+}
+
+impl<F, T, G> Unpin for AsyncStep<'_, '_, F, T, G> {}
+
+impl<F, T, G> Future for AsyncStep<'_, '_, F, T, G>
+where
+    F: Future<Output = StatementCompletion<Value>>,
+    G: Fn(Value) -> Option<T>,
+{
+    type Output = Completion<Option<T>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let generation = self.generation;
+        let coroutine = generation.coroutine;
+        if coroutine.is_traced() {
+            return Poll::Pending;
+        }
+        if let Some(ended) = self.ended.take() {
+            let _ = coroutine.resumed();
+            return Poll::Ready(ended);
+        }
+        if let Some(with) = self.with.take() {
+            coroutine.0.resume_with(with);
+        }
+        let Some(mut body) = generation.body.take() else {
+            unreachable!("a loop is left once its generator ended");
+        };
+        let polled = match Nested::enter() {
+            Ok(_depth) => body.as_mut().poll(cx),
+            Err(throw) => Poll::Ready(Err(throw.into())),
+        };
+        self.context.find();
+        let ended = match polled {
+            Poll::Ready(ended) => function_result(ended).map(|_| None),
+            Poll::Pending => {
+                generation.body.set(Some(body));
+                let mut suspended_with = coroutine.0.suspended_with.borrow_mut();
+                let Some(Suspension::Yield(value)) = &mut *suspended_with else {
+                    return Poll::Pending;
+                };
+                let value = std::mem::take(value);
+                *suspended_with = None;
+                Ok((self.take)(value))
+            }
+        };
+        self.context.enter();
+        if would_go_on() {
+            skip();
+            return Poll::Ready(ended);
+        }
+        self.ended = Some(ended);
+        coroutine.will_suspend(Suspension::Turn);
+        Poll::Pending
     }
 }
 

@@ -1,4 +1,5 @@
 // What is only made once a program asks for it: the promise of a reader and the signal of a request.
+import { getEventListeners } from 'node:events';
 
 const settled = (promise: Promise<unknown>) => promise.then((value) => `fulfilled ${value}`, (error) => `rejected ${error}`);
 
@@ -71,6 +72,36 @@ async function bodies(): Promise<void> {
   const response = new Response('twice');
   await response.text();
   console.log(response.bodyUsed, await settled(response.text()));
+}
+
+/** The signal of a request follows the one it was made with by a listener. */
+function followers(): void {
+  const log = (name: string) => () => console.log(name);
+  const controller = new AbortController();
+  const { signal } = controller;
+  signal.addEventListener('abort', log('before'));
+  const request = new Request('http://localhost/', { signal });
+  const second = new Request(request);
+  signal.addEventListener('abort', log('after'));
+  console.log(getEventListeners(signal, 'abort').length, getEventListeners(request.signal, 'abort').length);
+  const either = AbortSignal.any([request.signal, new AbortController().signal]);
+  either.addEventListener('abort', log('either'));
+  request.signal.addEventListener('abort', log('request'));
+  second.signal.addEventListener('abort', (event) => console.log('second', event.type, event.target === second.signal));
+  controller.abort('why');
+  console.log(request.signal.reason, second.signal.reason, either.reason, second.clone().signal.reason);
+  console.log(new Request('http://localhost/', { signal }).signal.reason, getEventListeners(signal, 'abort').length);
+
+  const patched = new AbortController();
+  const add = patched.signal.addEventListener;
+  patched.signal.addEventListener = function (this: AbortSignal, ...args: unknown[]) {
+    console.log('adds', args[0]);
+    return Reflect.apply(add, this, args);
+  };
+  const follower = new Request('http://localhost/', { signal: patched.signal });
+  follower.signal.addEventListener('abort', log('patched'));
+  patched.abort();
+  console.log((follower.signal.reason as Error).name, follower.signal.reason === patched.signal.reason);
 }
 
 async function signals(): Promise<void> {
@@ -149,6 +180,7 @@ export async function main(): Promise<void> {
   headers();
   await closing();
   await bodies();
+  followers();
   await signals();
   await copies();
 }

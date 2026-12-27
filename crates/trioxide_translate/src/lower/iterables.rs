@@ -49,8 +49,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Calls the `[Symbol.iterator]` of the struct that `it` gives, if it is one for sure.
-    pub(super) fn implied_generator(&mut self, it: &Expression<'a>) -> Option<Ex> {
+    /// Calls the `[Symbol.iterator]` of the struct that `it` gives, or its `[Symbol.asyncIterator]`,
+    /// if it is one for sure.
+    pub(super) fn implied_generator(&mut self, it: &Expression<'a>, is_async: bool) -> Option<Ex> {
         let analysis = &self.module.analysis;
         if analysis.dispatches.contains_key(&implied_call(it)) {
             return None;
@@ -59,7 +60,7 @@ impl<'a> Lowerer<'_, 'a> {
         if matches!(object.ty, Type::Instance(of) if of.is_nullable) {
             return None;
         }
-        Some(self.implied(it, &object, symbol_name(false))?.value)
+        Some(self.implied(it, &object, symbol_name(is_async))?.value)
     }
 
     /// Lowers an expression that something needs the text of, or else a primitive value.

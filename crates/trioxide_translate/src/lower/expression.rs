@@ -1154,6 +1154,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.bigint_call(it) {
             return call;
         }
+        if let Some(call) = self.date_call(it) {
+            return call;
+        }
         if let Some(call) = self.global_call(it) {
             return call;
         }
@@ -1844,6 +1847,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(new) = self.direct_new(it) {
             return new;
         }
+        if let Some(date) = self.new_date(it) {
+            return date;
+        }
         let source = quote(&self.describe(&it.callee));
         let mut constructor = self.expression(&it.callee);
         self.keep(&mut constructor, &argument_expressions(&it.arguments));
@@ -2001,7 +2007,29 @@ impl<'a> Lowerer<'_, 'a> {
         let object = self.temporary("object");
         let key_name = self.temporary("key");
         let mut code = format!("{{ let {object} = {start};");
+        // Those with known names, which only add to the object, are added together.
+        let (mut keys, mut values) = (String::new(), String::new());
+        let flush = |code: &mut String, keys: &mut String, values: &mut String| {
+            if !keys.is_empty() {
+                let _ = write!(
+                    code,
+                    "js::extend_literal(&{object}, js::literal![{keys}], [{values}]);"
+                );
+                keys.clear();
+                values.clear();
+            }
+        };
         for property in rest {
+            if let ObjectPropertyKind::ObjectProperty(property) = property
+                && let Some(key) = Self::static_key(&property.key)
+                && !is_proto(&property.key, property.shorthand)
+            {
+                let value = self.named(&property.value, &key).owned();
+                let _ = write!(keys, "{key},");
+                let _ = write!(values, "{value},");
+                continue;
+            }
+            flush(&mut code, &mut keys, &mut values);
             let _ = match property {
                 ObjectPropertyKind::SpreadProperty(spread) => {
                     let source = self.expression(&spread.argument).by_ref();
@@ -2014,17 +2042,12 @@ impl<'a> Lowerer<'_, 'a> {
                     write!(code, "js::set_literal_prototype(&{object}, {value})?;")
                 }
                 ObjectPropertyKind::ObjectProperty(property) => {
-                    if let Some(key) = Self::static_key(&property.key) {
-                        let value = self.named(&property.value, &key).owned();
-                        write!(code, "{object}.literal_property({key}, {value});")
-                    } else {
-                        let key = self.key(&property.key);
-                        let value = self.named(&property.value, &key_name).owned();
-                        write!(
-                            code,
-                            "{{ let {key_name} = {key}; let value = {value}; {object}.literal_property({key_name}, value); }}"
-                        )
-                    }
+                    let key = self.key(&property.key);
+                    let value = self.named(&property.value, &key_name).owned();
+                    write!(
+                        code,
+                        "{{ let {key_name} = {key}; let value = {value}; {object}.literal_property({key_name}, value); }}"
+                    )
                 }
                 ObjectPropertyKind::MethodProperty(method) if self.is_plain_method(method) => {
                     let key = self.key(&method.key);
@@ -2069,6 +2092,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             };
         }
+        flush(&mut code, &mut keys, &mut values);
         let _ = write!(code, "js::Value::Object({object}) }}");
         Ex::value(code)
     }
@@ -2811,7 +2835,7 @@ impl<'a> Lowerer<'_, 'a> {
             .argument
             .as_ref()
             .filter(|_| it.delegate && !self.body.is_async);
-        let body = delegated.and_then(|it| self.generating(it, None));
+        let body = delegated.and_then(|it| self.generating(it, false, None));
         if let Some((body, _)) = body {
             return self.resumed(format!("coroutine.delegate_to({body}).await"));
         }
@@ -2821,7 +2845,14 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Ex::undefined(),
             };
             let value = value.represented_as(ty);
-            return self.resumed(format!("coroutine.yield_into(&yields, {value}).await"));
+            let mut resumed = if self.body.is_async {
+                let yielded = format!("coroutine.async_yield_into(&yields, {value})");
+                self.keeping(it.node_id.get(), &yielded)
+            } else {
+                format!("coroutine.yield_into(&yields, {value})")
+            };
+            resumed.push_str(".await");
+            return self.resumed(resumed);
         }
         let value = match &it.argument {
             Some(argument) if it.delegate => self.iterable(argument, self.body.is_async).owned(),

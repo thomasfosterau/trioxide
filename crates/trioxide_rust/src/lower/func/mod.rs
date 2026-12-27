@@ -823,6 +823,7 @@ fn describe_type(ty: &Type) -> String {
         Type::Array(_) | Type::Tuple(_) => "an array".into(),
         Type::TypedArray(kind) => format!("a {}", kind.constructor_name()),
         Type::Object(_) => "an object".into(),
+        Type::BuiltIn(class) => format!("a {}", class.name()),
         Type::Instance(_) => "a class instance".into(),
         Type::Function(..) => "a function".into(),
         Type::Union(members) => {

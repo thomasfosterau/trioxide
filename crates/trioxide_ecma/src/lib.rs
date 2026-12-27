@@ -110,7 +110,9 @@ pub use self::{
         },
         events,
         global::{parse_float, parse_int},
+        iterator::PairIterators,
         json::constants,
+        known_date::Date,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
         regexp::{
@@ -140,9 +142,9 @@ pub use self::{
     context::{async_context, bind_async_context, enter_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct, copy_elements},
     coroutine::{
-        Called, Coroutine, Generation, Yields, async_function_run, async_function_start,
-        async_generator, async_generator_start, generated, generated_as, generator,
-        generator_start,
+        AsyncGeneration, Called, Coroutine, Generation, Yields, async_function_run,
+        async_function_start, async_generator, async_generator_start, generated, generated_as,
+        generator, generator_start,
     },
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
@@ -193,7 +195,7 @@ pub use self::{
         OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, added, array_length,
         is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
     },
-    literal::{Literal, object_literal},
+    literal::{Literal, extend_literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,
