@@ -127,7 +127,7 @@ fn find_direct(
 }
 fn increment_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    let own = self::counter_new()?;
+    let own = self::counter_new();
     (&own)
         .link(
             |it| &it.changed,
@@ -181,18 +181,18 @@ struct Leaf {
     name: ::std::cell::Cell<js::Tag>,
     weight: ::std::cell::Cell<i64>,
 }
-fn leaf_constructor_direct(this: &js::Instance<Leaf>, name: js::Tag) -> js::Completion {
+fn leaf_constructor_direct(this: &js::Instance<Leaf>, name: js::Tag) -> js::Value {
     (this).name.set(name);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
-fn leaf_new_2(argument_0: js::Tag) -> js::Completion<js::Instance<Leaf>> {
+fn leaf_new_2(argument_0: js::Tag) -> js::Instance<Leaf> {
     let this = js::Instance::new(Leaf {
         name: ::std::default::Default::default(),
         weight: ::std::default::Default::default(),
     });
     this.weight.set(1_i64);
-    self::leaf_constructor_direct(&this, argument_0)?;
-    Ok(this)
+    self::leaf_constructor_direct(&this, argument_0);
+    this
 }
 struct Tree {
     header: js::Header,
@@ -210,9 +210,9 @@ impl js::Cyclic for Tree {
         links.link(&self.right);
     }
 }
-fn tree_constructor_direct(this: &js::Instance<Tree>, key: i64) -> js::Completion {
+fn tree_constructor_direct(this: &js::Instance<Tree>, key: i64) -> js::Value {
     (this).key.set(key);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
 fn tree_insert_direct(
     this: &js::Instance<Tree>,
@@ -225,7 +225,7 @@ fn tree_insert_direct(
                 self::tree_insert_direct(this.left.get().reading("insert")?, key)?
             } else {
                 {
-                    let assigned = self::tree_new_2(key)?;
+                    let assigned = self::tree_new_2(key);
                     (this).link(|it| &it.left, js::Nullable::of(assigned.clone()));
                     assigned
                 }
@@ -235,7 +235,7 @@ fn tree_insert_direct(
     {
         let current = (this).right.get();
         if !current.is_object() {
-            let assigned = self::tree_new_2(key)?;
+            let assigned = self::tree_new_2(key);
             (this).link(|it| &it.right, js::Nullable::of(assigned.clone()));
         }
     }
@@ -247,33 +247,30 @@ fn tree_insert_direct(
         },
     );
 }
-fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion<js::Tag> {
-    let _depth = js::Depth::enter()?;
-    return Ok(
-        js::Tag::of_string(
-            &crate::TAGS,
-            &js::OptionalString::from({
-                let left = 'chain1: {
-                    js::OptionalString::from(
-                        ({
-                            let base = this.leaf.get();
-                            if base.is_nullish() {
-                                break 'chain1 js::OptionalString::UNDEFINED;
-                            }
-                            base.known()
-                        })
-                            .name
-                            .get()
-                            .text(&crate::TAGS)
-                            .known_string(),
-                    )
-                };
-                if left.is_undefined() { js::text!("none") } else { left.known_string() }
-            }),
-        ),
+fn tree_label_direct(this: &js::Instance<Tree>) -> js::Tag {
+    return js::Tag::of_string(
+        &crate::TAGS,
+        &js::OptionalString::from({
+            let left = 'chain1: {
+                js::OptionalString::from(
+                    ({
+                        let base = this.leaf.get();
+                        if base.is_nullish() {
+                            break 'chain1 js::OptionalString::UNDEFINED;
+                        }
+                        base.known()
+                    })
+                        .name
+                        .get()
+                        .text(&crate::TAGS)
+                        .known_string(),
+                )
+            };
+            if left.is_undefined() { js::text!("none") } else { left.known_string() }
+        }),
     );
 }
-fn tree_new_2(argument_0: i64) -> js::Completion<js::Instance<Tree>> {
+fn tree_new_2(argument_0: i64) -> js::Instance<Tree> {
     let this = js::Instance::new(Tree {
         header: js::Header::new(),
         key: ::std::default::Default::default(),
@@ -283,22 +280,22 @@ fn tree_new_2(argument_0: i64) -> js::Completion<js::Instance<Tree>> {
     });
     this.start_link(|it| &it.left, js::Nullable::NULL);
     this.start_link(|it| &it.right, js::Nullable::NULL);
-    self::tree_constructor_direct(&this, argument_0)?;
-    Ok(this)
+    self::tree_constructor_direct(&this, argument_0);
+    this
 }
 struct Listed {
     x: ::std::cell::Cell<i64>,
 }
-fn listed_constructor_direct(this: &js::Instance<Listed>, x: i64) -> js::Completion {
+fn listed_constructor_direct(this: &js::Instance<Listed>, x: i64) -> js::Value {
     (this).x.set(x);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
-fn listed_new_2(argument_0: i64) -> js::Completion<js::Instance<Listed>> {
+fn listed_new_2(argument_0: i64) -> js::Instance<Listed> {
     let this = js::Instance::new(Listed {
         x: ::std::default::Default::default(),
     });
-    self::listed_constructor_direct(&this, argument_0)?;
-    Ok(this)
+    self::listed_constructor_direct(&this, argument_0);
+    this
 }
 struct Counter {
     header: js::Header,
@@ -344,7 +341,7 @@ fn counter_later_direct(this: &js::Instance<Counter>) -> js::Completion {
         ),
     );
 }
-fn counter_new() -> js::Completion<js::Instance<Counter>> {
+fn counter_new() -> js::Instance<Counter> {
     let this = js::Instance::new(Counter {
         header: js::Header::new(),
         count: ::std::default::Default::default(),
@@ -352,7 +349,7 @@ fn counter_new() -> js::Completion<js::Instance<Counter>> {
     });
     this.count.set(0_i64);
     this.start_link(|it| &it.changed, js::Nullable::NULL);
-    Ok(this)
+    this
 }
 struct Branch {
     header: js::Header,
@@ -367,34 +364,30 @@ impl js::Cyclic for Branch {
         links.link(&self.branches);
     }
 }
-fn branch_constructor_direct(
-    this: &js::Instance<Branch>,
-    name: js::Tag,
-) -> js::Completion {
+fn branch_constructor_direct(this: &js::Instance<Branch>, name: js::Tag) -> js::Value {
     (this).name.set(name);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
 fn branch_grow_direct(this: &js::Instance<Branch>, name: js::Tag) -> js::Completion {
-    let _depth = js::Depth::enter()?;
-    this.branches.get().known().push(js::Nullable::of(self::branch_new_2(name)?))?;
+    this.branches.get().known().push(js::Nullable::of(self::branch_new_2(name)))?;
     Ok(js::Value::Undefined)
 }
-fn branch_new_2(argument_0: js::Tag) -> js::Completion<js::Instance<Branch>> {
+fn branch_new_2(argument_0: js::Tag) -> js::Instance<Branch> {
     let this = js::Instance::new(Branch {
         header: js::Header::new(),
         name: ::std::default::Default::default(),
         branches: ::std::default::Default::default(),
     });
     this.start_link(|it| &it.branches, js::Nullable::of(self::list_new_2([])));
-    self::branch_constructor_direct(&this, argument_0)?;
-    Ok(this)
+    self::branch_constructor_direct(&this, argument_0);
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
     {
-        let value = js::Nullable::of(self::counter_new()?);
+        let value = js::Nullable::of(self::counter_new());
         COUNTER_2.with(|it| it.set(value));
     }
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
@@ -405,14 +398,14 @@ pub fn evaluate() -> js::Completion<()> {
             ],
             "console.log",
         )?;
-    let root = self::tree_new_2(5_i64)?;
+    let root = self::tree_new_2(5_i64);
     {
         let object = self::tree_insert_direct(&root, 3_i64)?;
         (&object)
             .leaf
             .set(
                 js::Nullable::of(
-                    self::leaf_new_2(const { js::Tag::of(&crate::TAGS, "three") })?,
+                    self::leaf_new_2(const { js::Tag::of(&crate::TAGS, "three") }),
                 ),
             );
     }
@@ -433,7 +426,7 @@ pub fn evaluate() -> js::Completion<()> {
                                         }
                                         base.known()
                                     },
-                                )?
+                                )
                                 .text(&crate::TAGS)
                                 .known_string(),
                         )
@@ -444,7 +437,7 @@ pub fn evaluate() -> js::Completion<()> {
                         .copy(
                             &js::Nullable::of(
                                 self::list_new([
-                                    js::Nullable::of(self::listed_new_2(1_i64)?),
+                                    js::Nullable::of(self::listed_new_2(1_i64)),
                                 ]),
                             ),
                         ),
@@ -453,7 +446,7 @@ pub fn evaluate() -> js::Completion<()> {
             },
             "console.log",
         )?;
-    let trunk = self::branch_new_2(const { js::Tag::of(&crate::TAGS, "trunk") })?;
+    let trunk = self::branch_new_2(const { js::Tag::of(&crate::TAGS, "trunk") });
     self::branch_grow_direct(&trunk, const { js::Tag::of(&crate::TAGS, "left") })?;
     {
         let object = trunk.branches.get().known();
@@ -462,7 +455,7 @@ pub fn evaluate() -> js::Completion<()> {
             .set_at(
                 index,
                 js::Nullable::of(
-                    self::branch_new_2(const { js::Tag::of(&crate::TAGS, "right") })?,
+                    self::branch_new_2(const { js::Tag::of(&crate::TAGS, "right") }),
                 ),
             );
     }

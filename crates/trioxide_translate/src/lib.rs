@@ -33,6 +33,7 @@ mod facts;
 mod features;
 mod forwards;
 mod globals;
+mod infallible;
 mod integers;
 mod intrinsics;
 mod keys;

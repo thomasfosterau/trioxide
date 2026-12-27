@@ -406,7 +406,7 @@ async fn boxed_direct(
                     coroutine
                         .async_yield_into(
                             &yields,
-                            self::box_new_2(js::known_integer(value))?,
+                            self::box_new_2(js::known_integer(value)),
                         ),
                     js::variables![values],
                 )
@@ -439,8 +439,8 @@ async fn pages_direct(
                     .async_yield_items(
                         &yields,
                         self::list_new_3([
-                                js::Nullable::of(self::box_new_2(page)?),
-                                js::Nullable::of(self::box_new_2((page + 1_i64))?),
+                                js::Nullable::of(self::box_new_2(page)),
+                                js::Nullable::of(self::box_new_2((page + 1_i64))),
                             ])
                             .iterate()
                             .map(|item| item.known()),
@@ -664,16 +664,16 @@ fn named_direct(value: i64, names: &js::Instance<List_5>) -> js::Completion {
 struct ClassBox {
     value: ::std::cell::Cell<i64>,
 }
-fn box_constructor_direct(this: &js::Instance<ClassBox>, value: i64) -> js::Completion {
+fn box_constructor_direct(this: &js::Instance<ClassBox>, value: i64) -> js::Value {
     (this).value.set(value);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
-fn box_new_2(argument_0: i64) -> js::Completion<js::Instance<ClassBox>> {
+fn box_new_2(argument_0: i64) -> js::Instance<ClassBox> {
     let this = js::Instance::new(ClassBox {
         value: ::std::default::Default::default(),
     });
-    self::box_constructor_direct(&this, argument_0)?;
-    Ok(this)
+    self::box_constructor_direct(&this, argument_0);
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}

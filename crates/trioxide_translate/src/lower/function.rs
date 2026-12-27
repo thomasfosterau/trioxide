@@ -27,7 +27,6 @@ use crate::{
     declared::untyped_code,
     names::Names,
     scripts,
-    stack::is_leaf,
     statics::function_name,
 };
 
@@ -1378,11 +1377,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.starting_function(id, &name, public, &types, function, suspends);
             return;
         }
-        let depth = if is_leaf(&code) {
-            ""
-        } else {
-            "let _depth = js::Depth::enter()?;"
-        };
+        // `infallible` takes the check away where the function can't run again.
+        let depth = "let _depth = js::Depth::enter()?;";
         let _ = write!(
             self.items,
             "\n{public}fn {name}({}) -> js::Completion{returns} {{ {depth} {code} }}\n",

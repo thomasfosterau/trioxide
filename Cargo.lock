@@ -4597,6 +4597,7 @@ dependencies = [
  "oxc_syntax",
  "oxc_transformer",
  "prettyplease",
+ "proc-macro2",
  "rustc-hash",
  "schemars",
  "serde",
