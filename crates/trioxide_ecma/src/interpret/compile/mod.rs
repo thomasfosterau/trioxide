@@ -16,8 +16,8 @@ use rustc_hash::FxHashMap;
 
 use super::{
     code::{
-        Code, Compiled, Context, HandlerKind, Layout, LayoutKind, Op, Place, Target, Template,
-        VariableKind, index,
+        Access, Code, Compiled, Context, HandlerKind, Layout, LayoutKind, Literal, Op, Place,
+        Target, Template, VariableKind, index,
     },
     declarations::Destination,
     names::{Lexical, Variables},
@@ -41,8 +41,10 @@ pub(super) struct Compiler<'a, 's> {
     source: &'s SourceText,
     ops: Vec<Op>,
     keys: Vec<PropertyKey>,
+    accesses: Vec<Access>,
     key_indices: FxHashMap<PropertyKey, u32>,
     values: Vec<Value>,
+    literals: Vec<Literal>,
     functions: Vec<Compiled>,
     layouts: Vec<Rc<Layout>>,
     regexps: Vec<Rc<RegExp>>,
@@ -182,8 +184,10 @@ impl<'a, 's> Compiler<'a, 's> {
             source,
             ops: Vec::new(),
             keys: Vec::new(),
+            accesses: Vec::new(),
             key_indices: FxHashMap::default(),
             values: Vec::new(),
+            literals: Vec::new(),
             functions: Vec::new(),
             layouts: Vec::new(),
             regexps: Vec::new(),
@@ -240,7 +244,9 @@ impl<'a, 's> Compiler<'a, 's> {
             source: self.source.string(text(self.source, span)),
             ops: self.ops,
             keys: self.keys,
+            accesses: self.accesses,
             values: self.values,
+            literals: self.literals,
             functions: self.functions,
             layouts: self.layouts,
             regexps: self.regexps,
@@ -305,6 +311,24 @@ impl<'a, 's> Compiler<'a, 's> {
         self.key_indices.insert(key.clone(), next);
         self.keys.push(key);
         next
+    }
+
+    /// An access to the property with the key at this index.
+    fn access(&mut self, key: u32) -> u32 {
+        #[expect(clippy::cast_possible_truncation, reason = "as for names")]
+        let next = self.accesses.len() as u32;
+        self.accesses.push(Access::new(key));
+        next
+    }
+
+    fn get_named(&mut self, key: u32) {
+        let access = self.access(key);
+        self.emit(Op::GetNamed(access));
+    }
+
+    fn put_named(&mut self, key: u32) {
+        let access = self.access(key);
+        self.emit(Op::PutNamed(access));
     }
 
     fn name(&mut self, name: &str) -> u32 {

@@ -547,6 +547,13 @@ impl Object {
         }))
     }
 
+    /// The same for values whose number isn't known when the program is compiled.
+    #[cfg(feature = "interpret")]
+    pub(crate) fn with_values(shape: &'static Shape, values: impl Iterator<Item = Value>) -> Self {
+        let prototype = intrinsics().object_prototype.clone();
+        Self::instance(prototype, shape, values, None)
+    }
+
     /// An instance of a class: `values` are its properties', which `shape` names.
     pub(crate) fn instance(
         prototype: Self,

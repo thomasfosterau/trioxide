@@ -42,6 +42,13 @@ impl Scope {
         }
     }
 
+    /// The same, if that only takes looking at a slot.
+    #[inline]
+    fn peek(&self, slot: u16) -> Option<Value> {
+        let is_plain = self.layout.kind == LayoutKind::Slots;
+        is_plain.then(|| self.binding.slot(slot.into()).initialized())?
+    }
+
     /// Assigns a variable that isn't constant.
     pub(super) fn set(&self, slot: u16, value: Value) -> Completion<()> {
         match self.layout.kind {
@@ -203,7 +210,7 @@ impl Machine {
         Self {
             code,
             next: 0,
-            stack: Vec::new(),
+            stack: Vec::with_capacity(16),
             scopes,
             function: None,
             this: Value::Undefined,
@@ -228,12 +235,11 @@ impl Machine {
         let (first, scopes) = captures.split_first().expect("made here");
         let code: Rc<Code> = first.held().expect("made here");
         let scopes = scopes.iter().zip(code.outer.iter());
-        let scopes = scopes
-            .map(|(binding, layout)| Scope {
-                binding: binding.clone(),
-                layout: layout.clone(),
-            })
-            .collect();
+        let mut all = Vec::with_capacity(scopes.len() + 4);
+        all.extend(scopes.map(|(binding, layout)| Scope {
+            binding: binding.clone(),
+            layout: layout.clone(),
+        }));
         let this = if code.is_strict || code.is_arrow || matches!(call.this, Value::Object(_)) {
             call.this.clone()
         } else {
@@ -244,7 +250,7 @@ impl Machine {
             this,
             arguments: call.arguments.into(),
             new_target: call.new_target.cloned(),
-            ..Self::new(code, scopes)
+            ..Self::new(code, all)
         }
     }
 
@@ -384,6 +390,12 @@ impl Machine {
 
     fn top(&self) -> &Value {
         self.stack.last().expect("the compiler balances the stack")
+    }
+
+    fn top_mut(&mut self) -> &mut Value {
+        self.stack
+            .last_mut()
+            .expect("the compiler balances the stack")
     }
 
     fn below(&self, depth: usize) -> &Value {
@@ -552,6 +564,16 @@ impl Machine {
     }
 
     fn call(&mut self, count: u16, source: u32) -> Completion {
+        let first = self.stack.len() - usize::from(count);
+        let (before, arguments) = self.stack.split_at(first);
+        if let [.., this, Value::Object(callee)] = before
+            && callee.is_callable()
+        {
+            // Nothing else uses this stack while the function runs.
+            let result = callee.call(this, arguments);
+            self.stack.truncate(first - 2);
+            return result;
+        }
         let arguments = self.take(count.into());
         self.call_with(&arguments, source)
     }
@@ -617,7 +639,11 @@ impl Machine {
                 }
 
                 Op::GetSlot(place) => {
-                    let value = self.scope(place).get(place.slot)?;
+                    let scope = self.scope(place);
+                    let value = match scope.peek(place.slot) {
+                        Some(value) => value,
+                        None => scope.get(place.slot)?,
+                    };
                     self.stack.push(value);
                 }
                 Op::SetSlot(place) => self.scope(place).set(place.slot, self.top().clone())?,
@@ -815,15 +841,26 @@ impl Machine {
                 }
 
                 Op::GetNamed(key) => {
-                    let object = self.pop();
-                    let value = crate::get_v(&object, &code.keys[key as usize])?;
-                    self.stack.push(value);
+                    let access = &code.accesses[key as usize];
+                    let object = self.top();
+                    let value = match access.site(&code) {
+                        Some(site) => crate::get_v_at(object, site),
+                        None => crate::get_v(object, access.key(&code)),
+                    }?;
+                    *self.top_mut() = value;
                 }
                 Op::PutNamed(key) => {
+                    let access = &code.accesses[key as usize];
                     let value = self.pop();
-                    let object = self.pop();
-                    self.put_value(&object, &code.keys[key as usize], value.clone())?;
-                    self.stack.push(value);
+                    let object = self.top();
+                    match access.site(&code) {
+                        Some(site) if code.is_strict => {
+                            crate::put_value_at(object, site, value.clone())?;
+                        }
+                        Some(site) => sloppy::put_value_at(object, site, value.clone())?,
+                        None => self.put_value(object, access.key(&code), value.clone())?,
+                    }
+                    *self.top_mut() = value;
                 }
                 Op::GetElement => {
                     let key = self.pop();
@@ -1027,10 +1064,16 @@ impl Machine {
                 }
 
                 Op::NewObject => self.stack.push(Object::new().into()),
+                Op::Literal(index) => {
+                    let literal = &code.literals[index as usize];
+                    let first = self.stack.len() - literal.keys.len();
+                    let object = literal.make(self.stack.drain(first..));
+                    self.stack.push(object.into());
+                }
                 Op::DefineNamed(key) => {
                     let value = self.pop();
-                    let key = &code.keys[key as usize];
-                    crate::create_data_property_or_throw(self.object_below(0), key, value)?;
+                    let key = code.keys[key as usize].clone();
+                    self.object_below(0).literal_property(key, value);
                 }
                 Op::DefineElement => {
                     let value = self.pop();
