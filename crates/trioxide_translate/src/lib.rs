@@ -65,6 +65,7 @@ mod strings;
 mod structs;
 mod tail_calls;
 mod target;
+mod unrolled;
 mod with_statements;
 
 use std::{collections::BTreeSet, path::Path};
@@ -443,7 +444,12 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let all: Vec<usize> = (0..graph.0.len()).collect();
     let analyse = |graph: &Graph<'_>, _: &[usize]| reanalyse(&known, graph, &all);
     let settled = guards::settle(&allocator, &mut graph, &analyses, &analyse, &parse);
-    let analyses = settled.unwrap_or(analyses);
+    let mut analyses = settled.unwrap_or(analyses);
+    if let Some(it) = unrolled::settle(&allocator, &mut graph, &analyses, &analyse, &parse) {
+        // What tests ask about has types of its own now.
+        let settled = guards::settle(&allocator, &mut graph, &it, &analyse, &parse);
+        analyses = settled.unwrap_or(it);
+    }
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());
         module.analysis = analysis;

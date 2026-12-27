@@ -244,7 +244,9 @@ impl Copies {
             for (statement, it) in body.iter().enumerate() {
                 let Some(id) = declared(it) else { continue };
                 let name = function_name(&id.name);
-                // `name$key_…` is a copy of it that `named_keys.rs` in `trioxide` makes.
+                // `name$key_…` and `name$list_…` are copies of it that `named_keys.rs` in
+                // `trioxide` makes.
+                let name = name.split_once("$list_").map_or(name, |(name, _)| name);
                 let name = name.split_once("$key_").map_or(name, |(name, _)| name);
                 // Calls may be of copies of it for arrays and for names of properties.
                 let own = name.split_once("$array_").map_or(name, |it| it.0);
