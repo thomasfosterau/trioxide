@@ -3857,6 +3857,7 @@ fn find_structs<'a>(
         modules.push(structs::ModuleContext {
             program: module.program,
             written: &module.said.written,
+            lists: &module.said.lists,
             is_library: module.is_library,
             vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
