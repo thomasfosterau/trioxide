@@ -71,37 +71,54 @@ fn list_new_2<const N: usize>(
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_3 {
-    elements: js::Elements<js::OptionalNumber>,
+    elements: js::Elements<js::Nullable<ClassBox>>,
 }
 impl js::List for List_3 {
-    type Element = js::OptionalNumber;
-    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+    type Element = js::Nullable<ClassBox>;
+    fn holding(elements: js::Elements<js::Nullable<ClassBox>>) -> Self {
         List_3 { elements }
     }
-    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+    fn elements(&self) -> &js::Elements<js::Nullable<ClassBox>> {
         &self.elements
     }
 }
 fn list_new_3<const N: usize>(
-    elements: [js::OptionalNumber; N],
+    elements: [js::Nullable<ClassBox>; N],
 ) -> js::Instance<List_3> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_4 {
-    elements: js::Elements<js::OptionalNumber>,
+    elements: js::Elements<js::OptionalInteger>,
 }
 impl js::List for List_4 {
+    type Element = js::OptionalInteger;
+    fn holding(elements: js::Elements<js::OptionalInteger>) -> Self {
+        List_4 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalInteger> {
+        &self.elements
+    }
+}
+fn list_new_4<const N: usize>(
+    elements: [js::OptionalInteger; N],
+) -> js::Instance<List_4> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_5 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_5 {
     type Element = js::OptionalNumber;
     fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
-        List_4 { elements }
+        List_5 { elements }
     }
     fn elements(&self) -> &js::Elements<js::OptionalNumber> {
         &self.elements
     }
 }
-fn list_new_4<const N: usize>(
+fn list_new_5<const N: usize>(
     elements: [js::OptionalNumber; N],
-) -> js::Instance<List_4> {
+) -> js::Instance<List_5> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 async fn count_direct(
@@ -255,7 +272,7 @@ fn together_direct_start() -> js::Completion {
 }
 async fn halves_direct(
     coroutine: &js::Coroutine,
-    values: &js::Instance<List_4>,
+    values: &js::Instance<List_5>,
 ) -> js::Completion<f64> {
     let all = {
         let tasks = {
@@ -318,7 +335,7 @@ async fn halves_direct(
     };
     return Ok(f64::from(sums.length()));
 }
-fn halves_direct_start(argument_0: &js::Instance<List_4>) -> js::Completion {
+fn halves_direct_start(argument_0: &js::Instance<List_5>) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let argument_0 = argument_0.clone();
     js::async_function_start(move |coroutine| async move {
@@ -357,7 +374,7 @@ fn later_direct_start() -> js::Completion {
 async fn boxed_direct(
     coroutine: &js::Coroutine,
     yields: &js::Yields<js::Instance<ClassBox>>,
-    values: &js::Instance<List_3>,
+    values: &js::Instance<List_4>,
 ) -> js::StatementCompletion<js::Value> {
     {
         let mut iterator = values.clone().iterate();
@@ -380,7 +397,7 @@ async fn boxed_direct(
 fn boxed_direct_each<'c>(
     coroutine: &'c js::Coroutine,
     yields: &'c js::Yields<js::Instance<ClassBox>>,
-    argument_0: &js::Instance<List_3>,
+    argument_0: &js::Instance<List_4>,
 ) -> js::Completion<
     impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>,
 > {
@@ -388,14 +405,59 @@ fn boxed_direct_each<'c>(
     let argument_0 = argument_0.clone();
     Ok(async move { self::boxed_direct(coroutine, yields, &argument_0).await })
 }
+async fn pages_direct(
+    coroutine: &js::Coroutine,
+    yields: &js::Yields<js::Instance<ClassBox>>,
+    count: i64,
+) -> js::StatementCompletion<js::Value> {
+    {
+        let mut page = 0_i64;
+        while page < count {
+            {
+                coroutine
+                    .async_yield_items(
+                        &yields,
+                        self::list_new_3([
+                                js::Nullable::of(self::box_new_2(page)?),
+                                js::Nullable::of(self::box_new_2((page + 1_i64))?),
+                            ])
+                            .iterate()
+                            .map(|item| item.known()),
+                    )
+                    .await?;
+            }
+            page += 1;
+        }
+    }
+    coroutine
+        .async_delegate_to(
+            self::boxed_direct(
+                &coroutine,
+                &yields,
+                &self::list_new_4([js::OptionalInteger::of(count)]),
+            ),
+        )
+        .await?;
+    Ok(js::Value::Undefined)
+}
+fn pages_direct_each<'c>(
+    coroutine: &'c js::Coroutine,
+    yields: &'c js::Yields<js::Instance<ClassBox>>,
+    argument_0: i64,
+) -> js::Completion<
+    impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>,
+> {
+    let _depth = js::Depth::enter()?;
+    Ok(async move { self::pages_direct(coroutine, yields, argument_0).await })
+}
 async fn boxes_direct(coroutine: &js::Coroutine) -> js::Completion<f64> {
     let mut sum = 0_i64;
     {
         let yields_ = js::Yields::<js::Instance<ClassBox>>::default();
         let generator = ::std::pin::pin!(
             self::boxed_direct_each(& coroutine, & yields_, &
-            self::list_new_3([js::OptionalNumber::from(1.0),
-            js::OptionalNumber::from(2.0)])) ?
+            self::list_new_4([js::OptionalInteger::of(1_i64),
+            js::OptionalInteger::of(2_i64)])) ?
         );
         let mut iterator = js::AsyncGeneration::new(&coroutine, generator);
         while let Some(value) = js::keeping(
@@ -411,6 +473,37 @@ async fn boxes_direct(coroutine: &js::Coroutine) -> js::Completion<f64> {
                     async {
                         let box_ = value;
                         sum = js::rounded_integer(sum + box_.value.get());
+                        Ok::<(), js::Abrupt>(())
+                    }
+                        .await,
+                )
+                .await
+            {
+                Ok(()) => {}
+                Err(js::Abrupt::Throw(error)) => return Err(js::Throw::new(error).into()),
+                Err(_) => unreachable!(),
+            }
+        }
+    }
+    {
+        let yields__2 = js::Yields::<js::Instance<ClassBox>>::default();
+        let generator_2 = ::std::pin::pin!(
+            self::pages_direct_each(& coroutine, & yields__2, 2_i64) ?
+        );
+        let mut iterator_2 = js::AsyncGeneration::new(&coroutine, generator_2);
+        while let Some(value_2) = js::keeping(
+                &coroutine,
+                iterator_2.step_into(&yields__2),
+                js::variables![iterator_2],
+            )
+            .await?
+        {
+            match iterator_2
+                .close_after_async(
+                    &coroutine,
+                    async {
+                        let box__2 = value_2;
+                        sum = js::rounded_integer(sum + box__2.value.get());
                         Ok::<(), js::Abrupt>(())
                     }
                         .await,
@@ -528,7 +621,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                 .call(
                                     self::halves_direct(
                                         &coroutine,
-                                        &self::list_new_4([
+                                        &self::list_new_5([
                                             js::OptionalNumber::from(1.0),
                                             js::OptionalNumber::from(2.0),
                                         ]),

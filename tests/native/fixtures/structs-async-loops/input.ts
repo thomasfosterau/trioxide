@@ -20,4 +20,8 @@ export async function main() {
   for await (const t of thens()) console.log(t);
   function* sync() { yield Promise.resolve(new Row(5)); yield new Row(6); }
   for await (const r of sync()) console.log((r as Row).twice);
+  async function* listed(): AsyncGenerator<unknown> { const all = [new Then(5), new Then(6)]; yield* all; }
+  for await (const t of listed()) console.log(t);
+  async function* either(own: boolean) { yield* own ? rows() : [new Row(8)]; }
+  for (const own of [true, false]) for await (const r of either(own)) console.log(r.twice);
 }

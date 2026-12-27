@@ -1,2 +1,5 @@
 loop 0
 loopBody 0
+passing 0
+delegated 0
+listed 0

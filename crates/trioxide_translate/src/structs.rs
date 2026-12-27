@@ -7699,7 +7699,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// If `is_given`, checks that what has type `ty` stays an instance in `slot`.
     fn check_fits(&mut self, ty: Ty, slot: Slot, is_given: bool) {
-        if is_given && self.is_checking && !self.fits(ty, self.slot(slot)) {
+        if is_given {
+            self.check_fits_in(ty, self.slot(slot));
+        }
+    }
+
+    /// The same for something that isn't in a slot but has type `to`.
+    fn check_fits_in(&mut self, ty: Ty, to: Ty) {
+        if self.is_checking && !self.fits(ty, to) {
             if self.kept(ty).is_none() {
                 // It is any value already.
                 self.hand_out(ty);

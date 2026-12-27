@@ -1112,7 +1112,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `for await` over a call of an async generator does the same (`js::AsyncGeneration`). The
   generator's code suspends with the coroutine of the loop, so what it awaits, the loop's function
   awaits. A value it yields is awaited first, so only instances without a `then` go as they are.
-  `yield*` in an async generator still makes the object of what it goes through.
+  `yield* walk(node)` in an async generator runs that code as part of it as well
+  (`js::Coroutine::async_delegate_to`).
+- `yield*` of a list, `Map` or `Set` that is a struct goes through it without an iterator, and what
+  it holds gets to the loop as it is (`yield_items`, `async_yield_items`). In async generators,
+  arrays are gone through without `%AsyncFromSyncIteratorPrototype%`.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
   the class has that and it returns a String, Number or Boolean.
