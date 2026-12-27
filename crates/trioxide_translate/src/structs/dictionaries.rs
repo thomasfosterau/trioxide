@@ -507,14 +507,14 @@ impl<'a> Walker<'_, '_, 'a> {
         self.made(it.node_id.get()).filter(|_| is_known)
     }
 
-    /// The list that `Object.entries(object)` makes for something that only untyped code knows, and
-    /// the kind of its elements.
+    /// The list that `Object.entries(object)` makes for something that is no dictionary, and the kind
+    /// of its elements.
     pub(super) fn entries_list(&self, it: &CallExpression<'a>) -> Option<(usize, usize)> {
         let (object, items) = object_items(it)?;
         let is_known = matches!(items, Items::Entries)
             && !self.context.changes.globals
             && self.is_global_call(it)
-            && self.ty(object) == Ty::OTHER;
+            && self.record(object).is_none();
         let list = self.made(it.node_id.get()).filter(|_| is_known)?;
         let made = self.literals.by_node.get(&(self.module, it.node_id.get()));
         let tuple = self.context.candidates.len() + self.literals.entries.get(made?)?;
@@ -524,6 +524,10 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through such a call.
     pub(super) fn walk_entries_list(&mut self, it: &CallExpression<'a>, tuple: usize) {
         walk::walk_call_expression(self, it);
+        // It may turn out to be a dictionary.
+        if object_items(it).is_none_or(|(object, _)| self.ty(object) == Ty::default()) {
+            return;
+        }
         for (index, ty) in [Ty::STRING, Ty::OTHER].into_iter().enumerate() {
             self.join_element(self.kind(tuple), index, ty);
         }
