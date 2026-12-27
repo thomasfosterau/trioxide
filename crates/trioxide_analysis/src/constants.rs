@@ -20,6 +20,7 @@ use trioxide_common::{MODULE_SOURCE, ModuleId, NodeId, SymbolRef};
 
 use crate::{
     AnalysisOptions,
+    early::{Statements, is_literal},
     facts::{Facts, Trust},
     link::{Links, Target},
     world::{Module, World},
@@ -101,16 +102,6 @@ fn literal(module: &Module<'_>, expression: &Expression<'_>) -> Option<Constant>
     })
 }
 
-fn is_literal(expression: &Expression<'_>) -> bool {
-    matches!(
-        expression.without_parentheses(),
-        Expression::NumericLiteral(_)
-            | Expression::StringLiteral(_)
-            | Expression::BooleanLiteral(_)
-            | Expression::NullLiteral(_)
-    )
-}
-
 /// `const x = <literal>`: every read that doesn't throw (it may be in the temporal dead zone)
 /// sees the literal. A module-level one in an import cycle is left out: another module of the
 /// cycle may call code reading it before it is initialised, which throws, and the analysis
@@ -177,8 +168,8 @@ fn in_cycle(world: &World<'_>) -> Vec<bool> {
 }
 
 /// Enum members whose reads yield their declared values: the enum is declared once at the top
-/// of a module that is in no import cycle, after only code that can't call anything (so no
-/// read runs before the enum object exists). See [`enum_trust`] for how far that holds.
+/// of a module that is in no import cycle, and no code that runs before it can reach a read (see
+/// [`Statements::is_read_later`]). See [`enum_trust`] for how far that holds.
 fn sound_enums(
     world: &World<'_>,
     links: &Links,
@@ -191,8 +182,8 @@ fn sound_enums(
         return;
     }
     let scoping = module.semantic.scoping();
-    let mut inert = true;
-    for statement in &module.program.body {
+    let statements = Statements::new(module);
+    for (index, statement) in module.program.body.iter().enumerate() {
         let declaration = match statement {
             Statement::TSEnumDeclaration(declaration) => Some(&**declaration),
             Statement::ExportDeclaration(export) => match &export.declaration {
@@ -202,9 +193,9 @@ fn sound_enums(
             _ => None,
         };
         if let Some(declaration) = declaration
-            && inert
             && !declaration.declare
             && let Some(symbol) = declaration.id.symbol_id.get()
+            && statements.is_read_later(module, index, symbol)
         {
             let exported = matches!(statement, Statement::ExportDeclaration(_));
             if let Some(trust) = enum_trust(world, links, module, symbol, exported, cycles, options)
@@ -236,7 +227,6 @@ fn sound_enums(
                 }
             }
         }
-        inert &= statement_is_inert(statement);
     }
 }
 
@@ -248,67 +238,6 @@ fn enum_member_symbol(scoping: &Scoping, symbol: SymbolId, name: &str) -> Option
     scoping
         .iter_bindings_in(*scope)
         .find(|&member| scoping.symbol_name(member) == name)
-}
-
-/// Whether running `statement` (at a module's top level) can't call any code.
-fn statement_is_inert(statement: &Statement<'_>) -> bool {
-    match statement {
-        Statement::ImportDeclaration(_)
-        | Statement::FunctionDeclaration(_)
-        | Statement::TSTypeAliasDeclaration(_)
-        | Statement::TSInterfaceDeclaration(_)
-        | Statement::EmptyStatement(_)
-        | Statement::ExportNamedDeclaration(_)
-        | Statement::ExportFromDeclaration(_) => true,
-        Statement::ExportDeclaration(export) => declaration_is_inert(&export.declaration),
-        Statement::TSEnumDeclaration(declaration) => enum_is_inert(declaration),
-        Statement::VariableDeclaration(declaration) => variables_are_inert(declaration),
-        _ => false,
-    }
-}
-
-fn declaration_is_inert(declaration: &Declaration<'_>) -> bool {
-    match declaration {
-        Declaration::FunctionDeclaration(_)
-        | Declaration::TSTypeAliasDeclaration(_)
-        | Declaration::TSInterfaceDeclaration(_) => true,
-        Declaration::TSEnumDeclaration(declaration) => enum_is_inert(declaration),
-        Declaration::VariableDeclaration(declaration) => variables_are_inert(declaration),
-        _ => false,
-    }
-}
-
-fn enum_is_inert(declaration: &oxc_ast::ast::TSEnumDeclaration<'_>) -> bool {
-    declaration.declare
-        || declaration
-            .body
-            .members
-            .iter()
-            .all(|member| member.initializer.as_ref().is_none_or(literal_initializer))
-}
-
-fn variables_are_inert(declaration: &oxc_ast::ast::VariableDeclaration<'_>) -> bool {
-    declaration.declare
-        || (!matches!(
-            declaration.kind,
-            VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
-        ) && declaration.declarations.iter().all(|declarator| {
-            matches!(
-                declarator.id,
-                oxc_ast::ast::BindingPattern::BindingIdentifier(_)
-            ) && declarator.init.as_ref().is_none_or(literal_initializer)
-        }))
-}
-
-fn literal_initializer(expression: &Expression<'_>) -> bool {
-    match expression.without_parentheses() {
-        Expression::UnaryExpression(unary) => {
-            unary.operator == UnaryOperator::UnaryNegation && is_literal(&unary.argument)
-        }
-        Expression::BigIntLiteral(_) => true,
-        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
-        other => is_literal(other),
-    }
 }
 
 /// How far the members of the enum `symbol` of `module` can be relied on, given that it is
