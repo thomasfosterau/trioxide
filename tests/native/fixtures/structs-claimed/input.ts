@@ -114,9 +114,11 @@ function settings(name: string): Record<string, unknown> {
   const made: any = { name };
   made.push = name.length;
   made.text = 1;
+  made.child = new Circle(name);
+  made.mark = { at: name.length };
   const other: any = [];
   other.area = 'none';
-  return { ...made, area: other.area };
+  return { ...made, area: other.area, near: made.child.area() + made.mark.at };
 }
 
 export function main() {

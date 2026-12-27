@@ -8,6 +8,7 @@
 mod borrows;
 mod data_views;
 mod math_names;
+mod only_called;
 mod passed;
 mod ranges;
 mod set_first;
@@ -3226,6 +3227,7 @@ fn find_structs<'a>(
     let mut candidates = Vec::new();
     let mut modules = Vec::new();
     let mut private_names = 0;
+    let mut only_called = only_called::find(drafts);
     for (place, (draft, module)) in drafts.iter().zip(&graph.0).enumerate() {
         let Draft {
             collector,
@@ -3285,6 +3287,7 @@ fn find_structs<'a>(
             scoping: collector.scoping,
             imports,
             tracked: Box::new(tracked(draft)),
+            only_called: std::mem::take(&mut only_called[place]),
             needs_instance: Box::new(|symbol| {
                 let variable = variables.get(&symbol);
                 variable.is_some_and(|it| {

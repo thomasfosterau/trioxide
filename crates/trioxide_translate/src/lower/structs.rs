@@ -1846,6 +1846,10 @@ impl<'a> Lowerer<'_, 'a> {
                     Type::Number | Type::Boolean | Type::String => value,
                     Type::Instance(field) if !field.is_nullable => value,
                     Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
+                    // Always `undefined`, as no object has the property.
+                    _ if matches!(holds, Some(Type::Instance(_))) => {
+                        self.instance_or(&value, default, &key, it.symbol)
+                    }
                     _ => self.with_default(&value, default, &key),
                 };
             }
