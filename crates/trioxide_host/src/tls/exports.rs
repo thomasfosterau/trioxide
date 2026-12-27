@@ -4,7 +4,6 @@ use trioxide_ecma::{self as js, Attributes, Call, Completion, Object, Value};
 
 use super::{
     connect::connect,
-    listener::initialize,
     options::{self, DEFAULT_CIPHERS, SUITES, is_view, show_held, unsupported},
     socket::classes,
 };
@@ -159,18 +158,6 @@ pub fn option_exports(_: &Call<'_>) -> Completion {
     let exports = crate::exports!({
         let exports = Object::new();
         exports.define_functions(&[("held", 1, show_held)]);
-        exports
-    });
-    Ok(exports.into())
-}
-
-/// `internal/tls/server`.
-pub fn server_exports(_: &Call<'_>) -> Completion {
-    let exports = crate::exports!({
-        let exports = Object::new();
-        let server = &classes()?.server.constructor;
-        exports.define_value("Server", server, Attributes::ALL);
-        exports.define_functions(&[("initialize", 2, initialize)]);
         exports
     });
     Ok(exports.into())

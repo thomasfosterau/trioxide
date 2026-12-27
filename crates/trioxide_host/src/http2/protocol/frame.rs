@@ -2,34 +2,34 @@
 
 use super::hpack::Header;
 
-pub(super) const DATA: u8 = 0;
-pub(super) const HEADERS: u8 = 1;
-pub(super) const PRIORITY: u8 = 2;
-pub(super) const RESET: u8 = 3;
-pub(super) const SETTINGS: u8 = 4;
-pub(super) const PUSH_PROMISE: u8 = 5;
-pub(super) const PING: u8 = 6;
-pub(super) const GO_AWAY: u8 = 7;
-pub(super) const WINDOW_UPDATE: u8 = 8;
-pub(super) const CONTINUATION: u8 = 9;
-pub(super) const ALTERNATIVE: u8 = 10;
-pub(super) const ORIGIN: u8 = 12;
+pub(crate) const DATA: u8 = 0;
+pub(crate) const HEADERS: u8 = 1;
+pub(crate) const PRIORITY: u8 = 2;
+pub(crate) const RESET: u8 = 3;
+pub(crate) const SETTINGS: u8 = 4;
+pub(crate) const PUSH_PROMISE: u8 = 5;
+pub(crate) const PING: u8 = 6;
+pub(crate) const GO_AWAY: u8 = 7;
+pub(crate) const WINDOW_UPDATE: u8 = 8;
+pub(crate) const CONTINUATION: u8 = 9;
+pub(crate) const ALTERNATIVE: u8 = 10;
+pub(crate) const ORIGIN: u8 = 12;
 
 /// Flags. An acknowledgement has the bit of the end of a stream.
-pub(super) const ACK: u8 = 1;
-pub(super) const END_STREAM: u8 = 1;
-pub(super) const END_HEADERS: u8 = 4;
-pub(super) const PADDED: u8 = 8;
-pub(super) const HAS_PRIORITY: u8 = 0x20;
+pub(crate) const ACK: u8 = 1;
+pub(crate) const END_STREAM: u8 = 1;
+pub(crate) const END_HEADERS: u8 = 4;
+pub(crate) const PADDED: u8 = 8;
+pub(crate) const HAS_PRIORITY: u8 = 0x20;
 
 /// How long the start of a frame is.
-pub(super) const HEAD: usize = 9;
+pub(crate) const HEAD: usize = 9;
 
 /// The most that this side puts in a frame, whatever the other side allows.
-pub(super) const LONGEST: usize = 16384;
+pub(crate) const LONGEST: usize = 16384;
 
 /// Codes of errors, as they are sent.
-pub(super) mod code {
+pub(crate) mod code {
     pub const NO_ERROR: u32 = 0;
     pub const PROTOCOL: u32 = 1;
     pub const INTERNAL: u32 = 2;
@@ -44,7 +44,7 @@ pub(super) mod code {
 
 /// Why something can't be done. The numbers are nghttp2's, which programs see.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Fault {
+pub(crate) enum Fault {
     Protocol = -505,
     NoStreamId = -509,
     StreamClosed = -510,
@@ -59,6 +59,7 @@ pub(super) enum Fault {
     InvalidHeader = -531,
     InvalidMessage = -532,
     RefusedStream = -533,
+    CallbackFailed = -902,
     BadMagic = -903,
     Flooded = -904,
     TooManyContinuations = -905,
@@ -80,7 +81,7 @@ impl Fault {
 
 /// What a block of headers is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Category {
+pub(crate) enum Category {
     Request = 0,
     Response = 1,
     PushResponse = 2,
@@ -90,7 +91,7 @@ pub(super) enum Category {
 
 /// What comes after headers.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum After {
+pub(crate) enum After {
     /// Nothing: they end the stream.
     End,
     Body,
@@ -100,7 +101,7 @@ pub(super) enum After {
 
 /// A frame that waits to be written. Data doesn't: it is taken from its stream when it is its turn.
 #[derive(Debug)]
-pub(super) enum Frame {
+pub(crate) enum Frame {
     Headers {
         id: u32,
         is_request: bool,
@@ -141,14 +142,14 @@ pub(super) enum Frame {
     Origin(Vec<Vec<u8>>),
 }
 
-pub(super) fn head(out: &mut Vec<u8>, length: usize, kind: u8, flags: u8, id: u32) {
+pub(crate) fn head(out: &mut Vec<u8>, length: usize, kind: u8, flags: u8, id: u32) {
     let length = u32::try_from(length).expect("no frame is that long");
     out.extend_from_slice(&length.to_be_bytes()[1..]);
     out.extend_from_slice(&[kind, flags]);
     out.extend_from_slice(&id.to_be_bytes());
 }
 
-pub(super) fn write_settings(settings: &[(u16, u32)], out: &mut Vec<u8>) {
+pub(crate) fn write_settings(settings: &[(u16, u32)], out: &mut Vec<u8>) {
     for (id, value) in settings {
         out.extend_from_slice(&id.to_be_bytes());
         out.extend_from_slice(&value.to_be_bytes());

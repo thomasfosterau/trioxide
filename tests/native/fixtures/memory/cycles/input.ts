@@ -110,6 +110,21 @@ const cycles: Record<string, () => object> = {
     countdown(3);
     return countdown;
   },
+  'function given to others'() {
+    const listeners: unknown[] = [];
+    const cancel: any = () => listeners.splice(listeners.indexOf(cancel), 1);
+    listeners.push(cancel);
+    cancel();
+    return cancel;
+  },
+  'function that waits for itself'() {
+    const next: any = async () => {
+      await new Promise(() => {});
+      return next;
+    };
+    next();
+    return next;
+  },
   map() {
     const map = new Map<string, object>();
     map.set('self', map);
