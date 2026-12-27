@@ -1454,6 +1454,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
   A function that is declared to return such instances says so in a directive
   (`"trioxide:returns Cache"`), which the JS passes keep and otherwise ignore.
+  So does one that is declared to return a Number, String or Boolean
+  (`"trioxide:returns *s"`), and what it returns is checked where nothing proves the type. The
+  program doubts a result that it compares with `null` or takes the `typeof` of.
   The declared type of a constructor parameter that is a field too (`private size: number`) is in a
   directive as well (`"trioxide:property …"`), since renaming the parameter would rename the field.
   `trioxide_translate` renames it once the field has its own declaration.
@@ -1476,7 +1479,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   a request that follows no other are only made once a program asks for them.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
-  that the map's place for its name has in the original file, if a trusted variable is declared
+  that the map's place for its name has in the original file, if a trusted variable or function is declared
   there and has the same name, or one like `name$1`. JavaScript files need types in comments
   (`@param {string}`); those in which TypeScript finds a value of another type than declared, or a
   `null`, aren't trusted, as nothing says that their authors use strict types. Files that a

@@ -8,7 +8,9 @@
 //! left out. The names of variables end in one of the first three after [`TYPE`], or in one of
 //! [`TYPED_ARRAYS`], or in `k_` and the name of a class. Those of private fields can end in the last.
 //! Directives say it for other fields, see [`typed_fields`], and for what a function returns, see
-//! [`instance_result`].
+//! [`instance_result`] and [`primitive_result`].
+
+use std::borrow::Cow;
 
 use oxc_allocator::Allocator;
 use oxc_ast::{
@@ -63,10 +65,29 @@ pub fn instance_result(class: &str) -> String {
     format!("\"{RESULT}{class}\";")
 }
 
-/// The class whose instances a function with these directives is declared to return.
-pub fn declared_result(directives: &[Directive<'_>]) -> Option<String> {
+/// The directive for a function that is declared to return what `letter` stands for or `undefined`.
+pub fn primitive_result(letter: char) -> String {
+    // No class is called that.
+    format!("\"{RESULT}*{letter}\";")
+}
+
+/// What a function is declared to return.
+#[derive(Debug, Clone)]
+pub enum DeclaredResult {
+    /// Instances of the class with this name, `null` or `undefined`.
+    Instance(String),
+    /// Such values or `undefined`.
+    Primitive(Primitive),
+}
+
+/// What a function with these directives is declared to return.
+pub fn declared_result(directives: &[Directive<'_>]) -> Option<DeclaredResult> {
     let mut texts = directives.iter().map(|it| it.directive.as_str());
-    texts.find_map(|it| it.strip_prefix(RESULT).map(str::to_owned))
+    let result = texts.find_map(|it| it.strip_prefix(RESULT))?;
+    match result.strip_prefix('*') {
+        Some(letter) => primitive_of(letter.chars().next()?).map(DeclaredResult::Primitive),
+        None => Some(DeclaredResult::Instance(result.to_owned())),
+    }
 }
 
 /// The directive of a method that is declared to be called on anything.
@@ -178,6 +199,26 @@ impl<'a> VisitMut<'a> for PropertyNamer<'a> {
     }
 }
 
+/// Code without the types that names and directives have.
+pub fn untyped_code(code: &str) -> Cow<'_, str> {
+    let is_directive = |line: &str| {
+        let texts = [RESULT, ANY_RECEIVER, PROPERTY, FIELDS];
+        let line = line.trim_start().strip_prefix('"');
+        line.is_some_and(|line| texts.iter().any(|it| line.starts_with(it)))
+    };
+    if !code.contains(TYPE) && !code.lines().any(is_directive) {
+        return Cow::Borrowed(code);
+    }
+    let mut out = String::with_capacity(code.len());
+    for line in code.split_inclusive('\n').filter(|it| !is_directive(it)) {
+        let mut parts = line.split(TYPE);
+        out.extend(parts.next());
+        let is_part = |it: char| it.is_alphanumeric() || matches!(it, '_' | '$');
+        out.extend(parts.map(|it| it.trim_start_matches(is_part)));
+    }
+    Cow::Owned(out)
+}
+
 /// A variable's name without its type.
 pub fn untyped_name(name: &str) -> &str {
     name.split_once(TYPE).map_or(name, |(name, _)| name)
@@ -186,7 +227,11 @@ pub fn untyped_name(name: &str) -> &str {
 /// What a variable is declared to be, if it isn't `undefined`. Passes number the names of
 /// variables that they copy, and derive names for others from them in different ways.
 pub fn declared_primitive(name: &str) -> Option<Primitive> {
-    match declared_letter(name)? {
+    primitive_of(declared_letter(name)?)
+}
+
+fn primitive_of(letter: char) -> Option<Primitive> {
+    match letter {
         'n' => Some(Primitive::Number),
         's' => Some(Primitive::String),
         'b' => Some(Primitive::Boolean),

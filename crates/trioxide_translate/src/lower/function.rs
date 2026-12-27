@@ -24,6 +24,7 @@ use crate::{
     arguments,
     bound_methods::bound_name,
     class_variables::had_no_dead_zone,
+    declared::untyped_code,
     names::Names,
     scripts,
     stack::is_leaf,
@@ -126,8 +127,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if !self.module.keeps_source || span.is_empty() {
             return function;
         }
-        let text = span.source_text(self.module.source);
-        if let Some(text) = self.module.texts.get(text) {
+        let printed = span.source_text(self.module.source);
+        let text = untyped_code(printed);
+        if let Some(text) = self.module.texts.get(&*text) {
+            return format!("js::with_source({function}, {text:?})");
+        }
+        if *text != *printed {
             return format!("js::with_source({function}, {text:?})");
         }
         format!(

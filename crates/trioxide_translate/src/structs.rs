@@ -102,8 +102,8 @@ use crate::{
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
     declared::{
-        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_fields,
-        declared_primitive, has_any_receiver, json_parse, untyped_name,
+        Declared, DeclaredPrimitive, DeclaredResult, DeclaredShape, declared_class,
+        declared_fields, declared_primitive, has_any_receiver, json_parse, untyped_name,
     },
     globals::Pattern,
     integers::Range,
@@ -1391,6 +1391,16 @@ impl Ty {
             others,
             ..Self::OTHER
         }
+    }
+
+    /// What a variable that is declared to be of a primitive type can hold.
+    fn declared(it: Primitive) -> Self {
+        let ty = match it {
+            Primitive::Number => Self::NUMBER,
+            Primitive::Boolean => Self::BOOLEAN,
+            Primitive::String => Self::STRING,
+        };
+        ty.join(Self::UNDEFINED)
     }
 
     /// Any value of the primitive types in it.
@@ -5124,9 +5134,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             Slot::Result(place) => {
-                let declared = self.direct(place).and_then(|it| it.declared.as_deref());
-                let class = declared.and_then(|name| self.class_named(place.0, name));
-                return class.map_or(ty, nullable);
+                return match self.direct(place).and_then(|it| it.declared.as_ref()) {
+                    Some(DeclaredResult::Instance(name)) => {
+                        self.class_named(place.0, name).map_or(ty, nullable)
+                    }
+                    Some(DeclaredResult::Primitive(declared)) if ty.class.is_none() => {
+                        Ty::declared(*declared)
+                    }
+                    _ => ty,
+                };
             }
             _ => return ty,
         };
@@ -5136,13 +5152,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if ty.class.is_some() {
             return ty;
         }
-        let declared = match declared_primitive(name) {
-            Some(Primitive::Number) => Ty::NUMBER,
-            Some(Primitive::Boolean) => Ty::BOOLEAN,
-            Some(Primitive::String) => Ty::STRING,
-            None => return ty,
-        };
-        declared.join(Ty::UNDEFINED)
+        declared_primitive(name).map_or(ty, Ty::declared)
     }
 
     /// The name with its type of a field, and a module that declares it, if every class of the
