@@ -562,14 +562,14 @@ impl<'a> Walker<'_, '_, 'a> {
                 self.finish_tuple(self.kind(tuple), 2);
             }
             self.check_items(self.kind(list));
-            self.listed.push((self.module, node, kind));
+            self.listed_fields.push((self.module, node, kind));
         }
     }
 
     /// Has calls take any object if not all of the kind that they list have the same properties, in
     /// the same order.
     pub(super) fn check_listed(&mut self) {
-        for (module, node, kind) in std::mem::take(&mut self.listed) {
+        for (module, node, kind) in std::mem::take(&mut self.listed_fields) {
             let kind = self.kind(kind);
             let lacks = |name: &usize| self.slot(Slot::Lacks(kind, *name)) != Ty::default();
             let names = self.names(kind).unwrap_or_default();
