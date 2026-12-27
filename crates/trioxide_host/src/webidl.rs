@@ -231,7 +231,7 @@ pub(crate) fn for_each(
         return Err(js::type_error(&message));
     }
     let this = match call.borrowed(1) {
-        Value::Undefined => js::host_global(),
+        Value::Undefined => js::Realm::current().global(),
         this => this.clone(),
     };
     let mut index = 0;

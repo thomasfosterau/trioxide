@@ -38,7 +38,7 @@ Also useful:
   standard streams, in a terminal too, in `tests/native/stdio`. Those that start
   modules of their own as processes are in `tests/native/processes`. CommonJS files, JSON and packages are in
   `tests/native/commonjs`. The runtime's sources are embedded in the CLI, so rebuild
-  it after changing `trioxide_ecma` or `trioxide_host` (Node's modules, in JavaScript), and list
+  it after changing `trioxide_ecma` or `trioxide_host` (Node's modules), and list
   new files in `trioxide_native/src/build.rs`.
 - `trioxide native --environment web|workers|ecmascript` leaves out Node's globals and modules
   (`environment` in `trioxide.json` also takes changes by name). A new global that isn't the

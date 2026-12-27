@@ -275,6 +275,12 @@ pub mod test_timers;
 pub mod timers;
 #[cfg(feature = "tls")]
 pub mod tls;
+#[cfg(feature = "tls_certificates")]
+pub use tls::certificates as tls_certificates;
+#[cfg(feature = "tls_passphrase")]
+pub use tls::passphrase as tls_passphrase;
+#[cfg(feature = "tls_pfx")]
+pub use tls::pfx as tls_pfx;
 #[cfg(feature = "trace_events")]
 pub mod trace_events;
 #[cfg(feature = "tty")]

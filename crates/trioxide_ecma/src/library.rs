@@ -24,6 +24,8 @@ pub enum ErrorKind {
     Error,
     /// `RangeError`.
     Range,
+    /// `SyntaxError`.
+    Syntax,
     /// `TypeError`.
     Type,
     /// `URIError`.
@@ -36,6 +38,7 @@ pub fn error_object(kind: ErrorKind, message: &str) -> Object {
     let prototype = match kind {
         ErrorKind::Error => &realm.error_prototype,
         ErrorKind::Range => &realm.range_error_prototype,
+        ErrorKind::Syntax => &realm.syntax_error_prototype,
         ErrorKind::Type => &realm.type_error_prototype,
         ErrorKind::Uri => &realm.uri_error_prototype,
     };
