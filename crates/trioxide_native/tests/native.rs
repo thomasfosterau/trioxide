@@ -127,7 +127,7 @@ fn translated_programs() {
 fn untyped_servers() {
     let dir = repo().join("tests/native/unsupported");
     let program = compile(&dir.join("server.ts")).unwrap();
-    assert_eq!(program.host, ["errors", "http1", "timers", "url"]);
+    assert_eq!(program.host, ["http1", "timers", "url"]);
     diagnostics(&dir, program.untyped_because);
 }
 
