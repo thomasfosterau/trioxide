@@ -180,6 +180,17 @@ fn exports_read_from_namespaces() {
     }
 }
 
+/// Objects with a text are copied for each place that has them, unless a list moves them about. No
+/// output shows which are.
+#[test]
+fn objects_moved_in_lists() {
+    let dir = repo().join("tests/native/fixtures/structs-moved-in-lists");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    let has = |kind: &str| text.contains(&format!("js::Elements<js::Nullable{kind}<"));
+    assert!(has(""), "tasks are counted: {text}");
+    assert!(has("Small"), "tokens are copied: {text}");
+}
+
 /// A list keeps its type if the classes of what it holds are no structs in the end, which no output
 /// shows.
 #[test]
