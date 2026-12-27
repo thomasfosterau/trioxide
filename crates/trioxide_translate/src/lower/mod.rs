@@ -752,6 +752,10 @@ impl Ex {
                 _ => format!("{}.known_text().clone()", self.operand()),
             },
             (Type::Instance(ty), _) => self.as_instance(ty),
+            // One of them has no instances.
+            (Type::Mixed(to), Type::Mixed(from)) if to != from => {
+                format!("{}.recast()", self.as_mixed())
+            }
             (Type::Mixed(_), _) => self.as_mixed(),
             (Type::BuiltIn(from), Type::BuiltIn(to)) if from == to => match self.kind {
                 Kind::Owned => self.code.clone(),
@@ -1256,7 +1260,10 @@ pub fn program(
     }
     if let Some(module) = graph.0.first() {
         for it in module.analysis.structs.all.iter() {
-            let items = &mut own_names[it.module].0;
+            // What the runtime declares needs no names here.
+            let mut none = crate::names::Names::default();
+            let items = own_names.get_mut(it.module);
+            let items = items.map_or(&mut none, |(items, _)| items);
             let mut found = structs::StructNames::new(it, items);
             if it.is_family() {
                 for class in &it.classes {
