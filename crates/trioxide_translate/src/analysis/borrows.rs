@@ -8,7 +8,9 @@
 //! elements of a kind of list.
 //!
 //! What a function does also says whether a loop that calls it can still know where the elements of
-//! a typed array are.
+//! a typed array or a list are.
+
+use std::sync::Arc;
 
 use oxc_ast::{
     AstKind,
@@ -84,6 +86,23 @@ struct Source<'r, 'a> {
     ends: Vec<NodeId>,
 }
 
+/// What each function of the program can change.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// The number of the first field of each struct.
+    first: Vec<usize>,
+    of_functions: Vec<Places>,
+}
+
+impl Changes {
+    /// Whether one of these functions can change a field of a kind of struct, or the elements of a
+    /// kind of list, which count as its first field.
+    pub fn have(&self, functions: &[usize], of: StructId, field: usize) -> bool {
+        let place = self.first[of.0] + field;
+        functions.iter().any(|it| self.of_functions[*it].has(place))
+    }
+}
+
 /// What is known of the program.
 struct Program {
     /// The number of the first field of each struct.
@@ -119,7 +138,8 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
         .map(|(analysis, parts)| Source::new(analysis, parts))
         .collect();
     let have_uses = sources.iter().any(Source::has_uses);
-    if !have_uses && !analyses.iter().any(Analysis::has_buffers) {
+    let have_lists = || first.structs.all.iter().any(|it| it.form == Form::List);
+    if !have_uses && !have_lists() && !analyses.iter().any(Analysis::has_buffers) {
         return;
     }
     let mut program = Program::new(&sources);
@@ -143,9 +163,14 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
             (uses.find(), quiet)
         })
         .collect();
+    let changes = Arc::new(Changes {
+        first: program.first,
+        of_functions: program.changes,
+    });
     for (analysis, (unchanged, quiet)) in analyses.iter_mut().zip(found) {
         analysis.unchanged = unchanged;
         analysis.quiet = quiet;
+        analysis.function_changes = Arc::clone(&changes);
     }
 }
 
@@ -661,18 +686,26 @@ impl Program {
         }
     }
 
-    /// The calls in a module of nothing but quiet functions.
-    fn quiet(&self, source: &Source<'_, '_>, effects: &Effects) -> FxHashSet<NodeId> {
+    /// The calls in a module of nothing but quiet functions, and the numbers of those.
+    fn quiet(&self, source: &Source<'_, '_>, effects: &Effects) -> FxHashMap<NodeId, Vec<usize>> {
         let of_node = effects.chunk_by(|(node, _), (other, _)| node == other);
-        let quiet = of_node.filter(|effects| {
-            let is_call = matches!(source.nodes.kind(effects[0].0), AstKind::CallExpression(_));
-            is_call
-                && effects.iter().all(|(_, effect)| match effect {
-                    Effect::Call(functions) => functions.iter().all(|it| self.is_quiet[*it]),
-                    _ => false,
-                })
+        let quiet = of_node.filter_map(|effects| {
+            let node = effects[0].0;
+            if !matches!(source.nodes.kind(node), AstKind::CallExpression(_)) {
+                return None;
+            }
+            let mut called = Vec::new();
+            for (_, effect) in effects {
+                match effect {
+                    Effect::Call(functions) if functions.iter().all(|it| self.is_quiet[*it]) => {
+                        called.extend(functions);
+                    }
+                    _ => return None,
+                }
+            }
+            Some((node, called))
         });
-        quiet.map(|it| it[0].0).collect()
+        quiet.collect()
     }
 
     /// Whether something in `region` can change the place.
