@@ -1709,9 +1709,16 @@ impl Cx<'_, '_, '_> {
         self.an.escape(&value.pts, level);
     }
 
-    /// Leaves the unit with `value`. Code that trioxide doesn't see gets it from an open one.
+    /// Leaves the unit with `value`. Code that trioxide doesn't see gets it from an open one. What
+    /// goes through a promise or a generator is unknown to those that get it there, and promises
+    /// call its `then`.
     pub fn returns(&mut self, value: &Val) {
-        let level = if self.an.is_open(self.unit) {
+        let is_wrapped = self.unit.is_async_or_generator();
+        if is_wrapped {
+            let (proven, declared) = (value.is_primitive(false), value.is_primitive(true));
+            self.effect(EffectKind::CallsUnknown, proven, declared);
+        }
+        let level = if is_wrapped || self.an.is_open(self.unit) {
             Escape::Unknown
         } else {
             Escape::Known

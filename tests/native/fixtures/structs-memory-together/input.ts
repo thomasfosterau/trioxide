@@ -58,6 +58,16 @@ async function typedList(held: object) {
   return [all[0].held, held];
 }
 
+async function arrows(held: object) {
+  const all = await Promise.all(
+    [1, 2].map(async () => {
+      await new Promise(() => {});
+      return new Held(held);
+    }),
+  );
+  return [all[0].held, held];
+}
+
 /** What goes on later must still have all of its variables. */
 async function goesOn(index: number) {
   let go = (_: unknown) => {};
@@ -86,6 +96,7 @@ export async function main() {
     ['one', one],
     ['typed', typed],
     ['typed list', typedList],
+    ['arrows', arrows],
   ];
   for (const [name, start] of starts) {
     const refs: WeakRef<object>[] = [];

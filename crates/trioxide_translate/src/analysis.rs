@@ -757,7 +757,8 @@ pub(crate) struct Collector<'s, 'a> {
     awaited: FxHashMap<NodeId, FrameId>,
     /// See [`Analysis::together`].
     together: FxHashSet<NodeId>,
-    /// Each `await Promise.all(list.map((it) => f(it)))` there, with its two inner calls.
+    /// Each `await Promise.all(list.map((it) => f(it)))` there, with `list.map(…)` and what makes
+    /// the promises.
     mapped: Vec<[NodeId; 3]>,
     generating: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
@@ -1900,11 +1901,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         if let Some(all) = structs::MappedAll::of(it)
             && self.symbol(all.promise).is_none()
         {
-            let nodes = [
-                it.node_id.get(),
-                all.map.node_id.get(),
-                all.call.node_id.get(),
-            ];
+            let nodes = [it.node_id.get(), all.map.node_id.get(), all.maker.node_id()];
             self.together.extend(nodes);
             self.mapped.push(nodes);
         }
@@ -2190,27 +2187,14 @@ impl<'a> Collector<'_, 'a> {
         }
     }
 
-    /// Has the calls in those that aren't in `known` make promises. Returns whether there were any.
-    fn drop_mapped(&mut self, known: &FxHashSet<NodeId>) -> bool {
-        let count = self.mapped.len();
-        let together = &mut self.together;
-        self.mapped.retain(|nodes| {
-            let is_kept = known.contains(&nodes[0]);
-            if !is_kept {
-                together.retain(|it| !nodes.contains(it));
-            }
-            is_kept
-        });
-        self.mapped.len() != count
-    }
-
     /// Notes a function that could be a closure, if it is passed to a method of a list.
     fn may_be_callback(&mut self, call: NodeId, callback: Callback<'_, 'a>) {
         let Callback {
             method, function, ..
         } = callback;
         let id = function.node_id();
-        let Some((params, body)) = self.code_of(function, false) else {
+        let is_async = self.together.contains(&id);
+        let Some((params, body)) = self.code_of(function, is_async) else {
             return;
         };
         let most = method.callback().map_or(0, |(count, _)| count);
@@ -2221,8 +2205,14 @@ impl<'a> Collector<'_, 'a> {
         let Some((frame, direct)) = self.describe(id, params, body) else {
             return;
         };
+        let uses_arguments =
+            self.frames[frame.0].uses_argument_count || self.frames[frame.0].reads_arguments;
+        if is_async && uses_arguments {
+            return;
+        }
         let direct = Direct {
             callback: Some((method, call)),
+            is_async,
             ..direct
         };
         self.callbacks.insert(id, (frame, direct));
@@ -2400,6 +2390,7 @@ pub fn analyse(
             if changes.promises {
                 collector.together.clear();
                 collector.mapped.clear();
+                collector.callbacks.retain(|_, (_, it)| !it.is_async);
             }
             Draft::new(collector, links, known)
         })
@@ -2434,7 +2425,7 @@ pub fn analyse(
         let mut is_done = true;
         for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
             is_done &= !draft.drop_callbacks(&structs.callbacks);
-            is_done &= !draft.collector.drop_mapped(&structs.mapped);
+            is_done &= !draft.drop_mapped(&structs.mapped);
         }
         if is_done {
             break (structs, found);
@@ -2679,7 +2670,10 @@ impl<'s, 'a> Draft<'s, 'a> {
             .copied()
             .collect();
         for (function, (frame, direct)) in std::mem::take(&mut collector.callbacks) {
-            if !has_variables.contains(&frame) {
+            if direct.is_async {
+                // It goes on later, so it is a function of its own.
+                self.direct.insert(function, direct);
+            } else if !has_variables.contains(&frame) {
                 collector.frames[frame.0].is_inlined = true;
                 self.direct.insert(function, direct);
             }
@@ -2709,6 +2703,25 @@ impl<'s, 'a> Draft<'s, 'a> {
             is_kept
         });
         self.direct.len() != count
+    }
+
+    /// Has the calls and functions in those that aren't in `known` make promises. Returns whether
+    /// there were any.
+    fn drop_mapped(&mut self, known: &FxHashSet<NodeId>) -> bool {
+        let Collector {
+            mapped, together, ..
+        } = &mut self.collector;
+        let direct = &mut self.direct;
+        let count = mapped.len();
+        mapped.retain(|nodes| {
+            let is_kept = known.contains(&nodes[0]);
+            if !is_kept {
+                together.retain(|it| !nodes.contains(it));
+                direct.retain(|it, _| *it != nodes[2]);
+            }
+            is_kept
+        });
+        mapped.len() != count
     }
 
     /// Finds where each variable lives, and which need checks that they are initialised.
@@ -3248,7 +3261,7 @@ impl Analysis {
                 variable.storage = Storage::StaticCell;
             }
         }
-        let functions = self.direct.values().filter(|it| it.callback.is_none());
+        let functions = self.direct.values().filter(|it| !it.is_inlined());
         for symbol in functions.flat_map(|direct| &direct.parameters) {
             if matches!(
                 self.variables[symbol].stored(),
@@ -4082,6 +4095,11 @@ impl Direct {
     /// Whether it is a closure, which has no name.
     pub fn is_callback(&self) -> bool {
         self.callback.is_some()
+    }
+
+    /// Whether it is a closure that is done before the code around it goes on.
+    pub fn is_inlined(&self) -> bool {
+        self.is_callback() && !self.is_async
     }
 
     /// Whether it is an async function. What it returns is then what its promise is for.
@@ -4956,7 +4974,13 @@ impl Analysis {
 
     /// Whether this is the function given to `map` in such an `await`.
     pub fn gives_tasks(&self, function: &Expression<'_>) -> bool {
-        structs::mapped_call(function).is_some_and(|it| self.is_joined(it.node_id.get()))
+        structs::Maker::of(function).is_some_and(|it| match it {
+            structs::Maker::Call(it) => self.is_joined(it.node_id.get()),
+            structs::Maker::Function(it) => self
+                .direct
+                .get(&it.node_id.get())
+                .is_some_and(|it| it.is_async && it.is_callback()),
+        })
     }
 
     /// Whether this is a call of an async function whose promise only such an `await` sees.
