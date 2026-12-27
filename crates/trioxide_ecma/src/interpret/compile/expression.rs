@@ -11,7 +11,7 @@ use oxc_syntax::operator::{
 };
 
 use super::{
-    super::code::{BinaryOp, MethodKind, Op, Prefix, SuperBase, Template},
+    super::code::{BinaryOp, Literal, MethodKind, Op, Prefix, SuperBase, Template},
     CONSTRUCT, Compiler, FUNCTION, Found, NEW_TARGET, THIS,
     pattern::Target,
 };
@@ -107,7 +107,7 @@ impl<'a> Compiler<'a, '_> {
                 None => self.emit(Op::Undefined),
             },
             Expression::UnaryExpression(it) => self.unary(it),
-            Expression::UpdateExpression(it) => self.update(it),
+            Expression::UpdateExpression(it) => self.update(it, it.prefix),
             Expression::YieldExpression(it) => {
                 match &it.argument {
                     Some(argument) => self.expression(argument),
@@ -270,7 +270,31 @@ impl<'a> Compiler<'a, '_> {
         self.emit(Op::Call(count, source));
     }
 
+    /// The keys of an object literal whose properties are all plain values with fixed names.
+    fn fixed_keys(&self, it: &ObjectExpression<'a>) -> Option<Vec<PropertyKey>> {
+        let keys = it.properties.iter().map(|property| match property {
+            ObjectPropertyKind::ObjectProperty(it) => self
+                .static_key(&it.key)
+                .filter(|key| *key != "__proto__".into()),
+            _ => None,
+        });
+        keys.collect()
+    }
+
     fn object(&mut self, it: &ObjectExpression<'a>) {
+        if let Some(keys) = self.fixed_keys(it)
+            && !keys.is_empty()
+        {
+            for (property, key) in it.properties.iter().zip(&keys) {
+                if let ObjectPropertyKind::ObjectProperty(it) = property {
+                    self.named(&it.value, key);
+                }
+            }
+            self.literals.push(Literal::new(keys));
+            #[expect(clippy::cast_possible_truncation, reason = "code has fewer literals")]
+            self.emit(Op::Literal(self.literals.len() as u32 - 1));
+            return;
+        }
         self.emit(Op::NewObject);
         for property in &it.properties {
             match property {
@@ -390,11 +414,21 @@ impl<'a> Compiler<'a, '_> {
         self.land(end);
     }
 
-    fn update(&mut self, it: &UpdateExpression<'a>) {
+    /// An expression whose value nothing uses.
+    pub(super) fn effect(&mut self, it: &Expression<'a>) {
+        match it.without_parentheses() {
+            // The old value needn't be kept.
+            Expression::UpdateExpression(it) => self.update(it, true),
+            _ => self.expression(it),
+        }
+        self.emit(Op::Pop);
+    }
+
+    fn update(&mut self, it: &UpdateExpression<'a>, gives_new: bool) {
         let target = self.simple_target(&it.argument);
         self.peek(target);
         self.emit(Op::ToNumeric);
-        if !it.prefix {
+        if !gives_new {
             self.emit(Op::Dup);
             self.emit(Op::Push(target.values() + 1));
         }
@@ -403,7 +437,7 @@ impl<'a> Compiler<'a, '_> {
             UpdateOperator::Decrement => Op::Decrement,
         });
         self.put(target);
-        if !it.prefix {
+        if !gives_new {
             self.emit(Op::Pop);
         }
     }
@@ -494,6 +528,15 @@ impl<'a> Compiler<'a, '_> {
         self.emit(Op::Delete);
     }
 
+    /// The key that a text between brackets is, unless that is an array index.
+    pub(super) fn text_key(&mut self, expression: &Expression<'a>) -> Option<u32> {
+        let Expression::StringLiteral(text) = expression else {
+            return None;
+        };
+        let key = PropertyKey::from(&self.js_string(text.value));
+        (!matches!(key, PropertyKey::Index(_))).then(|| self.key(key))
+    }
+
     /// Leaves the chain if the top is `null` or `undefined`, with that many values.
     fn short_circuit(&mut self, optional: bool, values: u8) {
         if optional {
@@ -543,9 +586,12 @@ impl<'a> Compiler<'a, '_> {
         match member {
             MemberExpression::StaticMemberExpression(it) => {
                 let key = self.name(it.property.name.as_str());
-                self.emit(Op::GetNamed(key));
+                self.get_named(key);
             }
             MemberExpression::ComputedMemberExpression(it) => {
+                if let Some(key) = self.text_key(&it.expression) {
+                    return self.get_named(key);
+                }
                 self.expression(&it.expression);
                 self.emit(Op::GetElement);
             }
