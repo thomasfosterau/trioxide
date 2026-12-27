@@ -814,6 +814,20 @@ impl ListMethod {
         matches!(self, Self::At | Self::Slice)
     }
 
+    /// Whether it makes a list with some of the same elements.
+    fn copies_elements(self) -> bool {
+        matches!(
+            self,
+            Self::Concat
+                | Self::Filter
+                | Self::Slice
+                | Self::ToReversed
+                | Self::ToSorted
+                | Self::ToSpliced
+                | Self::With
+        )
+    }
+
     /// Whether its arguments are elements.
     pub fn takes_elements(self) -> bool {
         matches!(
@@ -3446,6 +3460,8 @@ struct Walker<'w, 'c, 'a> {
     /// The properties that something assigns after a literal made the object, by the kind and the
     /// number of the name, and the lists that something adds to, with [`ELEMENTS`].
     changed: FxHashSet<(usize, usize)>,
+    /// The lists of which something assigns an element, or copies the elements to another.
+    moved: FxHashSet<usize>,
     /// The kinds whose instances something compares with another.
     compared: FxHashSet<usize>,
     /// The lists of which something reads an element at a constant index, and those that are used
@@ -3714,6 +3730,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             unordered: Vec::new(),
             added: FxHashSet::default(),
             changed: FxHashSet::default(),
+            moved: FxHashSet::default(),
             compared: FxHashSet::default(),
             indexed: FxHashSet::default(),
             listed: FxHashSet::default(),
@@ -7924,6 +7941,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         };
+        self.moved.insert(list);
         self.walk_keeper(from);
         self.either(Ty::instance(list), Ty::instance(to));
     }
@@ -8350,6 +8368,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             self.note_species(it, method);
+            if method.copies_elements() {
+                self.moved.insert(list);
+            }
             if let Some(callback) = self.callback(it) {
                 self.walk_callback(it.node_id.get(), list, callback);
                 return;
@@ -9242,6 +9263,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn assign_element(&mut self, it: &AssignmentExpression<'a>, list: usize, is_plain: bool) {
         let slot = Slot::Element(list);
         self.changed.insert((list, ELEMENTS));
+        self.moved.insert(list);
         self.may_leave_holes(list);
         if is_plain {
             self.flow(&it.right, slot);
