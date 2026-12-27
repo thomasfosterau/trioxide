@@ -82,7 +82,6 @@ use crate::{
     facts::Known,
     features::Features,
     forwards::Forwards,
-    intrinsics::Changes,
     keys::Constants,
     library::Library,
     members::Members,
@@ -93,11 +92,12 @@ use crate::{
 };
 pub use crate::{
     declared::{
-        OBJECTS, any_receiver, declared_value, declared_value_as, instance_name, instance_result,
-        letter_of, letter_of_class, primitive_result, typed_fields, typed_name, typed_property,
-        written_key,
+        OBJECTS, any_receiver, declared_list, declared_value, declared_value_as, instance_name,
+        instance_result, letter_of, letter_of_class, primitive_result, typed_fields, typed_name,
+        typed_property, written_key,
     },
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
+    intrinsics::Changes,
     target::Target,
 };
 

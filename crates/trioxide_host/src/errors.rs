@@ -263,7 +263,7 @@ pub(crate) fn abort_error(cause: Option<&Value>) -> Completion {
 }
 
 /// A new `AbortError` with a message.
-#[cfg(feature = "readline")]
+#[cfg(any(feature = "readline", feature = "test_runner"))]
 pub(crate) fn abort_error_saying(message: &str) -> Completion {
     let class = js::get_v_at(&exports_object()?.into(), js::site!("AbortError"))?;
     js::evaluate_new(&class, &[message.into()], "AbortError")

@@ -16,12 +16,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{
     Ex, Lowerer,
     expression::returned,
+    generators::Runs,
     structs::{public, stored_element},
 };
 use crate::{
     analysis::{Analysis, Capture, Direct, FrameId, FunctionPlace, Storage, Type, Variable, home},
     module::{Graph, Module},
-    structs::{Form, InstanceType, MadePromise, StructId, array_from, implied_call},
+    structs::{Form, InstanceType, MadePromise, StructId},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -543,9 +544,9 @@ impl<'a> Lowerer<'_, 'a> {
         place: FunctionPlace,
         function: &Direct,
         path: &str,
-        arguments: &[String],
+        passed: &[String],
     ) -> Ex {
-        let arguments = arguments.join(", ");
+        let arguments = passed.join(", ");
         if function.passes().is_some() {
             let ty = self.task_type(place);
             let made = format!("{path}({arguments})?");
@@ -567,7 +568,14 @@ impl<'a> Lowerer<'_, 'a> {
         if !function.is_coroutine() {
             return returned(function.result(), format!("{path}({arguments})?"));
         }
-        if let Some(coroutine) = self.generating.borrow_mut().remove(&call) {
+        if let Some(runs) = self.generating.borrow_mut().remove(&call) {
+            let coroutine = match runs {
+                Runs::WithLoop(body) => {
+                    return self.running(&body, place, function, path, (passed, &arguments));
+                }
+                Runs::With(channel, yields) => Some((channel, yields)),
+                Runs::Inside => None,
+            };
             let is_typed = function.yields().is_some();
             let body = match coroutine {
                 Some((own, yields)) if is_typed => {
@@ -682,104 +690,6 @@ impl<'a> Lowerer<'_, 'a> {
         let is_in_case = matches!(nodes.kind(place), AstKind::SwitchCase(_));
         scopes.contains(&nodes.get_node(declarator).scope_id())
             && (!is_in_case || nodes.ancestor_ids(node).any(|it| it == place))
-    }
-
-    /// Lowers the call that gives the generator which `it` is or has, if the generator needs no
-    /// object, to the generator's code, for something that goes through all of it right away. That
-    /// runs with the coroutine called `own.0`, or as part of the code here. Also returns the type of
-    /// what it puts into the variable `own.1`, if it yields instances. `is_async` is whether it has
-    /// to be an async generator, instead of one that isn't.
-    pub(super) fn generating(
-        &mut self,
-        it: &Expression<'a>,
-        is_async: bool,
-        own: Option<(&str, &str)>,
-    ) -> Option<(String, Option<Type>)> {
-        if self.module.analysis.changes.generators {
-            return None;
-        }
-        let is_generator = |call: NodeId| {
-            let called = self.called(call);
-            called.is_some_and(|(_, it)| it.is_generator() && it.is_async_generator() == is_async)
-        };
-        let implied = implied_call(it);
-        let call = match it.get_inner_expression() {
-            Expression::CallExpression(call) if is_generator(call.node_id.get()) => Some(call),
-            _ if is_generator(implied) => None,
-            _ => return None,
-        };
-        let node = call.map_or(implied, |it| it.node_id.get());
-        let yields = self.called(node).and_then(|(_, it)| it.yields());
-        let own = own.map(|(channel, yields)| (channel.to_owned(), yields.to_owned()));
-        self.generating.borrow_mut().insert(node, own);
-        let body = match call {
-            Some(call) => Some(self.call(call)),
-            None => self.implied_generator(it, is_async),
-        };
-        let is_missed = self.generating.borrow_mut().remove(&node).is_some();
-        body.filter(|_| !is_missed).map(|it| (it.code, yields))
-    }
-
-    /// The parameter that a generator gets for the instances that it yields, with a reference that
-    /// lives as long as `lifetime` says.
-    pub(super) fn yields_parameter(&self, function: &Direct, lifetime: &str) -> String {
-        let ty = function.yields().map(|it| self.representation(it));
-        ty.map_or_else(String::new, |it| {
-            format!("yields: &{lifetime} js::Yields<{it}>, ")
-        })
-    }
-
-    /// Code for a `Vec` of all that the generator which `it` is or has yields, if that needs no
-    /// object.
-    pub(super) fn generated(&mut self, it: &Expression<'a>) -> Option<String> {
-        let channel = self.temporary("channel");
-        let yields = self.temporary("yields");
-        let (body, ty) = self.generating(it, false, Some((&channel, &yields)))?;
-        // Those that yield instances are for typed lists.
-        ty.is_none().then(|| {
-            format!(
-                "{{ let {channel} = js::Coroutine::default(); js::generated(&{channel}, {body})? }}"
-            )
-        })
-    }
-
-    /// The same as an iterator over items of type `item`, for a typed list.
-    pub(super) fn generated_items(&mut self, it: &Expression<'a>, item: Type) -> Option<String> {
-        let channel = self.temporary("channel");
-        let yields = self.temporary("yields");
-        let (body, ty) = self.generating(it, false, Some((&channel, &yields)))?;
-        let value = returned(ty.unwrap_or(Type::Any), "item".to_owned()).represented_as(item);
-        let (made, next) = match ty {
-            Some(ty) => (
-                format!(
-                    "let {yields} = js::Yields::<{}>::default();",
-                    self.representation(ty)
-                ),
-                format!("|it| it.step_into(&{yields})"),
-            ),
-            None => (String::new(), "|it| it.step_value()".to_owned()),
-        };
-        Some(format!(
-            "{{ let {channel} = js::Coroutine::default(); {made}
-                js::generated_as(&{channel}, {body}, {next}, |item| Ok({value}))? }}.into_iter()"
-        ))
-    }
-
-    /// `Array.from` of such a generator.
-    pub(super) fn array_of_generated(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
-        let iterable = array_from(it)?;
-        let Expression::StaticMemberExpression(member) = &it.callee else {
-            return None;
-        };
-        let is_global = matches!(&member.object,
-            Expression::Identifier(id) if self.symbol(id).is_none());
-        if !is_global || self.module.analysis.changes.globals {
-            return None;
-        }
-        let values = self.generated(iterable)?;
-        Some(Ex::value(format!(
-            "js::Value::Object(js::create_array_from_list({values}))"
-        )))
     }
 
     /// The function that starts an async one with a promise, or makes a generator for the code of

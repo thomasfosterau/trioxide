@@ -3872,6 +3872,7 @@ fn find_structs<'a>(
         modules.push(structs::ModuleContext {
             program: module.program,
             written: &module.said.written,
+            lists: &module.said.lists,
             is_library: module.is_library,
             vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
@@ -3956,6 +3957,8 @@ fn find_structs<'a>(
             first_private: first,
         });
     }
+    let mut own = modules.iter().filter(|it| !it.is_library);
+    let has_mocks = own.any(|it| it.program.source_text.contains("node:test"));
     let context = structs::Context {
         modules,
         candidates,
@@ -3963,6 +3966,7 @@ fn find_structs<'a>(
         changes,
         names: FxHashSet::default(),
         has_plain_classes: false,
+        has_mocks,
         named_writes: NamedWrites::default(),
         claims: structs::Uses::default(),
     };
@@ -4865,6 +4869,14 @@ impl Analysis {
         }
         let imported = self.imported_calls.get(&call)?;
         Some((imported.module, imported.function))
+    }
+
+    /// The calls and `new`s that call functions directly, in the module at `place`, and these.
+    pub fn calls(&self, place: usize) -> impl Iterator<Item = (NodeId, FunctionPlace)> {
+        let own = self.direct_calls.iter();
+        let imported = self.imported_calls.iter();
+        own.map(move |(call, it)| (*call, (place, *it)))
+            .chain(imported.map(|(call, it)| (*call, (it.module, it.function))))
     }
 
     /// The function that `call` can call directly.

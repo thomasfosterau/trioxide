@@ -303,7 +303,7 @@ const PRIORITIES: &[(&str, i32)] = &[
 ];
 
 /// `os.constants`.
-fn constants() -> Completion<Object> {
+pub(crate) fn constants() -> Completion<Object> {
     let table = |numbers: &[(&str, i32)]| {
         let table = Object::create(None);
         for (name, number) in numbers {
@@ -325,6 +325,12 @@ fn constants() -> Completion<Object> {
         constants.define_value(name, table, Attributes::ALL);
     }
     Ok(constants)
+}
+
+/// `os.hostname()`.
+#[cfg(feature = "test_runner")]
+pub(crate) fn host_name() -> String {
+    system::names().host
 }
 
 /// The functions, and whether `${os.name}` gives what the function does.

@@ -57,6 +57,7 @@ mod lasting;
 mod library;
 mod list;
 mod literal;
+mod loop_body;
 mod mixed;
 mod module;
 mod name;
@@ -81,6 +82,7 @@ mod text;
 mod thin;
 mod thread;
 mod trace;
+mod typed_clone;
 mod value;
 
 /// Programs create and free objects all the time, which this does faster than most systems.
@@ -221,6 +223,7 @@ pub use self::{
         is_newer_value, limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
+    loop_body::{Iterations, LoopBody, delegated, run_all, run_values},
     mixed::{Mixed, Primitives, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,
@@ -263,5 +266,6 @@ pub use self::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
         start_worker,
     },
+    typed_clone::{CloneStruct, Clones, TypedClone, clone_collection, clone_list, typed_clone},
     value::{Boolean, Number, Symbol, Value, bigint_literal},
 };

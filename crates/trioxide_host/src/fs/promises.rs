@@ -7,7 +7,7 @@ use super::{
     operation::{Prepare, promising},
     prepare, stats,
 };
-use crate::optional;
+use crate::{events, optional};
 
 /// The function that returns a promise of what `prepare` does.
 macro_rules! promise {
@@ -84,10 +84,10 @@ fn watch(call: &Call<'_>) -> Completion {
     }
 }
 
-/// `node:fs/promises`, given the class that `FileHandle` extends.
-pub fn exports(call: &Call<'_>) -> Completion {
+/// `node:fs/promises`.
+pub fn exports(_: &Call<'_>) -> Completion {
     let exports = crate::exports!({
-        handle::define(call.borrowed(0))?;
+        handle::define(&events::class()?)?;
         let own = Object::new();
         own.define_functions(FUNCTIONS);
         own.define_value("constants", stats::constants(), Attributes::ALL);

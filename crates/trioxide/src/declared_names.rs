@@ -31,14 +31,15 @@ use trioxide_analysis::{Facts, Trust};
 use trioxide_common::{ModuleId, NodeRef};
 use trioxide_project::Module;
 use trioxide_translate::{
-    OBJECTS, any_receiver, declared_value, declared_value_as, instance_name, instance_result,
-    letter_of, letter_of_class, primitive_result, typed_fields, typed_name, typed_property,
-    written_key,
+    OBJECTS, any_receiver, declared_list, declared_value, declared_value_as, instance_name,
+    instance_result, letter_of, letter_of_class, primitive_result, typed_fields, typed_name,
+    typed_property, written_key,
 };
 use trioxide_types::{ClassId, Type, TypeOracle, Written, is_primitive_property};
 
 use crate::{
     calculated_names::{self, Target},
+    declared_lists,
     declared_properties::Doubts,
     declared_values::{self, Value},
     originals::Originals,
@@ -373,7 +374,11 @@ pub(crate) fn describe_bundled(
 /// Whether nothing is proven of the value of an expression that a program makes no object for.
 fn is_unknown(facts: &Facts, module: ModuleId, it: &Expression<'_>) -> bool {
     let at = |node| NodeRef { module, node };
-    if facts.ty(at(it.node_id())).trust == Trust::Proven {
+    let has_sites = |it: &Expression<'_>| {
+        let sites = facts.points_to(at(it.node_id()));
+        sites.value.is_some_and(|it| !it.is_empty())
+    };
+    if facts.ty(at(it.node_id())).trust == Trust::Proven || has_sites(it) {
         return false;
     }
     let inner = match it {
@@ -383,10 +388,36 @@ fn is_unknown(facts: &Facts, module: ModuleId, it: &Expression<'_>) -> bool {
         Expression::ChainExpression(it) => it.expression.as_member_expression(),
         it => it.as_member_expression(),
     };
-    inner.is_none_or(|it| {
-        let sites = facts.points_to(at(it.object().node_id()));
-        sites.value.is_none_or(<[_]>::is_empty)
-    })
+    inner.is_none_or(|it| !has_sites(it.object()))
+}
+
+/// The list that a chain of methods starts with: `list` in `list.map(…).filter(…)`.
+fn first_list<'e, 'a>(it: &'e Expression<'a>) -> &'e Expression<'a> {
+    let mut it = it.get_inner_expression();
+    while let Expression::CallExpression(call) = it
+        && let Expression::StaticMemberExpression(callee) = &call.callee
+        && matches!(
+            callee.property.name.as_str(),
+            "concat"
+                | "copyWithin"
+                | "fill"
+                | "filter"
+                | "flat"
+                | "flatMap"
+                | "map"
+                | "reverse"
+                | "slice"
+                | "sort"
+                | "splice"
+                | "toReversed"
+                | "toSorted"
+                | "toSpliced"
+                | "with"
+        )
+    {
+        it = callee.object.get_inner_expression();
+    }
+    it
 }
 
 /// The expressions of a program that [`declared_values`] finds whose declared types can be trusted.
@@ -627,6 +658,28 @@ fn describe(
         let before = format!("{name}{separator}{before}");
         places.push((start, opens, String::new(), before));
         places.push((end, closes, String::new(), after));
+    });
+    declared_lists::find(&parsed.program, scoping, &mut |it| {
+        let Some(array) = it
+            .callee
+            .as_member_expression()
+            .map(oxc_ast::ast::MemberExpression::object)
+        else {
+            return;
+        };
+        let is_known = |ty: &Type| !matches!(ty, Type::Unknown);
+        let mut is_list = |span| matches!(type_at(At::Value(span)), Some(Type::Array(element)) if is_known(&element));
+        if is_unknown(array)
+            && is_unknown(first_list(array))
+            && is_list(array.span())
+            && is_list(it.span)
+        {
+            let (opens, closes) = nesting(array.span(), true);
+            let (before, after) = declared_list();
+            let Span { start, end, .. } = array.span();
+            places.push((start, opens, String::new(), before));
+            places.push((end, closes, String::new(), after));
+        }
     });
     let marks = finder.any_receivers.iter();
     places.extend(marks.map(|start| (*start, 0, String::new(), any_receiver())));

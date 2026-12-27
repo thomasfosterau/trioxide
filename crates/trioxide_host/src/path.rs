@@ -239,7 +239,7 @@ pub(crate) fn split(path: &JsString) -> (String, String) {
 }
 
 /// `path.relative(from, to)`.
-#[cfg(feature = "cluster")]
+#[cfg(any(feature = "cluster", feature = "test_runner"))]
 pub(crate) fn relative(from: &Value, to: &Value) -> Completion<JsString> {
     let path = if cfg!(windows) {
         win32::path_between(from, to)

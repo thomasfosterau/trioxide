@@ -332,6 +332,13 @@ fn controlled(call: &Call<'_>) -> Completion<Stream> {
     Ok(controller.stream.get().known())
 }
 
+/// The stream of a controller that the library's functions of [`Source::Own`] get.
+#[cfg(feature = "blob")]
+pub(crate) fn controlled_by(controller: &Value) -> Option<Stream> {
+    let controller = js::instance_behind::<Controller>(controller)?;
+    Some(controller.stream.get().known())
+}
+
 /// The same for the controller of a stream of bytes.
 pub(super) fn controlled_bytes(call: &Call<'_>, name: &str) -> Completion<Stream> {
     let controller = this::<Controller>(call, name)?;
@@ -604,6 +611,12 @@ impl Readable {
         self.is_readable() && self.high_water_mark.get() > self.total.get()
     }
 
+    /// Whether it has chunks that nobody has read yet.
+    #[cfg(feature = "blob")]
+    pub(crate) fn has_unread(&self) -> bool {
+        self.is_readable() && self.total.get() > 0.0
+    }
+
     pub(super) fn has_requests(&self) -> bool {
         let lock = self.lock.borrow();
         lock.as_ref().is_some_and(|it| !it.requests.is_empty())
@@ -821,6 +834,12 @@ pub(crate) fn close(stream: &Stream) -> Completion<()> {
         }
     }
     Ok(())
+}
+
+/// Tells who reads into a buffer of its own that the stream of bytes has closed.
+#[cfg(feature = "blob")]
+pub(crate) fn respond_to_close(stream: &Stream) -> Completion<()> {
+    bytes::respond_to_close(stream)
 }
 
 /// Gives a stream a chunk, if it isn't closed: what the method `enqueue` of its controller does.

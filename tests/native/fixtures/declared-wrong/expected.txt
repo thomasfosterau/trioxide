@@ -5,3 +5,7 @@ TypeError: Found 0, where the program's types say a boolean
 4
 TypeError: Found null, where the program's types say a string
 TypeError: Found 1, where the program's types say a string
+1
+TypeError: Cannot read properties of null (reading 'map')
+TypeError: Found an object, where the program's types say a list
+[ { it: 'a' }, <1 empty item>, { it: 'c' } ]
