@@ -82,7 +82,6 @@ use crate::{
     facts::Known,
     features::Features,
     forwards::Forwards,
-    intrinsics::Changes,
     keys::Constants,
     library::Library,
     members::Members,
@@ -98,6 +97,7 @@ pub use crate::{
         typed_property, written_key,
     },
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
+    intrinsics::Changes,
     target::Target,
 };
 

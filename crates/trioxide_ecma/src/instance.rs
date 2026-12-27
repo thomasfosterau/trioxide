@@ -30,6 +30,14 @@ use crate::{
 pub struct Instance<T>(NonNull<T>, PhantomData<Rc<T>>);
 
 impl<T> Instance<T> {
+    /// Whether nothing else refers to the instance.
+    #[inline]
+    pub(crate) fn is_only_reference(&self) -> bool {
+        // SAFETY: the pointer is one from `Rc::into_raw`, and its count stays with `self`.
+        let rc = ManuallyDrop::new(unsafe { Rc::from_raw(self.0.as_ptr()) });
+        Rc::strong_count(&rc) == 1
+    }
+
     /// A new instance.
     #[inline]
     pub fn new(fields: T) -> Self {

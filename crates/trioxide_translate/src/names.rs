@@ -13,6 +13,7 @@ const RESERVED: &[&str] = &[
     "caller",
     "coroutine",
     "yields",
+    "loop_body",
     "returned",
     "joined_text",
     "this",

@@ -23,6 +23,12 @@ function left(values: number[]): unknown[] {
   return [...kept, value];
 }
 
+/** The same without a list that hides what the variable is. */
+function lastOf(values: number[]): number | undefined {
+  for (var i = 0; i < values.length; i++) var last = values[i];
+  return last;
+}
+
 /** A block in another one with the same variable, which changes that of the outer. */
 function nested(flag: boolean): number {
   {
@@ -107,6 +113,7 @@ for (var i = 0; i < 2; i++) console.log("module", i);
 for (var i = 5; i < 6; i++) console.log("module", i);
 
 export function main(): void {
+  console.log(lastOf([]), lastOf([4, 5]));
   console.log(after([1, 2, 3]), left([1, 2, 3]), left([]));
   console.log(nested(true), nested(false), shared([1, 2]), early());
   console.log(chosen("a"), chosen("b"), chosen("c"));
