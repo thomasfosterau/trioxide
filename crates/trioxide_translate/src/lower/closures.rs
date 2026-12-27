@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{CallExpression, Expression};
+use oxc_syntax::symbol::SymbolId;
 
 use super::{
     Body, Ex, Kind, Lowerer, awaits,
@@ -488,19 +489,7 @@ impl<'a> Lowerer<'_, 'a> {
                         ..Ex::reference(name)
                     }
                 };
-                this.declare_early(symbol, &mut out);
-                if is_reference && variable.is_some_and(Variable::is_held) {
-                    let name = this.name(Capture::Symbol(symbol));
-                    let value = if is_same && !given.is_copied() {
-                        value.code
-                    } else {
-                        let ty = variable.map_or(Type::Any, |it| it.ty);
-                        format!("&{}", this.as_function(&value, ty).represented_as(ty))
-                    };
-                    let _ = writeln!(out, "let {name} = {value};");
-                } else {
-                    this.declare(symbol, &value.simple(), &mut out);
-                }
+                this.declare_argument(symbol, &value, &mut out);
             }
             out.push_str(&this.code(None, None, code));
             out
@@ -779,6 +768,144 @@ impl<'a> Lowerer<'_, 'a> {
         let returns = self.representation(returns);
         let signature = signature.join(", ");
         format!("|{signature}| -> js::Completion<{returns}> {{ Ok({value}) }}")
+    }
+
+    /// A closure that starts an async function for each element of a list, whose promises are
+    /// `js::Task`s. It takes what [`closure`](Self::closure) does. What the function captures is
+    /// kept in a variable, which goes in `out`. Also returns the type of what the promises are for.
+    pub(super) fn async_closure(
+        &mut self,
+        it: &Expression<'a>,
+        given: &[Type],
+        is_lent: &dyn Fn(usize) -> bool,
+        whole: &Ex,
+        out: &mut String,
+    ) -> Option<(String, Type)> {
+        let analysis = &self.module.analysis;
+        let (id, scoping) = (it.node_id(), &self.module.scoping);
+        let code = Code::of(it)?;
+        let function = &analysis.direct[&id];
+        let frame = analysis.frame_of[&id];
+        let captures = &analysis.frames[frame.0].captures;
+        let returns = function.result();
+        let mut kept = String::new();
+        if !captures.is_empty() {
+            let (bindings, values, instances) = (
+                self.captured_bindings(captures),
+                self.captured_values(captures),
+                self.captured_instances(captures),
+            );
+            let name = self.temporary("captures");
+            let (values_count, instances_count) = (values.len(), instances.len());
+            let _ = write!(
+                out,
+                "let {name} = js::Captures::new({bindings}, [{}], [{}]);",
+                values.join(", "),
+                instances.join(", ")
+            );
+            let _ = write!(
+                kept,
+                "let call = {name}.owned::<{}, {values_count}, {instances_count}>(); ",
+                captures.len() - values_count - instances_count
+            );
+        }
+        let whole_index = given.len();
+        let mut types: Vec<(Type, bool)> = given.iter().copied().zip((0..).map(is_lent)).collect();
+        types.push((whole.ty, false));
+        let body = Body {
+            is_async: true,
+            is_started: true,
+            returns,
+            ..Body::PLAIN
+        };
+        let mut signature = Vec::new();
+        let mut borrowed = Vec::new();
+        let code = self.in_function(frame, body, |this| {
+            let mut out = String::new();
+            if !captures.is_empty() {
+                this.kept.names.push("call".to_owned());
+            }
+            for (index, (ty, is_lent)) in types.into_iter().enumerate() {
+                let is_whole = index == whole_index;
+                let mut representation = this.representation(ty);
+                if is_lent {
+                    representation.insert(0, '&');
+                }
+                let symbol = function.parameters().get(index).copied();
+                let Some(symbol) = symbol.filter(|it| !scoping.symbol_is_unused(*it)) else {
+                    if !is_whole {
+                        signature.push(format!("_: {representation}"));
+                    }
+                    continue;
+                };
+                let name = this.temporary(&format!("argument_{index}"));
+                if is_whole {
+                    let _ = write!(kept, "let {name} = {}; ", whole.code);
+                } else {
+                    signature.push(format!("{name}: {representation}"));
+                }
+                let value = if ty.is_copied() {
+                    if is_lent {
+                        let _ = write!(kept, "let {name} = *{name}; ");
+                    }
+                    returned(ty, name)
+                } else {
+                    borrowed.push((name.clone(), is_lent));
+                    this.kept.names.push(format!("held_{name}"));
+                    Ex {
+                        ty,
+                        ..Ex::reference(name)
+                    }
+                };
+                this.declare_argument(symbol, &value, &mut out);
+            }
+            out.push_str(&this.code(None, None, code));
+            out
+        });
+        let any = match returns {
+            Type::Any | Type::Unknown => "_any",
+            _ => "",
+        };
+        let task = if code.contains("coroutine") {
+            let mut lent = String::new();
+            for (name, is_lent) in &borrowed {
+                let clone = if *is_lent { ".clone()" } else { "" };
+                let _ = write!(kept, "let held_{name} = {name}{clone}; ");
+                let _ = write!(lent, "let {name} = &held_{name}; ");
+            }
+            format!("js::Task::start{any}(move |coroutine| async move {{ {lent} {code} }})")
+        } else {
+            for (name, _) in borrowed.iter().filter(|(_, is_lent)| !is_lent) {
+                let _ = write!(kept, "let {name} = &{name}; ");
+            }
+            format!("js::Task::run{any}(async {{ {code} }})")
+        };
+        let closure = format!(
+            "|{}| {{ let _depth = js::Depth::enter()?; {kept} Ok({task}) }}",
+            signature.join(", ")
+        );
+        Some((closure, returns))
+    }
+
+    /// Declares the variable of a parameter that gets `value`, which is a reference unless its type
+    /// is copied.
+    fn declare_argument(&mut self, symbol: SymbolId, value: &Ex, out: &mut String) {
+        let variable = self.variable(symbol);
+        self.declare_early(symbol, out);
+        let is_reference = self.module.analysis.by_reference.contains(&symbol);
+        if is_reference && variable.is_some_and(Variable::is_held) {
+            let name = self.name(Capture::Symbol(symbol));
+            let is_same = variable.is_some_and(|it| it.stored() == value.ty);
+            let code = if is_same && !value.ty.is_copied() {
+                value.code.clone()
+            } else {
+                let ty = variable.map_or(Type::Any, |it| it.ty);
+                format!("&{}", self.as_function(value, ty).represented_as(ty))
+            };
+            let _ = writeln!(out, "let {name} = {code};");
+        } else {
+            self.declare(symbol, &value.clone().simple(), out);
+        }
     }
 
     /// Evaluates the object of `object.method(…)`, whose function uses `this`, in `code`. Returns

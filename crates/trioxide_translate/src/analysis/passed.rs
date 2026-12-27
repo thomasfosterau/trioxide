@@ -224,7 +224,7 @@ impl Finder<'_, '_> {
             // Initialisers of fields are functions of their own.
             // Closures that only a list's method calls are part of the code around them.
             let direct = self.analysis.direct.get(it);
-            let is_inlined = direct.is_some_and(Direct::is_callback);
+            let is_inlined = direct.is_some_and(Direct::is_inlined);
             !is_inlined && (kind.is_function_like() || matches!(kind, AstKind::Class(_)))
         };
         around.filter(is_code).collect()

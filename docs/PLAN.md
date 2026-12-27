@@ -1441,6 +1441,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that use `Promise` as a value or change `Promise.prototype` get promises as before
   (`Changes::promises`). `await Promise.all(list.map((it) => f(it)))` is the same for a typed list:
   the closure returns tasks (`js::Tasks`), and what they are for goes into a list of its own type.
+  An async arrow function there is a coroutine for each element, which has a copy of what the
+  function captures (`async_closure` in `lower/closures.rs`).
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
