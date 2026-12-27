@@ -192,8 +192,9 @@ fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {
             js::OptionalString::from(
                 ({
                     words
+                        .lent()
                         .filter(|
-                            argument_0: js::OptionalString,
+                            argument_0: &js::OptionalString,
                             _: f64,
                         | -> js::Completion<bool> {
                             let word = argument_0;

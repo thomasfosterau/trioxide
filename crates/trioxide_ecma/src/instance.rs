@@ -386,6 +386,12 @@ impl<T> Default for Link<T> {
 }
 
 impl<T> Link<T> {
+    /// Its value, which it no longer has.
+    #[inline]
+    pub fn take(&self) -> Nullable<T> {
+        self.0.take()
+    }
+
     /// A field of an instance that is made now, with a value that is older.
     #[inline]
     pub const fn new(value: Nullable<T>) -> Self {
@@ -416,6 +422,12 @@ impl<T> Link<T> {
 pub struct ValueLink(Cell<Value>);
 
 impl ValueLink {
+    /// Its value, which it no longer has.
+    #[inline]
+    pub fn take(&self) -> Value {
+        self.0.take()
+    }
+
     /// [`Link::new`].
     #[inline]
     pub const fn new(value: Value) -> Self {

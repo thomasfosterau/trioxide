@@ -461,12 +461,7 @@ impl Project {
             .any(|it| matches!(*it, "source" | "interpret"));
         let texts = has_texts.then(|| function_texts::of(self.graph.modules()));
         let texts = texts.unwrap_or_default();
-        let mut generics = generics::names(self.graph.modules());
-        let copies: Vec<String> = generics
-            .iter()
-            .flat_map(|it| one_or_many::copy_names(it))
-            .collect();
-        generics.extend(copies);
+        let generics = generics::names(self.graph.modules());
         let optimised =
             self.optimised_for_native(entry, workers)
                 .and_then(|(project, entry, workers)| {

@@ -88,6 +88,12 @@ pub trait Name: TableKey {
 
     /// The name that this is the key of.
     fn text_of(&self) -> JsString;
+
+    /// See [`Collection::place`].
+    #[inline]
+    fn place_in<C: Collection>(_given: &Self::Given) -> usize {
+        usize::MAX
+    }
 }
 
 impl Name for OptionalString {
@@ -132,6 +138,11 @@ impl Name for Tag {
 
     fn is(given: &Self, text: &'static str) -> bool {
         given.named().is(text)
+    }
+
+    #[inline]
+    fn place_in<C: Collection>(given: &Self) -> usize {
+        C::place(*given)
     }
 
     #[inline]
@@ -261,7 +272,7 @@ where
         look: impl FnOnce(&V) -> Completion<T>,
     ) -> Completion<T> {
         let entries = self.table().entries.borrow();
-        if let Some(value) = entries.named(name) {
+        if let Some(value) = entries.named_at(K::place_in::<C>(name), name) {
             return look(value);
         }
         if !self.table().is_bare {
@@ -274,7 +285,7 @@ where
     #[inline]
     pub fn set_property(&self, name: &K::Given, value: V) -> Completion<()> {
         let mut entries = self.table().entries.borrow_mut();
-        if let Some(place) = entries.named_mut(name) {
+        if let Some(place) = entries.named_mut_at(K::place_in::<C>(name), name) {
             let is_newer = self.is_older_than(&K::default(), &value);
             let old = std::mem::replace(place, value);
             // Dropped once the table can be used again.

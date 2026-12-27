@@ -21,6 +21,7 @@ use std::{
     collections::hash_map::Entry,
     path::Path,
     rc::Rc,
+    sync::Arc,
 };
 
 use oxc_ast::{
@@ -680,8 +681,10 @@ pub struct Analysis {
     /// it, and the `for`-`of` loops that don't change the list they go through.
     pub unchanged: FxHashSet<NodeId>,
     /// The calls of functions of the program that run nothing but the program's own code, which
-    /// can be seen as a whole, and don't wait for anything.
-    pub quiet: FxHashSet<NodeId>,
+    /// can be seen as a whole, and don't wait for anything, with the numbers of the functions.
+    pub quiet: FxHashMap<NodeId, Vec<usize>>,
+    /// What functions change, by those numbers.
+    pub function_changes: Arc<borrows::Changes>,
     /// The parameters that are only called, and the functions without an object that they get.
     pub on_stack: passed::Passed,
     /// Where functions have the value of a variable whose binding others share, which are the
@@ -3401,7 +3404,8 @@ impl<'s, 'a> Draft<'s, 'a> {
                 collector.nodes,
             ),
             unchanged: FxHashSet::default(),
-            quiet: FxHashSet::default(),
+            quiet: FxHashMap::default(),
+            function_changes: Arc::default(),
             on_stack: passed::Passed::default(),
             values: FxHashSet::default(),
             known: self.known,
@@ -4005,6 +4009,28 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
     }
 }
 
+impl Draft<'_, '_> {
+    /// Forgets what functions that nothing calls assign and pass: `structs` hasn't seen it either.
+    fn forget_uncalled(&mut self, uncalled: &FxHashSet<NodeId>) {
+        if uncalled.is_empty() {
+            return;
+        }
+        let nodes = self.collector.nodes;
+        let can_run = |node: &NodeId| nodes.ancestor_ids(*node).all(|it| !uncalled.contains(&it));
+        for assigned in self.collector.assigned.values_mut() {
+            assigned.retain_mut(|how| match how {
+                Assigned::Arguments(_, calls) => {
+                    calls.retain(can_run);
+                    true
+                }
+                Assigned::Assignment(node) | Assigned::Update(node) => can_run(node),
+                _ => true,
+            });
+        }
+        self.imported_calls.retain(|call, _| can_run(call));
+    }
+}
+
 /// Gives the structs' variables and functions their types, and has their methods called directly.
 fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)]) {
     // The functions of each module, with the calls in the same module.
@@ -4061,6 +4087,7 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
                 direct.note_first(assigned, |index| Assigned::Passed(index, *function));
             }
         }
+        draft.forget_uncalled(&structs.uncalled);
         for (symbol, ty) in &structs.variables {
             if let Some(variable) = draft.variables.get_mut(symbol) {
                 variable.ty = *ty;
@@ -5895,7 +5922,7 @@ impl Analysis {
         scoping: &Scoping,
         it: &ComputedMemberExpression<'_>,
     ) -> Option<Range> {
-        if it.optional || self.type_of(scoping, &it.expression) != Type::Number {
+        if it.optional || self.type_of(scoping, &it.expression).defined() != Type::Number {
             return None;
         }
         self.elements(scoping, &it.object)?.small_range()
@@ -5923,7 +5950,11 @@ impl Analysis {
             [Type::Numbers(elements), Type::Number] if elements.are_bigints() => {
                 Type::OptionalBigInt(Width::Unknown)
             }
-            [Type::Numbers(_), Type::Number] => Type::OptionalNumber,
+            // The program says that the index is there, so `undefined` isn't a name here.
+            [Type::Numbers(elements), Type::OptionalNumber] if elements.are_bigints() => {
+                self.type_of_element(it)
+            }
+            [Type::Numbers(_), Type::Number | Type::OptionalNumber] => Type::OptionalNumber,
             _ => self.type_of_element(it),
         }
     }

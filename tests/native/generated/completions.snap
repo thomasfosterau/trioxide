@@ -70,7 +70,8 @@ fn search_direct(
     let _depth = js::Depth::enter()?;
     let mut returned: ::std::option::Option<js::Nullable<List_2>> = None;
     {
-        let mut iterator = rows.clone().iterate();
+        let list = rows;
+        let mut iterator = list.lend();
         'l1: while let Some(value) = iterator.next() {
             let row = value;
             {

@@ -14,11 +14,23 @@
     allow(
         dead_code,
         unused_imports,
+        unused_macros,
         reason = "programs get only the modules they need, and what these share"
     )
 )]
 
-#[cfg(any(feature = "http1", feature = "tls"))]
+#[cfg(any(
+    feature = "child_process",
+    feature = "cluster",
+    feature = "credentials",
+    feature = "http1",
+    feature = "ipc",
+    feature = "messaging",
+    feature = "process",
+    feature = "tls",
+    feature = "web_streams",
+    feature = "worker_threads"
+))]
 mod access;
 #[cfg(feature = "assert")]
 pub mod assert;
@@ -28,6 +40,8 @@ pub mod asymmetric;
 pub mod async_context;
 #[cfg(feature = "async_hooks")]
 pub mod async_hooks;
+#[cfg(feature = "async_resource")]
+pub mod async_resource;
 #[cfg(feature = "blocklist")]
 pub mod blocklist;
 #[cfg(feature = "brotli")]
@@ -37,35 +51,65 @@ pub mod buffer;
 mod bytes;
 #[cfg(feature = "child")]
 pub mod child;
+#[cfg(feature = "child_process")]
+pub mod child_process;
+#[cfg(feature = "cluster")]
+pub mod cluster;
 #[cfg(feature = "codec")]
 mod codec;
 #[cfg(any(
     feature = "async_hooks",
     feature = "blocklist",
+    feature = "child_process",
+    feature = "cluster",
+    feature = "compression",
+    feature = "console",
+    feature = "credentials",
+    feature = "dgram",
     feature = "diagnostics",
-    feature = "v8",
+    feature = "ipc",
+    feature = "messaging",
+    feature = "navigator",
     feature = "os",
     feature = "performance",
+    feature = "process",
+    feature = "readline",
     feature = "sqlite",
+    feature = "terminal",
     feature = "timers",
+    feature = "trace_events",
+    feature = "usage",
     feature = "util",
+    feature = "v8",
     feature = "x509"
 ))]
 mod common;
+#[cfg(feature = "compression")]
+pub mod compression;
+#[cfg(feature = "console")]
+pub mod console;
 #[cfg(feature = "credentials")]
 pub mod credentials;
 #[cfg(feature = "crypto")]
 pub mod crypto;
+#[cfg(feature = "cursor")]
+mod cursor;
 #[cfg(feature = "decode")]
 pub mod decode;
-#[cfg(feature = "deflate")]
-pub mod deflate;
+#[cfg(feature = "compression")]
+mod deflate;
+#[cfg(feature = "dgram")]
+pub mod dgram;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 #[cfg(feature = "digest")]
 pub mod digest;
 #[cfg(feature = "dns")]
 pub mod dns;
+#[cfg(feature = "domain")]
+pub mod domain;
+#[cfg(feature = "duplexify")]
+pub mod duplexify;
 pub mod errors;
 #[cfg(feature = "events")]
 pub mod events;
@@ -77,7 +121,7 @@ mod failure;
 pub mod file_url;
 #[cfg(feature = "fs")]
 pub mod fs;
-#[cfg(any(feature = "events", feature = "streams"))]
+#[cfg(any(feature = "events", feature = "streams", feature = "web_streams"))]
 mod functions;
 #[cfg(feature = "glob")]
 pub mod glob;
@@ -87,7 +131,14 @@ pub mod global;
 pub mod handles;
 #[cfg(feature = "held")]
 pub mod held;
-#[cfg(feature = "net")]
+#[cfg(any(
+    feature = "child_process",
+    feature = "dgram",
+    feature = "ipc",
+    feature = "messaging",
+    feature = "net",
+    feature = "readline"
+))]
 mod hidden;
 #[cfg(feature = "histogram")]
 pub mod histogram;
@@ -107,10 +158,16 @@ pub mod http2_files;
 pub mod http2_secure;
 #[cfg(feature = "https")]
 pub mod https;
+#[cfg(feature = "ipc")]
+pub mod ipc;
+#[cfg(feature = "ipc_handles")]
+pub use ipc::handles as ipc_handles;
 #[cfg(feature = "mailbox")]
-pub mod mailbox;
+mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+#[cfg(feature = "navigator")]
+pub mod navigator;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod optional;
@@ -124,32 +181,48 @@ pub mod performance;
 pub mod primes;
 #[cfg(feature = "process")]
 pub mod process;
+#[cfg(feature = "env_file")]
+pub use process::env_file;
+#[cfg(feature = "finalization")]
+pub use process::finalization;
+#[cfg(feature = "process_input")]
+pub use process::input as process_input;
+#[cfg(feature = "process_output")]
+pub use process::output as process_output;
+#[cfg(feature = "process_system")]
+pub use process::system as process_system;
 #[cfg(feature = "punycode")]
 pub mod punycode;
 #[cfg(feature = "querystring")]
 pub mod querystring;
 #[cfg(feature = "reactor")]
 mod reactor;
+#[cfg(feature = "readline")]
+pub mod readline;
 #[cfg(feature = "roots")]
 pub mod roots;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(feature = "stream_consumers")]
+pub mod stream_consumers;
 #[cfg(feature = "streams")]
 pub mod streams;
 #[cfg(feature = "string_decoder")]
 pub mod string_decoder;
 #[cfg(feature = "tcp")]
 pub mod tcp;
-#[cfg(feature = "threads")]
-pub mod threads;
+#[cfg(feature = "terminal")]
+pub mod terminal;
 #[cfg(feature = "timers")]
 pub mod timers;
 #[cfg(feature = "tls")]
 pub mod tls;
+#[cfg(feature = "trace_events")]
+pub mod trace_events;
 #[cfg(feature = "tty")]
 pub mod tty;
 #[cfg(feature = "udp")]
-pub mod udp;
+mod udp;
 #[cfg(feature = "url")]
 pub mod url;
 #[cfg(feature = "usage")]
@@ -162,16 +235,30 @@ pub mod v8;
 pub mod warning;
 #[cfg(feature = "watch")]
 pub mod watch;
+#[cfg(feature = "web_adapters")]
+pub mod web_adapters;
+#[cfg(feature = "web_classes")]
+pub mod web_classes;
 #[cfg(feature = "web_crypto")]
 pub mod web_crypto;
 #[cfg(feature = "web_keys")]
 pub use web_crypto::keys as web_keys;
+#[cfg(feature = "web_streams")]
+pub mod web_streams;
+#[cfg(feature = "web_transfer")]
+pub mod web_transfer;
 #[cfg(feature = "websocket")]
 pub mod websocket;
+#[cfg(feature = "worker_threads")]
+pub mod worker_threads;
 #[cfg(feature = "workers")]
 pub mod workers;
 #[cfg(feature = "x509")]
 pub mod x509;
+#[cfg(feature = "broadcast")]
+pub use messaging::broadcast;
+#[cfg(feature = "worker_stdio")]
+pub use worker_threads::stdio as worker_stdio;
 #[cfg(feature = "certificate")]
 pub use x509::site as certificate;
 #[cfg(feature = "zlib")]

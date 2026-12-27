@@ -1,4 +1,4 @@
-// What `node:process` asks the system, in a Cloudflare Worker, which has no processes.
+// The settings of a Cloudflare Worker, for `node:process`.
 
 import { global, invoke, toProgram } from 'internal/workers/bridge';
 import { get, kind, module } from 'native:workers';
@@ -14,17 +14,3 @@ for (const name of toProgram(invoke(global('Object'), 'keys', settings))) {
   if (isBinding(value)) continue;
   process.env[name] = typeof value === 'string' ? value : JSON.stringify(toProgram(value));
 }
-
-export function abort() {
-  throw new Error('process.abort is not available in a Worker');
-}
-export const architecture = () => 'x64';
-export const change_directory = () => false;
-export const executable = () => '';
-/** The number of `ESRCH`, as there is no process to send it to. */
-export const kill = () => 3;
-export function listen() {}
-export const parent = () => 0;
-export function unwatch() {}
-/** Signals never come, but listening for them is fine. */
-export const watch = () => true;

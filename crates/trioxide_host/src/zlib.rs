@@ -1,52 +1,64 @@
-//! `native:zlib`: DEFLATE, and the formats of zlib and gzip around it, a chunk at a time.
-
-use std::cell::RefCell;
+//! DEFLATE, and the formats of zlib and gzip around it, a chunk at a time.
 
 use flate2::{Compress, Compression, Crc, Decompress, FlushCompress, FlushDecompress, Status};
-use trioxide_ecma::{self as js, Call, Completion, Value};
 
 /// What is added to the output at a time.
 pub const STEP: usize = 1 << 15;
 
 const HEADER: &str = "incorrect header check";
 const DATA: &str = "invalid compressed data";
-const END: &str = "unexpected end of file";
+pub(crate) const END: &str = "unexpected end of file";
 
 /// A gzip header that says nothing, as zlib writes on Unix.
 const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
 
-/// `compressor(format)`: a function that takes bytes, or nothing at the end, and returns what
-/// they add to the output.
-pub fn compressor(call: &Call<'_>) -> Completion {
-    let format = crate::text(call, 0)?;
-    let is_gzip = format.as_ascii() == Some("gzip");
-    let has_header = format.as_ascii() == Some("deflate");
-    let state = RefCell::new((
-        Compress::new(Compression::default(), has_header),
-        is_gzip.then(Crc::new),
-    ));
-    let is_started = std::cell::Cell::new(false);
-    Ok(js::native_closure("compress", move |call| {
-        let (inner, crc) = &mut *state.borrow_mut();
-        let mut output = Vec::new();
-        if !is_started.replace(true) && is_gzip {
-            output.extend(GZIP_HEADER);
+/// Compresses data as `CompressionStream` does.
+pub(crate) struct Compressor {
+    inner: Compress,
+    /// Only `gzip` has one.
+    sum: Option<Crc>,
+    is_started: bool,
+}
+
+impl Compressor {
+    /// One for `gzip`, `deflate` or `deflate-raw`.
+    pub(crate) fn new(format: &str) -> Self {
+        Self {
+            inner: Compress::new(Compression::default(), format == "deflate"),
+            sum: (format == "gzip").then(Crc::new),
+            is_started: false,
         }
-        let is_chunk = js::with_bytes(&call.argument(0), |bytes| {
-            if let Some(crc) = crc {
-                crc.update(bytes);
-            }
-            deflate(inner, bytes, FlushCompress::None, &mut output);
-        });
-        if is_chunk.is_none() {
-            deflate(inner, &[], FlushCompress::Finish, &mut output);
-            if let Some(crc) = crc {
-                output.extend(crc.sum().to_le_bytes());
-                output.extend(crc.amount().to_le_bytes());
-            }
+    }
+
+    fn start(&mut self) -> Vec<u8> {
+        let has_header = self.sum.is_some() && !self.is_started;
+        self.is_started = true;
+        if has_header {
+            GZIP_HEADER.to_vec()
+        } else {
+            Vec::new()
         }
-        Ok(js::create_uint8_array(output).into())
-    }))
+    }
+
+    pub(crate) fn compress(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut output = self.start();
+        if let Some(sum) = &mut self.sum {
+            sum.update(bytes);
+        }
+        deflate(&mut self.inner, bytes, FlushCompress::None, &mut output);
+        output
+    }
+
+    /// What is left at the end.
+    pub(crate) fn finish(&mut self) -> Vec<u8> {
+        let mut output = self.start();
+        deflate(&mut self.inner, &[], FlushCompress::Finish, &mut output);
+        if let Some(sum) = &self.sum {
+            output.extend(sum.sum().to_le_bytes());
+            output.extend(sum.amount().to_le_bytes());
+        }
+        output
+    }
 }
 
 fn deflate(inner: &mut Compress, input: &[u8], flush: FlushCompress, output: &mut Vec<u8>) {
@@ -66,69 +78,61 @@ fn deflate(inner: &mut Compress, input: &[u8], flush: FlushCompress, output: &mu
     }
 }
 
-enum Decompressor {
-    Gzip(Gzip),
-    Deflate(Decompress),
-    /// The data has ended, and whether anything may follow it.
-    Done(bool),
+/// Decompresses data as `DecompressionStream` does.
+pub(crate) struct Decompressor {
+    state: Data,
+    is_raw: bool,
 }
 
-/// `decompressor(format)`: a function that takes bytes, or nothing at the end. It returns those
-/// they stand for and whether more follows the end of the data, or what is wrong.
-pub fn decompressor(call: &Call<'_>) -> Completion {
-    let format = crate::text(call, 0)?;
-    let is_raw = format.as_ascii() == Some("deflate-raw");
-    let state = RefCell::new(if format.as_ascii() == Some("gzip") {
-        Decompressor::Gzip(Gzip::default())
-    } else {
-        Decompressor::Deflate(Decompress::new(!is_raw))
-    });
-    Ok(js::native_closure("decompress", move |call| {
-        let mut output = Vec::new();
-        let state = &mut *state.borrow_mut();
-        let result = js::with_bytes(&call.argument(0), |bytes| {
-            state.decode(bytes, is_raw, &mut output)
-        });
-        Ok(match result {
-            Some(Ok(has_more)) => {
-                js::create_array_from_list([js::create_uint8_array(output).into(), has_more.into()])
-                    .into()
-            }
-            Some(Err(problem)) => problem.into(),
-            None if state.is_complete() => Value::Undefined,
-            None => END.into(),
-        })
-    }))
+enum Data {
+    Gzip(Gzip),
+    Deflate(Decompress),
+    Done,
 }
 
 impl Decompressor {
-    fn decode(
+    /// One for `gzip`, `deflate` or `deflate-raw`.
+    pub(crate) fn new(format: &str) -> Self {
+        let is_raw = format == "deflate-raw";
+        Self {
+            state: if format == "gzip" {
+                Data::Gzip(Gzip::default())
+            } else {
+                Data::Deflate(Decompress::new(!is_raw))
+            },
+            is_raw,
+        }
+    }
+
+    /// Adds what the bytes stand for to `output`. The result is whether more follows the end of the
+    /// data, or what is wrong.
+    pub(crate) fn decompress(
         &mut self,
         input: &[u8],
-        is_raw: bool,
         output: &mut Vec<u8>,
     ) -> Result<bool, &'static str> {
-        let has_more = match self {
-            Self::Done(is_open) => return Ok(!*is_open && !input.is_empty()),
-            Self::Gzip(gzip) => match gzip.decode(input, output)? {
+        let has_more = match &mut self.state {
+            // Node ignores what follows raw data.
+            Data::Done => return Ok(!self.is_raw && !input.is_empty()),
+            Data::Gzip(gzip) => match gzip.decode(input, output)? {
                 Some(_) => true,
                 None => return Ok(false),
             },
-            Self::Deflate(inner) => match inflate(inner, input, output)? {
-                // Node ignores what follows raw data.
-                Some(end) => !is_raw && end < input.len(),
+            Data::Deflate(inner) => match inflate(inner, input, output)? {
+                Some(end) => !self.is_raw && end < input.len(),
                 None => return Ok(false),
             },
         };
-        *self = Self::Done(is_raw);
+        self.state = Data::Done;
         Ok(has_more)
     }
 
-    fn is_complete(&self) -> bool {
-        match self {
-            Self::Gzip(gzip) => gzip.is_complete(),
-            Self::Deflate(_) => false,
-            Self::Done(_) => true,
+    /// Whether the data may end here.
+    pub(crate) fn is_complete(&self) -> bool {
+        match &self.state {
+            Data::Gzip(gzip) => gzip.is_complete(),
+            Data::Deflate(_) => false,
+            Data::Done => true,
         }
     }
 }

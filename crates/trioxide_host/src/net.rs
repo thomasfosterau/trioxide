@@ -10,6 +10,8 @@ mod state;
 
 #[cfg(any(feature = "http1", feature = "tls"))]
 pub(crate) use self::servers::start as start_server;
+#[cfg(feature = "cluster")]
+pub(crate) use self::servers::{At, accept_by, bind, hold_descriptor, pass_on};
 #[cfg(any(feature = "http1_client", feature = "http2"))]
 pub(crate) use self::socket::can_consume;
 #[cfg(feature = "http1_client")]
@@ -18,6 +20,11 @@ pub(crate) use self::socket::{connect_by, has_pending};
 pub(crate) use self::{
     servers::close as close_server,
     socket::{consume_with, hold_reading as stop_reading, read_on},
+};
+#[cfg(feature = "ipc_handles")]
+pub(crate) use self::{
+    servers::hold,
+    socket::{detach, socket_of},
 };
 use std::{cell::OnceCell, rc::Rc};
 
@@ -57,13 +64,18 @@ fn classes() -> Completion<Rc<Classes>> {
 }
 
 /// `Socket`.
-#[cfg(feature = "tls")]
+#[cfg(any(
+    feature = "child_process",
+    feature = "ipc_handles",
+    feature = "terminal",
+    feature = "tls"
+))]
 pub(crate) fn socket() -> Completion<Object> {
     Ok(classes()?.socket.constructor.clone())
 }
 
 /// `Server`.
-#[cfg(any(feature = "http1", feature = "tls"))]
+#[cfg(any(feature = "http1", feature = "ipc_handles", feature = "tls"))]
 pub(crate) fn server() -> Completion<Object> {
     Ok(classes()?.server.constructor.clone())
 }
@@ -242,26 +254,6 @@ pub fn exports(_: &Call<'_>) -> Completion {
                 1,
                 set_attempt_timeout,
             ),
-        ]);
-        exports
-    });
-    Ok(exports.into())
-}
-
-/// `internal/net`: what the library's other modules need of sockets and servers.
-pub fn internals(_: &Call<'_>) -> Completion {
-    let exports = crate::exports!({
-        let exports = Object::new();
-        exports.define_functions(&[
-            ("_acceptWith", 2, servers::accept_with),
-            ("_bind", 4, servers::bind),
-            ("_descriptorOf", 1, socket::descriptor_of),
-            ("_detach", 1, socket::detach),
-            ("_hold", 1, servers::hold),
-            ("_holdDescriptor", 2, servers::hold_descriptor_of),
-            ("_passOn", 1, servers::pass_on),
-            ("_socketOf", 1, socket::socket_of),
-            ("_stopReading", 1, socket::stop_reading_of),
         ]);
         exports
     });

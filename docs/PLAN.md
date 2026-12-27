@@ -1773,13 +1773,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `WebSocket` (`lib/internal/websocket.js`) is a client over `node:net` and `node:tls` that behaves as
   undici's, down to its messages and limits. Rust makes and masks its frames, and decompresses
   messages; it doesn't compress its own, as undici. There are no servers, as in Node.
-- Message ports (`lib/internal/messaging.js`) and `BroadcastChannel` clone what is sent at once and
+- Message ports (`trioxide_host`'s `messaging.rs`) and `BroadcastChannel` clone what is sent at once and
   pass it on in the next turn of the event loop. The event loop knows of a few things for them:
   messages that don't keep the program running, ports that do, and what runs when something was
   closed. Classes of the library say how `structuredClone` treats their objects
   (`set_clone_steps`), which is how ports are transferred. A stream stays where it is when it's
   transferred: what goes through it goes through a pair of ports too (`streams/transfer.js`).
-- `node:worker_threads` (`lib/worker_threads.js`) gives every worker a thread of the system with a
+- `node:worker_threads` (`worker_threads.rs`) gives every worker a thread of the system with a
   realm, heap and event loop of its own, so nothing is locked or counted atomically for threads:
   values stay `Rc`s. The modules that workers start from have to be found when the program is
   compiled (`trioxide_project`'s `workers.rs`): paths and `new URL(…, import.meta.url)` that are

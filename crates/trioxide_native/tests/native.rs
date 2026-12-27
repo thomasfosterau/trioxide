@@ -135,21 +135,13 @@ fn untyped_servers() {
     diagnostics(&dir, program.untyped_because);
 }
 
-/// What web streams, requests and responses keep for themselves is in structs, as their modules
+/// What requests and responses keep for themselves is in structs, as their modules
 /// declare its types. No output shows whether it is.
 #[test]
-fn states_of_web_streams() {
+fn states_of_requests() {
     let dir = repo().join("tests/native/fixtures/node/fetch-states");
     let text = program_text(&compile(&dir.join("input.ts")).unwrap());
     for (class, expected) in [
-        (
-            "ReadableRecord",
-            ["is_disturbed: ::std::cell::Cell<bool>", "reader: js::Link<"],
-        ),
-        (
-            "ControllerRecord",
-            ["is_pulling: ::std::cell::Cell<bool>", "queue: js::Link<"],
-        ),
         (
             "ResponseState",
             ["status: ::std::cell::Cell<f64>", "body: js::Link<"],

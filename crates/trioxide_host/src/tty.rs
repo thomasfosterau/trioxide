@@ -5,9 +5,9 @@ use trioxide_ecma::{self as js, Call, Completion, Value};
 use crate::buffer;
 
 #[cfg(unix)]
-use unix as system;
+pub(crate) use unix as system;
 #[cfg(not(unix))]
-use unsupported as system;
+pub(crate) use unsupported as system;
 
 /// `is_terminal(descriptor)`.
 pub fn is_terminal(call: &Call<'_>) -> Completion {
@@ -29,14 +29,23 @@ pub fn window_size(call: &Call<'_>) -> Completion {
 
 /// `write(descriptor, data, encoding)`: writes all of it now. Returns 0 or the number of an error.
 pub fn write(call: &Call<'_>) -> Completion {
+    let descriptor = js::to_int32(call.borrowed(0))?;
+    Ok(write_data(descriptor, call.borrowed(1), call.borrowed(2))
+        .1
+        .into())
+}
+
+/// Writes a text or a buffer. Returns how many bytes that is, and 0 or the number of an error.
+pub(crate) fn write_data(descriptor: i32, data: &Value, encoding: &Value) -> (usize, i32) {
     let mut bytes = Vec::new();
-    buffer::append(&mut bytes, &call.argument(1), &call.argument(2));
-    let descriptor = js::to_int32(&call.argument(0))?;
-    if descriptor == 1 || descriptor == 2 {
+    buffer::append(&mut bytes, data, encoding);
+    let failed = if descriptor == 1 || descriptor == 2 {
         js::write_standard(descriptor == 2, &bytes);
-        return Ok(0.into());
-    }
-    Ok(system::write(descriptor, &bytes).into())
+        0
+    } else {
+        system::write(descriptor, &bytes)
+    };
+    (bytes.len(), failed)
 }
 
 /// `set_console_streams(stdout, stderr)`: where `console` writes.
@@ -53,7 +62,7 @@ pub fn set_raw(call: &Call<'_>) -> Completion {
 }
 
 #[cfg(unix)]
-mod unix {
+pub(crate) mod unix {
     use std::{collections::BTreeMap, os::fd::BorrowedFd, sync::Mutex};
 
     use rustix::{
@@ -158,7 +167,7 @@ mod unix {
 
 /// What the standard library knows of terminals elsewhere.
 #[cfg(not(unix))]
-mod unsupported {
+pub(crate) mod unsupported {
     use std::io::IsTerminal;
 
     pub fn is_terminal(descriptor: i32) -> bool {

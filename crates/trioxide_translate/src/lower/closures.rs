@@ -515,8 +515,14 @@ impl<'a> Lowerer<'_, 'a> {
                 borrowed.push("this".to_owned());
             }
         }
+        let is_uncalled = analysis.structs.uncalled.contains(&id);
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
+            if is_uncalled {
+                let given = fields[parameter_field(0)..].iter();
+                signature.extend(given.map(|given| format!("_: {}", this.passed_type(*given))));
+                return "js::uncalled()".to_owned();
+            }
             if !borrowed.is_empty() {
                 this.kept.names.push("held_this".to_owned());
             }

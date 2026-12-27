@@ -21,6 +21,21 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+struct List {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
 #[doc = "/^\\w+$/"]
 fn matches_1(
     text: &[u8],
@@ -116,7 +131,7 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
         &*js::passing(js::object_prototype_of(value)?),
         &*js::passing(js::object_prototype()),
     );
-    let names = js::Value::Object(js::create_array_from_list([]));
+    let names = js::Local::<js::OptionalNumber>::new([]);
     {
         let mut iterator = js::iterate(&js::object_keys(value)?, "Object.keys(...)")?;
         while let Some(value_2) = iterator.step_value()? {
@@ -125,19 +140,20 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
                 "^\\w+$", "", Some(js::Matcher::new(matches_1, 0, & [])), &
                 js::to_string(&* name.lent()) ?, false
             )? {
-                js::Push::of(&names, js::site!("push"))?
-                    .call(
-                        js::Value::String(
-                            js::known_string(
-                                    &js::regexp_replace_in!(
-                                        "_(\\w)", "g", Some(js::Matcher::new(matches_2, 1, & [])),
-                                        "replace", &* name.lent(), & js::string!("$1"), false,
-                                        "name.replace"
-                                    )?,
-                                )
-                                .clone(),
-                        ),
-                        "names.push",
+                names
+                    .push(
+                        js::OptionalNumber::declared(
+                            &js::Value::String(
+                                js::known_string(
+                                        &js::regexp_replace_in!(
+                                            "_(\\w)", "g", Some(js::Matcher::new(matches_2, 1, & [])),
+                                            "replace", &* name.lent(), & js::string!("$1"), false,
+                                            "name.replace"
+                                        )?,
+                                    )
+                                    .clone(),
+                            ),
+                        )?,
                     )?;
             }
         }
@@ -149,11 +165,7 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
                 js::Part::ascii(" "),
                 js::Part::boolean(is_plain),
                 js::Part::ascii(" "),
-                js::Part::text(
-                    &js::owned_to_string(
-                        js::call_method(&names, js::site!("join"), &[], &"names.join")?,
-                    )?,
-                ),
+                js::Part::text(&names.join(",")?),
             ],
         )?,
     );

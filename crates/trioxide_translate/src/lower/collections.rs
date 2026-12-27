@@ -28,6 +28,30 @@ pub(super) struct Iteration {
     pub items: Vec<Type>,
 }
 
+/// The function that says where the literals of a dictionary put these names, if there are any.
+fn places(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    let mut constants = String::new();
+    let mut arms = String::new();
+    for (place, name) in names.iter().enumerate() {
+        let name = quote(name);
+        let _ = write!(
+            constants,
+            "const NAME_{place}: u32 = js::Tag::of(&crate::TAGS, {name}).number();"
+        );
+        let _ = write!(arms, "NAME_{place} => {place},");
+    }
+    format!(
+        "#[inline]
+        fn place(name: js::Tag) -> usize {{
+            {constants}
+            match name.number() {{ {arms} _ => usize::MAX }}
+        }}"
+    )
+}
+
 impl<'a> Lowerer<'_, 'a> {
     /// Declares the struct for a kind of `Map` or `Set`.
     pub(super) fn collection_struct(&self, it: &Struct, public: &str, name: &str) -> String {
@@ -63,6 +87,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             String::new()
         };
+        let places = places(&it.first_names);
         let _ = write!(
             out,
             "\n{public}struct {name} {{ {header} table: js::Table<{key}, {value}> }}
@@ -75,6 +100,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }}
                 fn table(&self) -> &js::Table<{key}, {value}> {{ &self.table }}
                 {notes}
+                {places}
             }}\n"
         );
         if it.is_cyclic {

@@ -145,6 +145,11 @@ fn increment_direct() -> js::Completion<f64> {
                 }),
             ),
         );
+    let _ = {
+        let callee = own.changed.get();
+        let function = callee.callable("own.changed")?;
+        self::function_code(&function)
+    };
     return Ok(
         (({
             let old = (COUNTER_2.with(|it| it.lasting("counter"))?).count.get();

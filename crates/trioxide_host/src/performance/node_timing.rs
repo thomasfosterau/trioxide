@@ -105,8 +105,8 @@ fn utilization(idle: f64, active: f64) -> Value {
     .into()
 }
 
-/// From how long a loop was idle and active: ever, since `later`, or between `earlier` and that.
-fn compare(load: Option<(f64, f64)>, later: &Value, earlier: &Value) -> Completion {
+/// `eventLoopUtilization(later, earlier)` of a worker or of this thread, from how long a loop was idle and active: ever, since `later`, or between `earlier` and that.
+pub(crate) fn compare(load: Option<(f64, f64)>, later: &Value, earlier: &Value) -> Completion {
     let Some((idle, active)) = load else {
         let zero = || Value::from(0);
         let none = [
@@ -129,19 +129,6 @@ fn compare(load: Option<(f64, f64)>, later: &Value, earlier: &Value) -> Completi
         return Ok(utilization(idle - later.0, active - later.1));
     }
     Ok(utilization(idle, active))
-}
-
-/// `utilization_of(load, later, earlier)`: how busy the event loop of a worker was, from how long
-/// that was idle and active, or `undefined`.
-pub fn utilization_of(call: &Call<'_>) -> Completion {
-    let load = match call.borrowed(0) {
-        Value::Undefined => None,
-        load => match &js::iterable_to_list(load, "load")?[..] {
-            [idle, active, ..] => Some((js::to_number(idle)?, js::to_number(active)?)),
-            _ => None,
-        },
-    };
-    compare(load, call.borrowed(1), call.borrowed(2))
 }
 
 /// `eventLoopUtilization(later, earlier)`: how busy the event loop was.

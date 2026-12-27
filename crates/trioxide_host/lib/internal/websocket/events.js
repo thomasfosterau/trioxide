@@ -5,18 +5,14 @@ import {
   failure, illegalInvocation, requireArguments, show, toDOMString, toDictionary, toSequence, toUSVString,
   toUnsignedLong, toUnsignedShort,
 } from 'internal/fetch/webidl';
+import { provided } from 'internal/optional';
 import { defineClone, defineGlobals, defineInterface } from 'internal/streams/common';
 
 const any = (value) => value;
 
-// Only programs with message ports have what tells them apart.
-let isPort = () => false;
-export function setPortCheck(check) {
-  isPort = check;
-}
-
 function toPort(value, prefix, argument) {
-  if (isPort(value)) return value;
+  // Only programs with message ports have what tells them apart.
+  if (provided('messaging/is_port')?.(value)) return value;
   throw failure(prefix, `Expected ${argument} ("${show(value)}") to be an instance of MessagePort.`);
 }
 const toPorts = toSequence(toPort);

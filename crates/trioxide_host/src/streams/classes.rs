@@ -29,11 +29,11 @@ pub(crate) struct Class {
 }
 
 /// The classes, which each thread has once.
-pub(super) struct Classes {
+pub(crate) struct Classes {
     stream: Class,
-    pub(super) readable: Class,
-    writable: Class,
-    duplex: Class,
+    pub(crate) readable: Class,
+    pub(crate) writable: Class,
+    pub(crate) duplex: Class,
     transform: Class,
     pub(super) pass_through: Class,
     duplex_side: Class,
@@ -54,7 +54,7 @@ thread_local! {
     static WRITTEN: Symbol = Symbol::new(Some("Callback".into()));
 }
 
-pub(super) fn classes() -> Completion<Rc<Classes>> {
+pub(crate) fn classes() -> Completion<Rc<Classes>> {
     if let Some(classes) = CLASSES.with(|own| own.get().cloned()) {
         return Ok(classes);
     }
@@ -175,7 +175,7 @@ pub(crate) fn stream_class() -> Completion<Object> {
 }
 
 /// `Readable`.
-#[cfg(feature = "http1")]
+#[cfg(any(feature = "http1", feature = "process_input", feature = "worker_stdio"))]
 pub(crate) fn readable_class() -> Completion<Object> {
     Ok(classes()?.readable.constructor.clone())
 }
@@ -213,6 +213,18 @@ fn start_writable(stream: &Value, options: &Value, is_duplex: bool) -> Completio
     })
 }
 
+/// `Writable`.
+#[cfg(feature = "process_output")]
+pub(crate) fn writable_class() -> Completion<Object> {
+    Ok(classes()?.writable.constructor.clone())
+}
+
+/// Does what the constructor of `Writable` does for a new stream.
+#[cfg(feature = "process_output")]
+pub(crate) fn start_writable_side(stream: &Value, options: &Value) -> Completion<()> {
+    start_writable(stream, options, false)
+}
+
 fn construct_duplex(call: &Call<'_>) -> Completion {
     constructed_by(call, &classes()?.duplex, start_duplex)
 }
@@ -221,6 +233,12 @@ fn construct_duplex(call: &Call<'_>) -> Completion {
 #[cfg(feature = "net")]
 pub(crate) fn duplex() -> Completion<Object> {
     Ok(classes()?.duplex.constructor.clone())
+}
+
+/// `Transform`.
+#[cfg(feature = "compression")]
+pub(crate) fn transform() -> Completion<Object> {
+    Ok(classes()?.transform.constructor.clone())
 }
 
 /// Does what the constructor of `Duplex` does for a new stream.
@@ -265,7 +283,8 @@ fn construct_transform(call: &Call<'_>) -> Completion {
     constructed_by(call, &classes()?.transform, start_transform)
 }
 
-fn start_transform(stream: &Value, options: &Value) -> Completion<()> {
+/// Does what the constructor of `Transform` does for a new stream.
+pub(crate) fn start_transform(stream: &Value, options: &Value) -> Completion<()> {
     let classes = classes()?;
     let mut given = options.clone();
     if !options.is_nullish() {
@@ -1269,4 +1288,12 @@ fn fill_stream(made: &Classes) -> Completion<()> {
 /// `Stream`, which is what `node:stream` exports.
 pub fn exports(_: &Call<'_>) -> Completion {
     Ok((&classes()?.stream.constructor).into())
+}
+
+/// `node:stream/promises`.
+pub fn promises(_: &Call<'_>) -> Completion {
+    js::get_v_at(
+        &(&classes()?.stream.constructor).into(),
+        js::site!("promises"),
+    )
 }

@@ -118,8 +118,12 @@ pub fn evaluate() -> js::Completion<()> {
     let mut seen = 0.0;
     if ({
         points
-            .some(|argument_0: js::NullableSmall<Point>, _: f64| -> js::Completion<bool> {
-                let point_2 = argument_0.known();
+            .lent()
+            .some(|
+                argument_0: &js::NullableSmall<Point>,
+                _: f64,
+            | -> js::Completion<bool> {
+                let point_2 = argument_0.known_ref();
                 Ok(point_2.y.get() == 3_i64)
             })?
     }) {
@@ -127,11 +131,12 @@ pub fn evaluate() -> js::Completion<()> {
     }
     let _ = {
         points
+            .lent()
             .for_each(|
-                argument_0: js::NullableSmall<Point>,
+                argument_0: &js::NullableSmall<Point>,
                 _: f64,
             | -> js::Completion<js::Value> {
-                let point_3 = argument_0.known();
+                let point_3 = argument_0.known_ref();
                 seen += (point_3.x.get() as f64);
                 Ok(js::Value::Undefined)
             })?;
@@ -150,7 +155,11 @@ pub fn evaluate() -> js::Completion<()> {
     };
     let found = {
         points
-            .find(|argument_0: js::NullableSmall<Point>, _: f64| -> js::Completion<bool> {
+            .lent()
+            .find(|
+                argument_0: &js::NullableSmall<Point>,
+                _: f64,
+            | -> js::Completion<bool> {
                 let point_4 = argument_0;
                 Ok(point_4.reading("x")?.x.get() > 1_i64)
             })?
@@ -158,24 +167,26 @@ pub fn evaluate() -> js::Completion<()> {
     let widths = {
         let list = {
             points
+                .lent()
                 .filter(|
-                    argument_0: js::NullableSmall<Point>,
+                    argument_0: &js::NullableSmall<Point>,
                     _: f64,
                 | -> js::Completion<bool> {
-                    let point_5 = argument_0.known();
+                    let point_5 = argument_0.known_ref();
                     Ok(point_5.y.get() > 0_i64)
                 })?
         };
-        list.map::<
+        list.lent()
+            .map::<
                 List_2,
             >(|
-            argument_0: js::NullableSmall<Point>,
-            argument_1: f64,
-        | -> js::Completion<js::OptionalNumber> {
-            let point_6 = argument_0.known();
-            let index_2 = js::known_integer(argument_1);
-            Ok(js::OptionalNumber::from(((point_6.x.get() * index_2) as f64)))
-        })?
+                argument_0: &js::NullableSmall<Point>,
+                argument_1: f64,
+            | -> js::Completion<js::OptionalNumber> {
+                let point_6 = argument_0.known_ref();
+                let index_2 = js::known_integer(argument_1);
+                Ok(js::OptionalNumber::from(((point_6.x.get() * index_2) as f64)))
+            })?
     };
     let _ = {
         widths

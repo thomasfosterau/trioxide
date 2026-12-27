@@ -118,23 +118,62 @@ impl ElementView {
     }
 }
 
-/// Whether what `home` is stays the same in a loop.
-fn keeps(home: &Home, uses: &Uses<'_, '_>) -> bool {
-    match home {
-        Home::Variable(symbol) => !uses.written.contains(symbol),
-        Home::Field(object, name) => {
-            object.is_none_or(|object| !uses.written.contains(&object))
-                && !uses.fields.contains(name)
+impl<'a> Lowerer<'_, 'a> {
+    /// Whether a variable stays the same in a loop.
+    fn keeps_variable(&self, symbol: SymbolId, uses: &Uses<'_, 'a>) -> bool {
+        if uses.written.contains(&symbol) {
+            return false;
         }
-        Home::Row(rows, index) => {
-            index.variable.is_none_or(|it| !uses.written.contains(&it))
-                && keeps(rows, uses)
-                && uses.lists.iter().all(|it| it.is_plain || !it.is_written)
+        // Functions could assign others.
+        let is_own = || {
+            self.variable(symbol).is_some_and(|it| {
+                matches!(
+                    it.storage,
+                    Storage::Constant | Storage::Local | Storage::Fixed
+                )
+            })
+        };
+        let mut references = self.module.scoping.get_resolved_references(symbol);
+        uses.called.is_empty() || is_own() || !references.any(oxc_semantic::Reference::is_write)
+    }
+
+    /// Whether what `home` is stays the same in a loop.
+    fn keeps(&self, home: &Home, uses: &Uses<'_, 'a>) -> bool {
+        match home {
+            Home::Variable(symbol) => self.keeps_variable(*symbol, uses),
+            Home::Field(object, name) => {
+                object.is_none_or(|it| self.keeps_variable(it, uses))
+                    && !uses.fields.contains(name)
+                    && (uses.called.is_empty() || !self.calls_assign(name, uses))
+            }
+            Home::Row(rows, index, of) => {
+                index
+                    .variable
+                    .is_none_or(|it| self.keeps_variable(it, uses))
+                    && self.keeps(rows, uses)
+                    && uses.lists.iter().all(|it| it.is_plain || !it.is_written)
+                    && !self.calls_change(*of, uses)
+            }
         }
     }
-}
 
-impl<'a> Lowerer<'_, 'a> {
+    /// Whether functions that a loop calls can change the elements of a kind of list.
+    fn calls_change(&self, of: StructId, uses: &Uses<'_, 'a>) -> bool {
+        let changes = &self.module.analysis.function_changes;
+        !uses.called.is_empty() && changes.have(&uses.called, of.0, 0)
+    }
+
+    /// Whether functions that a loop calls can assign a field with this name.
+    fn calls_assign(&self, name: &str, uses: &Uses<'_, 'a>) -> bool {
+        let analysis = &self.module.analysis;
+        analysis.structs.all.iter().enumerate().any(|(of, it)| {
+            let mut fields = it.fields.iter().enumerate();
+            fields.any(|(field, it)| {
+                it.name == name && (analysis.function_changes).have(&uses.called, of, field)
+            })
+        })
+    }
+
     /// `variable`, `variable + 1`, `1` and so on.
     fn index_of(&self, it: &Expression<'a>) -> Option<Index> {
         let offset = |variable| {
@@ -178,7 +217,11 @@ impl<'a> Lowerer<'_, 'a> {
                     return None;
                 }
                 let home = self.list_home(&it.object)?;
-                return Some(Home::Row(Box::new(home), self.index_of(&it.expression)?));
+                return Some(Home::Row(
+                    Box::new(home),
+                    self.index_of(&it.expression)?,
+                    rows.of,
+                ));
             }
             // Such a field may not be there yet.
             Expression::StaticMemberExpression(it)
@@ -225,11 +268,8 @@ impl<'a> Lowerer<'_, 'a> {
     /// Opens a block that has the elements of the lists at hand which a loop uses, and returns how
     /// many there are.
     pub(super) fn view_lists(&mut self, uses: &Uses<'_, 'a>, out: &mut String) -> Option<usize> {
-        if uses.has_calls {
-            return None;
-        }
         let kept = |it: &ListUse<'_, 'a>| {
-            let home = it.home.as_ref().filter(|it| keeps(it, uses));
+            let home = it.home.as_ref().filter(|it| self.keeps(it, uses));
             home.cloned()
         };
         // Without a look at these, nothing would tell that they moved.
@@ -241,7 +281,7 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         let mut found: Vec<(Home, &Expression<'a>, StructId)> = Vec::new();
         for it in &uses.lists {
-            if !it.is_plain || unseen.contains(&it.of) {
+            if !it.is_plain || unseen.contains(&it.of) || self.calls_change(it.of, uses) {
                 continue;
             }
             let Some(home) = kept(it) else { continue };
@@ -463,7 +503,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::NumericLiteral(_) => Some(false),
             Expression::Identifier(id) => {
                 let symbol = self.settled(id)?;
-                (is_number && !uses.written.contains(&symbol)).then_some(false)
+                (is_number && self.keeps_variable(symbol, uses)).then_some(false)
             }
             Expression::StaticMemberExpression(it)
                 if it.property.name == "length" && !it.optional =>
@@ -471,7 +511,7 @@ impl<'a> Lowerer<'_, 'a> {
                 self.viewed_list(&it.object).map(|_| true)
             }
             Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_) => {
-                (is_number && keeps(&self.home(limit)?, uses)).then_some(false)
+                (is_number && self.keeps(&self.home(limit)?, uses)).then_some(false)
             }
             _ => None,
         }

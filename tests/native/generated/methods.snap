@@ -194,7 +194,8 @@ pub fn evaluate() -> js::Completion<()> {
         js::Value::Null,
     ]);
     {
-        let mut iterator = vectors.clone().iterate();
+        let list = &vectors;
+        let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
             let vector_2 = value;
             if let Err(throw) = (|| -> js::Completion<()> {
@@ -206,11 +207,11 @@ pub fn evaluate() -> js::Completion<()> {
                         &[
                             js::Value::number(
                                 self::vector_length_direct(
-                                    js::receiver(&vector_2, js::site!("length"))?,
+                                    js::receiver(vector_2, js::site!("length"))?,
                                 )?,
                             ),
                             self::vector_scaled_direct(
-                                js::receiver(&vector_2, js::site!("scaled"))?,
+                                js::receiver(vector_2, js::site!("scaled"))?,
                                 &js::Value::Object(
                                     js::create_array_from_list([
                                         js::Value::number(1.0),
@@ -219,7 +220,7 @@ pub fn evaluate() -> js::Completion<()> {
                                 ),
                             )?,
                             js::call_method(
-                                &vector_2,
+                                vector_2,
                                 js::site!("all"),
                                 &[js::Value::number(1.0)],
                                 &"vector.all",

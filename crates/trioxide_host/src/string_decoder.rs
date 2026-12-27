@@ -277,7 +277,7 @@ fn last_char(call: &Call<'_>) -> Completion {
 }
 
 /// `new StringDecoder(encoding)`.
-#[cfg(feature = "streams")]
+#[cfg(any(feature = "readline", feature = "streams"))]
 pub(crate) fn decoder(encoding: &Value) -> Completion {
     let exports = crate::exports!(make_exports()?);
     let class = js::get_v_at(&exports.into(), js::site!("StringDecoder"))?;
