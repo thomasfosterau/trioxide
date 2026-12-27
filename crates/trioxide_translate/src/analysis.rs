@@ -5122,7 +5122,13 @@ impl Analysis {
                     Type::Number
                 }
                 SimpleAssignmentTarget::StaticMemberExpression(it)
-                    if self.type_of_named(it) == Some(Type::OptionalNumber) =>
+                    if self.type_of_named(it) == Some(Type::OptionalNumber)
+                        || self.is_number_field(&it.object, &it.property.name) =>
+                {
+                    Type::Number
+                }
+                SimpleAssignmentTarget::PrivateFieldExpression(it)
+                    if self.is_number_field(&it.object, &self.private_field(&it.field)) =>
                 {
                     Type::Number
                 }
@@ -5440,6 +5446,7 @@ impl Analysis {
         match types {
             [Type::Unknown, _] | [Type::String | Type::Numbers(_), Type::Unknown] => Type::Unknown,
             [Type::String, Type::Number] => Type::OptionalString,
+            [Type::OptionalString, Type::Number] if !it.optional => Type::OptionalString,
             [Type::Numbers(elements), Type::Number] if elements.are_bigints() => {
                 Type::OptionalBigInt(Width::Unknown)
             }
@@ -5554,7 +5561,8 @@ impl Analysis {
         Some((list, element, object, variables))
     }
 
-    /// Whether a loop goes through the characters of a String, each for a variable of its own.
+    /// Whether a loop goes through the characters of a String, or perhaps `undefined`, each for a
+    /// variable of its own.
     pub fn iterates_text(&self, scoping: &Scoping, it: &ForOfStatement<'_>) -> bool {
         let ForStatementLeft::VariableDeclaration(left) = &it.left else {
             return false;
@@ -5567,7 +5575,10 @@ impl Analysis {
             && !it.r#await
             && !left.kind.is_using()
             && !self.changes.strings
-            && self.type_of(scoping, &it.right) == Type::String
+            && matches!(
+                self.type_of(scoping, &it.right),
+                Type::String | Type::OptionalString
+            )
     }
 
     /// The type of the items that an expression gives, unless they are arrays with a key and a
@@ -5632,18 +5643,35 @@ impl Analysis {
         object: &Expression<'_>,
         name: &str,
     ) -> Option<(InstanceType, &structs::Field)> {
+        let name = self.field_name(object.node_id(), name);
         let object = *self.structs.types.get(&object.node_id())?;
         let fields = &self.structs.all[object.of.0].fields;
         let field = fields.iter().find(|field| field.name == name)?;
         Some((object, field))
     }
 
+    /// Whether that is a field that only holds Numbers, or `undefined`.
+    fn is_number_field(&self, object: &Expression<'_>, name: &str) -> bool {
+        self.struct_field(object, name)
+            .is_some_and(|(_, field)| field.known().defined() == Type::Number)
+    }
+
     /// The struct and the number of that field.
     pub fn field_place(&self, object: &Expression<'_>, name: &str) -> Option<(StructId, usize)> {
         let of = self.structs.types.get(&object.node_id())?.of;
         let fields = &self.structs.all[of.0].fields;
+        let name = self.field_name(object.node_id(), name);
         let index = fields.iter().position(|field| field.name == name)?;
         Some((of, index))
+    }
+
+    /// The name of the field that holds the property `name` of what `object`, an expression or a
+    /// literal, evaluates to.
+    pub fn field_name<'n>(&'n self, object: NodeId, name: &'n str) -> &'n str {
+        let mut splits = self.structs.splits.get(&object).into_iter().flatten();
+        splits
+            .find(|(property, _)| property == name)
+            .map_or(name, |(_, field)| field)
     }
 
     /// Whether a call or getter calls one function or several directly.
