@@ -9,6 +9,7 @@ mod class;
 mod closures;
 mod collections;
 mod constants;
+mod dates;
 mod expression;
 mod faces;
 mod function;
@@ -1331,7 +1332,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         match analysis.type_of(scoping, expression) {
             // They are kept as any value.
-            Type::Numbers(_) => Type::Any,
+            Type::Numbers(_) | Type::BuiltIn(_) => Type::Any,
             ty => ty,
         }
     }

@@ -245,7 +245,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The same with variables that aren't in the source.
-    fn keeping_with(&self, node: NodeId, future: &str, own: &[String]) -> String {
+    pub(super) fn keeping_with(&self, node: NodeId, future: &str, own: &[String]) -> String {
         let analysis = &self.module.analysis;
         let scoping = &self.module.scoping;
         let mut names = own.to_vec();
@@ -318,10 +318,12 @@ impl<'a> Lowerer<'_, 'a> {
     /// Lowers the call that gives the generator which `it` is or has, if the generator needs no
     /// object, to the generator's code, for something that goes through all of it right away. That
     /// runs with the coroutine called `own.0`, or as part of the code here. Also returns the type of
-    /// what it puts into the variable `own.1`, if it yields instances.
+    /// what it puts into the variable `own.1`, if it yields instances. `is_async` is whether it has
+    /// to be an async generator, instead of one that isn't.
     pub(super) fn generating(
         &mut self,
         it: &Expression<'a>,
+        is_async: bool,
         own: Option<(&str, &str)>,
     ) -> Option<(String, Option<Type>)> {
         if self.module.analysis.changes.generators {
@@ -329,7 +331,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let is_generator = |call: NodeId| {
             let called = self.called(call);
-            called.is_some_and(|(_, it)| it.is_generator() && !it.is_async_generator())
+            called.is_some_and(|(_, it)| it.is_generator() && it.is_async_generator() == is_async)
         };
         let implied = implied_call(it);
         let call = match it.get_inner_expression() {
@@ -343,7 +345,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.generating.borrow_mut().insert(node, own);
         let body = match call {
             Some(call) => Some(self.call(call)),
-            None => self.implied_generator(it),
+            None => self.implied_generator(it, is_async),
         };
         let is_missed = self.generating.borrow_mut().remove(&node).is_some();
         body.filter(|_| !is_missed).map(|it| (it.code, yields))
@@ -363,7 +365,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn generated(&mut self, it: &Expression<'a>) -> Option<String> {
         let channel = self.temporary("channel");
         let yields = self.temporary("yields");
-        let (body, ty) = self.generating(it, Some((&channel, &yields)))?;
+        let (body, ty) = self.generating(it, false, Some((&channel, &yields)))?;
         // Those that yield instances are for typed lists.
         ty.is_none().then(|| {
             format!(
@@ -376,7 +378,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn generated_items(&mut self, it: &Expression<'a>, item: Type) -> Option<String> {
         let channel = self.temporary("channel");
         let yields = self.temporary("yields");
-        let (body, ty) = self.generating(it, Some((&channel, &yields)))?;
+        let (body, ty) = self.generating(it, false, Some((&channel, &yields)))?;
         let value = returned(ty.unwrap_or(Type::Any), "item".to_owned()).represented_as(item);
         let (made, next) = match ty {
             Some(ty) => (

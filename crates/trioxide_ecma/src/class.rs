@@ -762,7 +762,9 @@ pub fn private_set(target: &Value, name: &PrivateName, value: Value) -> Completi
 /// `#name in value`.
 pub fn private_in(name: &PrivateName, value: &Value) -> Completion<bool> {
     match value {
-        Value::Object(object) => Ok(object.private_element(name).is_some()),
+        Value::Object(object) => {
+            Ok(object.peek_private_field(name).is_some() || object.private_element(name).is_some())
+        }
         _ => Err(error::type_error(&format!(
             "Cannot use 'in' operator to search for '{}' in {}",
             name.text(),

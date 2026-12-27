@@ -6,8 +6,8 @@
 //! `(ns{…})` for a Number, String or this object, `(f{…})` for `false` or this object, `(t{…})` for
 //! `true` or this object, `*` for anything, then `~` if it can be `null` and `?` if a property can be
 //! left out. The names of variables end in one of the first three after [`TYPE`], or in one of
-//! [`TYPED_ARRAYS`], in `o` for a parameter that gets only objects, or in `k_` and the name of a
-//! class. Those of private fields can end in the last.
+//! [`TYPED_ARRAYS`] or [`BUILT_INS`], in `o` for a parameter that gets only objects, or in `k_` and
+//! the name of a class. Those of private fields can end in the last.
 //! Directives say it for other fields, see [`typed_fields`], and for what a function returns, see
 //! [`instance_result`] and [`primitive_result`].
 
@@ -27,7 +27,7 @@ use oxc_str::Ident;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
-use trioxide_types::TypedArrayKind;
+use trioxide_types::{BuiltInClass, TypedArrayKind};
 
 use crate::{
     analysis::Elements,
@@ -287,6 +287,27 @@ pub fn declared_elements(name: &str) -> Option<Elements> {
     letters
         .find(|(it, _)| *it == letter)
         .map(|(_, kind)| Elements::One(*kind))
+}
+
+/// The letters that stand for the language's classes.
+const BUILT_INS: [(char, BuiltInClass); 2] =
+    [('t', BuiltInClass::Date), ('v', BuiltInClass::DataView)];
+
+/// The letter for one of the language's classes.
+pub fn letter_of_class(class: BuiltInClass) -> Option<char> {
+    let mut letters = BUILT_INS.iter();
+    letters
+        .find(|(_, it)| *it == class)
+        .map(|(letter, _)| *letter)
+}
+
+/// The class of the language whose instances a variable is declared to hold.
+pub fn declared_built_in(name: &str) -> Option<BuiltInClass> {
+    let letter = declared_letter(name)?;
+    let mut letters = BUILT_INS.iter();
+    letters
+        .find(|(it, _)| *it == letter)
+        .map(|(_, class)| *class)
 }
 
 fn declared_letter(name: &str) -> Option<char> {

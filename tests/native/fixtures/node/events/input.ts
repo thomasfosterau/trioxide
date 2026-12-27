@@ -26,6 +26,32 @@ function listeners(): void {
   console.log(counter.add(5), seen);
 }
 
+/** Removes each of up to three listeners, also ones that are added with `once`. */
+function removals(): void {
+  const all = ['a', 'b', 'c'].map((name) => Object.assign((...args: unknown[]) => console.log(name, ...args), { tag: name }));
+  for (let count = 1; count <= 3; count++) {
+    for (let removed = 0; removed < 3; removed++) {
+      for (const method of ['on', 'once', 'prependListener', 'prependOnceListener'] as const) {
+        const emitter = new EventEmitter();
+        for (const listener of all.slice(0, count)) emitter[method]('x', listener);
+        console.log(emitter.off('x', all[removed]) === emitter, emitter.listenerCount('x'), emitter.eventNames());
+        console.log(emitter.emit('x', removed, count), emitter.listenerCount('x'), emitter.emit('x'));
+      }
+    }
+  }
+  const twice = new EventEmitter();
+  twice.on('x', all[0]).once('x', all[0]).on(1 as never, all[1]);
+  twice.off('x', all[0]);
+  console.log(twice.rawListeners('x').map((it) => it === all[0]), twice.emit(1 as never), twice.emit('1'));
+  const wrapped = new EventEmitter().once('x', all[2]).rawListeners('x')[0];
+  console.log(Object.getOwnPropertyNames(wrapped), wrapped.length, (wrapped as { listener?: unknown }).listener === all[2]);
+  try {
+    twice.once('x', 1 as never);
+  } catch (error) {
+    console.log((error as Error).message);
+  }
+}
+
 function removalWhileEmitting(): void {
   const emitter = new EventEmitter();
   const second = () => console.log('second');
@@ -124,8 +150,31 @@ function counts(): void {
   console.log(emitter.off.name, emitter.off.length, emitter.prependListener.length);
 }
 
+/** The listeners of an `EventTarget`. */
+function targets(): void {
+  const target = new EventTarget();
+  const listener = (): void => {};
+  const object = { handleEvent() {} };
+  target.addEventListener('a', listener);
+  target.addEventListener('a', object);
+  target.addEventListener('a', listener, { capture: true, once: true });
+  const found = getEventListeners(target, 'a');
+  console.log(found.length, found[0] === listener, (found[1] as unknown) === object, getEventListeners(target, 'b'));
+  const { signal } = new AbortController();
+  signal.onabort = listener;
+  const [handler] = getEventListeners(signal, 'abort') as (Function & { handler: unknown })[];
+  console.log(handler.name, handler.handler === listener);
+  try {
+    getEventListeners({} as EventTarget, 'a');
+  } catch (error) {
+    console.log((error as NodeJS.ErrnoException).code, (error as Error).message);
+  }
+}
+
 export async function main(): Promise<void> {
   listeners();
+  targets();
+  removals();
   removalWhileEmitting();
   meta();
   errors();

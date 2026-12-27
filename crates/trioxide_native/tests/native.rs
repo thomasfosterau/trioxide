@@ -221,6 +221,21 @@ fn collections_of_opened_literals() {
     }
 }
 
+/// Methods of values that a program declares as `Date` are called without looking for them, and
+/// return Rust types. Output only shows that they are right.
+#[test]
+fn methods_of_dates() {
+    let dir = repo().join("tests/native/fixtures/dates-typed");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for expected in [
+        "(js::Date::of(missing).get_full_year(\"missing.getFullYear\")?) * 2.0",
+        "js::Date::of(d).to_iso_string(\"d.toISOString\")?",
+        "js::Date::create(",
+    ] {
+        assert!(text.contains(expected), "{expected}");
+    }
+}
+
 /// Importing a module as `* as x`, `instanceof Function` and an `import()` of a known module leave
 /// the types of what other modules pass to exported functions known.
 #[test]

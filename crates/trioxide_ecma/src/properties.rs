@@ -66,6 +66,7 @@ fn search(keys: &[(PropertyKey, Attributes)], key: &PropertyKey) -> Option<usize
 
 /// The keys and attributes that objects share.
 #[derive(Debug, Default)]
+#[repr(align(8))]
 pub(crate) struct Shape {
     keys: Vec<(PropertyKey, Attributes)>,
     /// Positions in `keys`, once there are too many to search.
@@ -368,6 +369,7 @@ type Keys = SharedOrOwn<Shape, OwnKeys>;
 
 /// The keys of an object that shares them with no other.
 #[derive(Debug, Default)]
+#[repr(align(8))]
 struct OwnKeys {
     keys: Vec<(PropertyKey, Attributes)>,
     /// Positions in `keys`, once there are too many to search.
@@ -685,6 +687,18 @@ impl Properties {
         }
     }
 
+    /// Replaces them with others of the same object.
+    pub(crate) fn replace(&mut self, new: Self) {
+        self.keys.replace(new.keys);
+        self.slots = new.slots;
+    }
+
+    /// Whether the object may have something else under some of the keys than what is here, so that
+    /// no access may find it by the object's shape alone.
+    pub(crate) fn set_apart(&mut self, is_apart: bool) {
+        self.keys.set_apart(is_apart);
+    }
+
     /// Before an access looks for a property: whether [`share_keys`](Self::share_keys) is due.
     #[inline]
     pub(crate) fn note_read(&self) -> bool {
@@ -718,7 +732,7 @@ impl Properties {
             shares_left,
             ..Shape::default()
         });
-        self.keys = Keys::shared(shape, is_changed);
+        self.keys.replace(Keys::shared(shape, is_changed));
     }
 
     /// The keys to change, which from now on the object has for itself.
@@ -730,7 +744,7 @@ impl Properties {
             let shares = shape.shares_left;
             let shares = shares.unwrap_or(if is_large { MAX_SHARES } else { 0 });
             let own = Box::new(OwnKeys::new(shape.keys.clone(), shares));
-            self.keys = Keys::own(own, self.keys.flag());
+            self.keys.replace(Keys::own(own, self.keys.flag()));
         }
         let Some(own) = self.keys.own_mut() else {
             unreachable!("replaced above");
@@ -762,7 +776,7 @@ impl Properties {
             Either::Own(_) => None,
         };
         match next {
-            Some(shape) => self.keys = Keys::shared(shape, true),
+            Some(shape) => self.keys.replace(Keys::shared(shape, true)),
             None => self.own_keys().push(key.clone(), attributes),
         }
         self.push(slot);
@@ -772,14 +786,14 @@ impl Properties {
     #[inline]
     pub(crate) fn add(&mut self, shape: &'static Shape, value: Value) {
         self.keys.set_flag();
-        self.keys = Keys::shared(shape, true);
+        self.keys.replace(Keys::shared(shape, true));
         self.push(Slot::Data(value));
     }
 
     /// Adds the properties that `shape` has in addition to the present ones.
     #[inline]
     pub(crate) fn add_all<const N: usize>(&mut self, shape: &'static Shape, values: [Value; N]) {
-        self.keys = Keys::shared(shape, true);
+        self.keys.replace(Keys::shared(shape, true));
         if self.slots.capacity() - self.slots.len() < N {
             self.make_room(N + shape.likely_more());
         }
@@ -800,13 +814,18 @@ impl Properties {
         }
     }
 
+    #[inline(never)]
+    fn make_room_in(&mut self, shape: &Shape) {
+        self.make_room(1 + shape.likely_more());
+    }
+
     /// Adds what the last of the keys holds.
     #[inline]
     fn push(&mut self, slot: Slot) {
         if self.slots.len() == self.slots.capacity()
             && let Either::Shared(shape) = self.keys.get()
         {
-            self.make_room(1 + shape.likely_more());
+            self.make_room_in(shape);
         }
         self.slots.push(slot);
         debug_assert_eq!(self.slots.len(), self.entries().len());
@@ -835,7 +854,7 @@ impl Properties {
         if let Either::Shared(shape) = self.keys.get()
             && let Some(shape) = shape.restricted(frozen)
         {
-            self.keys = Keys::shared(shape, true);
+            self.keys.replace(Keys::shared(shape, true));
             return;
         }
         for (_, attributes) in &mut self.own_keys().keys {

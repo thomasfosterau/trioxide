@@ -399,6 +399,7 @@ impl<'s> Names<'s> {
             Type::Undefined => "undefined".into(),
             Type::Array(element) => format!("{}[]", self.wrapped(element)),
             Type::TypedArray(kind) => kind.constructor_name().into(),
+            Type::BuiltIn(class) => class.name().into(),
             Type::Tuple(items) => format!(
                 "[{}]",
                 items
