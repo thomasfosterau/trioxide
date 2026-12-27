@@ -1218,6 +1218,8 @@ pub struct Context<'c, 'a> {
     /// Whether classes stay as they are where the program has them as values, which [`find`] finds
     /// out.
     pub has_plain_classes: bool,
+    /// Whether the program uses `node:test`, whose mocks replace properties of its objects.
+    pub has_mocks: bool,
     /// The assignments to other properties than members of classes, which it finds too.
     pub named_writes: NamedWrites<'a>,
     /// What [`find`] finds out about the uses of private names.
@@ -7136,6 +7138,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::CallExpression(it) => {
                 self.hand_out_result(it);
                 self.note_frozen(it);
+                self.note_mocked(it);
                 let outer = self.note_given(it);
                 self.walk_call(it);
                 self.named_function = outer;

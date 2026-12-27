@@ -45,8 +45,8 @@ thread_local! {
 }
 
 /// Makes the class, given `EventEmitter`.
-pub(super) fn define(parent: &Value) -> Completion<()> {
-    let (_, prototype) = js::native_class("FileHandle", 1, parent.as_object(), construct_nothing)?;
+pub(super) fn define(parent: &Object) -> Completion<()> {
+    let (_, prototype) = js::native_class("FileHandle", 1, Some(parent), construct_nothing)?;
     let shape = Attributes::CONFIGURABLE;
     let fd = |call: &Call<'_>| Ok(this(call.this)?.descriptor.get().into());
     prototype.define_accessor("fd", fd, None, shape);
@@ -101,7 +101,7 @@ pub(super) fn define(parent: &Value) -> Completion<()> {
         })
     });
     let classes = Classes {
-        parent: parent.clone(),
+        parent: parent.into(),
         prototype,
         lines: lines()?,
     };

@@ -29,9 +29,9 @@ fn domain_argument(call: &Call<'_>, name: &str) -> Completion<JsString> {
     js::to_string(call.borrowed(0))
 }
 
-/// The global `URL`.
-fn url_class() -> Completion {
-    js::host_global_at(js::site!("URL"))
+/// The class `URL`.
+pub(crate) fn url_class() -> Completion {
+    crate::common::get(&exports_object()?.into(), "URL")
 }
 
 /// `format(urlObject, options)`.
@@ -150,6 +150,11 @@ fn file_url_to_path_buffer(call: &Call<'_>) -> Completion {
 /// `pathToFileURL(path)`.
 fn path_to_file_url(call: &Call<'_>) -> Completion {
     let path = errors::check_string(call.borrowed(0), "path")?.to_string();
+    file_url_of(path)
+}
+
+/// The URL of a file, or of one in the current directory.
+pub(crate) fn file_url_of(path: String) -> Completion {
     let absolute = if path.starts_with('/') {
         path
     } else {
@@ -216,6 +221,10 @@ fn url_to_http_options(call: &Call<'_>) -> Completion {
 
 /// The exports of `node:url`.
 pub fn exports(_: &Call<'_>) -> Completion {
+    Ok(exports_object()?.into())
+}
+
+fn exports_object() -> Completion<Object> {
     let exports = crate::exports!({
         let own = Object::new();
         own.define_value("URL", site::make_class()?, Attributes::ALL);
@@ -241,5 +250,5 @@ pub fn exports(_: &Call<'_>) -> Completion {
         ]);
         own
     });
-    Ok(exports.into())
+    Ok(exports)
 }

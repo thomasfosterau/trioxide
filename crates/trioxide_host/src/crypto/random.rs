@@ -216,7 +216,6 @@ fn random_int(call: &Call<'_>) -> Completion {
 
 /// `randomUUID(options)`.
 pub(crate) fn random_uuid(call: &Call<'_>) -> Completion {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let options = call.borrowed(0);
     if !options.is_undefined() {
         check_object(options, "options")?;
@@ -225,6 +224,12 @@ pub(crate) fn random_uuid(call: &Call<'_>) -> Completion {
             KEPT.with_borrow_mut(|(bytes, used)| *used = bytes.len());
         }
     }
+    Ok(uuid().into())
+}
+
+/// A random UUID.
+pub(crate) fn uuid() -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut bytes = some::<16>();
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
@@ -236,7 +241,7 @@ pub(crate) fn random_uuid(call: &Call<'_>) -> Completion {
         text.push(char::from(HEX[usize::from(byte >> 4)]));
         text.push(char::from(HEX[usize::from(byte & 15)]));
     }
-    Ok(text.into())
+    text
 }
 
 /// `getRandomValues(array)`.
