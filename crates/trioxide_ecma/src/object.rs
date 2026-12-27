@@ -2280,8 +2280,9 @@ impl Object {
         self.peek_elsewhere(site)
     }
 
+    /// The rest of [`peek_at`](Self::peek_at).
     #[inline(never)]
-    fn peek_elsewhere(&self, site: &Site) -> Option<&Value> {
+    pub(crate) fn peek_elsewhere(&self, site: &Site) -> Option<&Value> {
         match self.known_plain(site) {
             Some(Slot::Data(value)) => Some(value),
             Some(Slot::Accessor(_)) => None,
@@ -2332,6 +2333,29 @@ impl Object {
                 properties.slot_at(position)
             }
             Known::Missing => Some(&Slot::Data(Value::Undefined)),
+        }
+    }
+
+    /// The method that `site` expects in the prototype chain, if it is a data property without
+    /// anything special. As for [`peek_at`](Self::peek_at), nothing may change it while the
+    /// reference is used.
+    ///
+    /// Nothing here can panic, so that its caller needs no stack.
+    #[inline]
+    pub(crate) fn known_method(&self, site: &Site) -> Option<&Self> {
+        if self.0.header.special.get().0 & site.special.0 != 0 {
+            return None;
+        }
+        // SAFETY: as in `known_value`.
+        let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
+        let (holder, position) = site.first_inherited(properties.layout(), || self.chain())?;
+        // SAFETY: as in `known_plain`.
+        let holder = unsafe { &*holder };
+        // SAFETY: as in `known_value`.
+        let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+        match properties.slot_at(position)? {
+            Slot::Data(Value::Object(method)) => Some(method),
+            _ => None,
         }
     }
 
@@ -2528,14 +2552,14 @@ impl Object {
     }
 
     /// The same, where it is stored. As for [`peek_at`](Self::peek_at), nothing may change it
-    /// while the reference is used.
+    /// while the reference is used. Nothing here can panic, so that callers need no stack for it.
     #[inline]
-    fn peek_own(&self, site: &Site) -> Option<&Value> {
+    pub(crate) fn peek_own(&self, site: &Site) -> Option<&Value> {
         if self.0.header.special.get().0 & site.special.0 != 0 {
             return None;
         }
         // SAFETY: as in `known_value`.
-        let properties = unsafe { self.properties() };
+        let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
         match properties.slot_at(site.first_own(properties.layout())?)? {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
@@ -2724,16 +2748,25 @@ impl Object {
             // SAFETY: as in `known_value`.
             && let Some(position) = site.first_writable(unsafe { self.properties() }.layout())
         {
+            if self.0.header.is_older_than(&value) {
+                return self.replace_with_newer(position, value);
+            }
             return self.replace_own(position, value);
         }
         self.set_further(site, value, receiver)
     }
 
+    /// [`replace_own`](Self::replace_own) with a value that may lead back to the object.
+    #[inline(never)]
+    fn replace_with_newer(&self, position: usize, value: Value) -> Result<Completion<()>, Value> {
+        self.will_hold(&value);
+        self.replace_own(position, value)
+    }
+
     /// Replaces the value of the object's own data property at this position, which can be
-    /// assigned.
+    /// assigned. [`will_hold`](Self::will_hold) has to know of the value.
     #[inline]
     fn replace_own(&self, position: usize, value: Value) -> Result<Completion<()>, Value> {
-        self.will_hold(&value);
         let mut properties = self.0.properties.borrow_mut();
         let Some(own) = properties.value_at_mut(position) else {
             return Err(value);
@@ -2779,7 +2812,7 @@ impl Object {
             Place::Own {
                 position,
                 is_writable: true,
-            } => self.replace_own(position, value),
+            } => self.replace_with_newer(position, value),
             Place::Added { shape, .. } if self.0.is_extensible() => {
                 self.will_hold(&value);
                 self.will_matter();

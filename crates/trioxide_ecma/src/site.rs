@@ -476,6 +476,17 @@ pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
     get_v_elsewhere(value, site)
 }
 
+/// [`get_v_at`] of a method that is called, which most often a prototype has.
+#[inline(never)]
+pub(crate) fn get_called_at(value: &Value, site: &'static Site) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(method) = object.known_method(site)
+    {
+        return Ok(Value::Object(method.clone()));
+    }
+    get_v_at(value, site)
+}
+
 /// [`get_v_at`] of `length`, which most often is that of an array or a String.
 #[inline]
 pub fn get_length(value: &Value) -> Completion {
