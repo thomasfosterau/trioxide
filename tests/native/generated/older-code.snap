@@ -86,15 +86,15 @@ fn scoped_direct(all: &js::Value) -> js::Completion<js::Instance<Function>> {
 fn first_direct(list: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     {
-        let mut i = js::OptionalNumber::from(0.0);
-        while js::is_less_than(i.number(), &*js::passing(js::get_length(list)?))? {
+        let mut i = 0_i64;
+        while js::is_less_than((i as f64), &*js::passing(js::get_length(list)?))? {
             {
-                let item = js::get_element(list, i.number())?;
+                let item = js::get_element_at(list, i)?;
                 if js::to_boolean(&item) {
                     return Ok(item.clone());
                 }
             }
-            i = js::OptionalNumber::from(i.number() + 1.0);
+            i += 1;
         }
     }
     Ok(js::Value::Undefined)

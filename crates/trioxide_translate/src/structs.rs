@@ -2400,10 +2400,13 @@ fn find_in<'a>(
     let elsewhere = opened::Writes::outside(context, modules);
     // What was known before the first literal was taken for something else.
     let mut unturned = None;
+    // Untyped code calls methods of what is opened, which may call functions that nothing else does.
+    let mut fills_functions = false;
     while dropped.contains(&false) {
         let before = (dropped.clone(), doubted.clone(), opened.clone());
         let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
         walker.narrowed.clone_from(&narrowed);
+        walker.fills_functions = fills_functions;
         walker.opened = std::mem::take(&mut opened);
         walker.add_writes(&elsewhere);
         walker.boxable = walker.find_boxable();
@@ -2416,6 +2419,10 @@ fn find_in<'a>(
             narrowed.thrown.extend(unions.thrown);
             narrowed.inexact.extend(unions.inexact);
             (dropped, doubted, opened) = before;
+            continue;
+        }
+        if !walker.has_dropped && !fills_functions {
+            fills_functions = true;
             continue;
         }
         if !walker.has_dropped {
@@ -2735,6 +2742,20 @@ impl<'a> Visit<'a> for Literals<'a> {
     }
 }
 
+/// What calls get as values on something that nothing is known to flow to. If other code turns out to
+/// give them an instance, then they may call one of its methods with a typed parameter.
+#[derive(Default)]
+struct Idle {
+    /// Those arguments.
+    arguments: FxHashSet<(usize, NodeId)>,
+    /// The literals among them that are functions.
+    functions: Vec<usize>,
+    /// The classes and kinds of the others, and whether they are of new objects.
+    values: Vec<(usize, bool)>,
+    /// The parameters among them that can hold functions that the program knows nothing of.
+    parameters: Vec<Variable>,
+}
+
 /// What gives an object properties.
 #[derive(Debug, Clone, Copy)]
 enum Given {
@@ -2889,6 +2910,10 @@ struct Walker<'w, 'c, 'a> {
     doubtful: FxHashSet<Slot>,
     /// What something that nothing is known of flows to.
     unknown: Vec<usize>,
+    /// What calls on nothing that the analysis knows of get.
+    idle: Idle,
+    /// Whether the parameters of functions that nothing calls yet are taken for any value.
+    fills_functions: bool,
     /// The object literals that are evaluated.
     objects: Vec<Made>,
     /// The kinds of objects that `next()` of an iterator makes.
@@ -3105,6 +3130,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             named: RefCell::default(),
             doubtful: FxHashSet::default(),
             unknown: Vec::new(),
+            idle: Idle::default(),
+            fills_functions: false,
             objects: Vec::new(),
             firsts: Vec::new(),
             unordered: Vec::new(),
@@ -3260,6 +3287,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             for class in std::mem::take(&mut self.unknown) {
                 self.drop_class(Some(class));
             }
+        }
+        if !self.has_dropped && self.fills_functions {
+            for literal in std::mem::take(&mut self.idle.functions) {
+                self.has_dropped |= !std::mem::replace(&mut self.dropped[literal], true);
+            }
+            for (class, is_new) in std::mem::take(&mut self.idle.values) {
+                self.let_out(class, is_new);
+            }
+            self.inexact.extend(self.idle.parameters.drain(..));
         }
     }
 
@@ -4040,7 +4076,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         }
-        if !self.has_changed {
+        if !self.has_changed && self.fills_functions {
             self.fill_functions();
         }
         self.has_changed
@@ -7299,6 +7335,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn walk_call(&mut self, it: &CallExpression<'a>) {
+        self.note_idle(it);
         if matches!(it.callee, Expression::Super(_)) {
             self.walk_super(it);
         } else if let Some(targets) = self.methods(it) {

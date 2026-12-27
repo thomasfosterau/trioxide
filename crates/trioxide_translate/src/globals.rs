@@ -203,6 +203,53 @@ pub fn global_call(
     (1..=most).contains(&it.arguments.len()).then_some(function)
 }
 
+/// What a call of a function of `Object` calls, with how many arguments, and what it returns.
+pub fn object_function(name: &str) -> Option<(&'static str, usize, Type)> {
+    Some(match name {
+        "keys" => ("object_keys", 1, Type::Any),
+        "values" => ("object_values", 1, Type::Any),
+        "entries" => ("object_entries", 1, Type::Any),
+        "getOwnPropertyNames" => ("object_own_names", 1, Type::Any),
+        "getOwnPropertySymbols" => ("object_own_symbols", 1, Type::Any),
+        "create" => ("object_create", 1, Type::Any),
+        "getPrototypeOf" => ("object_prototype_of", 1, Type::Any),
+        "hasOwn" => ("object_has_own", 2, Type::Boolean),
+        _ => return None,
+    })
+}
+
+/// The same for calls of functions of `Object.prototype` as in
+/// `Object.prototype.toString.call(value)`.
+pub fn prototype_function(name: &str) -> Option<(&'static str, usize, Type)> {
+    Some(match name {
+        "toString" => ("object_to_string", 1, Type::String),
+        "hasOwnProperty" => ("has_own_property", 2, Type::Boolean),
+        _ => return None,
+    })
+}
+
+/// Whether a call of `callee`, such as `Array.isArray`, with `count` arguments needs no object for
+/// the function.
+pub fn is_direct(callee: &str, count: usize) -> bool {
+    let function = match callee.rsplit_once('.') {
+        Some(("Object", name)) => object_function(name),
+        Some(("Object.prototype", _)) => None,
+        Some((function, "call")) => function
+            .strip_prefix("Object.prototype.")
+            .and_then(prototype_function),
+        Some(("Array", "isArray")) => return count == 1,
+        Some(("Number", name)) => {
+            return count == 1
+                && matches!(
+                    name,
+                    "parseFloat" | "parseInt" | "isNaN" | "isFinite" | "isInteger"
+                );
+        }
+        _ => None,
+    };
+    function.is_some_and(|(_, expected, _)| expected == count)
+}
+
 impl Analysis {
     /// See [`global_call`].
     pub fn global_call(
@@ -243,26 +290,12 @@ impl Analysis {
                     && !function.optional
                     && self.is_object_prototype(scoping, &function.object) =>
             {
-                match function.property.name.as_str() {
-                    "toString" => ("object_to_string", 1, Type::String),
-                    "hasOwnProperty" => ("has_own_property", 2, Type::Boolean),
-                    _ => return None,
-                }
+                prototype_function(&function.property.name)?
             }
             object if is_named(object, "Array") && name == "isArray" => {
                 ("is_array", 1, Type::Boolean)
             }
-            object if is_named(object, "Object") => match name {
-                "keys" => ("object_keys", 1, Type::Any),
-                "values" => ("object_values", 1, Type::Any),
-                "entries" => ("object_entries", 1, Type::Any),
-                "getOwnPropertyNames" => ("object_own_names", 1, Type::Any),
-                "getOwnPropertySymbols" => ("object_own_symbols", 1, Type::Any),
-                "create" => ("object_create", 1, Type::Any),
-                "getPrototypeOf" => ("object_prototype_of", 1, Type::Any),
-                "hasOwn" => ("object_has_own", 2, Type::Boolean),
-                _ => return None,
-            },
+            object if is_named(object, "Object") => object_function(name)?,
             _ => return None,
         };
         (arguments.len() == count).then_some(BuiltIn { rust, returns })

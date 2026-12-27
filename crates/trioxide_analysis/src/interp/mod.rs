@@ -1835,6 +1835,7 @@ impl Cx<'_, '_, '_> {
                 let flags = scoping.symbol_flags(symbol);
                 if flags.contains(oxc_syntax::symbol::SymbolFlags::FunctionScopedVariable)
                     && !is_parameter(self.module, symbol)
+                    && !self.module.info(symbol).is_block_variable
                 {
                     self.write_symbol(symbol, Val::proven(Type::Undefined), None);
                 }

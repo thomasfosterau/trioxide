@@ -302,12 +302,49 @@ fn functions_with_unknown_ones() {
             });
         assert!(is_converted, "{name} takes any value: {text}");
     }
+    // Only code that knows nothing of the class runs what passes them, and one of them is dropped.
+    let source = dir.join("structs-functions-passed-on").join("input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    for name in ["foot", "sheet_nested", "sheet_section"] {
+        let (_, function) = text.split_once(&format!("fn {name}_direct(")).unwrap();
+        let (parameters, _) = function.split_once('{').unwrap();
+        assert!(
+            parameters.contains("fn_: &dyn Fn(&js::Instance<Sheet>)"),
+            "{name} takes any function: {text}"
+        );
+    }
     let text = program_text(&compile(&dir.join("structs-options/input.ts")).unwrap());
     let constructor = "fn tree_new_2(argument_0: &js::Instance<";
     assert!(
         text.contains(constructor),
         "the options are any value: {text}"
     );
+}
+
+/// Bundlers make `var`s of all variables, and minifiers keep built-in functions and regular
+/// expressions in variables. That hides no types, which no output shows.
+#[test]
+fn bundled_code() {
+    let dir = repo().join("tests/native/fixtures");
+    let source = |name: &str| dir.join(name).join("input.ts");
+    let function = |name: &str, function: &str| {
+        let text = program_text(&compile(&source(name)).unwrap());
+        let start = format!("fn {function}_direct(");
+        let (_, code) = text.split_once(&start).unwrap();
+        code.split("\n}\n").next().unwrap().to_owned()
+    };
+    let code = function("functions-block-variables", "grouped");
+    for generic in ["js::iterate(", "create_array_from_list"] {
+        assert!(!code.contains(generic), "{generic} in {code}");
+    }
+    let code = function("functions-block-variables", "after");
+    assert!(code.contains("let mut i = 0_i64;"), "{code}");
+    let code = function("strings-held-patterns", "counted");
+    assert!(!code.contains("js::iterate("), "{code}");
+    let code = function("globals-direct-held", "asked");
+    for direct in ["is_array(", "has_own_property(", "object_keys("] {
+        assert!(code.contains(direct), "no {direct} in {code}");
+    }
 }
 
 /// Classes that extend `Map` and `Set` are structs, and those that extend `Array` leave others alone,

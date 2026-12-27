@@ -583,11 +583,7 @@ impl<'a> Walker<'_, '_, 'a> {
         }
         let pattern = match call.pattern {
             Expression::RegExpLiteral(it) => Pattern::new(it),
-            Expression::Identifier(id) => {
-                let (module, symbol) = self.symbol(id)?;
-                self.context.modules[module].regexps.get(&symbol)?.clone()
-            }
-            _ => return None,
+            it => self.held_pattern(it)?.clone(),
         };
         let is_global = pattern.flags.contains('g');
         if is_all && !is_global {
@@ -652,18 +648,30 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// The regular expression that a variable always holds.
+    fn held_pattern(&self, it: &Expression<'a>) -> Option<&Pattern> {
+        let Expression::Identifier(id) = it else {
+            return None;
+        };
+        let (module, symbol) = self.symbol(id)?;
+        self.context.modules[module].regexps.get(&symbol)
+    }
+
     /// The kind of list that splitting a String makes, and whether some of it can be `undefined`.
     pub(super) fn split_list(&self, it: &CallExpression<'a>) -> Option<(usize, bool)> {
         let (text, separator) = split_call(it)?;
         let list = self.made(it.node_id.get())?;
         let changes = self.context.changes;
         let is_text = |it: &Expression<'a>| self.ty(it).is_string();
-        let is_known = match &separator {
-            Separator::Text(it) => is_text(it),
-            Separator::Pattern(_) => !changes.patterns,
+        let pattern = match &separator {
+            Separator::Text(it) => self.held_pattern(it),
+            Separator::Pattern(it) => Some(it),
         };
-        let has_groups =
-            matches!(&separator, Separator::Pattern(pattern) if pattern.source.contains('('));
+        let is_known = match &separator {
+            Separator::Text(it) if pattern.is_none() => is_text(it),
+            _ => !changes.patterns,
+        };
+        let has_groups = pattern.is_some_and(|it| it.source.contains('('));
         (is_known && !changes.strings && is_text(text)).then_some((list, has_groups))
     }
 }

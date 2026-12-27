@@ -933,7 +933,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   only where it can fail. 32-bit integers stay integers from one bitwise operation to the next.
 - What compilers for older engines and bundlers make of functions gets three things more. A `var`
   that is only used after its declaration in the block of that is a `let`
-  (`trioxide_translate/src/block_variables.rs`). Eight or more captured variables of a function share
+  (`block_variables.rs` in `trioxide_translate` and in `trioxide_analysis`, whose facts
+  then don't include the `undefined` that nothing sees), also if it is declared again in other blocks, like the
+  `i` of one loop after another. Eight or more captured variables of a function share
   one `Binding` (`Binding::scope`), so that a function captures one thing instead of dozens. And
   `arguments[i]` and `f.apply(x, arguments)` read what was passed, so the object for `arguments`
   is only made if something else uses it, or sloppy code assigns a parameter.
@@ -1327,7 +1329,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `Object.keys`, `values`, `entries`, `getPrototypeOf`, `getOwnPropertyNames`, `getOwnPropertySymbols` and
   `hasOwn`, `Array.isArray`, `Object.prototype.toString.call` and `Object.prototype.hasOwnProperty.call` are
   direct calls for values of any type (`trioxide_ecma::builtins::direct`), unless the program can
-  replace them. What `Object.keys` returns is a list of Strings, like that of `split`.
+  replace them. What `Object.keys` returns is a list of Strings, like that of `split`. Calls through
+  variables that only ever hold such a function, as after `var isArray = Array.isArray` or
+  `const { hasOwnProperty } = Object.prototype`, are the same calls (`natives.rs`).
 - `view.getInt32(…)` and the like give a Rust integer where `view` only ever holds a new `DataView`.
 - The element type of a typed array is known where the program creates it, or where TypeScript
   declares a variable, parameter or field to hold one. The array stays a JavaScript object, but
@@ -1416,7 +1420,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   function that only returns such a call, as `() => next()` does, passes the body on.
   A parameter that a function only calls, or passes on to one that does, can also get functions
   that the program knows nothing of: those become such a struct, whose code calls the value
-  (`structs/foreign.rs`).
+  (`structs/foreign.rs`). That follows a function through calls of methods by their names, and a
+  function expression that goes to any value doesn't untype others of its kind. A call on what has
+  no value yet says nothing about its arguments until all that is opened is known (`Idle`): untyped
+  code may call the method that it is in.
 - `await f(…)` of an async function that can be called directly runs its body as part of the
   caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
   that the promise would take. So there is no promise and no second coroutine, and other code runs
