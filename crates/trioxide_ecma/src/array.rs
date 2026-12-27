@@ -201,7 +201,7 @@ impl Array {
     /// The Strings of the indices of its elements, unless they are elsewhere.
     pub(crate) fn index_names<T>(&self, of: impl Fn(JsString) -> T) -> Vec<T> {
         let elements = self.elements.borrow();
-        let Elements::Dense(elements) = &*elements else {
+        let Some(elements) = elements.here() else {
             return Vec::new();
         };
         let mut names = Vec::with_capacity(elements.len());
