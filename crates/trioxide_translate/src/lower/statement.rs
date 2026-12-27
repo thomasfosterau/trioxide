@@ -944,12 +944,14 @@ impl<'a> Lowerer<'_, 'a> {
         let numbered = self.module.analysis.numbered_loop(it);
         let numbered = numbered.map(|(.., object, variables)| (object, variables));
         let lent = if is_text { None } else { self.lent_list(it) };
-        let is_lent = lent.is_some();
+        let is_copied = matches!(&lent, Some((it, _)) if it.items[0].is_copied());
+        let is_lent = lent.is_some() && !is_copied;
         let items = if let Some((Iteration { code, items }, check)) = lent {
             let list = self.unique("list");
             let _ = write!(
                 out,
-                "{{ {head} let {list} = {code}; let mut {iterator} = {list}{check}.lend()"
+                "{{ {head} let {list} = {code}; let mut {iterator} = {list}{check}.lend(){}",
+                if is_copied { ".copied()" } else { "" }
             );
             if numbered.is_some() {
                 let _ = write!(

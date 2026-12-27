@@ -30,9 +30,9 @@ js::module_environment! {
     NAMESPACE
 }
 struct Object {
-    size: js::Value,
+    size: js::OptionalNumber,
 }
-fn object_new(argument_0: js::Value) -> js::Instance<Object> {
+fn object_new(argument_0: js::OptionalNumber) -> js::Instance<Object> {
     js::Instance::new(Object { size: argument_0 })
 }
 struct Object_2 {
@@ -119,22 +119,18 @@ fn read_direct(result: &js::Instance<Object_2>) -> js::Completion<js::OptionalNu
         },
     );
 }
-fn size_direct(options: &js::Instance<Object_3>) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
+fn size_direct(options: &js::Instance<Object_3>) -> f64 {
     let source = options.clone();
     let box_: js::Mixed<Object> = {
         let value = (&source.box_).clone();
         if value.is_undefined() { js::Mixed::Text(js::text!("none")) } else { value }
     };
-    return Ok(
-        js::to_number(
-            &if box_.is_text() {
-                js::Value::number(f64::from(box_.known_text().length()))
-            } else {
-                (&box_.known_ref().size).clone()
-            },
-        )?,
-    );
+    return (if box_.is_text() {
+        js::OptionalNumber::from(f64::from(box_.known_text().length()))
+    } else {
+        box_.known_ref().size
+    })
+        .number();
 }
 fn main_direct(count: &js::Value) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
@@ -163,10 +159,8 @@ fn main_direct(count: &js::Value) -> js::Completion<f64> {
         }
     }
     let box_: js::Mixed<Object> = self::cache_get_direct(&self::cache_new(), count)?;
-    let mut sum = self::size_direct(&self::object_new_3(box_))?
-        + self::size_direct(
-            &{ self::object_new_3(::std::default::Default::default()) },
-        )?;
+    let mut sum = self::size_direct(&self::object_new_3(box_))
+        + self::size_direct(&{ self::object_new_3(::std::default::Default::default()) });
     {
         let list = &results;
         let mut iterator = list.lend();
@@ -189,7 +183,7 @@ fn cache_get_direct(
         let current = (this).box_.get();
         if current.is_nullish() {
             let assigned = if js::is_greater_than(count, 1.0)? {
-                js::Mixed::Object(self::object_new(count.clone()))
+                js::Mixed::Object(self::object_new(js::OptionalNumber::declared(count)?))
             } else {
                 js::Mixed::Text(js::text!("one"))
             };

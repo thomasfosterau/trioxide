@@ -510,16 +510,13 @@ async fn boxed_direct(
     values: &js::Instance<List_5>,
 ) -> js::StatementCompletion<js::Value> {
     {
-        let mut iterator = values.clone().iterate();
+        let list = values;
+        let mut iterator = list.lend().copied();
         while let Some(value_2) = iterator.next() {
-            let value = value_2.number();
+            let value = value_2.integer();
             js::keeping(
                     &coroutine,
-                    coroutine
-                        .async_yield_into(
-                            &yields,
-                            self::box_new_2(js::known_integer(value)),
-                        ),
+                    coroutine.async_yield_into(&yields, self::box_new_2(value)),
                     js::variables![values],
                 )
                 .await?;

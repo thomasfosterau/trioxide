@@ -7,8 +7,8 @@ use std::rc::Rc;
 use oxc_ast::{
     AstKind,
     ast::{
-        Argument, AssignmentExpression, BinaryExpression, Expression, ForStatement,
-        UpdateExpression,
+        Argument, AssignmentExpression, BinaryExpression, Expression, ForOfStatement, ForStatement,
+        ForStatementLeft, UpdateExpression,
     },
 };
 use oxc_semantic::{AstNodes, Scoping, SymbolFlags};
@@ -871,11 +871,28 @@ impl Analysis {
                 AstKind::ForOfStatement(it) if self.numbered_loop(it).is_some() => {
                     How::Within(Range::U32)
                 }
+                AstKind::ForOfStatement(it) => self.given_by_loop(it),
+                _ => How::Unknown,
+            },
+            Assigned::Entry(node, false) => match nodes.kind(*node) {
+                AstKind::ForOfStatement(it) => self.given_by_loop(it),
                 _ => How::Unknown,
             },
             Assigned::Undefined => How::Undefined,
             _ => How::Unknown,
         });
+    }
+
+    /// The elements that a loop over a list, or over its entries, gives a variable of its own.
+    fn given_by_loop<'r, 'a>(&self, it: &ForOfStatement<'a>) -> How<'r, 'a> {
+        if !matches!(it.left, ForStatementLeft::VariableDeclaration(_)) {
+            return How::Unknown;
+        }
+        let list = match self.numbered_loop(it) {
+            Some((list, ..)) => Some(list),
+            None => self.list(&it.right).map(|(list, _)| list),
+        };
+        list.map_or(How::Unknown, |list| How::Copy(Place::Field(list.of.0, 0)))
     }
 
     /// What a list's method passes to a parameter of a closure.

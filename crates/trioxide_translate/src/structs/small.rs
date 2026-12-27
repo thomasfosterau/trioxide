@@ -207,6 +207,9 @@ impl<'a> Walker<'_, '_, 'a> {
         let is_plain = |slot: &Slot| {
             let ty = self.slot(*slot);
             ty.primitive().is_some()
+                // An option that nothing gives.
+                || ty == Ty::UNDEFINED
+                || ty == Ty::default()
                 || ty.class.is_some_and(|class| {
                     matches!(self.form(class), Form::Object | Form::Tuple | Form::Class)
                 })

@@ -75,7 +75,8 @@ fn search_direct(
         'l1: while let Some(value) = iterator.next() {
             let row = value;
             {
-                let mut iterator_2 = row.clone().iterate("row")?;
+                let list_2 = row;
+                let mut iterator_2 = list_2.iterated_list("row")?.lend().copied();
                 while let Some(value_2) = iterator_2.next() {
                     let cell = value_2;
                     let completion = (|| -> js::StatementCompletion {

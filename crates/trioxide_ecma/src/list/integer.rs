@@ -1,7 +1,7 @@
 //! Elements of lists that only hold integers of 32 bits.
 
 use super::{ListElement, OptionalNumber, wrong_type};
-use crate::{Completion, JsString, Value, number_to_string};
+use crate::{Completion, JsString, Value, integer_remainder, number_to_string};
 
 /// A Number that is an integer, or `undefined`, in half the space of an [`OptionalNumber`].
 ///
@@ -71,6 +71,24 @@ impl OptionalInteger {
             return Err(wrong_type(&Value::Undefined, "number"));
         }
         Ok(self.integer())
+    }
+
+    /// `Number::remainder` with an integer.
+    #[inline]
+    pub fn remainder(self, divisor: i64) -> f64 {
+        match (u32::try_from(self.0), u32::try_from(divisor)) {
+            (Ok(x), Ok(y)) if y != 0 => f64::from(x % y),
+            _ => self.remainder_of_others(divisor),
+        }
+    }
+
+    #[inline(never)]
+    fn remainder_of_others(self, divisor: i64) -> f64 {
+        if self.is_undefined() {
+            f64::NAN
+        } else {
+            integer_remainder(self.integer(), divisor)
+        }
     }
 
     /// Whether it is `undefined`.
