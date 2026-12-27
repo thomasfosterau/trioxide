@@ -1,7 +1,7 @@
 //! The class `URLSearchParams`.
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{OnceCell, RefCell},
     rc::Rc,
 };
 
@@ -14,13 +14,13 @@ use url::form_urlencoded;
 use super::{Address, SEARCH, check_count, define_class, is_too_deep};
 use crate::errors;
 
-/// The prototypes of the class and of its iterators.
-struct Prototypes {
-    params: Object,
-    iterator: Object,
+/// The prototype of the class, and its iterators.
+struct Own {
+    prototype: Object,
+    iterators: js::PairIterators,
 }
 
-thread_local!(static PROTOTYPES: OnceCell<Prototypes> = const { OnceCell::new() });
+thread_local!(static OWN: OnceCell<Own> = const { OnceCell::new() });
 
 /// Names and values.
 #[derive(Default)]
@@ -33,21 +33,6 @@ struct Params {
     query: Rc<Query>,
     /// The URL that changes with it.
     address: Option<Rc<RefCell<Address>>>,
-}
-
-/// What an iterator over one holds.
-struct Iteration {
-    query: Rc<Query>,
-    index: Cell<usize>,
-    part: Part,
-}
-
-/// What an iterator returns of each pair.
-#[derive(Clone, Copy)]
-enum Part {
-    Name,
-    Value,
-    Both,
 }
 
 impl Query {
@@ -163,14 +148,19 @@ fn pair(call: &Call<'_>) -> Completion<[JsString; 2]> {
     Ok([text(call.borrowed(0))?, text(call.borrowed(1))?])
 }
 
+fn default_prototype() -> Object {
+    OWN.with(|own| own.get().map(|own| own.prototype.clone()))
+        .unwrap_or_default()
+}
+
 /// The `searchParams` of a URL.
 pub(super) fn of_address(query: Rc<Query>, address: Rc<RefCell<Address>>) -> Value {
-    let prototype = PROTOTYPES.with(|own| own.get().map(|own| own.params.clone()));
+    let prototype = default_prototype();
     let params = Params {
         query,
         address: Some(address),
     };
-    js::host_object(&prototype.unwrap_or_default().into(), Box::new(params)).into()
+    js::host_object(&prototype.into(), Box::new(params)).into()
 }
 
 /// `new URLSearchParams(init)`.
@@ -194,8 +184,7 @@ fn construct(call: &Call<'_>) -> Completion {
             query.parse(&text.substring(start, text.len()));
         }
     }
-    let default = PROTOTYPES.with(|own| own.get().map(|own| own.params.clone()));
-    let prototype = js::prototype_for(call, &default.unwrap_or_default())?;
+    let prototype = js::prototype_for(call, &default_prototype())?;
     let params = Params {
         query: Rc::new(query),
         address: None,
@@ -340,33 +329,18 @@ fn to_text(call: &Call<'_>) -> Completion {
     Ok(Params::of(call.this)?.query.to_text().into())
 }
 
-fn iterate(call: &Call<'_>, part: Part) -> Completion {
-    let iteration = Iteration {
-        query: Rc::clone(&Params::of(call.this)?.query),
-        index: Cell::new(0),
-        part,
+/// An iterator over the names (0), the values (1) or both (2), which sees what changes meanwhile.
+fn iterate(call: &Call<'_>, part: u32) -> Completion {
+    let query = Rc::clone(&Params::of(call.this)?.query);
+    let at = move |index: usize| {
+        let pairs = query.pairs.borrow();
+        let [name, value] = pairs.get(index)?;
+        Some((name.clone().into(), value.clone().into()))
     };
-    let prototype = PROTOTYPES.with(|own| own.get().map(|own| own.iterator.clone()));
-    Ok(js::host_object(&prototype.unwrap_or_default().into(), Box::new(iteration)).into())
-}
-
-/// The `next` of the iterators.
-fn next(call: &Call<'_>) -> Completion {
-    let iteration: Option<&Iteration> = js::host_data(call.this);
-    let it = iteration.ok_or_else(|| invalid_this("URLSearchParamsIterator"))?;
-    let pairs = it.query.pairs.borrow();
-    let Some([name, value]) = pairs.get(it.index.get()) else {
-        return Ok(js::create_iter_result_object(Value::Undefined, true));
-    };
-    it.index.set(it.index.get() + 1);
-    let value = match it.part {
-        Part::Name => name.clone().into(),
-        Part::Value => value.clone().into(),
-        Part::Both => {
-            js::create_array_from_list([name, value].map(|it| Value::String(it.clone()))).into()
-        }
-    };
-    Ok(js::create_iter_result_object(value, false))
+    OWN.with(|own| {
+        let own = own.get().expect("set with the class");
+        Ok(own.iterators.over(part, at))
+    })
 }
 
 /// `params[inspect.custom](depth)`.
@@ -402,10 +376,10 @@ pub(super) fn make_class() -> Completion<Object> {
         ("has", 1, has),
         ("set", 2, set),
         ("sort", 0, sort),
-        ("entries", 0, |call| iterate(call, Part::Both)),
+        ("entries", 0, |call| iterate(call, 2)),
         ("forEach", 1, for_each),
-        ("keys", 0, |call| iterate(call, Part::Name)),
-        ("values", 0, |call| iterate(call, Part::Value)),
+        ("keys", 0, |call| iterate(call, 0)),
+        ("values", 0, |call| iterate(call, 1)),
         ("toString", 0, to_text),
     ]);
     let entries = js::get_v(&(&prototype).into(), &PropertyKey::from("entries"))?;
@@ -415,12 +389,13 @@ pub(super) fn make_class() -> Completion<Object> {
     define_class("URLSearchParams", &constructor, &prototype);
 
     let iterator = Object::create(Some(js::iterator_prototype()));
-    iterator.define_functions(&[("next", 0, next)]);
     iterator.to_string_tag("URLSearchParams Iterator");
-    PROTOTYPES.with(|own| {
-        own.get_or_init(|| Prototypes {
-            params: prototype,
-            iterator,
+    let iterators =
+        js::PairIterators::with_error(iterator, || invalid_this("URLSearchParamsIterator"));
+    OWN.with(|own| {
+        own.get_or_init(|| Own {
+            prototype,
+            iterators,
         });
     });
     Ok(constructor)

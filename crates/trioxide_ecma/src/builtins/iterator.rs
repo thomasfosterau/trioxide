@@ -76,7 +76,8 @@ pub(crate) enum Items {
 }
 
 impl Items {
-    fn of(self, (key, value): (Value, Value)) -> Value {
+    #[inline]
+    pub(crate) fn of(self, (key, value): (Value, Value)) -> Value {
         match self {
             Self::Keys => key,
             Self::Values => value,
@@ -255,6 +256,15 @@ impl PairIterators {
     /// Those of the interface `name`, whose prototype gets a `next`.
     pub fn new(prototype: Object, name: &str) -> Self {
         let name = name.to_owned();
+        Self::with_error(prototype, move || {
+            error::type_error(&format!(
+                "'next' called on an object that does not implement interface {name} Iterator."
+            ))
+        })
+    }
+
+    /// The same where `next` throws what `error` makes if it is called on something else.
+    pub fn with_error(prototype: Object, error: impl Fn() -> Throw + 'static) -> Self {
         let next = function::native_closure("next", move |call| {
             match call.this.as_object().map(Object::slots) {
                 Some(Slots::Iterator(iterator))
@@ -262,9 +272,7 @@ impl PairIterators {
                 {
                     step(iterator)
                 }
-                _ => Err(error::type_error(&format!(
-                    "'next' called on an object that does not implement interface {name} Iterator."
-                ))),
+                _ => Err(error()),
             }
         });
         let next = next.as_object().expect("a function is one").clone();
