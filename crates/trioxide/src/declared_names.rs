@@ -373,7 +373,17 @@ fn describe(
     let parsed = Parser::new(&allocator, source, source_type).parse();
     let semantic = SemanticBuilder::new().build(&parsed.program).semantic;
     let scoping = semantic.scoping();
-    let finder = Finder::of(&parsed.program, scoping);
+    let mut finder = Finder::of(&parsed.program, scoping);
+    let Finder {
+        exports, exported, ..
+    } = &mut finder;
+    exports.retain(|(span, symbols)| {
+        let is_plain = span.source_text(source).starts_with("export ");
+        if !is_plain {
+            exported.extend(symbols);
+        }
+        is_plain
+    });
     if finder.has_namespaces {
         return None;
     }
@@ -429,6 +439,23 @@ fn describe(
         if let Some(typed) = names.get(&symbol) {
             places.push((start, scoping.symbol_name(symbol).to_owned(), typed.clone()));
         }
+    }
+    // `export const a = 1` becomes `const typed = 1; export { typed as a };`.
+    for (span, symbols) in &finder.exports {
+        if !symbols.iter().any(|it| names.contains_key(it)) {
+            continue;
+        }
+        let exports = symbols.iter().map(|it| {
+            let name = scoping.symbol_name(*it);
+            match names.get(it) {
+                Some(typed) => format!("{typed} as {name}"),
+                None => name.to_owned(),
+            }
+        });
+        let exports: Vec<String> = exports.collect();
+        places.push((span.start, "export ".to_owned(), String::new()));
+        let text = format!("\nexport {{ {} }};", exports.join(", "));
+        places.push((span.end, String::new(), text));
     }
     for field in &finder.fields {
         if made_by_language(&field.class) {
@@ -740,8 +767,10 @@ struct Finder<'s> {
     /// The parentheses that a comment before them gives another type, as `as` does.
     casts: FxHashSet<u32>,
     has_namespaces: bool,
-    /// The variables that other modules can use.
+    /// The variables that `export { name }` names.
     exported: FxHashSet<SymbolId>,
+    /// Where each `export const` starts and ends, and its variables.
+    exports: Vec<(Span, Vec<SymbolId>)>,
 }
 
 impl<'s> Finder<'s> {
@@ -772,6 +801,7 @@ impl<'s> Finder<'s> {
             constructor: None,
             constructors: Vec::new(),
             exported: FxHashSet::default(),
+            exports: Vec::new(),
             classes: Vec::new(),
             properties: FxHashMap::default(),
             functions: FxHashMap::default(),
@@ -1001,11 +1031,14 @@ impl Finder<'_> {
 
 impl<'a> Visit<'a> for Finder<'_> {
     fn visit_export_declaration(&mut self, it: &ExportDeclaration<'a>) {
-        if let Declaration::VariableDeclaration(it) = &it.declaration {
-            for it in &it.declarations {
-                let ids = it.id.get_binding_identifiers();
-                let symbols = ids.iter().filter_map(|it| it.symbol_id.get());
-                self.exported.extend(symbols);
+        if let Declaration::VariableDeclaration(variables) = &it.declaration {
+            let declarations = variables.declarations.iter();
+            let ids = declarations.flat_map(|it| it.id.get_binding_identifiers());
+            let symbols = ids.filter_map(|it| it.symbol_id.get()).collect();
+            if variables.declare {
+                self.exported.extend::<Vec<_>>(symbols);
+            } else {
+                self.exports.push((it.span, symbols));
             }
         }
         walk::walk_export_declaration(self, it);
