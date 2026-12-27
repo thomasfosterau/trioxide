@@ -204,7 +204,8 @@ fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {
         }
     }
     {
-        let mut iterator_2 = is_long.clone().iterate();
+        let list = &is_long;
+        let mut iterator_2 = list.lend().copied();
         while let Some(value_2) = iterator_2.next() {
             let flag = value_2.is_true();
             if flag {

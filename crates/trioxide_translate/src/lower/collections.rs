@@ -215,7 +215,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let (_, element) = analysis.list(of)?;
         let element = stored_element(element);
-        if element.is_copied() || !analysis.unchanged.contains(&it.node_id.get()) {
+        if !analysis.unchanged.contains(&it.node_id.get()) {
             return None;
         }
         let list = self.expression(of);
@@ -299,30 +299,40 @@ impl<'a> Lowerer<'_, 'a> {
     /// Goes through the first two elements of the arrays that a list holds, for a `Map` with keys
     /// and values of these types.
     pub(super) fn pairs(&mut self, it: &Expression<'a>, key: Type, value: Type) -> Option<String> {
+        Some(self.pairs_named(it, &|_| key, value)?.0)
+    }
+
+    /// The same with the type of the keys that `key` gives for what they are, and that type.
+    pub(super) fn pairs_named(
+        &mut self,
+        it: &Expression<'a>,
+        key: &dyn Fn(Type) -> Type,
+        value: Type,
+    ) -> Option<(String, Type)> {
         let Iteration { mut code, items } = self.iteration(it)?;
         if let [own_key, own_value] = items[..] {
+            let key = key(own_key);
             if self.representation(own_key) != self.representation(key)
                 || self.representation(own_value) != self.representation(value)
             {
-                let key = returned(own_key, "key".to_owned()).represented_as(key);
+                let own_key = returned(own_key, "key".to_owned()).represented_as(key);
                 let value = returned(own_value, "value".to_owned()).represented_as(value);
-                let _ = write!(code, ".map(|(key, value)| ({key}, {value}))");
+                let _ = write!(code, ".map(|(key, value)| ({own_key}, {value}))");
             }
-            return Some(code);
+            return Some((code, key));
         }
         let Type::Instance(entry) = items[0] else {
             return None;
         };
-        let parts = [(0, key), (1, value)].map(|(index, ty)| {
-            let part = self.element_of(entry, "entry", index);
-            part.represented_as(ty)
-        });
+        let [first, second] = [0, 1].map(|index| self.element_of(entry, "entry", index));
+        let key = key(first.ty);
+        let parts = [first.represented_as(key), second.represented_as(value)];
         let _ = write!(
             code,
             ".map(|entry| {{ let entry = entry.known(); ({}, {}) }})",
             parts[0], parts[1]
         );
-        Some(code)
+        Some((code, key))
     }
 
     /// The element of a tuple or list that isn't nullish, which `object` is.

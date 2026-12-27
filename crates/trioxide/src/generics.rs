@@ -61,8 +61,12 @@ impl Finder {
     }
 }
 
-/// Whether a type has `any` or `unknown` in it.
+/// Whether a parameter's type has `any` or `unknown` in it, unless it is that of a function.
+/// Functions of all types become one kind of closure anyway.
 pub(crate) fn has_any(it: &TSType<'_>) -> bool {
+    if matches!(it, TSType::TSFunctionType(_)) {
+        return false;
+    }
     let mut finder = AnyFinder(false);
     finder.visit_ts_type(it);
     finder.0

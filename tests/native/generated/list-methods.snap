@@ -112,7 +112,8 @@ fn counts_direct(
         js::Instance::<List_2>::filled(length, js::OptionalNumber::from(0.0))
     };
     {
-        let mut iterator = values.clone().iterate();
+        let list = values;
+        let mut iterator = list.lend().copied();
         while let Some(value_2) = iterator.next() {
             let value = value_2;
             {

@@ -988,11 +988,7 @@ impl Reader<'_, '_> {
                     names: Vec::new(),
                     is_tested: false,
                     is_name: false,
-                    // Functions of all types become one kind of closure anyway.
-                    is_loose: ty.is_some_and(|it| {
-                        !matches!(it.type_annotation, TSType::TSFunctionType(_))
-                            && has_any(&it.type_annotation)
-                    }),
+                    is_loose: ty.is_some_and(|it| has_any(&it.type_annotation)),
                 });
             }
         }

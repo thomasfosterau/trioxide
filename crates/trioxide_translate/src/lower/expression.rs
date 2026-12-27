@@ -2532,6 +2532,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(result) = self.compare_instances(it) {
             return result;
         }
+        if let Some(result) = self.compare_by_name(it) {
+            return result;
+        }
         if let Some(result) = self.record_has(it) {
             return result;
         }
@@ -3334,6 +3337,12 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
             right.to_whole()
         ))
         .simple(),
+        Op::Remainder
+            if let Some(Integer::Optional(code)) = &left.integer
+                && let Some(right) = right.whole() =>
+        {
+            Ex::number(format!("{code}.remainder({right})")).simple()
+        }
         Op::Remainder => Ex::number(format!(
             "js::number_remainder({}, {})",
             left.code, right.code

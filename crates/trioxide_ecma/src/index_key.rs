@@ -3,7 +3,7 @@
 use crate::{
     Completion, JsString,
     key::array_index,
-    list::{ListElement, OptionalString},
+    list::{ListElement, OptionalNumber, OptionalString},
     number_to_string,
     record::Name,
     table::{TableKey, mix},
@@ -49,6 +49,17 @@ impl From<f64> for IndexKey {
             Self::Index(index)
         } else {
             Self::Other(number_to_string(number).into())
+        }
+    }
+}
+
+impl From<OptionalNumber> for IndexKey {
+    #[inline]
+    fn from(number: OptionalNumber) -> Self {
+        if number.is_undefined() {
+            Self::Other(crate::text!("undefined").into())
+        } else {
+            number.number().into()
         }
     }
 }
