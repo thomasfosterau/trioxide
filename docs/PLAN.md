@@ -1469,6 +1469,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`js::Called`), which runs in place of the caller until it ends, and the microtask queue takes the
   same turns. Bodies that await each other are a stack of which only the last is resumed. A
   function that only returns such a call, as `() => next()` does, passes the body on.
+  If all functions of such a kind are async or return a promise as below, and what they return can't
+  have a method `then`, the kind says what the promises are for (`settles` in `structs.rs`). Then
+  the pointer returns a `js::CalledAs<T>`, and the result keeps its Rust type. It is awaited in
+  place, or becomes a `js::Task<T>` for a constant or a `Promise.all(…)`.
   A parameter that a function only calls, or passes on to one that does, can also get functions
   that the program knows nothing of: those become such a struct, whose code calls the value
   (`structs/foreign.rs`). That follows a function through calls of methods by their names, and a
@@ -1503,6 +1507,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   returns the `js::Task` (`find_passing` in `analysis.rs`, `Direct::passes`). A `Promise.all(…)` in it
   is a task that settles with its last element (`Task::all`). Where something else than an `await`
   gets the promise, an object follows the task without a job in between (`Task::object`).
+  The collector sees what a settled task still holds through `js::reports!` (`Task::tracing`).
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - The function in `new Promise((resolve, reject) => …)` is a Rust closure (`js::promise_with`,

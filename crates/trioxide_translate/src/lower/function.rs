@@ -501,9 +501,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         let mut code = code;
         if let Code::Statements(statements) = code {
-            // Parameters use these too.
-            let is_first =
-                |it: &&Statement<'a>| arguments::makes_scope(it) || arguments::makes_own(it);
+            // Parameters with expressions use these too.
+            let is_first = |it: &&Statement<'a>| {
+                arguments::makes_scope(it) || has_expressions && arguments::makes_own(it)
+            };
             let made = statements.iter().take_while(is_first).count();
             let (scopes, rest) = statements.split_at(made);
             if !scopes.is_empty() {
