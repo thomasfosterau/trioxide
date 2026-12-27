@@ -122,6 +122,7 @@ use crate::{
         untyped_name,
     },
     globals::Pattern,
+    guesses::is_guess,
     integers::Range,
     intrinsics::{Changes, native_error},
     module::Variable,
@@ -2893,6 +2894,12 @@ struct Literals<'a> {
     borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
     turns: Vec<Option<Turn>>,
+    /// How many functions have a copy of their code for a [guess](crate::guesses), and whether
+    /// this goes through one.
+    guesses: usize,
+    in_guess: bool,
+    /// The object literals of those functions by where they are, which are the same in both copies.
+    copied: FxHashMap<(usize, Span), Vec<usize>>,
     /// The literals that are taken for something else, with the form and names that each had.
     turned: Vec<(usize, Form, Option<Vec<usize>>)>,
     /// Those that were of one kind with others that are no dictionaries by the program's types.
@@ -3195,8 +3202,22 @@ impl<'a> Visit<'a> for Literals<'a> {
             if let Some(turn) = self.turns.last_mut() {
                 *turn = Some(Turn::Record);
             }
+            if self.in_guess {
+                let copies = self.copied.entry((self.guesses, it.span)).or_default();
+                copies.push(literal);
+            }
         }
         walk::walk_object_expression(self, it);
+    }
+
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        let is_guess = matches!(&it.consequent, Statement::BlockStatement(it) if is_guess(it));
+        if is_guess {
+            self.guesses += 1;
+            self.in_guess = true;
+        }
+        walk::walk_if_statement(self, it);
+        self.in_guess &= !is_guess;
     }
 }
 
@@ -3450,6 +3471,8 @@ struct Walker<'w, 'c, 'a> {
     known_uses: FxHashMap<usize, u32>,
     /// How often code reads properties by each name of objects that it doesn't know.
     unknown_uses: FxHashMap<&'a str, u32>,
+    /// Where those are that count.
+    counted_uses: FxHashSet<(usize, Span)>,
     /// What the target of the assignment that this goes into is given, if that is known.
     given_target: Option<Ty>,
     /// The literals that are to be taken for something else, by their number among these.
@@ -3674,6 +3697,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             literal_in: FxHashMap::default(),
             known_uses: FxHashMap::default(),
             unknown_uses: FxHashMap::default(),
+            counted_uses: FxHashSet::default(),
             reassigned: BTreeSet::new(),
             frozen: BTreeSet::new(),
             given_target: None,

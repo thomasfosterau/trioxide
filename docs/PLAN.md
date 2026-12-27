@@ -1160,6 +1160,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   pass them. If those have different properties, it asks for their tag. It leaves objects alone that
   the program changes, compares with `===`, uses as keys or shows to untyped code, for which a new
   object would be another one, and undoes everything if that makes no more structs.
+- A function with a parameter that can be anything, but on which it only calls methods that a single
+  class of the program has, like `$$renderer.component(…)`, starts with `instanceof` for that class
+  and has a copy of its code for instances (`trioxide_translate::guesses`). The analysis runs again
+  then, and everything is typed there. Only classes count whose instances are structs that untyped
+  code sees, for which the test is a comparison. Names that arrays and other objects of the language
+  have too, such as `push`, say nothing by themselves. If a guessed class stops being a struct, the
+  copies are taken out again.
 - `add(items: Item | Item[])` that asks `Array.isArray(items)` gets a copy for calls that pass an
   array and one for those that pass anything else, `add$array_l` and `add$array_o`, in which the
   test is `true` or `false` (`one_or_many.rs` in `trioxide`). So `items` has one type in each, and

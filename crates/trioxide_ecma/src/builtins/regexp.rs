@@ -516,7 +516,8 @@ impl RegExp {
     }
 
     /// The matcher that the compiler wrote, if it can match `text`.
-    #[inline]
+    #[expect(clippy::inline_always, reason = "it is two comparisons")]
+    #[inline(always)]
     fn matcher<'t>(&self, text: &'t JsString) -> Option<(Matcher, &'t [u8])> {
         match (self.matcher, text.units()) {
             (Some(matcher), Units::Latin1(units)) => Some((matcher, units)),
@@ -1002,6 +1003,12 @@ fn test_plain(
     argument: &Value,
     is_remembered: bool,
 ) -> Completion<bool> {
+    if !is_remembered
+        && let Value::String(text) = argument
+        && let Some(found) = test_onwards(object, &regexp.borrow(), text)
+    {
+        return Ok(found);
+    }
     let made;
     let text = if let Value::String(text) = argument {
         text
@@ -1010,21 +1017,36 @@ fn test_plain(
         &made
     };
     let regexp = regexp.borrow();
-    let start = last_index(object)?;
-    let keeps_index = regexp.is_global || regexp.is_sticky;
-    if !keeps_index {
+    if !(regexp.is_global || regexp.is_sticky) {
+        last_index(object)?;
         return Ok(regexp.test(text, is_remembered));
     }
-    // Where the match ends is enough here.
-    if !is_remembered
-        && start <= text.len()
-        && let Some((matcher, units)) = regexp.matcher(text)
-    {
-        let found = (matcher.find)(units, start, regexp.is_sticky, &mut []);
-        set_last_index(object, found.map_or(0, |(_, end)| end))?;
-        return Ok(found.is_some());
-    }
     Ok(find(object, &regexp, text, is_remembered)?.is_some())
+}
+
+/// `test` with a matcher that the compiler wrote, which starts at `lastIndex` and sets it. `None` if
+/// that isn't as simple.
+#[inline]
+fn test_onwards(object: &Object, regexp: &RegExp, text: &JsString) -> Option<bool> {
+    let (matcher, units) = regexp.matcher(text)?;
+    if !(regexp.is_global || regexp.is_sticky) {
+        return None;
+    }
+    object.replace_first_number(|start| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "compared with what it was"
+        )]
+        let whole = start as u32;
+        if f64::from(whole).to_bits() != start.to_bits() || whole as usize > units.len() {
+            return None;
+        }
+        let found = (matcher.find)(units, whole as usize, regexp.is_sticky, &mut []);
+        #[expect(clippy::cast_precision_loss, reason = "lengths are under 2^53")]
+        let end = found.map_or(0.0, |(_, end)| end as f64);
+        Some((end, found.is_some()))
+    })
 }
 
 /// `text.replace(/pattern/, replacement)`, whose last argument is as above.

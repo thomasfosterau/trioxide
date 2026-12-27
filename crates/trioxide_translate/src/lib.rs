@@ -34,6 +34,7 @@ mod features;
 mod forwards;
 mod globals;
 mod guards;
+mod guesses;
 mod infallible;
 mod integers;
 mod intrinsics;
@@ -442,6 +443,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     // Any module may be another one by now.
     let all: Vec<usize> = (0..graph.0.len()).collect();
     let analyse = |graph: &Graph<'_>, _: &[usize]| reanalyse(&known, graph, &all);
+    let guessed = guesses::guess(&allocator, &mut graph, &analyses, &analyse, &parse);
+    let analyses = guessed.unwrap_or(analyses);
     let settled = guards::settle(&allocator, &mut graph, &analyses, &analyse, &parse);
     let analyses = settled.unwrap_or(analyses);
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
