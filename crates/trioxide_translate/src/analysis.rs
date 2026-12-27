@@ -4866,7 +4866,7 @@ impl Analysis {
                 variable.ty = match self.known.symbol(*symbol) {
                     Type::Any => Type::Unknown,
                     // Perhaps it never is `undefined`.
-                    ty if variable.is_set_first && ty.is_optional() => Type::Unknown,
+                    ty if ty.is_optional() => Type::Unknown,
                     ty => ty,
                 };
             }

@@ -2,7 +2,9 @@
 
 use std::{cell::UnsafeCell, fmt, mem};
 
-use super::{Contents, Elements, ListElement, ListKey, MOST_ELEMENTS, Separator, join_all};
+use super::{
+    Contents, Elements, ListElement, ListKey, ListView, MOST_ELEMENTS, Separator, Viewed, join_all,
+};
 use crate::{Completion, JsString, error};
 
 /// A list that nothing but the function which made it can reach, as an array on the stack.
@@ -139,6 +141,39 @@ impl<T: ListElement> Local<T> {
         let stored = self.contents().dense.len();
         let at = |index| self.at(f64::from(index));
         join_all((self.length(), stored), at, separator, text_of)
+    }
+}
+
+impl<T: ListElement + Copy> Viewed for Local<T> {
+    type Element = T;
+
+    #[inline]
+    fn view(&self) -> ListView<T> {
+        let contents = self.change();
+        let is_whole = contents.sparse.is_none();
+        let (first, count) = contents.stored();
+        ListView {
+            first,
+            count,
+            is_whole,
+        }
+    }
+
+    fn length_again(&self) -> Completion<u32> {
+        Ok(self.length())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn at_again(&self, key: impl ListKey) -> Completion<T> {
+        Ok(self.at(key))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn put_again(&self, key: impl ListKey, value: T) -> Completion<()> {
+        self.set_at(key, value);
+        Ok(())
     }
 }
 
