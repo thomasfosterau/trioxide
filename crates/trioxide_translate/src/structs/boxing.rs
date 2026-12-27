@@ -109,7 +109,10 @@ impl<'a> Walker<'_, '_, 'a> {
                 }
                 // It is in an object already otherwise.
             }
-            _ => self.escape(expression, ty),
+            _ => {
+                self.keep_foreign(expression);
+                self.escape(expression, ty);
+            }
         }
     }
 

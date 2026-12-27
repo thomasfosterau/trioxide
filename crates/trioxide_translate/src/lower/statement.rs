@@ -26,7 +26,7 @@ use crate::{
     bound_methods::own_method,
     patterns,
     statics::function_name,
-    structs::{bound_field, loop_elements},
+    structs::{LoopVariables, bound_field, loop_elements},
 };
 
 /// What leaves a statement early.
@@ -195,8 +195,8 @@ impl<'a> Lowerer<'_, 'a> {
                 let name = bound_field(name);
                 let field = structure.fields.iter().position(|it| it.name == name);
                 if let Some(field) = field.filter(|it| structure.is_late(*it)) {
-                    let this = self.this().by_ref();
-                    let _ = writeln!(out, "js::appear({this}, {field});");
+                    let this = self.this().operand();
+                    let _ = writeln!(out, "{this}.appear({field});");
                 }
             }
             Statement::ExpressionStatement(it) => self.discard(&it.expression, out),
@@ -671,6 +671,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn for_of(&mut self, it: &ForOfStatement<'a>, labels: Vec<String>, out: &mut String) {
         let analysis = &self.module.analysis;
         if analysis.iterated(&it.right).is_some()
+            || analysis.numbered_loop(it).is_some()
             || analysis.iterates_text(&self.module.scoping, it)
         {
             self.for_of_items(it, labels, out);
@@ -847,15 +848,27 @@ impl<'a> Lowerer<'_, 'a> {
         let head = self.uninitialized_head(&it.left);
         let is_text = self.module.analysis.iterates_text(&self.module.scoping, it);
         let iterator = self.unique("iterator");
+        let numbered = self.module.analysis.numbered_loop(it);
+        let numbered = numbered.map(|(.., object, variables)| (object, variables));
         let lent = if is_text { None } else { self.lent_list(it) };
         let is_lent = lent.is_some();
         let items = if let Some((Iteration { code, items }, check)) = lent {
             let list = self.unique("list");
             let _ = write!(
                 out,
-                "{{ {head} let {list} = {code}; let mut {iterator} = {list}{check}.lend();"
+                "{{ {head} let {list} = {code}; let mut {iterator} = {list}{check}.lend()"
             );
-            items
+            if numbered.is_some() {
+                let _ = write!(
+                    out,
+                    ".zip(0_u32..).map(|(it, index)| (f64::from(index), it))"
+                );
+                out.push(';');
+                [Type::Number].into_iter().chain(items).collect()
+            } else {
+                out.push(';');
+                items
+            }
         } else {
             let iteration = if is_text {
                 let text = self.expression(&it.right).string_owned();
@@ -863,6 +876,8 @@ impl<'a> Lowerer<'_, 'a> {
                     code: format!("js::Characters::new({text})"),
                     items: vec![Type::String],
                 })
+            } else if let Some((object, variables)) = numbered {
+                self.numbered_iteration(object, variables)
             } else {
                 self.iteration(&it.right)
             };
@@ -876,7 +891,11 @@ impl<'a> Lowerer<'_, 'a> {
         let item = if is_text {
             Some(Type::String)
         } else {
-            analysis.type_of_items(&it.right)
+            match numbered {
+                Some((_, LoopVariables::Item(_))) => Some(Type::Number),
+                Some(_) => None,
+                None => analysis.type_of_items(&it.right),
+            }
         };
         self.jumps.push(Jump::Target {
             id,
@@ -900,7 +919,9 @@ impl<'a> Lowerer<'_, 'a> {
                             .elements
                             .get(index)
                             .and_then(|it| it.as_binding_pattern());
-                        names.push(self.loop_item(element, *item, false, false, &mut code));
+                        // Only elements of a list are lent, not their indexes.
+                        let is_lent = is_lent && index == 1;
+                        names.push(self.loop_item(element, *item, false, is_lent, &mut code));
                     }
                     format!("({})", names.join(", "))
                 }

@@ -33,9 +33,11 @@ mod dictionaries;
 mod emitters;
 mod errors;
 mod families;
+mod foreign;
 mod functions;
 mod generators;
 mod iterables;
+mod kept;
 mod named_writes;
 mod narrowing;
 mod opened;
@@ -71,7 +73,6 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-pub use self::named_writes::NamedWrites;
 use self::{
     boxing::Boxes,
     dictionaries::Turn,
@@ -94,6 +95,7 @@ pub use self::{
     },
     narrowing::Narrowing,
 };
+pub use self::{kept::is_plain, named_writes::NamedWrites};
 use crate::{
     analysis::{Direct, Elements, FunctionPlace, Rest, Type, is_decorated},
     bigints::Width,
@@ -161,6 +163,8 @@ pub struct Struct {
     /// Whether code that doesn't know its class can get its instances, as objects that stand for
     /// them.
     pub is_opened: bool,
+    /// Whether functions that nothing is known of become ones of this kind.
+    pub is_foreign: bool,
     /// Whether other objects can become such objects of a literal, as untyped code can call their
     /// methods on those.
     pub is_adopting: bool,
@@ -237,6 +241,8 @@ pub struct StructClass {
     pub native: Option<&'static str>,
     /// Whether it extends the `EventEmitter` of `node:events`.
     pub is_emitter: bool,
+    /// Whether it extends `Map` or `Set`.
+    pub is_kept: bool,
     /// Whether anything makes instances of it, or of one that extends it.
     pub is_used: bool,
     /// Whether anything makes instances of exactly this class.
@@ -320,7 +326,7 @@ impl Struct {
 
     /// Whether its instances can be of several classes.
     pub fn is_family(&self) -> bool {
-        self.classes.len() > 1 || self.is_error() || self.is_emitter()
+        self.classes.len() > 1 || self.is_error() || self.is_emitter() || self.kept().is_some()
     }
 
     /// Whether some of its classes extend `EventEmitter`.
@@ -332,6 +338,20 @@ impl Struct {
     pub fn is_emitter_class(&self, class: usize) -> bool {
         let line = std::iter::successors(Some(class), |class| self.classes[*class].parent);
         line.into_iter().any(|it| self.classes[it].is_emitter)
+    }
+
+    /// The field that holds the collection that instances are, if some of its classes extend `Map`
+    /// or `Set`.
+    pub fn kept(&self) -> Option<usize> {
+        let mut classes = self.classes.iter();
+        classes.any(|it| it.is_kept).then_some(())?;
+        self.fields.iter().position(|it| it.name == kept::FIELD)
+    }
+
+    /// Whether instances of a class are such a collection.
+    pub fn is_kept_class(&self, class: usize) -> bool {
+        let line = std::iter::successors(Some(class), |class| self.classes[*class].parent);
+        line.into_iter().any(|it| self.classes[it].is_kept)
     }
 
     /// Whether some of its classes extend one of the language's classes of errors.
@@ -467,6 +487,16 @@ pub fn iterator_call<'e, 'a>(it: &'e Expression<'a>) -> Option<(&'e Expression<'
     (is_plain && matches!(name, "keys" | "values" | "entries")).then_some((&member.object, name))
 }
 
+/// The array that a loop goes through with `array.entries()` or `array.keys()`, and what the loop
+/// gives its variables then. If that is something else, then this is no such loop.
+pub fn numbered_loop<'e, 'a>(
+    it: &'e ForOfStatement<'a>,
+) -> Option<(&'e Expression<'a>, LoopVariables)> {
+    let (object, name) = iterator_call(&it.right)?;
+    let variables = LoopVariables::of(it)?;
+    (name == variables.numbered_method()).then_some((object, variables))
+}
+
 /// The same for `collection.keys().next()`, which finds the first key, or value.
 pub fn first_call<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Expression<'a>, &'e str)> {
     let Expression::StaticMemberExpression(member) = &it.callee else {
@@ -589,10 +619,17 @@ pub enum ListMethod {
     Concat,
     At,
     IndexOf,
+    LastIndexOf,
     Includes,
     Slice,
     Fill,
     Reverse,
+    /// Of lists.
+    Flat,
+    With,
+    ToReversed,
+    ToSorted,
+    ToSpliced,
     /// Not of instances.
     Join,
     ForEach,
@@ -600,9 +637,13 @@ pub enum ListMethod {
     Every,
     Find,
     FindIndex,
+    FindLast,
+    FindLastIndex,
     Map,
+    FlatMap,
     Filter,
     Reduce,
+    ReduceRight,
     Sort,
 }
 
@@ -627,7 +668,43 @@ impl ListMethod {
     pub fn takes_elements(self) -> bool {
         matches!(
             self,
-            Self::Push | Self::Unshift | Self::Fill | Self::IndexOf | Self::Includes
+            Self::Push
+                | Self::Unshift
+                | Self::Fill
+                | Self::IndexOf
+                | Self::LastIndexOf
+                | Self::Includes
+        )
+    }
+
+    /// Whether it looks for something among the elements.
+    pub fn is_search(self) -> bool {
+        matches!(self, Self::IndexOf | Self::LastIndexOf | Self::Includes)
+    }
+
+    /// Whether it calls its function for holes too.
+    pub fn visits_holes(self) -> bool {
+        matches!(
+            self,
+            Self::Find | Self::FindIndex | Self::FindLast | Self::FindLastIndex
+        )
+    }
+
+    /// Whether it gives its function the last result, and can be given what to start with.
+    pub fn is_reduction(self) -> bool {
+        matches!(self, Self::Reduce | Self::ReduceRight)
+    }
+
+    /// Whether it gives its function two elements.
+    pub fn is_sort(self) -> bool {
+        matches!(self, Self::Sort | Self::ToSorted)
+    }
+
+    /// Whether it returns one of the elements.
+    pub fn gives_element(self) -> bool {
+        matches!(
+            self,
+            Self::At | Self::Pop | Self::Shift | Self::Find | Self::FindLast
         )
     }
 
@@ -635,7 +712,7 @@ impl ListMethod {
     pub fn items<'e, 'a>(self, arguments: &'e [Argument<'a>]) -> &'e [Argument<'a>] {
         match self {
             Self::Push | Self::Unshift => arguments,
-            Self::Splice => arguments.get(2..).unwrap_or_default(),
+            Self::Splice | Self::ToSpliced => arguments.get(2..).unwrap_or_default(),
             _ => &[],
         }
     }
@@ -645,12 +722,11 @@ impl ListMethod {
     pub fn callback(self) -> Option<(usize, Results)> {
         Some(match self {
             Self::ForEach => (2, Results::Nothing),
-            Self::Some | Self::Every | Self::Find | Self::FindIndex | Self::Filter => {
-                (2, Results::Condition)
-            }
-            Self::Map => (2, Results::Value),
-            Self::Reduce => (3, Results::Value),
-            Self::Sort => (2, Results::Number),
+            Self::Some | Self::Every | Self::Filter => (2, Results::Condition),
+            _ if self.visits_holes() => (2, Results::Condition),
+            Self::Map | Self::FlatMap => (2, Results::Value),
+            _ if self.is_reduction() => (3, Results::Value),
+            _ if self.is_sort() => (2, Results::Number),
             _ => return None,
         })
     }
@@ -665,19 +741,29 @@ impl ListMethod {
             "concat" => Self::Concat,
             "at" => Self::At,
             "indexOf" => Self::IndexOf,
+            "lastIndexOf" => Self::LastIndexOf,
             "includes" => Self::Includes,
             "slice" => Self::Slice,
             "fill" => Self::Fill,
             "reverse" => Self::Reverse,
+            "flat" => Self::Flat,
+            "with" => Self::With,
+            "toReversed" => Self::ToReversed,
+            "toSorted" => Self::ToSorted,
+            "toSpliced" => Self::ToSpliced,
             "join" => Self::Join,
             "forEach" => Self::ForEach,
             "some" => Self::Some,
             "every" => Self::Every,
             "find" => Self::Find,
             "findIndex" => Self::FindIndex,
+            "findLast" => Self::FindLast,
+            "findLastIndex" => Self::FindLastIndex,
             "map" => Self::Map,
+            "flatMap" => Self::FlatMap,
             "filter" => Self::Filter,
             "reduce" => Self::Reduce,
+            "reduceRight" => Self::ReduceRight,
             "sort" => Self::Sort,
             _ => return None,
         })
@@ -703,7 +789,7 @@ impl<'e, 'a> Callback<'e, 'a> {
         method.callback()?;
         let (function, initial) = match &call.arguments[..] {
             [function] => (function, None),
-            [function, initial] if method == ListMethod::Reduce => {
+            [function, initial] if method.is_reduction() => {
                 (function, Some(initial.as_expression()?))
             }
             _ => return None,
@@ -870,6 +956,9 @@ pub struct Structs {
     /// The `it.constructor.name`s and `new.target.name`s of instances, with the numbers of the classes that `it` can be
     /// of and their names.
     pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
+    /// The expressions of instances of classes that extend `Map`, `Set` or `Array`, or the
+    /// `super`s, of which something uses the collection, and the property that it reads to do so.
+    pub kept: FxHashMap<NodeId, String>,
     /// The calls of `Object.assign` that assign fields, with the names of those that are only
     /// there in the source if they aren't `undefined`.
     pub assigns: FxHashMap<NodeId, Vec<String>>,
@@ -997,6 +1086,8 @@ pub struct ModuleContext<'c, 'a> {
     pub imports: FxHashMap<SymbolId, Variable>,
     /// The variables whose every value is in the source, where this sees it.
     pub tracked: Box<dyn Fn(SymbolId) -> bool + 'c>,
+    /// The parameters that nothing but calls and other such parameters use.
+    pub only_called: FxHashSet<SymbolId>,
     /// Those that code could read before they have a value, which throws. Only a variable for
     /// instances of one kind knows that it has none yet.
     pub needs_instance: Box<dyn Fn(SymbolId) -> bool + 'c>,
@@ -1039,6 +1130,8 @@ pub struct Candidate<'a> {
     native: Option<&'static str>,
     /// Whether it extends the `EventEmitter` of `node:events`.
     is_emitter: bool,
+    /// The form of the collection of the language that it extends, if it does.
+    keeps: Option<Form>,
     /// Whether its constructor gives instances its prototype with `Object.setPrototypeOf`.
     sets_prototype: bool,
     fields: Vec<FieldSource<'a>>,
@@ -1063,6 +1156,8 @@ enum Key<'k> {
     PrivateSetter(usize),
     /// The property that holds a method with this name, bound to the instance.
     Bound(&'k str),
+    /// The collection that an instance is, of a class that extends `Map` or `Set`.
+    Kept,
 }
 
 impl Key<'_> {
@@ -1464,6 +1559,7 @@ enum Native {
     /// One of the language's classes of errors.
     Error(&'static str),
     Emitter,
+    Collection(Form),
 }
 
 impl<'a> Candidate<'a> {
@@ -1481,7 +1577,7 @@ impl<'a> Candidate<'a> {
         scoping: &Scoping,
         imports: &FxHashMap<SymbolId, Variable>,
         private_id: PrivateIds<'_>,
-        can_extend_errors: bool,
+        (can_extend_errors, can_extend_collections): (bool, bool),
         is_emitter: impl Fn(SymbolId) -> bool,
         is_simple_frame: impl Fn(NodeId) -> bool,
     ) -> Vec<Self> {
@@ -1515,10 +1611,18 @@ impl<'a> Candidate<'a> {
                                 let imported = imports.get(&symbol).copied();
                                 (Some(imported.unwrap_or((place, symbol))), Native::Nothing)
                             }
-                            None if can_extend_errors => {
-                                (None, Native::Error(native_error(&id.name)?))
-                            }
-                            None => return None,
+                            None => (
+                                None,
+                                match kept::named(&id.name) {
+                                    Some(form) if can_extend_collections => {
+                                        Native::Collection(form)
+                                    }
+                                    None if can_extend_errors => {
+                                        Native::Error(native_error(&id.name)?)
+                                    }
+                                    _ => return None,
+                                },
+                            ),
                         }
                     }
                 };
@@ -1573,10 +1677,15 @@ impl<'a> Candidate<'a> {
     ) -> Option<Self> {
         let symbol = class.id.as_ref()?.symbol_id.get()?;
         let is_emitter = native == Native::Emitter;
+        let keeps = match native {
+            Native::Collection(form) => Some(form),
+            _ => None,
+        };
         let (native, fields) = match native {
             Native::Nothing => (None, Vec::new()),
             Native::Error(name) => (Some(name), vec![Self::message()]),
             Native::Emitter => (None, Self::emitter_state().collect()),
+            Native::Collection(_) => (None, vec![Self::kept()]),
         };
         let mut candidate = Self {
             module,
@@ -1585,6 +1694,7 @@ impl<'a> Candidate<'a> {
             extends,
             native,
             is_emitter,
+            keeps,
             sets_prototype: false,
             is_hidden: false,
             fields,
@@ -1652,6 +1762,7 @@ impl<'a> Candidate<'a> {
             extends: None,
             native: None,
             is_emitter: false,
+            keeps: None,
             sets_prototype: false,
             fields: Vec::new(),
             declared: Vec::new(),
@@ -1689,7 +1800,8 @@ impl<'a> Candidate<'a> {
         let body = self.constructor.and_then(|it| it.body.as_ref());
         let mut statements = body.map_or(&[][..], |body| &body.statements);
         let mut is_held = false;
-        if (parent.is_some() || self.native.is_some() || self.is_emitter)
+        let is_native = self.native.is_some() || self.is_emitter || self.keeps.is_some();
+        if (parent.is_some() || is_native)
             && let Some(constructor) = self.constructor
         {
             let Some((index, _, arguments)) = super_call(constructor) else {
@@ -2224,6 +2336,7 @@ fn find_in<'a>(
             narrowed.variables.extend(unions.variables);
             narrowed.fields.extend(unions.fields);
             narrowed.thrown.extend(unions.thrown);
+            narrowed.inexact.extend(unions.inexact);
             (dropped, doubted, opened) = before;
             continue;
         }
@@ -2428,6 +2541,15 @@ fn new_collection(it: &NewExpression<'_>) -> Option<Form> {
 }
 
 impl<'a> Visit<'a> for Literals<'a> {
+    fn visit_class(&mut self, it: &Class<'a>) {
+        if let Some(form) = kept::extended(it)
+            && !self.are_collections_changed
+        {
+            self.add(it.node_id.get(), form);
+        }
+        walk::walk_class(self, it);
+    }
+
     fn visit_formal_parameters(&mut self, it: &FormalParameters<'a>) {
         if let Some(rest) = &it.rest {
             self.add(rest.node_id.get(), Form::List);
@@ -2465,6 +2587,13 @@ impl<'a> Visit<'a> for Literals<'a> {
         walk::walk_static_member_expression(self, it);
     }
 
+    fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+        if let PropertyKey::StaticIdentifier(name) = &it.key {
+            self.number(name.name.as_str());
+        }
+        walk::walk_binding_property(self, it);
+    }
+
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         if is_new_array(it) {
             self.add(it.node_id.get(), Form::List);
@@ -2477,7 +2606,8 @@ impl<'a> Visit<'a> for Literals<'a> {
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        let is_map = Callback::of(it).is_some_and(|it| it.method == ListMethod::Map);
+        let is_map = Callback::of(it)
+            .is_some_and(|it| matches!(it.method, ListMethod::Map | ListMethod::FlatMap));
         if is_map
             || split_call(it).is_some()
             || match_call(it).is_some_and(|it| it.method != MatchMethod::MatchAll)
@@ -2617,11 +2747,17 @@ struct Narrowed {
     fields: FxHashSet<(usize, usize)>,
     /// The candidates whose instances the program throws.
     thrown: FxHashSet<usize>,
+    /// The parameters that get functions which nothing is known of, and which calls could pass
+    /// other arguments than those they have.
+    inexact: FxHashSet<Variable>,
 }
 
 impl Narrowed {
     fn is_empty(&self) -> bool {
-        self.variables.is_empty() && self.fields.is_empty() && self.thrown.is_empty()
+        self.variables.is_empty()
+            && self.fields.is_empty()
+            && self.thrown.is_empty()
+            && self.inexact.is_empty()
     }
 }
 
@@ -2696,6 +2832,8 @@ struct Walker<'w, 'c, 'a> {
     faced: FxHashSet<(usize, NodeId)>,
     /// What code that doesn't know the object assigns to properties, by their names.
     written_names: FxHashMap<&'a str, Ty>,
+    /// Those that may be given something that stands for a method.
+    replacing_names: FxHashSet<&'a str>,
     /// The names that Node's modules assign, which may be of a program's objects.
     library_names: FxHashSet<&'a str>,
     /// Whether such code may assign any property.
@@ -2734,6 +2872,10 @@ struct Walker<'w, 'c, 'a> {
     clashes: RefCell<Vec<usize>>,
     by_symbol: FxHashMap<Variable, usize>,
     narrowed: Narrowed,
+    /// What [`Narrowed::inexact`] lacks.
+    inexact: FxHashSet<Variable>,
+    /// The parameters that may be ones that [`Walker::foreign`] finds.
+    foreign: BTreeSet<Variable>,
     slots: FxHashMap<Slot, Ty>,
     /// The candidates that are constructed, those that they extend too, and their methods that
     /// are called, in order.
@@ -2793,6 +2935,16 @@ struct Walker<'w, 'c, 'a> {
     early: Vec<(usize, NodeId, usize)>,
     /// What [`Structs::class_values`] has, with the module and the class.
     class_values: Vec<(usize, NodeId, usize)>,
+    /// What [`Structs::kept`] has, with the module.
+    kept: Vec<(usize, NodeId, String)>,
+    /// The kinds of list that a method made where the language makes an instance of a class that
+    /// extends `Array`, and that class.
+    species: Vec<(usize, usize)>,
+    /// The kinds of list of which something tests whether they are instances of such a class.
+    tested_lists: Vec<usize>,
+    /// The `instanceof`s of `Map` and `Set` in each module, and whether they are `true` for all
+    /// that isn't `null` or `undefined`.
+    kept_tests: Vec<(usize, NodeId, bool)>,
     /// The calls of `Object.assign` that assign fields, by module, as in [`Structs::assigns`].
     assigns: Vec<(usize, NodeId, Vec<String>)>,
     /// The properties of kinds of objects that something gives `undefined`.
@@ -2871,6 +3023,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             loose: BTreeSet::new(),
             faced: FxHashSet::default(),
             written_names: FxHashMap::default(),
+            replacing_names: FxHashSet::default(),
             library_names: FxHashSet::default(),
             writes_any: false,
             writes_others: false,
@@ -2890,6 +3043,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             clashes: RefCell::default(),
             by_symbol,
             narrowed: Narrowed::default(),
+            inexact: FxHashSet::default(),
+            foreign: BTreeSet::new(),
             slots: FxHashMap::default(),
             constructed: Vec::new(),
             used: Vec::new(),
@@ -2921,6 +3076,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             class_names: Vec::new(),
             early: Vec::new(),
             class_values: Vec::new(),
+            kept: Vec::new(),
+            species: Vec::new(),
+            tested_lists: Vec::new(),
+            kept_tests: Vec::new(),
             assigns: Vec::new(),
             undefined: FxHashSet::default(),
             dispatches: Vec::new(),
@@ -2964,6 +3123,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
+        self.check_kept();
         if !self.has_dropped {
             for class in std::mem::take(&mut self.lacking) {
                 self.drop_class(Some(class));
@@ -3013,7 +3173,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The variables and properties that can hold an instance or something else, if the program
     /// finds out which, except for those that are known already.
     fn tested_unions(&self) -> Narrowed {
-        let mut unions = Narrowed::default();
+        let mut unions = Narrowed {
+            inexact: self.inexact.clone(),
+            ..Narrowed::default()
+        };
         for (slot, ty) in &self.slots {
             if ty.class.is_none() || !ty.has_others() {
                 continue;
@@ -3295,7 +3458,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut line: Vec<usize> = families.line(class).collect();
         line.reverse();
         let is_error = families.native(candidates, class).is_some();
-        if families.emitter(candidates, class).is_some() {
+        if families.emitter(candidates, class).is_some()
+            || families.keeper(candidates, class).is_some()
+        {
             return None;
         }
         let mut all = Vec::new();
@@ -3485,6 +3650,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.show(kind, &mut done);
         }
         self.shown = done;
+        self.check_species();
         self.check_searched();
     }
 
@@ -3915,6 +4081,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let root = self.context.families.root(class);
             self.module = candidate.module;
             self.this = Some(class);
+            self.keep(class);
             for field in &candidate.fields {
                 let Some(slot) = self.context.families.slot(root, field.key) else {
                     continue;
@@ -3941,6 +4108,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.run(class, method);
         }
         self.expose();
+        self.walk_foreign();
     }
 
     /// Goes through a method or constructor.
@@ -3994,6 +4162,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Adds the structs to `all`, and what each module has of them to `found`.
     fn finish(mut self, all: &mut Vec<Struct>, found: &mut [(Structs, FieldValues<'a>)]) {
+        let foreign = self.foreign();
+        for (variable, _) in &foreign {
+            let slot = Slot::Variable(*variable);
+            self.slots.insert(slot, self.slot(slot));
+        }
         let mut ids: FxHashMap<usize, StructId> = FxHashMap::default();
         self.evaluated.sort_unstable();
         self.evaluated.dedup();
@@ -4119,6 +4292,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 found[module].0.early.insert(node, (*of, number(class)));
             }
         }
+        for &(module, node, is_one) in &self.kept_tests {
+            let test = if is_one {
+                InstanceTest::Always
+            } else {
+                InstanceTest::Never
+            };
+            found[module].0.tests.insert(node, test);
+        }
+        for (module, node, name) in &self.kept {
+            found[*module].0.kept.insert(*node, name.clone());
+        }
         for &(module, node, class) in &self.class_values {
             let Some(of) = ids.get(&families.root(class)) else {
                 continue;
@@ -4186,6 +4370,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 };
                 it.name = format!("{class}_{name}");
             }
+            it.is_foreign = foreign.iter().any(|it| it.1 == kind);
             all.push(it);
         }
         for &class in self.by_symbol.values() {
@@ -4342,6 +4527,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 name: match key {
                     Key::Public(name) => (*name).to_owned(),
                     Key::Bound(name) => bound_field(name),
+                    Key::Kept => kept::FIELD.to_owned(),
                     _ => families.private_field(root, index),
                 },
                 ty: ty.and_then(&instance).unwrap_or(Type::Unknown),
@@ -4376,6 +4562,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 parent: parent.and_then(|it| members.iter().position(|other| *other == it)),
                 native: candidate.native,
                 is_emitter: candidate.is_emitter,
+                is_kept: candidate.keeps.is_some(),
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
                 is_value: self.class_values.iter().any(|(_, _, it)| *it == class),
@@ -4428,6 +4615,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             given: Vec::new(),
             late: None,
             is_opened: self.opened.contains(&root),
+            is_foreign: false,
             is_adopting: false,
             reassigned: self
                 .reassigned
@@ -4511,6 +4699,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             given: Vec::new(),
             late,
             is_opened: self.is_opened(kind),
+            is_foreign: false,
             is_adopting: self.is_adopting(kind),
             reassigned: names
                 .iter()
@@ -4598,12 +4787,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The kind of list that is all that an expression can evaluate to besides `null` and
     /// `undefined`.
     fn list(&self, expression: &Expression<'a>) -> Option<usize> {
-        let class = self.ty(expression).only()?;
-        (self.form(class) == Form::List).then_some(class)
+        let ty = self.ty(expression);
+        let is_nullish = ty.null || ty.undefined;
+        self.list_with(expression, symbol_name(false))
+            .filter(|it| !is_nullish || ty.only().map(|it| self.kind(it)) == Some(self.kind(*it)))
     }
 
-    /// The same for `Map`s and `Set`s.
-    fn collection(&self, expression: &Expression<'a>) -> Option<(usize, Form)> {
+    /// The same for `Map`s and `Set`s, and for classes that extend them, if `name` is a method or
+    /// getter that they leave as it is.
+    fn collection(&self, expression: &Expression<'a>, name: &str) -> Option<(usize, Form)> {
+        if let Some(kept) = self.kept_by(expression, name) {
+            return (kept.1 != Form::List).then_some(kept);
+        }
         let class = self.ty(expression).only()?;
         let form = self.form(class);
         matches!(form, Form::Map | Form::Set).then_some((class, form))
@@ -4624,7 +4819,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let Expression::StaticMemberExpression(member) = &it.callee else {
             return None;
         };
-        let (kind, form) = self.collection(&member.object)?;
+        let (kind, form) = self.collection(&member.object, &member.property.name)?;
         let method = MapMethod::named(&member.property.name, form)?;
         let is_known = !it.optional
             && it.arguments.len() == method.count()
@@ -4644,15 +4839,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             return Some((kind, it, items));
         }
+        if let Some((kind, form)) = self.kept_by(it, symbol_name(false))
+            && (form != Form::List || self.list(it).is_some())
+        {
+            return Some((kind, it, Items::of(form)?));
+        }
         let (object, name) = iterator_call(it)?;
-        let (kind, form) = self.collection(object)?;
+        let (kind, form) = self.collection(object, name)?;
         Some((kind, object, Items::named(name, form)?))
     }
 
     /// The collection whose first key or value `collection.keys().next()` finds.
     fn first<'e>(&self, it: &'e CallExpression<'a>) -> Option<(&'e Expression<'a>, Slot)> {
         let (object, name) = first_call(it)?;
-        let (kind, form) = self.collection(object)?;
+        let (kind, form) = self.collection(object, name)?;
         Some((object, item_slot(kind, Items::named(name, form)?)?))
     }
 
@@ -4698,8 +4898,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return None;
         };
         let method = ListMethod::named(&member.property.name)?;
-        let list = self.list(&member.object)?;
-        if method == ListMethod::Sort && it.arguments.is_empty() && !it.optional {
+        let list = self.list_with(&member.object, &member.property.name)?;
+        if method.is_sort() && it.arguments.is_empty() && !it.optional {
             return Some((list, method));
         }
         if method.callback().is_some() {
@@ -4720,17 +4920,25 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         let has_right_arguments = match method {
             ListMethod::Push | ListMethod::Unshift => has_right_items,
-            ListMethod::Splice => {
+            ListMethod::Splice | ListMethod::ToSpliced => {
                 has_right_items && !arguments.is_empty() && arguments.iter().all(is_index)
             }
             // It adds `null` and `undefined`.
             ListMethod::Concat => arguments
                 .iter()
                 .all(|it| self.list(it).is_none() || !self.ty(it).null),
-            ListMethod::Pop | ListMethod::Shift | ListMethod::Reverse => arguments.is_empty(),
+            ListMethod::Pop | ListMethod::Shift | ListMethod::Reverse | ListMethod::ToReversed => {
+                arguments.is_empty()
+            }
+            ListMethod::Flat => {
+                let element = self.slot(Slot::Element(list));
+                arguments.is_empty() && (element == Ty::default() || self.flattened(list).is_some())
+            }
+            ListMethod::With => arguments.len() == 2 && is_index(&arguments[0]),
             ListMethod::At => arguments.len() == 1 && arguments.iter().all(is_index),
             ListMethod::Slice => arguments.len() <= 2 && arguments.iter().all(is_index),
-            ListMethod::Fill | ListMethod::IndexOf | ListMethod::Includes => arguments.len() == 1,
+            ListMethod::Fill => arguments.len() == 1,
+            method if method.is_search() => arguments.len() == 1,
             ListMethod::Join => {
                 let is_text = |it: &Expression<'a>| matches!(it, Expression::StringLiteral(it) if it.value.as_str().is_some());
                 let element = self.slot(Slot::Element(list));
@@ -4741,6 +4949,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             _ => false,
         };
         (!it.optional && has_right_arguments).then_some((list, method))
+    }
+
+    /// The kind of the lists that a list holds, if it holds nothing else.
+    fn flattened(&self, list: usize) -> Option<usize> {
+        let element = self.slot(Slot::Element(list));
+        let inner = element
+            .only()
+            .filter(|_| !element.null && !element.undefined);
+        inner.filter(|inner| self.form(*inner) == Form::List)
     }
 
     /// Whether an expression evaluates to a list, or to `null` or `undefined`, or to a generator that
@@ -4764,7 +4981,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     .called_kind(call)
                     .is_some_and(|kind| self.parameter_count(kind) <= most)
         });
+        // Another parameter gets the array.
+        let has_array = function.is_some_and(|it| it.parameters().len() > most);
+        let is_plain = is_plain
+            && (!has_array
+                || named_callbacks::relayed(callback.function, most).is_some()
+                || self.is_own_list(it));
         (is_plain && function.is_some_and(Direct::is_callback)).then_some(callback)
+    }
+
+    /// Whether the object of a call is a list, not an instance that keeps one, as far as is known.
+    fn is_own_list(&self, it: &CallExpression<'a>) -> bool {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return false;
+        };
+        let ty = self.ty(&member.object);
+        ty == Ty::default() || ty.only().is_some_and(|kind| self.form(kind) == Form::List)
     }
 
     /// The list whose element, or the dictionary whose property, a member expression reads or
@@ -4773,7 +5005,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(record) = self.record(&it.object) {
             return self.names_entry(record, &it.expression).then_some(record);
         }
-        let list = self.list(&it.object)?;
+        let list = self.list_with(&it.object, "length")?;
+        let object = self.ty(&it.object);
+        // Reading an element of `null` throws an error that has the index.
+        if (object.null || object.undefined)
+            && !it.optional
+            && object.only() != Some(list)
+            && !matches!(it.expression, Expression::NumericLiteral(_))
+        {
+            return None;
+        }
         let index = self.ty(&it.expression);
         (index.is_number() || index == Ty::default()).then_some(list)
     }
@@ -4793,6 +5034,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn slot(&self, slot: Slot) -> Ty {
+        self.converted(slot, self.unconverted(slot))
+    }
+
+    /// The type of the values that go to a slot, before that converts them.
+    fn unconverted(&self, slot: Slot) -> Ty {
         self.canonical(self.slots.get(&slot).copied().unwrap_or_default())
     }
 
@@ -4915,7 +5161,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The same, but `undefined` stands for not having the property.
     fn widen_lacking(&mut self, slot: Slot, ty: Ty) {
-        let current = self.slot(slot);
+        let current = self.unconverted(slot);
         // What it is held to has to come first, so that types only ever get wider.
         let mut joined = self.either(current, self.held(slot, ty));
         if let Slot::Variable((module, symbol)) = slot
@@ -4930,6 +5176,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if joined != current {
             self.has_changed = true;
             self.slots.insert(slot, joined);
+            self.note_foreign(slot, joined);
             self.known.borrow_mut().clear();
         }
     }
@@ -5282,6 +5529,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             None if families.emitter(&self.context.candidates, class).is_some() => {
                 emitters::can_give(arguments)
             }
+            None if families.keeper(&self.context.candidates, class).is_some() => {
+                let keeper = families.keeper(&self.context.candidates, class);
+                let form = keeper.and_then(|it| self.context.candidates[it].keeps);
+                form.is_some_and(|form| kept::can_give(form, arguments))
+            }
             None => arguments.is_empty(),
         }
     }
@@ -5584,8 +5836,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Whether a property is the `length` of a list or the `size` of a `Map` or `Set`.
     fn is_count(&self, it: Property<'_, 'a>) -> bool {
         match it.key {
-            Key::Public("length") => self.list(it.object).is_some(),
-            Key::Public("size") => self.collection(it.object).is_some(),
+            Key::Public("length") => self.list_with(it.object, "length").is_some(),
+            Key::Public("size") => self.collection(it.object, "size").is_some(),
             _ => false,
         }
     }
@@ -5703,14 +5955,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ListMethod::Push
                 | ListMethod::Unshift
                 | ListMethod::IndexOf
-                | ListMethod::FindIndex,
+                | ListMethod::LastIndexOf
+                | ListMethod::FindIndex
+                | ListMethod::FindLastIndex,
             )) => {
                 return Ty::NUMBER;
             }
-            Some((
-                list,
-                ListMethod::Pop | ListMethod::Shift | ListMethod::At | ListMethod::Find,
-            )) => {
+            Some((list, method)) if method.gives_element() => {
                 return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
             }
             Some((_, ListMethod::Includes | ListMethod::Some | ListMethod::Every)) => {
@@ -5718,14 +5969,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Some((_, ListMethod::Join)) => return Ty::STRING,
             Some((_, ListMethod::ForEach)) => return Ty::OTHER,
-            Some((_, ListMethod::Map)) => {
+            Some((list, ListMethod::Flat)) => {
+                return self.flattened(list).map_or(Ty::default(), Ty::instance);
+            }
+            Some((_, ListMethod::Map | ListMethod::FlatMap)) => {
                 return self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance);
             }
-            Some((_, ListMethod::Reduce)) => {
+            Some((_, ListMethod::Reduce | ListMethod::ReduceRight)) => {
                 let function = self.callback(it).map(|it| it.function.node_id());
                 return function.map_or(Ty::OTHER, |function| {
                     self.slot(Slot::Result((self.module, function)))
                 });
+            }
+            Some((_, ListMethod::Fill | ListMethod::Reverse | ListMethod::Sort)) => {
+                return self.ty_of_receiver(it);
             }
             Some((list, _)) => return Ty::instance(list),
             None => {}
@@ -5735,7 +5992,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 return self.slot(Slot::Element(kind)).join(Ty::UNDEFINED);
             }
             Some((_, MapMethod::Has | MapMethod::Delete)) => return Ty::BOOLEAN,
-            Some((kind, MapMethod::Set | MapMethod::Add)) => return Ty::instance(kind),
+            Some((_, MapMethod::Set | MapMethod::Add)) => return self.ty_of_receiver(it),
             Some((_, MapMethod::Clear | MapMethod::ForEach)) => return Ty::OTHER,
             None => {}
         }
@@ -5853,7 +6110,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     && self.list(&it.right).is_some() =>
             {
                 self.walk(&it.left);
-                self.walk(&it.right);
+                self.walk_keeper(&it.right);
             }
             Expression::BinaryExpression(it)
                 if it.operator == BinaryOperator::In
@@ -5877,11 +6134,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.names_in.push(test);
                 }
             }
+            Expression::BinaryExpression(it) if let Some(is_one) = self.kept_test(it) => {
+                self.walk(&it.left);
+                if self.is_checking {
+                    self.kept_tests
+                        .push((self.module, it.node_id.get(), is_one));
+                }
+            }
             Expression::BinaryExpression(it) if let Some((left, right)) = self.test(it) => {
                 self.walk(&it.left);
                 self.note_named(it.node_id.get(), right);
                 if self.is_checking {
                     let ty = self.ty(&it.left);
+                    if self.context.candidates[right].keeps == Some(Form::List) {
+                        self.tested_lists.extend(ty.class);
+                    }
                     if self.kept(ty).is_none() && left.is_some_and(|it| !self.is_boxable(it)) {
                         // An instance can't be something else too.
                         self.drop_class(left);
@@ -6058,17 +6325,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// Goes through an expression whose value something converts to a Boolean, not to branch.
+    fn walk_negated(&mut self, it: &Expression<'a>) {
+        // Which looks whether it is missing, except for a Boolean.
+        if self.ty(it).item_type() != Type::Boolean && !self.reads_union(it) {
+            self.doubt_nullish(it);
+        }
+        self.condition(it);
+    }
+
     fn walk_unary(&mut self, it: &UnaryExpression<'a>) {
         match it.operator {
-            UnaryOperator::LogicalNot => {
-                // Which looks whether it is missing, except for a Boolean.
-                if self.ty(&it.argument).item_type() != Type::Boolean
-                    && !self.reads_union(&it.argument)
-                {
-                    self.doubt_nullish(&it.argument);
-                }
-                self.condition(&it.argument);
-            }
+            UnaryOperator::LogicalNot => self.walk_negated(&it.argument),
             UnaryOperator::Typeof => {
                 if !self.reads_union(it.argument.get_inner_expression()) {
                     self.doubt(&it.argument);
@@ -6214,7 +6482,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             return None;
         }
-        if families.emitter(candidates, class).is_some() {
+        if families.emitter(candidates, class).is_some()
+            || families.keeper(candidates, class).is_some()
+        {
             return None;
         }
         let mut below = families.below(class);
@@ -6256,11 +6526,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Goes through a property of a candidate, list or object, and returns whether it is one.
     fn walk_member(&mut self, it: Property<'_, 'a>) -> bool {
+        if matches!(it.object, Expression::Super(_)) && self.is_count(it) {
+            self.walk_keeper(it.object);
+            return true;
+        }
         let class = self.ty(it.object).only();
         if class.is_none() {
             return false;
         }
-        self.walk(it.object);
+        match it.key {
+            Key::Public(name) if self.is_count(it) => self.walk_keeper_of(it.object, name),
+            _ => self.walk(it.object),
+        }
         self.may_lack(it);
         self.note_property(it);
         let is_known = self.is_count(it) || self.is_entry(it) || self.field(it).is_some();
@@ -6300,7 +6577,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             walk::walk_computed_member_expression(self, it);
             return;
         }
-        self.walk(&it.object);
+        let name = match &it.expression {
+            Expression::NumericLiteral(it) => it.value.to_string(),
+            _ => String::new(),
+        };
+        self.walk_keeper_of(&it.object, &name);
         self.visit_expression(&it.expression);
     }
 
@@ -6372,14 +6653,26 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// The same for what the constructor of a collection gets, which can look at a variable twice.
+    fn check_entries(&mut self, from: &Expression<'a>, to: usize) {
+        if !is_plain(from) {
+            self.check_iterable(from, to);
+        }
+    }
+
     /// Goes through `new Map` or `new Set`.
-    fn walk_new_collection(&mut self, it: &NewExpression<'a>, kind: usize, form: Form) {
-        let from = it.arguments.first().and_then(|it| it.as_expression());
+    fn walk_new_collection(
+        &mut self,
+        node: NodeId,
+        from: Option<&Expression<'a>>,
+        kind: usize,
+        form: Form,
+    ) {
         match from {
             None => {}
             Some(from) if form == Form::Set => {
-                self.walk_items(it.node_id.get(), from, Slot::Key(kind));
-                self.check_iterable(from, kind);
+                self.walk_items(node, from, Slot::Key(kind));
+                self.check_entries(from, kind);
             }
             Some(from) => {
                 if let Some(entries) = map_entries(from) {
@@ -6390,10 +6683,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 } else if let Some((other, object, Items::Entries)) = self.iterated(from)
                     && self.form(other) == Form::Map
                 {
-                    self.walk(object);
+                    self.walk_keeper(object);
                     // They are of the same kind then.
                     self.either(Ty::instance(other), Ty::instance(kind));
-                    self.check_iterable(from, kind);
+                    self.check_entries(from, kind);
                 } else if let Some((record, object, Items::Entries)) = self.record_items(from) {
                     self.walk(object);
                     let slots = [Slot::Key(record), Slot::Element(record)];
@@ -6401,9 +6694,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 } else if let Some(list) = self.list(from)
                     && let Some(entry) = self.entry_of(list)
                 {
-                    self.walk(from);
+                    self.walk_keeper(from);
                     self.join_entries(kind, entry.map(|(ty, _)| ty));
-                    self.check_iterable(from, kind);
+                    self.check_entries(from, kind);
                 } else {
                     self.walk_unknown(from, kind);
                 }
@@ -6428,7 +6721,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Goes through a call of a method of a `Map` or `Set`.
     fn walk_map_call(&mut self, it: &CallExpression<'a>, kind: usize, method: MapMethod) {
         if let Expression::StaticMemberExpression(member) = &it.callee {
-            self.walk(&member.object);
+            self.walk_keeper(&member.object);
         }
         if let Some(callback) = self.callback(it) {
             let key = self.slot(Slot::Key(kind));
@@ -6436,7 +6729,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Form::Set => key,
                 _ => self.slot(Slot::Element(kind)),
             };
-            self.give(callback.function.node_id(), [value, key, Ty::default()]);
+            self.give(callback.function.node_id(), &[value, key]);
             self.enter_callback(callback.function, ListMethod::ForEach);
             return;
         }
@@ -6460,7 +6753,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.visit_expression(object);
             return;
         };
-        self.walk(object);
+        self.walk_keeper(object);
         let item = self.slot(slot).join(Ty::UNDEFINED);
         for (name, ty) in FIRST.into_iter().zip([item, Ty::BOOLEAN]) {
             let name = self.literals.by_name[name];
@@ -6485,7 +6778,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         };
-        self.walk(from);
+        self.walk_keeper(from);
         self.either(Ty::instance(list), Ty::instance(to));
     }
 
@@ -6878,14 +7171,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     {
                         self.walk_new_list(new, true);
                     }
-                    _ => self.walk(&member.object),
+                    _ => self.walk_keeper_of(&member.object, &member.property.name),
                 }
             }
+            self.note_species(it, method);
             if let Some(callback) = self.callback(it) {
                 self.walk_callback(it.node_id.get(), list, callback);
                 return;
             }
-            if method == ListMethod::Sort && self.is_checking {
+            if method.is_sort() && self.is_checking {
                 // Instances have no text to sort by.
                 let element = self.slot(Slot::Element(list));
                 if !element.is_value() {
@@ -6907,11 +7201,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                             if self.ty(argument).undefined {
                                 self.join(Slot::Element(list), Ty::UNDEFINED);
                             }
-                        } else if matches!(method, ListMethod::IndexOf | ListMethod::Includes) {
+                        } else if method.is_search() {
                             self.seek(argument, Slot::Element(list));
                         } else if method.takes_elements()
                             || method == ListMethod::Concat
-                            || method == ListMethod::Splice && index >= first_item
+                            || method == ListMethod::With && index == 1
+                            || index >= first_item
                         {
                             self.flow(argument, Slot::Element(list));
                         } else {
@@ -6925,7 +7220,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && self.slot(Slot::Element(list)).is_numeric()
             && (self.here().is_math_spread)(it)
         {
-            self.walk(&argument.argument);
+            self.walk_keeper(&argument.argument);
         } else if let Some((function, _)) = self.function(it) {
             self.note_generator(it.node_id.get(), function);
             self.pass_arguments(function, &it.arguments);
@@ -6980,8 +7275,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         } else if let Some(argument) = array_test(it)
             && self.kept(self.ty(argument)).is_some()
             && self.is_global(&it.callee)
+            && let Some(is_array) = self.has_form(argument, Form::List)
         {
             self.walk(argument);
+            if self.is_checking {
+                self.kept_tests
+                    .push((self.module, it.node_id.get(), is_array));
+            }
         } else if let Some(kind) = self.called_kind(it) {
             self.walk_function_call(it, kind);
         } else if self.walk_iterating_call(it) || self.walk_text_call(it) {
@@ -7007,6 +7307,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if matches!(&member.object, Expression::Identifier(id) if self.symbol(id).is_none()))
     }
 
+    /// The kind of list that a function returns whose results `flatMap` joins.
+    fn flat_result(&self, value: Ty) -> Option<usize> {
+        let is_nullish = value.null || value.undefined;
+        let list = value.only().filter(|_| !is_nullish);
+        list.filter(|list| self.form(*list) == Form::List)
+    }
+
     /// Goes through a function that a method of a list calls.
     fn walk_callback(&mut self, call: NodeId, list: usize, callback: Callback<'_, 'a>) {
         let Callback {
@@ -7015,7 +7322,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let place = (self.module, function.node_id());
         let result = Slot::Result(place);
         let element = self.slot(Slot::Element(list));
-        if method == ListMethod::Reduce {
+        if method.is_reduction() {
             match callback.initial {
                 Some(initial) => self.flow(initial, result),
                 None => self.join(result, element),
@@ -7023,20 +7330,37 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.check_fits(element, result, callback.initial.is_none());
         }
         let given = match method {
-            ListMethod::Sort => [element, element, Ty::default()],
-            ListMethod::Reduce => [self.slot(result), element, Ty::NUMBER],
-            // These don't leave out holes.
-            ListMethod::Find | ListMethod::FindIndex => {
-                [element.join(Ty::UNDEFINED), Ty::NUMBER, Ty::default()]
+            method if method.is_sort() => vec![element, element],
+            method if method.is_reduction() => {
+                vec![self.slot(result), element, Ty::NUMBER, Ty::instance(list)]
             }
-            _ => [element, Ty::NUMBER, Ty::default()],
+            method if method.visits_holes() => {
+                vec![element.join(Ty::UNDEFINED), Ty::NUMBER, Ty::instance(list)]
+            }
+            _ => vec![element, Ty::NUMBER, Ty::instance(list)],
         };
-        self.give(function.node_id(), given);
+        self.give(function.node_id(), &given);
         self.enter_callback(function, method);
+        let value = self.slot(result);
+        if method == ListMethod::FlatMap {
+            match (self.made(call), self.flat_result(value)) {
+                (Some(mapped), Some(list)) => {
+                    self.either(Ty::instance(list), Ty::instance(mapped));
+                    if self.is_checking {
+                        self.check_items(self.kind(mapped));
+                    }
+                }
+                (mapped, _) if self.is_checking => {
+                    self.drop_class(mapped);
+                    self.drop_class(value.class);
+                }
+                _ => {}
+            }
+            return;
+        }
         if method != ListMethod::Map {
             return;
         }
-        let value = self.slot(result);
         if let Some(mapped) = self.made(call) {
             self.widen(Slot::Element(mapped), value);
             let given = match function {
@@ -7060,13 +7384,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Gives the parameters of a function that only a list's or collection's method calls values of
     /// these types.
-    fn give(&mut self, function: NodeId, given: [Ty; 3]) {
+    fn give(&mut self, function: NodeId, given: &[Ty]) {
         let place = (self.module, function);
         if self.is_checking {
             self.callbacks.push(place);
         }
         let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
-        for (parameter, ty) in parameters.iter().zip(given) {
+        for (parameter, ty) in parameters.iter().zip(given.iter().copied()) {
             let variable = (self.module, *parameter);
             let slot = Slot::Variable(variable);
             if self.is_tracked(variable) {
@@ -7292,6 +7616,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         }
+        if let Some(class) = class
+            && let Some(form) = self.context.candidates[class].keeps
+            && kept::can_give(form, &it.arguments)
+        {
+            self.give_kept(it.node_id.get(), class, &it.arguments);
+            if self.is_checking {
+                let call = (self.module, it.node_id.get(), class);
+                self.super_calls.push(call);
+            }
+            return;
+        }
         let parent = class.and_then(|class| families.parent(class));
         let (Some(class), Some(parent)) = (class, parent) else {
             if self.is_checking {
@@ -7331,6 +7666,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             .is_some()
         {
             self.give_emitter(class, arguments.first().and_then(Argument::as_expression));
+        } else if self
+            .context
+            .families
+            .keeper(&self.context.candidates, class)
+            .is_some()
+        {
+            self.give_kept(call, class, arguments);
         } else {
             self.give_error(class, arguments);
         }
@@ -7384,7 +7726,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.valueless.insert((self.module, it.node_id.get()));
             }
             match self.new_collection(it) {
-                Some((kind, form)) => self.walk_new_collection(it, kind, form),
+                Some((kind, form)) => {
+                    let from = it.arguments.first().and_then(|it| it.as_expression());
+                    self.walk_new_collection(it.node_id.get(), from, kind, form);
+                }
                 None if self.walk_iterating_new(it) => {}
                 None => self.walk_new_list(it, false),
             }
@@ -7583,7 +7928,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 None if it.operator == AssignmentOperator::Assign
                     && member.key == Key::Public("length")
-                    && let Some(list) = self.list(member.object) =>
+                    && let Some(list) = self.list_with(member.object, "length") =>
                 {
                     self.assign_length(&it.right, list);
                 }
@@ -7689,6 +8034,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && candidates[class].class.is_some()
             && families.native(candidates, class).is_none()
             && !self.inherits_from_emitter(class, name)
+            && families
+                .keeper(candidates, class)
+                .and_then(|it| candidates[it].keeps)
+                .is_none_or(|form| !kept::is_inherited(form, name))
             && !is_inherited(name)
             && !self.context.named_writes.may_be_inherited(name)
             && families
@@ -7804,6 +8153,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 object,
                 key: Key::Public(it.name),
             };
+            self.note_property(property);
             if let Some((class, field)) = self.field(property) {
                 let mut value = self.slot(Slot::Field(class, field));
                 if it.default.is_some() && self.is_checking && !value.undefined {
@@ -7859,7 +8209,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let slot = Slot::Variable(variable);
             let index = INDEXES.iter().position(|name| *name == it.name);
             let element = kind.zip(index);
-            let element = element.and_then(|(kind, index)| self.element_of(kind, index));
+            let element = match it.rest {
+                // It is another list of the same kind.
+                Some(_) => kind
+                    .filter(|kind| self.form(*kind) == Form::List)
+                    .map(|kind| (Ty::instance(kind), Slot::Element(kind))),
+                None => element.and_then(|(kind, index)| self.element_of(kind, index)),
+            };
             if let Some((mut value, from)) = element {
                 if it.default.is_some() {
                     value.undefined = false;
@@ -8211,7 +8567,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         if let Some((kind, object, items)) = self.iterated(&it.right)
             && let Some(variables) = variables.filter(|it| it.fit(items))
         {
-            self.walk(object);
+            self.walk_keeper(object);
             let slots = match item_slot(kind, items) {
                 Some(slot) => vec![slot],
                 None => vec![Slot::Key(kind), Slot::Element(kind)],
@@ -8221,6 +8577,25 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
                     continue;
                 };
                 let (item, slot) = (self.slot(item), Slot::Variable(symbol));
+                if self.is_tracked(symbol) {
+                    self.join(slot, item);
+                }
+                self.check_fits(item, slot, true);
+            }
+            self.visit_statement(&it.body);
+            return;
+        }
+        if let Some((object, variables)) = numbered_loop(it)
+            && let name = variables.numbered_method()
+            && let Some(list) = self.list_with(object, name)
+        {
+            self.walk_keeper_of(object, name);
+            let items = [Ty::NUMBER, self.slot(Slot::Element(list))];
+            for (variable, item) in variables.symbols().zip(items) {
+                let Some(symbol) = variable.map(|symbol| (self.module, symbol)) else {
+                    continue;
+                };
+                let slot = Slot::Variable(symbol);
                 if self.is_tracked(symbol) {
                     self.join(slot, item);
                 }
@@ -8241,7 +8616,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
                 LoopVariables::Entry(_) => self.entry_of(list).map(Vec::from),
             };
             if let Some(items) = items {
-                self.walk(&it.right);
+                self.walk_keeper(&it.right);
                 for (variable, (item, _)) in variables.symbols().zip(items) {
                     let Some(symbol) = variable.map(|symbol| (self.module, symbol)) else {
                         continue;
@@ -8298,6 +8673,8 @@ pub struct Taken<'e, 'a> {
     pub name: &'a str,
     pub symbol: SymbolId,
     pub default: Option<&'e Expression<'a>>,
+    /// The index of the first of the elements that `...` gives it, all in an array.
+    pub rest: Option<usize>,
 }
 
 /// What a pattern takes from an object, if that is only properties with fixed names, or elements
@@ -8315,18 +8692,26 @@ pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<
             name,
             symbol: id.symbol_id.get()?,
             default,
+            rest: None,
         })
     };
     let pattern = match pattern {
         BindingPattern::ObjectPattern(pattern) => pattern,
         BindingPattern::ArrayPattern(pattern) => {
-            if pattern.rest.is_some() || pattern.elements.len() > INDEXES.len() {
+            if pattern.elements.len() > INDEXES.len() {
                 return None;
             }
+            let rest = pattern.rest.as_ref().map(|it| {
+                let taken = taken("", &it.argument)?;
+                Some(Taken {
+                    rest: Some(pattern.elements.len()),
+                    ..taken
+                })
+            });
             let elements = INDEXES.into_iter().zip(&pattern.elements);
             let elements =
                 elements.filter_map(|(name, it)| Some(taken(name, it.as_binding_pattern()?)));
-            let all: Option<Vec<_>> = elements.collect();
+            let all: Option<Vec<_>> = elements.chain(rest).collect();
             return all.filter(|all| !all.is_empty());
         }
         _ => return None,
@@ -8377,6 +8762,15 @@ impl LoopVariables {
                 Some(Self::Entry(symbols))
             }
             _ => None,
+        }
+    }
+
+    /// The method of arrays that makes an iterator over the indexes, or with the elements too, for
+    /// these.
+    pub fn numbered_method(self) -> &'static str {
+        match self {
+            Self::Item(_) => "keys",
+            Self::Entry(_) => "entries",
         }
     }
 

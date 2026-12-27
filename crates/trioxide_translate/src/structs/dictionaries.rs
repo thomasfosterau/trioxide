@@ -448,7 +448,7 @@ impl<'a> Walker<'_, '_, 'a> {
         (kind, items): (usize, Items),
         to: Slot,
     ) {
-        self.walk(object);
+        self.walk_keeper(object);
         if let Some(from) = super::item_slot(kind, items) {
             let ty = self.slot(from);
             self.join(to, ty);

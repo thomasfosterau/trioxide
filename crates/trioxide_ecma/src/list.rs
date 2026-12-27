@@ -7,6 +7,7 @@
 mod bigint;
 mod callbacks;
 mod changes;
+mod copies;
 mod dense;
 mod integer;
 mod lent;
@@ -1034,6 +1035,14 @@ impl<L: List> Instance<L> {
     pub fn with_length(length: f64) -> Completion<Self> {
         let contents = Contents::with_length(array_length(length)?);
         Ok(Self::new(L::holding(Elements::of(contents))))
+    }
+
+    /// What `new Array(first)` makes, given a list of only that element.
+    pub fn constructed(&self, first: &Value) -> Completion<Self> {
+        match first {
+            Value::Number(length) => Self::with_length(length.get()),
+            _ => Ok(self.clone()),
+        }
     }
 
     /// `new Array(length).fill(value)`.

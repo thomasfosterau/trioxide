@@ -4,20 +4,20 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    CallExpression, Expression, ForOfStatement, NewExpression, StaticMemberExpression,
+    Argument, CallExpression, Expression, ForOfStatement, NewExpression, StaticMemberExpression,
 };
 
 use super::{
     Ex, Kind, Lowerer,
     expression::returned,
     quote,
-    structs::{method_receiver, stored_element},
+    structs::{FieldAccess, method_receiver, stored_element},
 };
 use crate::{
     analysis::Type,
     structs::{
-        Callback, Form, InstanceType, Items, MapMethod, Struct, array_from, first_call,
-        iterator_call, map_entries,
+        self, Callback, Form, InstanceType, Items, LoopVariables, MapMethod, Struct, StructId,
+        array_from, first_call, iterator_call, map_entries,
     },
 };
 
@@ -117,18 +117,20 @@ impl<'a> Lowerer<'_, 'a> {
                 items: types,
             });
         }
-        let collection = self.object_of(object, false);
+        let collection = self.keeper(object, false);
         let iterator = iterator_call(it).filter(|_| !std::ptr::eq(it, object));
         let collection = if let Some((_, name)) = iterator {
-            format!("{}.clone()", method_receiver(&collection, name))
+            format!("{}.clone()", self.collection_in(object, &collection, name))
         } else {
             let owned = Ex::value(collection.owned()).operand();
-            match collection.ty {
+            let owned = match collection.ty {
                 Type::Instance(ty) if ty.is_nullable => {
                     format!("{owned}.iterated({})?", quote(&self.describe(it)))
                 }
                 _ => owned,
-            }
+            };
+            self.kept_in(object, &collection, &owned)
+                .map_or(owned, |it| Ex::value(it.owned()).operand())
         };
         let (read, items) = match items {
             Items::Entries => ("|key, value| (key.clone(), value.clone())", types),
@@ -141,16 +143,44 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
+    /// An iterator over the indexes of a list, with its elements unless the loop has no variables
+    /// for those.
+    pub(super) fn numbered_iteration(
+        &mut self,
+        object: &Expression<'a>,
+        variables: LoopVariables,
+    ) -> Option<Iteration> {
+        let (_, element) = self.module.analysis.list(object)?;
+        let list = self.object_of(object, false);
+        let (name, pair) = match variables {
+            LoopVariables::Item(_) => ("keys", "|(_, index)| f64::from(index)"),
+            LoopVariables::Entry(_) => ("entries", "|(it, index)| (f64::from(index), it)"),
+        };
+        let list = method_receiver(&list, name);
+        Some(Iteration {
+            code: format!("{list}.clone().iterate().zip(0_u32..).map({pair})"),
+            items: match variables {
+                LoopVariables::Item(_) => vec![Type::Number],
+                LoopVariables::Entry(_) => vec![Type::Number, stored_element(element)],
+            },
+        })
+    }
+
     /// The list that a loop goes through, if it can use the elements where they are, and how to
     /// check that there is one.
     pub(super) fn lent_list(&mut self, it: &ForOfStatement<'a>) -> Option<(Iteration, String)> {
         let analysis = &self.module.analysis;
-        let (_, element) = analysis.list(&it.right)?;
+        let numbered = analysis.numbered_loop(it);
+        if matches!(numbered, Some((.., LoopVariables::Item(_)))) {
+            return None;
+        }
+        let of = numbered.map_or(&it.right, |(_, _, object, _)| object);
+        let (_, element) = analysis.list(of)?;
         let element = stored_element(element);
         if element.is_copied() || !analysis.unchanged.contains(&it.node_id.get()) {
             return None;
         }
-        let list = self.expression(&it.right);
+        let list = self.expression(of);
         let code = match list.kind {
             Kind::Variable(Some(symbol)) if !self.module.scoping.symbol_is_mutated(symbol) => {
                 list.by_ref()
@@ -159,6 +189,9 @@ impl<'a> Lowerer<'_, 'a> {
             _ => list.owned(),
         };
         let check = match list.ty {
+            Type::Instance(ty) if ty.is_nullable && numbered.is_some() => {
+                format!(".reading({})?", quote("entries"))
+            }
             Type::Instance(ty) if ty.is_nullable => {
                 format!(".iterated_list({})?", quote(&self.describe(&it.right)))
             }
@@ -229,11 +262,21 @@ impl<'a> Lowerer<'_, 'a> {
     /// `new Map` or `new Set`, if that makes a struct.
     pub(super) fn new_collection(&mut self, it: &NewExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        self.filled(ty, it.arguments.first().and_then(|it| it.as_expression()))
+    }
+
+    /// A new collection of a type with the entries that something gives.
+    pub(super) fn filled(&mut self, ty: InstanceType, from: Option<&Expression<'a>>) -> Option<Ex> {
         let (key, value) = self.structure(ty.of).0.entry()?;
         let (key, value) = (stored_element(key), value.map(stored_element));
-        let from = it.arguments.first().and_then(|it| it.as_expression());
         let entries = match (from, value) {
             (None, _) => "[]".to_owned(),
+            // `super(entries)` where nothing passes any.
+            (Some(from), _)
+                if structs::is_plain(from) && self.module.analysis.iterated(from).is_none() =>
+            {
+                "[]".to_owned()
+            }
             (Some(from), None) => format!("{}.map(|key| (key, ()))", self.iteration_of(from, key)?),
             (Some(from), Some(value)) => match map_entries(from) {
                 Some(entries) => {
@@ -250,7 +293,17 @@ impl<'a> Lowerer<'_, 'a> {
             },
         };
         let name = self.type_name(ty.of);
-        let code = format!("js::Instance::<{name}>::with_entries({entries})");
+        let mut code = format!("js::Instance::<{name}>::with_entries({entries})");
+        if let Some(from) = from.filter(|_| entries != "[]")
+            && let Some(of) = self.module.analysis.structs.types.get(&from.node_id())
+            && of.is_nullable
+        {
+            let given = self.expression(from).operand();
+            code = format!(
+                "if {given}.is_nullish() {{ js::Instance::<{name}>::with_entries([]) }} else {{ {code} }}"
+            );
+            code = format!("{{ {code} }}");
+        }
         Some(Ex::instance(code, ty))
     }
 
@@ -295,13 +348,126 @@ impl<'a> Lowerer<'_, 'a> {
     /// `collection.size`.
     pub(super) fn collection_size(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
         self.module.analysis.collection(&it.object)?;
-        let object = self.object_of(&it.object, it.optional);
-        let collection = method_receiver(&object, &it.property.name);
+        let object = self.keeper(&it.object, it.optional);
+        let collection = self.collection_in(&it.object, &object, &it.property.name);
         Some(Ex::number(format!("{collection}.size()")).simple())
     }
 
+    /// The property that the use of an expression as a list reads, if the expression evaluates to an
+    /// instance of a class that extends `Array`.
+    fn used_as_list(&self, it: &Expression<'a>) -> Option<&str> {
+        let analysis = &self.module.analysis;
+        let name = analysis.structs.kept.get(&it.node_id())?;
+        analysis.list(it).map(|_| &**name)
+    }
+
+    /// The list of such an instance, or `value` itself for any other expression.
+    pub(super) fn used_part(&self, it: &Expression<'a>, value: Ex) -> Ex {
+        let field = match value.ty {
+            Type::Instance(ty) => self.kept_field(ty.of),
+            _ => None,
+        };
+        let (Some(name), Some((_, mut access))) = (self.used_as_list(it), field) else {
+            return value;
+        };
+        // The instance has the same list for good.
+        access.is_lent = true;
+        access.key = quote(name);
+        Ex {
+            is_fleeting: value.kind == Kind::Owned || value.is_fleeting,
+            ..access.read(&value)
+        }
+    }
+
+    /// A new list of an instance of a class that extends `Array`, for what that constructor gets.
+    pub(super) fn new_elements(
+        &mut self,
+        ty: InstanceType,
+        arguments: &[Argument<'a>],
+    ) -> Option<Ex> {
+        let element = self.structure(ty.of).0.element()?;
+        let name = self.type_name(ty.of);
+        if let [argument] = arguments
+            && let Some(length) = argument.as_expression()
+            && self.type_of(length) == Type::Number
+        {
+            let length = self.expression(length).represented_as(Type::Number);
+            let code = format!("js::Instance::<{name}>::with_length({length})?");
+            return Some(Ex::instance(code, ty));
+        }
+        if !arguments.iter().any(Argument::is_spread) {
+            let elements: Vec<_> = arguments
+                .iter()
+                .filter_map(|it| it.as_expression())
+                .collect();
+            let elements = self.list_values(&elements, element);
+            let code = format!("{}([{elements}])", self.maker(ty.of));
+            return Some(Ex::instance(code, ty));
+        }
+        let elements = arguments.iter().map(|it| match it {
+            Argument::SpreadElement(it) => (&it.argument, true),
+            it => (it.to_expression(), false),
+        });
+        let elements = self.spread_values(elements, element, false);
+        let code = format!("js::Instance::<{name}>::collected({elements})");
+        let stored = stored_element(element);
+        if matches!(stored, Type::Instance(_) | Type::String | Type::Boolean) {
+            return Some(Ex::instance(code, ty));
+        }
+        // A Number that is all that there is, is the length.
+        let given = self.temporary("given");
+        let first = returned(stored, format!("{given}.at(0_f64)")).represented_as(Type::Any);
+        let code = format!(
+            "{{ let {given} = {code}; if {given}.length() == 1 {{ {given}.constructed(&{first})? }} else {{ {given} }} }}"
+        );
+        Some(Ex::instance(code, ty))
+    }
+
+    /// The object of a use of a collection, or of an instance of a class that extends one.
+    fn keeper(&mut self, object: &Expression<'a>, optional: bool) -> Ex {
+        match object {
+            Expression::Super(_) => self.this(),
+            _ => self.object_of(object, optional),
+        }
+    }
+
+    /// The type of the collection that an instance is, and where the struct has it.
+    pub(super) fn kept_field(&self, of: StructId) -> Option<(InstanceType, FieldAccess)> {
+        let access = self.field_access(of, self.structure(of).0.kept()?);
+        match access.ty {
+            Type::Instance(ty) => Some((ty, access)),
+            _ => None,
+        }
+    }
+
+    /// The collection of an instance that `receiver` is, if this is what something uses of
+    /// `object`, which was lowered to `value`.
+    pub(super) fn kept_in(
+        &self,
+        object: &Expression<'a>,
+        value: &Ex,
+        receiver: &str,
+    ) -> Option<Ex> {
+        let kept = &self.module.analysis.structs.kept;
+        let is_kept = kept.contains_key(&object.node_id());
+        let Type::Instance(ty) = value.ty else {
+            return None;
+        };
+        let (_, mut access) = self.kept_field(ty.of).filter(|_| is_kept)?;
+        // The instance has the same collection for good.
+        access.is_lent = true;
+        Some(access.get(receiver))
+    }
+
+    /// Code that can be the receiver of a method of the collection that `value` is or has.
+    fn collection_in(&self, object: &Expression<'a>, value: &Ex, name: &str) -> String {
+        let receiver = method_receiver(value, name);
+        self.kept_in(object, value, &receiver)
+            .map_or(receiver, |it| it.operand())
+    }
+
     /// A call of a method of a `Map` or `Set`.
-    pub(super) fn map_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+    pub(super) fn map_call(&mut self, it: &CallExpression<'a>, is_discarded: bool) -> Option<Ex> {
         let ((key, value), method) = self.module.analysis.map_call(it)?;
         let (key, value) = (stored_element(key), stored_element(value));
         let Expression::StaticMemberExpression(member) = &it.callee else {
@@ -309,7 +475,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let arguments = it.arguments.iter().filter_map(|it| it.as_expression());
         let arguments: Vec<_> = arguments.collect();
-        let mut object = self.object_of(&member.object, member.optional);
+        let mut object = self.keeper(&member.object, member.optional);
         self.keep(&mut object, &arguments);
         let name = &member.property.name;
         if method == MapMethod::ForEach {
@@ -320,14 +486,14 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(
                 code,
                 "let {collection} = {}.clone(); ",
-                method_receiver(&object, name)
+                self.collection_in(&member.object, &object, name)
             );
             let is_set = self
                 .module
                 .analysis
                 .collection(&member.object)
                 .is_some_and(|(_, _, value)| value.is_none());
-            let closure = self.closure(function, &[value, key], &|_| false, Type::Any);
+            let closure = self.closure(function, &[value, key], &|_| false, None, Type::Any);
             let visit = if is_set {
                 "visit_elements"
             } else {
@@ -339,7 +505,7 @@ impl<'a> Lowerer<'_, 'a> {
             );
             return Some(Ex::value(code));
         }
-        let map = method_receiver(&object, name);
+        let map = self.collection_in(&member.object, &object, name);
         let values = self.operands(&arguments);
         let given = values.first().map(|it| match method {
             MapMethod::Set | MapMethod::Add => it.represented_as(key),
@@ -361,6 +527,25 @@ impl<'a> Lowerer<'_, 'a> {
                 // Both return the collection. A call in an optional chain has no type of its own.
                 let (ty, ..) = self.module.analysis.collection(&member.object)?;
                 let store = format!("{map}.store({given}, {stored})");
+                if let Type::Instance(of) = object.ty
+                    && of.of != ty.of
+                    && !is_discarded
+                {
+                    // The instance, not its collection.
+                    let this = self.temporary("keeper");
+                    let receiver = method_receiver(&object, name);
+                    let map = self.kept_in(&member.object, &object, &this)?.operand();
+                    let ty = InstanceType {
+                        is_nullable: false,
+                        ..of
+                    };
+                    return Some(Ex::instance(
+                        format!(
+                            "{{ let {this} = {receiver}.clone(); {map}.store({given}, {stored}); {this} }}"
+                        ),
+                        ty,
+                    ));
+                }
                 let ty = InstanceType {
                     is_nullable: false,
                     ..ty

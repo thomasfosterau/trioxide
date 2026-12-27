@@ -214,7 +214,7 @@ impl<'a> Walker<'_, '_, 'a> {
         match callee.name.as_str() {
             "String" => Some(Ty::STRING),
             "Number" | "parseFloat" | "parseInt" => Some(Ty::NUMBER),
-            "isNaN" | "isFinite" => Some(Ty::BOOLEAN),
+            "isNaN" | "isFinite" | "Boolean" => Some(Ty::BOOLEAN),
             _ => None,
         }
     }
@@ -236,19 +236,23 @@ impl<'a> Walker<'_, '_, 'a> {
                 if id.name == "BigInt" && self.symbol(id).is_none())
     }
 
-    /// Goes through `String(value)` or `Number(value)`. Returns whether it is one.
+    /// Goes through `String(value)`, `Number(value)` or `Boolean(value)`. Returns whether it is one.
     pub(super) fn walk_text_call(&mut self, it: &CallExpression<'a>) -> bool {
         let (Expression::Identifier(callee), [argument]) = (&it.callee, &it.arguments[..]) else {
             return false;
         };
         let is_known = !self.context.changes.globals
             && !it.optional
-            && matches!(callee.name.as_str(), "String" | "Number")
+            && matches!(callee.name.as_str(), "String" | "Number" | "Boolean")
             && self.symbol(callee).is_none();
         let Some(argument) = argument.as_expression().filter(|_| is_known) else {
             return false;
         };
-        self.visit_primitive(argument, callee.name == "String");
+        if callee.name == "Boolean" {
+            self.walk_negated(argument);
+        } else {
+            self.visit_primitive(argument, callee.name == "String");
+        }
         true
     }
 

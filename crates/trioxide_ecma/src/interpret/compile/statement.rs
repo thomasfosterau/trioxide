@@ -134,12 +134,12 @@ impl<'a> Compiler<'a, '_> {
             Statement::BlockStatement(it) => self.block(&it.body),
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
             Statement::ExpressionStatement(it) => {
-                self.expression(&it.expression);
-                self.emit(if self.has_completion {
-                    Op::SetCompletion
+                if self.has_completion {
+                    self.expression(&it.expression);
+                    self.emit(Op::SetCompletion);
                 } else {
-                    Op::Pop
-                });
+                    self.effect(&it.expression);
+                }
             }
             Statement::IfStatement(it) => {
                 self.expression(&it.test);
@@ -348,6 +348,7 @@ impl<'a> Compiler<'a, '_> {
         self.reset_completion();
         let mut lexical = Vec::new();
         let mut resources = None;
+        let before = self.ops.len();
         match &it.init {
             Some(ForStatementInit::VariableDeclaration(declaration)) => {
                 names::variables_of(declaration, &mut lexical);
@@ -358,8 +359,7 @@ impl<'a> Compiler<'a, '_> {
                 self.declaration(declaration);
             }
             Some(init) => {
-                self.expression(init.to_expression());
-                self.emit(Op::Pop);
+                self.effect(init.to_expression());
             }
             None => {}
         }
@@ -378,10 +378,12 @@ impl<'a> Compiler<'a, '_> {
             self.emit(Op::CopyScope);
         }
         if let Some(update) = &it.update {
-            self.expression(update);
-            self.emit(Op::Pop);
+            self.effect(update);
         }
         self.emit(Op::Jump(start));
+        if is_copied && !self.ops[before..].iter().any(Op::can_capture) {
+            self.keep_scope(before);
+        }
         if let Some(end) = end {
             self.land(end);
         }
@@ -389,6 +391,18 @@ impl<'a> Compiler<'a, '_> {
         self.end_resources(resources);
         if !lexical.is_empty() {
             self.pop_scope();
+        }
+    }
+
+    /// Has the iterations of a loop, which starts at this instruction, share their variables, as
+    /// nothing could tell.
+    fn keep_scope(&mut self, start: usize) {
+        for index in start..self.ops.len() {
+            if matches!(self.ops[index], Op::CopyScope) {
+                #[expect(clippy::cast_possible_truncation, reason = "as for other jumps")]
+                let next = index as super::Target + 1;
+                self.ops[index] = Op::Jump(next);
+            }
         }
     }
 

@@ -51,7 +51,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }}\n",
                 types = types.join(", "),
             );
-            if self.is_passed_on(StructId(index)) {
+            let is_passed_on = self.is_passed_on(StructId(index));
+            if it.is_foreign {
+                out.push_str(&self.foreign_function(StructId(index), &types, is_passed_on));
+            }
+            if is_passed_on {
                 let names = (0..types.len()).map(|it| format!("it_{it}"));
                 let names: Vec<String> = names.collect();
                 let named = names.iter().zip(&types);
@@ -62,7 +66,18 @@ impl<'a> Lowerer<'_, 'a> {
                         {public}fn closure(&self) -> impl Fn({}) -> js::Completion<{returns}> + '_ {{
                             |{}| (self.code)(&self.captures, {})
                         }}
+                        {public}fn called<'a>(
+                            it: &'a js::Nullable<Self>, source: &'a str,
+                        ) -> impl Fn({}) -> js::Completion<{returns}> + 'a {{
+                            move |{}| {{
+                                let it = it.callable(source)?;
+                                (it.code)(&it.captures, {})
+                            }}
+                        }}
                     }}\n",
+                    types.join(", "),
+                    named.join(", "),
+                    names.join(", "),
                     types.join(", "),
                     named.join(", "),
                     names.join(", "),
@@ -133,6 +148,107 @@ impl<'a> Lowerer<'_, 'a> {
                 }}
             }}\n"
         )
+    }
+
+    /// Makes a function of a kind of any value, whose code calls that. `types` are those of what
+    /// calls pass.
+    fn foreign_function(&self, id: StructId, types: &[String], is_passed_on: bool) -> String {
+        let (structure, _) = self.structure(id);
+        let (name, public) = (self.type_name(id), public(structure));
+        let fields = &structure.fields;
+        let first = usize::from(Self::receiver_type(&fields[THIS]).is_some());
+        let named = types.iter().enumerate();
+        let named: Vec<String> = named.map(|(it, ty)| format!("it_{it}: {ty}")).collect();
+        let named = named.join(", ");
+        let arguments = fields[parameter_field(0)..].iter().enumerate();
+        let arguments = arguments.map(|(index, field)| {
+            let name = format!("it_{}", index + first);
+            let value = if field.ty.is_copied() {
+                returned(field.ty, name)
+            } else {
+                Ex {
+                    ty: field.ty,
+                    ..Ex::reference(name)
+                }
+            };
+            value.handed().owned()
+        });
+        let arguments: Vec<String> = arguments.collect();
+        let call = |source: &str| {
+            let call = format!(
+                "js::call_function(value, &[{}], {source})?",
+                arguments.join(", ")
+            );
+            Ex::value(call).represented_as(fields[0].ty)
+        };
+        let is_async = self.names.async_kinds.contains(&id);
+        let code = match call("\"\"") {
+            code if is_async => format!("Ok(js::Called::value({code}))"),
+            code => format!("Ok({code})"),
+        };
+        let (mut header, mut known) = (String::new(), "");
+        if structure.is_cyclic {
+            header.push_str("header: js::Header::new(),");
+        }
+        if structure.is_opened {
+            known = "if let Some(known) = js::function_known(value) { return js::Nullable::of(known); }";
+            header.push_str(
+                "face: ::std::default::Default::default(),
+                about: const { &js::FunctionAbout {
+                    kind: js::FunctionKind::Method, name: || js::key!(\"\"), length: 0,
+                } },",
+            );
+        }
+        let mut out = format!(
+            "\nimpl {name} {{
+                {public}fn foreign(value: &js::Value) -> js::Nullable<Self> {{
+                    {known}
+                    if value.is_undefined() {{ return js::Nullable::UNDEFINED; }}
+                    if value.as_callable().is_none() {{ return js::Nullable::NULL; }}
+                    js::Nullable::of(js::Instance::new({name} {{ {header}
+                        captures: js::Captures::new([], [value], []),
+                        code: |call, {named}| {{ let [value] = call.values(); {code} }}
+                    }}))
+                }}\n"
+        );
+        if is_passed_on {
+            let returns = self.representation(fields[0].ty);
+            let _ = write!(
+                out,
+                "{public}fn foreign_closure<'a>(
+                    value: &'a js::Value, source: &'a str,
+                ) -> impl Fn({}) -> js::Completion<{returns}> + 'a {{
+                    move |{named}| Ok({})
+                }}\n",
+                types.join(", "),
+                call("source")
+            );
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    /// What goes to a parameter of type `ty`. If that holds functions of a kind, any other value
+    /// becomes one.
+    pub(super) fn as_function(&self, value: &Ex, ty: Type) -> Ex {
+        match (ty, value.ty) {
+            (Type::Instance(to), from)
+                if !matches!(from, Type::Instance(_) | Type::Undefined)
+                    && value.code != "js::Value::Undefined"
+                    && self.structure(to.of).0.is_foreign =>
+            {
+                let to = InstanceType {
+                    is_nullable: true,
+                    ..to
+                };
+                let value = value.clone().handed();
+                Ex::instance(
+                    format!("{}::foreign({})", self.type_name(to.of), value.by_ref()),
+                    to,
+                )
+            }
+            _ => value.clone(),
+        }
     }
 
     /// Whether parameters whose functions stay on the stack are of a kind.
@@ -267,7 +383,7 @@ impl<'a> Lowerer<'_, 'a> {
                         value.code
                     } else {
                         let ty = variable.map_or(Type::Any, |it| it.ty);
-                        format!("&{}", value.represented_as(ty))
+                        format!("&{}", this.as_function(&value, ty).represented_as(ty))
                     };
                     let _ = writeln!(out, "let {name} = {value};");
                 } else {
@@ -397,7 +513,8 @@ impl<'a> Lowerer<'_, 'a> {
             (None, self.expression(&it.callee))
         };
         let is_closure = callee.is_closure;
-        let mut is_nullable = matches!(callee.ty, Type::Instance(ty) if ty.is_nullable);
+        let mut is_nullable =
+            !is_closure && matches!(callee.ty, Type::Instance(ty) if ty.is_nullable);
         self.keep(&mut callee, &arguments);
         // Something could take it out of where it is while it runs.
         let is_kept = matches!(callee.kind, Kind::Variable(_) | Kind::Reference) && callee.is_pure;

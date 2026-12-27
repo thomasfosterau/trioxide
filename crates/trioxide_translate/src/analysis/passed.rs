@@ -72,7 +72,18 @@ pub(super) fn find(analyses: &[Analysis], parts: &[Parts<'_, '_>]) -> Vec<Passed
                 if let Some(to) = finder.passes(*symbol, arguments) {
                     let parameter = (finder.place, *symbol);
                     let ty = |(place, symbol): Parameter| analyses[place].variables[&symbol].ty;
-                    let is_same = to.iter().all(|to| ty(*to) == ty(parameter));
+                    let name =
+                        |(place, symbol): Parameter| finders[place].scoping.symbol_name(symbol);
+                    let kind = |of| match ty(of) {
+                        Type::Instance(it) => Ok(it.of),
+                        ty => Err(ty),
+                    };
+                    // The error for one that is no function has the name.
+                    let is_known = |of| matches!(ty(of), Type::Instance(it) if !it.is_nullable);
+                    let is_same = to.iter().all(|to| {
+                        let is_named = is_known(parameter) || kind(parameter).is_err();
+                        kind(*to) == kind(parameter) && (is_named || name(*to) == name(parameter))
+                    });
                     if !is_same {
                         continue;
                     }
@@ -194,9 +205,7 @@ impl Finder<'_, '_> {
             Type::Any => true,
             Type::Instance(ty) => {
                 let kind = &self.analysis.structs.all[ty.of.0];
-                !ty.is_nullable
-                    && kind.form == Form::Function
-                    && !matches!(kind.fields[THIS].ty, Type::Instance(_))
+                kind.form == Form::Function && !matches!(kind.fields[THIS].ty, Type::Instance(_))
             }
             _ => false,
         }

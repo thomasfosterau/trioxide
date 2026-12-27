@@ -63,6 +63,7 @@ enum Native {
     Nothing,
     Error,
     Emitter,
+    Collection,
 }
 
 /// The names for one of the variants of the enum in a struct.
@@ -393,9 +394,7 @@ impl FieldAccess {
                 format!("{receiver}.{}.set({value});", self.name)
             };
             if let Some(field) = self.late {
-                // What may be nullish is a reference once it is checked.
-                let start = if self.object.is_nullable { "" } else { "&" };
-                let _ = write!(code, " js::appear({start}{receiver}, {field});");
+                let _ = write!(code, " {receiver}.appear({field});");
             }
             code
         };
@@ -749,7 +748,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Values for a list, in the representation that stores them.
-    fn list_values(&mut self, values: &[&Expression<'a>], element: Type) -> String {
+    pub(super) fn list_values(&mut self, values: &[&Expression<'a>], element: Type) -> String {
         let stored = stored_element(element);
         let values = self.operands(values);
         let values: Vec<String> = values.iter().map(|it| it.represented_as(stored)).collect();
@@ -757,7 +756,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// A `Vec` of values for a list. Those with `true` are lists whose elements are spread.
-    fn spread_values<'e>(
+    pub(super) fn spread_values<'e>(
         &mut self,
         values: impl Iterator<Item = (&'e Expression<'a>, bool)>,
         element: Type,
@@ -909,12 +908,17 @@ impl<'a> Lowerer<'_, 'a> {
             self.spread_values(items, element, true)
         };
         match (method, &others[..]) {
-            (ListMethod::Splice, [start, rest @ ..]) => {
+            (ListMethod::Splice | ListMethod::ToSpliced, [start, rest @ ..]) => {
                 let count = rest.first().map_or_else(
                     || "f64::INFINITY".to_owned(),
                     |count| format!("js::ListKey::number({count})"),
                 );
-                format!("{list}.splice(js::ListKey::number({start}), {count}, {items})?")
+                let name = if method == ListMethod::Splice {
+                    "splice"
+                } else {
+                    "to_spliced"
+                };
+                format!("{list}.{name}(js::ListKey::number({start}), {count}, {items})?")
             }
             (ListMethod::Unshift, _) => format!("{list}.unshift({items})?"),
             _ => format!("{list}.push_items({items})?"),
@@ -1099,7 +1103,56 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return self.filled_list(new, arguments[0]);
         }
-        let mut object = self.object_of(&member.object, member.optional);
+        let returns_it = matches!(
+            method,
+            ListMethod::Fill | ListMethod::Reverse | ListMethod::Sort
+        );
+        if returns_it
+            && self
+                .module
+                .analysis
+                .structs
+                .kept
+                .contains_key(&member.object.node_id())
+        {
+            // The instance, not its list.
+            let object = self.whole_object_of(&member.object, member.optional);
+            let Type::Instance(of) = object.ty else {
+                return None;
+            };
+            let this = self.temporary("keeper");
+            let receiver = method_receiver(&object, &member.property.name);
+            let list = self.kept_in(&member.object, &object, &this)?;
+            let call = self.call_of_list(it, method, list, (ty, element))?.code;
+            let ty = InstanceType {
+                is_nullable: false,
+                ..of
+            };
+            let code = format!("{{ let {this} = {receiver}.clone(); let _ = {call}; {this} }}");
+            return Some(Ex::instance(code, ty));
+        }
+        let object = self.object_of(&member.object, member.optional);
+        self.call_of_list(it, method, object, (ty, element))
+    }
+
+    /// The same once the list is known.
+    fn call_of_list(
+        &mut self,
+        it: &CallExpression<'a>,
+        method: ListMethod,
+        mut object: Ex,
+        (ty, element): (InstanceType, Type),
+    ) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let arguments = it.arguments.iter();
+        let arguments: Vec<_> = arguments
+            .map(|it| match it {
+                Argument::SpreadElement(it) => &it.argument,
+                it => it.to_expression(),
+            })
+            .collect();
         self.keep(&mut object, &arguments);
         if method.callback().is_some() && !arguments.is_empty() {
             return self.callback_call(it, &object, ty, element);
@@ -1112,7 +1165,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let has_spread = it.arguments.iter().any(Argument::is_spread);
         match method {
-            ListMethod::Splice | ListMethod::Concat => {
+            ListMethod::Splice | ListMethod::ToSpliced | ListMethod::Concat => {
                 let code = self.list_change(it, method, &list, element);
                 return Some(Ex::instance(code, list_type));
             }
@@ -1125,6 +1178,18 @@ impl<'a> Lowerer<'_, 'a> {
                 return Some(Ex::number(code).simple());
             }
             _ => {}
+        }
+        if let (ListMethod::With, [index, value]) = (method, &arguments[..]) {
+            // The value can change what the index is read from.
+            let index = self.list_indexes(&[*index]).remove(0);
+            let name = self.temporary("index");
+            let value = self.expression(value).represented_as(element);
+            return Some(Ex::instance(
+                format!(
+                    "{{ let {name} = js::ListKey::number({index}); {list}.with({name}, {value})? }}"
+                ),
+                list_type,
+            ));
         }
         if method.takes_indexes() {
             let arguments = self.list_indexes(&arguments);
@@ -1142,7 +1207,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let values = if method.takes_elements() {
             match (method, &arguments[..]) {
-                (ListMethod::IndexOf | ListMethod::Includes, [sought]) => {
+                (method, [sought]) if method.is_search() => {
                     self.expression(sought).sought_as(element)
                 }
                 _ => self.list_values(&arguments, element),
@@ -1152,10 +1217,29 @@ impl<'a> Lowerer<'_, 'a> {
         };
         Some(match method {
             ListMethod::IndexOf => Ex::number(format!("{list}.index_of({values})")).simple(),
+            ListMethod::LastIndexOf => {
+                Ex::number(format!("{list}.last_index_of({values})")).simple()
+            }
             ListMethod::Includes => Ex::boolean(format!("{list}.includes({values})")).simple(),
             ListMethod::Fill => Ex::instance(format!("{list}.fill(&{values})"), list_type),
             ListMethod::Reverse => Ex::instance(format!("{list}.reverse()"), list_type),
             ListMethod::Sort => Ex::instance(format!("{list}.sort_as_text()?"), list_type),
+            ListMethod::ToSorted => {
+                Ex::instance(format!("{list}.without_holes().sort_as_text()?"), list_type)
+            }
+            ListMethod::ToReversed => {
+                Ex::instance(format!("{list}.without_holes().reverse()"), list_type)
+            }
+            ListMethod::Flat => {
+                let Type::Instance(inner) = element else {
+                    return None;
+                };
+                let inner = InstanceType {
+                    is_nullable: false,
+                    ..inner
+                };
+                Ex::instance(format!("{list}.flat()?"), inner)
+            }
             ListMethod::Join => {
                 let separator = match arguments.first() {
                     Some(Expression::StringLiteral(it)) => it.value.as_str().map(quote),
@@ -1847,6 +1931,10 @@ impl<'a> Lowerer<'_, 'a> {
                     Type::Number | Type::Boolean | Type::String => value,
                     Type::Instance(field) if !field.is_nullable => value,
                     Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
+                    // Always `undefined`, as no object has the property.
+                    _ if matches!(holds, Some(Type::Instance(_))) => {
+                        self.instance_or(&value, default, &key, it.symbol)
+                    }
                     _ => self.with_default(&value, default, &key),
                 };
             }
@@ -1864,6 +1952,15 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) {
         for it in taken {
+            if let Some(start) = it.rest {
+                let list = InstanceType {
+                    is_nullable: false,
+                    ..ty
+                };
+                let value = Ex::instance(format!("{source}.rest({start}.0)"), list);
+                self.declare(it.symbol, &value, out);
+                continue;
+            }
             let holds = self.variable(it.symbol).map(|it| it.ty);
             let index = INDEXES.iter().position(|name| *name == it.name);
             let mut value = self.element_of(ty, source, index.unwrap_or_default());
@@ -2168,7 +2265,7 @@ impl<'a> Lowerer<'_, 'a> {
         let faced = self.faced_struct(id);
         self.items.push_str(&faced);
         self.faced_class(it, id, 0);
-        let (signature, arguments) = self.passed_on(class, Native::Nothing);
+        let (signature, arguments) = self.passed_on(id, class, Native::Nothing);
         if let Some(constructor) = &class.constructor {
             let _ = writeln!(
                 start,
@@ -2214,10 +2311,12 @@ impl<'a> Lowerer<'_, 'a> {
             Native::Error
         } else if structure.is_emitter_class(number) {
             Native::Emitter
+        } else if structure.is_kept_class(number) {
+            Native::Collection
         } else {
             Native::Nothing
         };
-        let (signature, arguments) = self.passed_on(class, native);
+        let (signature, arguments) = self.passed_on(id, class, native);
         let constructor = class.constructor.map(|constructor| {
             let name = &self.names.direct[self.place][&constructor];
             format!("self::{name}(this{arguments})?;")
@@ -2251,9 +2350,15 @@ impl<'a> Lowerer<'_, 'a> {
             (None, None) if class.is_emitter => {
                 format!("self::{}(this, argument_0)?; {fields}", names.start)
             }
+            (None, None) if class.is_kept => {
+                self.start_collection(id, "this", Some("argument_0".to_owned())) + &fields
+            }
             // It starts with `super(…)`, which runs the initialisers too.
             (parent, Some(constructor))
-                if parent.is_some() || class.native.is_some() || class.is_emitter =>
+                if parent.is_some()
+                    || class.native.is_some()
+                    || class.is_emitter
+                    || class.is_kept =>
             {
                 if !fields.is_empty() {
                     let _ = write!(
@@ -2285,6 +2390,29 @@ impl<'a> Lowerer<'_, 'a> {
                 names.new, names.init
             );
         }
+    }
+
+    /// Code that gives an instance the collection that it is.
+    fn start_collection(&self, id: StructId, this: &str, filled: Option<String>) -> String {
+        let start = self
+            .kept_field(id)
+            .zip(filled)
+            .map(|((ty, access), it)| access.set(this, &Ex::instance(it, ty)));
+        start.unwrap_or_default()
+    }
+
+    /// The collection that such an instance gets, for the arguments of a `new` or `super(…)`.
+    pub(super) fn given_collection(
+        &mut self,
+        id: StructId,
+        arguments: &[Argument<'a>],
+    ) -> Option<String> {
+        let (ty, _) = self.kept_field(id)?;
+        if self.structure(ty.of).0.form == Form::List {
+            return Some(self.new_elements(ty, arguments)?.owned());
+        }
+        let from = arguments.first().and_then(Argument::as_expression);
+        Some(self.filled(ty, from)?.owned())
     }
 
     /// Code that does what the constructor of `Error` does with a message, which is a
@@ -2338,9 +2466,14 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Parameters like those of the constructor that `new` of a class runs, and code that passes
     /// them on after another argument.
-    fn passed_on(&self, class: &StructClass, native: Native) -> (String, String) {
+    fn passed_on(&self, id: StructId, class: &StructClass, native: Native) -> (String, String) {
         if class.runs.is_none() {
             let (signature, arguments) = match native {
+                Native::Collection => {
+                    let kept = self.kept_field(id).map(|(ty, _)| Type::Instance(ty));
+                    let ty = kept.map_or_else(String::new, |ty| self.representation(ty));
+                    return (format!("argument_0: {ty},"), ", argument_0".to_owned());
+                }
                 Native::Nothing => ("", ""),
                 Native::Error => (
                     "argument_0: js::OptionalString, argument_1: js::Value,",
@@ -2447,6 +2580,9 @@ impl<'a> Lowerer<'_, 'a> {
         let class = &analysis.structs.all[id.0].classes[number];
         let expressions = it.arguments.iter();
         let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let kept = class
+            .is_kept
+            .then(|| self.given_collection(id, &it.arguments));
         let frame = &analysis.frames[self.frame.0];
         let is_held = frame.shared.contains(&Capture::This);
         let own = if is_held {
@@ -2459,6 +2595,8 @@ impl<'a> Lowerer<'_, 'a> {
             let (message, options) = Self::error_arguments(&self.operands(&expressions));
             let start = self.start_error(id, &arguments[0], &message, &format!("&{options}"));
             format!("{{ {start}")
+        } else if let Some(kept) = kept {
+            format!("{{ {}", self.start_collection(id, &arguments[0], kept))
         } else if class.is_emitter {
             let options = self.operands(&expressions).into_iter().next();
             let options = options.map_or_else(|| undefined(Type::Any).to_owned(), |it| it.owned());

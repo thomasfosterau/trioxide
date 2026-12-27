@@ -58,6 +58,7 @@ impl Walker<'_, '_, '_> {
                 others.insert(kind);
             }
         }
+        others.extend(self.foreign().into_iter().map(|it| it.1));
         found.retain(|it| !others.contains(&it.kind));
         found
     }

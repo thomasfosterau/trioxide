@@ -270,6 +270,89 @@ fn rest_parameters_of_methods() {
     }
 }
 
+/// Closures stay structs where unknown functions go too, and so do options that lack a property,
+/// which no output shows.
+#[test]
+fn functions_with_unknown_ones() {
+    let dir = repo().join("tests/native/fixtures");
+    let source = dir.join("structs-functions-foreign").join("input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    for name in ["writer_child", "writer_later", "once", "counting"] {
+        let is_converted = text
+            .match_indices(&format!("{name}_direct("))
+            .any(|(at, _)| {
+                let call = text[at..].lines().take(3).collect::<String>();
+                call.contains("::foreign(")
+            });
+        assert!(is_converted, "{name} takes any value: {text}");
+    }
+    let text = program_text(&compile(&dir.join("structs-options/input.ts")).unwrap());
+    let constructor = "fn tree_new_2(argument_0: &js::Instance<";
+    assert!(
+        text.contains(constructor),
+        "the options are any value: {text}"
+    );
+}
+
+/// Classes that extend `Map` and `Set` are structs, and those that extend `Array` leave others alone,
+/// which no output shows.
+#[test]
+fn classes_that_extend_collections() {
+    let dir = repo().join("tests/native/fixtures");
+    let source = |name: &str| dir.join(name).join("input.ts");
+    let text = program_text(&compile(&source("structs-extends-collections")).unwrap());
+    let names = [
+        "Counter",
+        "DefaultMap",
+        "Recent",
+        "Tags",
+        "Table",
+        "Named",
+        "Maybe",
+        "Uniq",
+        "Copy",
+    ];
+    for name in names {
+        assert!(
+            text.contains(&format!("struct {name} {{")),
+            "{name} is no struct: {text}"
+        );
+    }
+    let text = program_text(&compile(&source("structs-extends-collections-super")).unwrap());
+    for name in ["M", "S", "Tree", "SelfMap"] {
+        assert!(
+            text.contains(&format!("struct {name} {{")),
+            "{name} is no struct: {text}"
+        );
+    }
+    let text = program_text(&compile(&source("structs-extends-array")).unwrap());
+    for name in ["Stack", "Item", "Cart", "Vector"] {
+        assert!(
+            text.contains(&format!("struct {name} {{")),
+            "{name} is no struct: {text}"
+        );
+    }
+    let text = program_text(&compile(&source("arrays-extended")).unwrap());
+    assert!(text.contains("struct List"), "no list is one: {text}");
+}
+
+#[test]
+fn methods_of_lists_keep_instances_typed() {
+    let dir = repo().join("tests/native/fixtures");
+    for (name, class) in [
+        ("structs-list-methods", "M"),
+        ("structs-list-loops", "M"),
+        ("structs-list-methods-unusual", "P"),
+    ] {
+        let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
+        let start = format!("struct {class} {{");
+        assert!(
+            text.contains(&start),
+            "{class} is no struct in {name}: {text}"
+        );
+    }
+}
+
 #[test]
 fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");

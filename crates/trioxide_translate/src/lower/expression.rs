@@ -38,6 +38,15 @@ use crate::{
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
     pub(super) fn expression(&mut self, expression: &Expression<'a>) -> Ex {
+        let value = match expression {
+            Expression::Super(_) => self.this(),
+            _ => self.whole_expression(expression),
+        };
+        self.used_part(expression, value)
+    }
+
+    /// The same for an instance of a class that extends `Array` of which something uses the list.
+    pub(super) fn whole_expression(&mut self, expression: &Expression<'a>) -> Ex {
         if let Some(value) = self.faced(expression) {
             return value;
         }
@@ -67,7 +76,7 @@ impl<'a> Lowerer<'_, 'a> {
                 return self.new_of_value(it, claim, *ty);
             }
             let outer = types.open(Some(node));
-            let value = self.expression(expression);
+            let value = self.whole_expression(expression);
             self.module.analysis.structs.types.open(outer);
             return self.claimed(&value, claim, *ty);
         }
@@ -81,7 +90,7 @@ impl<'a> Lowerer<'_, 'a> {
                 return value;
             }
             let outer = types.open(Some(node));
-            let value = self.expression(expression);
+            let value = self.whole_expression(expression);
             self.module.analysis.structs.types.open(outer);
             return Ex::value(format!("{}.boxed()", value.operand()));
         }
@@ -245,6 +254,9 @@ impl<'a> Lowerer<'_, 'a> {
                     return value;
                 }
                 if matches!(it.object, Expression::Super(_)) {
+                    if let Some(size) = self.collection_size(it) {
+                        return size;
+                    }
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
@@ -484,6 +496,13 @@ impl<'a> Lowerer<'_, 'a> {
                 return;
             }
             Expression::StringLiteral(_) => return,
+            Expression::CallExpression(it)
+                if self.module.analysis.map_call(it).is_some()
+                    && let Some(call) = self.map_call(it, true) =>
+            {
+                let _ = writeln!(out, "let _ = {};", call.code);
+                return;
+            }
             Expression::CallExpression(it) if let Some(code) = self.assign_fields(it, None) => {
                 out.push_str(&code);
                 return;
@@ -606,7 +625,16 @@ impl<'a> Lowerer<'_, 'a> {
     /// The object of a member expression, which ends an optional chain if `?.` follows it and
     /// it is nullish.
     pub(super) fn object_of(&mut self, object: &Expression<'a>, optional: bool) -> Ex {
-        let value = self.expression(object);
+        let value = self.whole_object_of(object, optional);
+        self.used_part(object, value)
+    }
+
+    /// The same for an instance of a class that extends `Array` of which something uses the list.
+    pub(super) fn whole_object_of(&mut self, object: &Expression<'a>, optional: bool) -> Ex {
+        let value = match object {
+            Expression::Super(_) => self.this(),
+            _ => self.whole_expression(object),
+        };
         if !optional {
             return value;
         }
@@ -1043,7 +1071,7 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.list_call(it) {
             return call;
         }
-        if let Some(call) = self.map_call(it) {
+        if let Some(call) = self.map_call(it, false) {
             return call;
         }
         if let Some(first) = self.first_item(it) {
@@ -1666,6 +1694,12 @@ impl<'a> Lowerer<'_, 'a> {
         class: Option<(StructId, usize)>,
         arguments: &[oxc_ast::ast::Argument<'a>],
     ) -> Vec<String> {
+        if self.called(call).is_none()
+            && let Some((of, class)) = class
+            && self.structure(of).0.is_kept_class(class)
+        {
+            return self.given_collection(of, arguments).into_iter().collect();
+        }
         let operands = self.passed_operands(arguments);
         let Some((place, function)) = self.called(call) else {
             if class.is_some_and(|(of, class)| self.structure(of).0.is_error_class(class)) {
@@ -2307,7 +2341,11 @@ impl<'a> Lowerer<'_, 'a> {
         if !matches!(&member.object, Expression::Identifier(id) if self.symbol(id).is_none()) {
             return None;
         }
-        let is_array = matches!(self.structure(of).0.form, Form::List | Form::Tuple);
+        let test = self.module.analysis.structs.tests.get(&it.node_id.get());
+        let is_array = match test {
+            Some(test) => matches!(test, crate::structs::InstanceTest::Always),
+            None => matches!(self.structure(of).0.form, Form::List | Form::Tuple),
+        };
         let value = self.expression(value);
         let code = match value.ty {
             Type::Instance(ty) if !ty.is_nullable => {
