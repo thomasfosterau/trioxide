@@ -1028,6 +1028,8 @@ struct ProgramNames {
     generators: generators::Generators,
     /// The async functions that start without a promise's object somewhere.
     joined: FxHashSet<FunctionPlace>,
+    /// Those whose promises a function without an object returns, whose caller can await them.
+    passed_on: FxHashSet<FunctionPlace>,
     /// The kinds of functions without objects that can be async.
     async_kinds: FxHashSet<crate::structs::StructId>,
     structs: Vec<structs::StructNames>,
@@ -1110,6 +1112,8 @@ struct Lowerer<'g, 'a> {
     patterns: Vec<String>,
     /// The call of `map` whose list is only joined, and the separator.
     joined: Option<(NodeId, String)>,
+    /// The call whose promise the function around it returns, if its own caller can await that.
+    passed_on: Option<NodeId>,
     /// Whether this is a part of a class, which is strict in any code.
     is_in_class: bool,
     /// The strings whose code units the loops around here have at hand.
@@ -1319,6 +1323,7 @@ pub fn program(
         looped: awaits::looped(graph),
         generators: generators::Generators::of(graph),
         joined: awaits::joined(graph),
+        passed_on: awaits::called_last(graph),
         async_kinds: awaits::async_kinds(graph),
         structs: Vec::new(),
     };
@@ -1406,6 +1411,7 @@ pub fn program(
             destructured: Destructured::Nested,
             patterns: Vec::new(),
             joined: None,
+            passed_on: None,
             is_in_class: false,
             views: Vec::new(),
             array_views: Vec::new(),

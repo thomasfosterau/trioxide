@@ -140,6 +140,13 @@ impl<'a> Walker<'_, '_, 'a> {
         {
             let is_known = match self.called_kind(call) {
                 Some(called) => self.settles(called),
+                None if self.async_functions(call).is_some() => {
+                    let is_direct = !self.is_dispatched(call);
+                    if is_direct && self.is_checking {
+                        self.passed_on.push((self.module, call.node_id.get()));
+                    }
+                    is_direct
+                }
                 None => self.ty(&call.callee) == Ty::default(),
             };
             let index = self.kind(kind) - self.context.candidates.len();

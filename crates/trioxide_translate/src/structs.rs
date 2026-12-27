@@ -3613,6 +3613,8 @@ struct Walker<'w, 'c, 'a> {
     uncalled: Vec<FunctionPlace>,
     /// The calls of kinds of functions that return promises, with those.
     settling: Vec<(FunctionPlace, usize)>,
+    /// The calls of async methods whose promise is all that a function without an object returns.
+    passed_on: Vec<FunctionPlace>,
     /// The calls that make promises of a kind, with that.
     promised: Vec<(FunctionPlace, usize)>,
     /// The `new Promise(…)`s that make no objects, with the kinds of what they make.
@@ -3808,6 +3810,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             functions: Vec::new(),
             uncalled: Vec::new(),
             settling: Vec::new(),
+            passed_on: Vec::new(),
             promised: Vec::new(),
             settlers: Vec::new(),
             derived: Vec::new(),

@@ -11,7 +11,7 @@
 //! function it goes before the first statement that mentions it, so that constants which it uses
 //! have their values already. In a module it is the first statement, so that nothing runs before
 //! it. Other modules could see an exported one earlier if they import each other, which this
-//! leaves out.
+//! leaves out. Async functions inside others become constants also if they are only called.
 
 use oxc_ast::{
     AstKind,
@@ -255,7 +255,7 @@ fn constant(
     let symbol = id.symbol_id.get()?;
     let scoping = semantic.scoping();
     // Others are functions with several signatures, or namespaces too.
-    if scoping.symbol_flags(symbol) != SymbolFlags::Function
+    if scoping.symbol_flags(symbol) - SymbolFlags::AsyncOrGeneratorFunction != SymbolFlags::Function
         || !scoping.symbol_redeclarations(symbol).is_empty()
     {
         return None;
@@ -277,9 +277,15 @@ fn constant(
         AstKind::FunctionBody(it) => (&it.statements, &it.directives),
         _ => return None,
     };
-    let uses = uses(semantic, symbol);
-    let is_value =
-        uses == Uses::Passed || uses == Uses::Called && is_exported && is_passed(id.name.as_str());
+    let is_value = match uses(semantic, symbol) {
+        Uses::Passed => true,
+        Uses::Called => {
+            // Calls only know declared async functions that are outside of others.
+            let is_inside = matches!(parent.kind(), AstKind::FunctionBody(_));
+            is_exported && is_passed(id.name.as_str()) || is_inside && it.r#async && !it.generator
+        }
+        Uses::Object => false,
+    };
     if !is_value || is_exported && is_in_cycle() {
         return None;
     }
