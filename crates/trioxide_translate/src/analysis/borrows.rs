@@ -240,7 +240,7 @@ impl<'r, 'a> Source<'r, 'a> {
             }
             _ => return None,
         };
-        let of = self.analysis.structs.types.get(&object.node_id())?.of;
+        let of = self.analysis.kept(object)?.of;
         let index = match self.analysis.structs.all[of.0].form {
             Form::Class | Form::Object => self.analysis.field_place(object, &name).map(|it| it.1),
             _ => Some(0),
@@ -513,11 +513,13 @@ impl Program {
         let (analysis, scoping) = (source.analysis, source.scoping);
         let are_inert = source.are_inert(&it.arguments);
         if let Expression::StaticMemberExpression(member) = &it.callee
-            && let Some(ty) = analysis.structs.types.get(&member.object.node_id())
+            && analysis
+                .structs
+                .types
+                .contains_key(&member.object.node_id())
         {
-            let changed = || Some(Effect::Change(self.place(ty.of, 0)));
             // The nodes of a callback that is right there are in this one.
-            if let Some((_, method)) = analysis.list_call(it) {
+            if let Some((of, method)) = analysis.list_call(it) {
                 let list = analysis.list(&member.object);
                 let has_primitives =
                     list.is_some_and(|(_, element)| !matches!(element, Type::Any | Type::Unknown));
@@ -540,7 +542,7 @@ impl Program {
                     | ListMethod::Splice
                     | ListMethod::Fill
                     | ListMethod::Reverse
-                    | ListMethod::Sort => changed(),
+                    | ListMethod::Sort => Some(Effect::Change(self.place(of.of, 0))),
                     _ => None,
                 };
             }

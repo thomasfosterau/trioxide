@@ -64,11 +64,29 @@ fn is_slice(module: &Module<'_>, links: &Links, function: NodeId, symbol: Symbol
         is_in_body
             && code_of(nodes, node) == Some(function)
             && match nodes.parent_kind(node) {
-                AstKind::SpreadElement(_) => true,
+                AstKind::SpreadElement(_) => !is_kept(module, nodes.parent_id(node)),
                 AstKind::CallExpression(it) => is_applied(it, node),
                 _ => is_read(nodes, node),
             }
     })
+}
+
+/// Whether an argument is one of `super(…)` in a class that extends `Array`, which keeps them.
+fn is_kept(module: &Module<'_>, argument: NodeId) -> bool {
+    let nodes = &module.nodes;
+    let AstKind::CallExpression(call) = nodes.parent_kind(argument) else {
+        return false;
+    };
+    let mut around = nodes.ancestor_kinds(argument);
+    let class = around.find_map(|it| match it {
+        AstKind::Class(it) => Some(it),
+        _ => None,
+    });
+    let heritage = class.and_then(|it| it.heritage.as_ref());
+    matches!(call.callee, Expression::Super(_))
+        && heritage.is_some_and(
+            |it| matches!(&it.expression, Expression::Identifier(id) if id.name == "Array"),
+        )
 }
 
 /// Whether a call is `f.apply(…, list)`, where `list` is the node.

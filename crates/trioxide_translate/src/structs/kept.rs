@@ -1,4 +1,4 @@
-//! Classes that extend `Map` or `Set`.
+//! Classes that extend `Map`, `Set` or `Array`.
 //!
 //! What such an instance is besides an object is a field of the struct that holds a collection of
 //! its own. The class makes a kind of collection like `new Map` does, so its keys and values have
@@ -6,11 +6,13 @@
 //! that collection. An object can't stand for such an instance, so the class stays JavaScript if
 //! something needs one.
 
-use oxc_ast::ast::{Argument, BinaryExpression, CallExpression, Class, Expression};
+use oxc_ast::ast::{
+    Argument, AssignmentTarget, BinaryExpression, CallExpression, Class, Expression, Statement,
+};
 use oxc_ast_visit::Visit as _;
 use oxc_syntax::{node::NodeId, operator::BinaryOperator};
 
-use super::{Candidate, Families, FieldSource, Form, Key, Slot, Ty, Walker};
+use super::{Candidate, Families, FieldSource, Form, Key, ListMethod, Primitive, Slot, Ty, Walker};
 
 /// The name of the field, which no property of a struct has.
 pub(super) const FIELD: &str = "[[Data]]";
@@ -27,12 +29,16 @@ pub(super) fn named(name: &str) -> Option<Form> {
     match name {
         "Map" => Some(Form::Map),
         "Set" => Some(Form::Set),
+        "Array" => Some(Form::List),
         _ => None,
     }
 }
 
-/// Whether instances inherit something with a name from `Map` or `Set`.
-pub(super) fn is_inherited(name: &str) -> bool {
+/// Whether instances of a class that extends a collection inherit something with a name from it.
+pub(super) fn is_inherited(form: Form, name: &str) -> bool {
+    if form == Form::List {
+        return is_of_array(name);
+    }
     matches!(
         name,
         "add"
@@ -59,9 +65,71 @@ pub(super) fn is_inherited(name: &str) -> bool {
     )
 }
 
+fn is_of_array(name: &str) -> bool {
+    matches!(
+        name,
+        "at" | "concat"
+            | "copyWithin"
+            | "entries"
+            | "every"
+            | "fill"
+            | "filter"
+            | "find"
+            | "findIndex"
+            | "findLast"
+            | "findLastIndex"
+            | "flat"
+            | "flatMap"
+            | "forEach"
+            | "includes"
+            | "indexOf"
+            | "join"
+            | "keys"
+            | "lastIndexOf"
+            | "length"
+            | "map"
+            | "pop"
+            | "push"
+            | "reduce"
+            | "reduceRight"
+            | "reverse"
+            | "shift"
+            | "slice"
+            | "some"
+            | "sort"
+            | "splice"
+            | "toReversed"
+            | "toSorted"
+            | "toSpliced"
+            | "unshift"
+            | "values"
+            | "with"
+            | "Symbol(Symbol.iterator)"
+            | "Symbol(Symbol.isConcatSpreadable)"
+            | "Symbol(Symbol.unscopables)"
+    )
+}
+
 /// Whether these can be passed to the constructor of a collection.
-pub(super) fn can_give(arguments: &[Argument<'_>]) -> bool {
-    arguments.len() <= 1 && arguments.iter().all(|it| it.as_expression().is_some())
+pub(super) fn can_give(form: Form, arguments: &[Argument<'_>]) -> bool {
+    form == Form::List
+        || arguments.len() <= 1 && arguments.iter().all(|it| it.as_expression().is_some())
+}
+
+/// Whether evaluating an expression for a field or a parameter of a constructor neither throws nor
+/// does anything that something could notice.
+fn is_inert(it: &Expression<'_>) -> bool {
+    match it.get_inner_expression() {
+        Expression::ArrayExpression(it) => it.elements.is_empty(),
+        Expression::ObjectExpression(it) => it.properties.is_empty(),
+        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => true,
+        Expression::NewExpression(it) => {
+            let is_collection = matches!(&it.callee, Expression::Identifier(id)
+                if matches!(&*id.name, "Map" | "Set"));
+            is_collection && it.arguments.is_empty()
+        }
+        it => is_plain(it) || it.is_literal(),
+    }
 }
 
 impl<'a> Candidate<'a> {
@@ -78,14 +146,58 @@ impl<'a> Candidate<'a> {
 
     /// Whether the class has no field, and overrides nothing if it doesn't extend the collection
     /// itself, with the name of something that instances inherit.
-    pub(super) fn fits_kept(&self, is_direct: bool) -> bool {
+    pub(super) fn fits_kept(&self, form: Form, is_direct: bool) -> bool {
         let is_known = |key: Key<'_>| match key.property() {
-            Key::Public(name) | Key::Bound(name) => is_inherited(name),
+            Key::Public(name) | Key::Bound(name) => is_inherited(form, name),
             _ => false,
         };
         let mut fields = self.fields.iter();
         let mut methods = self.methods.iter();
         !fields.any(|it| is_known(it.key)) && (is_direct || !methods.any(|(key, _)| is_known(*key)))
+    }
+
+    /// Whether `new` of a class that extends `Array`, with a length, which is what `map` and the
+    /// like do for their result, does nothing that something could notice but make the instance.
+    fn is_plainly_made(&self) -> bool {
+        let mut initializers = self.fields.iter().filter_map(|it| it.initializer);
+        if !initializers.all(|(_, it)| is_inert(it)) {
+            return false;
+        }
+        let Some(constructor) = self.constructor else {
+            return true;
+        };
+        let rest = constructor.params.rest.as_ref();
+        let rest = rest.and_then(|it| it.rest.argument.get_binding_identifier());
+        let mut parameters = constructor.params.items.iter();
+        let statements = constructor.body.as_ref().map(|it| &it.statements[..]);
+        parameters.all(|it| {
+            it.pattern.is_binding_identifier() && it.initializer.as_ref().is_none_or(|it| is_inert(it))
+        }) && statements.unwrap_or_default().iter().all(|it| {
+            let Statement::ExpressionStatement(it) = it else {
+                return matches!(it, Statement::EmptyStatement(_));
+            };
+            match &it.expression {
+                Expression::CallExpression(it) if matches!(it.callee, Expression::Super(_)) => {
+                    it.arguments.iter().all(|it| match it {
+                        // An array of the length.
+                        Argument::SpreadElement(it) => {
+                            matches!(&it.argument, Expression::Identifier(id)
+                                if rest.is_some_and(|rest| rest.name == id.name))
+                        }
+                        it => it.as_expression().is_some_and(is_inert),
+                    })
+                }
+                Expression::AssignmentExpression(it) => {
+                    let is_field = it.left.as_member_expression().is_some_and(|it| {
+                        matches!(it.object(), Expression::ThisExpression(_)) && !it.is_computed()
+                    });
+                    let is_length = matches!(&it.left,
+                        AssignmentTarget::StaticMemberExpression(it) if it.property.name == "length");
+                    is_field && !is_length && it.operator.is_assign() && is_inert(&it.right)
+                }
+                _ => false,
+            }
+        })
     }
 }
 
@@ -136,11 +248,18 @@ impl<'a> Walker<'_, '_, 'a> {
         if self.symbol(right).is_some() || self.literals.are_collections_changed {
             return None;
         }
-        let left = self.ty(&it.left);
-        self.kept(left)?;
-        let class = left.class?;
+        self.has_form(&it.left, form)
+    }
+
+    /// Whether what an expression evaluates to is a collection of the language of some form, or an
+    /// instance of a class that extends it, if that is known unless it is `null` or `undefined`.
+    pub(super) fn has_form(&self, it: &Expression<'a>, form: Form) -> Option<bool> {
+        let ty = self.ty(it);
+        self.kept(ty)?;
+        let class = ty.class?;
         if class >= self.context.candidates.len() {
-            return Some(self.form(class) == form);
+            let own = self.form(class);
+            return Some(own == form || own == Form::Tuple && form == Form::List);
         }
         let form_of = |it| {
             let owner = self.context.families.keeper(&self.context.candidates, it);
@@ -170,6 +289,12 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Goes through the object of a use of [`Self::kept_by`], or of any collection.
     pub(super) fn walk_keeper(&mut self, object: &Expression<'a>) {
+        self.walk_keeper_of(object, "");
+    }
+
+    /// The same for something that reads the property called `name`, which throws if the object is
+    /// `null` or `undefined`.
+    pub(super) fn walk_keeper_of(&mut self, object: &Expression<'a>, name: &str) {
         let is_super = matches!(object, Expression::Super(_));
         let class = if is_super {
             self.this
@@ -181,7 +306,7 @@ impl<'a> Walker<'_, '_, 'a> {
             && let Some(class) = class
         {
             if self.kept_kind(class).is_some() {
-                self.kept.push(node);
+                self.kept.push((node.0, node.1, name.to_owned()));
             }
             if is_super {
                 self.types.insert(node, Ty::instance(class));
@@ -209,10 +334,14 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through what the constructor of the collection gets for an instance of `class`.
     /// `call` is the `new` or `super(…)`.
     pub(super) fn give_kept(&mut self, call: NodeId, class: usize, arguments: &[Argument<'a>]) {
+        if let Some((list, Form::List)) = self.kept_kind(class) {
+            self.give_list(class, list, arguments);
+            return;
+        }
         let from = arguments.first().and_then(Argument::as_expression);
         let Some((kind, form)) = self.kept_kind(class) else {
-            if let Some(from) = from {
-                self.visit_expression(from);
+            for argument in arguments {
+                self.visit_argument(argument);
             }
             return;
         };
@@ -228,6 +357,107 @@ impl<'a> Walker<'_, '_, 'a> {
             }
         }
         self.walk_new_collection(call, from, kind, form);
+    }
+
+    /// The same for the constructor of `Array`, which takes elements, or a length if a Number is
+    /// all that it gets.
+    fn give_list(&mut self, class: usize, list: usize, arguments: &[Argument<'a>]) {
+        if let [argument] = arguments
+            && let Some(length) = argument.as_expression()
+            && (self.ty(length).is_number() || self.may_be_number(self.ty(length)))
+        {
+            self.visit_expression(length);
+            self.join(Slot::Element(list), Ty::UNDEFINED);
+            if self.is_checking && self.ty(length) != Ty::NUMBER {
+                self.drop_class(Some(class));
+            }
+            return;
+        }
+        for argument in arguments {
+            match argument {
+                Argument::SpreadElement(it) => self.walk_spread(&it.argument, list),
+                it => self.flow(it.to_expression(), Slot::Element(list)),
+            }
+        }
+        if arguments.iter().any(Argument::is_spread)
+            && self.may_be_number(self.slot(Slot::Element(list)))
+        {
+            self.join(Slot::Element(list), Ty::UNDEFINED);
+        }
+    }
+
+    /// Whether some values of a type are Numbers, as far as is known.
+    fn may_be_number(&self, ty: Ty) -> bool {
+        let is_other = matches!(ty.primitive(), Some(Primitive::String | Primitive::Boolean));
+        ty != Ty::default() && !is_other && self.kept(ty).is_none()
+    }
+
+    /// The same as [`Self::list`] for something that uses only the property called `name`.
+    pub(super) fn list_with(&self, it: &Expression<'a>, name: &str) -> Option<usize> {
+        match self.kept_by(it, name) {
+            Some((list, Form::List)) => Some(list),
+            Some(_) => None,
+            None => {
+                let class = self.ty(it).only()?;
+                (self.form(class) == Form::List).then_some(class)
+            }
+        }
+    }
+
+    /// Notes a call of a method that makes an instance of the same class as its object, where the
+    /// struct is a list. Nothing can tell unless it looks at what the list is.
+    pub(super) fn note_species(&mut self, it: &CallExpression<'a>, method: ListMethod) {
+        let makes_one = matches!(
+            method,
+            ListMethod::Concat
+                | ListMethod::Filter
+                | ListMethod::Map
+                | ListMethod::Slice
+                | ListMethod::Splice
+        );
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return;
+        };
+        let class = match &member.object {
+            Expression::Super(_) => self.this,
+            object => self.ty(object).only(),
+        };
+        let Some(class) = class.filter(|_| makes_one && self.is_checking) else {
+            return;
+        };
+        let Some((list, _)) = self.kept_kind(class) else {
+            return;
+        };
+        let made = match method {
+            ListMethod::Map => self.made(it.node_id.get()),
+            _ => Some(list),
+        };
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let mut all = families.below(class).flat_map(|it| families.line(it));
+        match made {
+            Some(made) if all.all(|it| candidates[it].is_plainly_made()) => {
+                self.species.push((made, class));
+            }
+            _ => self.drop_class(Some(class)),
+        }
+    }
+
+    /// Drops the classes of [`Self::note_species`] where the program prints such a list, which
+    /// shows the class, or tests what it is an instance of.
+    pub(super) fn check_species(&mut self) {
+        for (list, class) in std::mem::take(&mut self.species) {
+            let root = self.kind(list);
+            let is_seen = |all: &[usize]| all.iter().any(|it| self.kind(*it) == root);
+            if self.made_kind(list).is_none() || is_seen(&self.shown) || is_seen(&self.tested_lists)
+            {
+                self.drop_class(Some(class));
+            }
+        }
+    }
+
+    fn made_kind(&self, list: usize) -> Option<usize> {
+        let kind = self.kind(list);
+        (!self.dropped[kind] && self.form(kind) == Form::List).then_some(kind)
     }
 
     /// Drops the classes that extend a collection which has no struct, or another than that of

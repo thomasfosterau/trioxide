@@ -22,9 +22,10 @@ use oxc_ast::{
         FormalParameterKind, FormalParameters, Function, FunctionBody, FunctionType,
         IdentifierName, IdentifierReference, ImportDeclarationSpecifier, ImportOrExportKind,
         ModuleDeclaration, ModuleExportName, NewExpression, NewTarget, ObjectPropertyKind,
-        PrivateIdentifier, Program, PropertyKey, SequenceExpression, SimpleAssignmentTarget,
-        Statement, StaticBlock, StaticMemberExpression, StringLiteral, Super, ThisExpression,
-        UnaryExpression, VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
+        PrivateFieldExpression, PrivateIdentifier, PrivateInExpression, Program, PropertyKey,
+        SequenceExpression, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
+        StringLiteral, Super, ThisExpression, UnaryExpression, VariableDeclaration,
+        VariableDeclarationKind, VariableDeclarator,
     },
     builder::AstBuilder,
 };
@@ -846,6 +847,22 @@ impl Finder<'_, '_> {
         self.classes.contains_key(&variable).then_some(variable)
     }
 
+    /// Notes that the program looks for a private member in a value that it doesn't know, which
+    /// could be the class.
+    fn look_for(&mut self, node: NodeId, name: &str) {
+        let name = format!("#{name}");
+        let mut around = self.module.nodes.ancestor_kinds(node);
+        let owner = around.find_map(|it| {
+            let AstKind::Class(it) = it else {
+                return None;
+            };
+            let class = (self.place, it.id.as_ref()?.symbol_id.get()?);
+            let info = self.classes.get(&class)?;
+            info.members.contains_key(&name).then_some(class)
+        });
+        self.escaped.extend(owner);
+    }
+
     /// Notes a use of a member of a class.
     fn use_member(&mut self, class: Variable, name: &str, is_called: bool, is_assigned: bool) {
         self.has_uses = true;
@@ -1010,6 +1027,17 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
 
     fn visit_super(&mut self, _: &Super) {
         self.escaped.extend(self.this);
+    }
+
+    /// Those of a class by its name or `this` aren't visited.
+    fn visit_private_field_expression(&mut self, it: &PrivateFieldExpression<'a>) {
+        self.look_for(it.node_id.get(), &it.field.name);
+        walk::walk_private_field_expression(self, it);
+    }
+
+    fn visit_private_in_expression(&mut self, it: &PrivateInExpression<'a>) {
+        self.look_for(it.node_id.get(), &it.left.name);
+        walk::walk_private_in_expression(self, it);
     }
 
     /// What this exports is known from the links between modules.
