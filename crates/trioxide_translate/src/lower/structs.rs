@@ -194,6 +194,8 @@ impl StructNames {
             fields: names.map(|field| fields.variable(&field.name)).collect(),
             new: if structure.called.is_some() {
                 items.variable(&structure.name)
+            } else if structure.only.is_some() {
+                items.variable(&format!("{}_code", structure.name))
             } else if structure.is_family() {
                 String::new()
             } else {

@@ -144,7 +144,7 @@ impl Walker<'_, '_, '_> {
     }
 
     /// The kinds of functions that only one function is of.
-    fn only_functions(&self) -> FxHashMap<usize, FunctionPlace> {
+    pub(super) fn only_functions(&self) -> FxHashMap<usize, FunctionPlace> {
         let mut all: FxHashMap<usize, Vec<FunctionPlace>> = FxHashMap::default();
         for (place, literal) in &self.literals.by_node {
             let kind = self.kind(literal + self.context.candidates.len());

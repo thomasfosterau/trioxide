@@ -14,7 +14,7 @@ use super::{
     structs::{lent, public},
 };
 use crate::{
-    analysis::{Capture, Storage, Type, Variable},
+    analysis::{Capture, FrameId, Storage, Type, Variable},
     declared::untyped_name,
     structs::{Field, Form, InstanceType, Part, Passed, Results, StructId, THIS, parameter_field},
 };
@@ -55,15 +55,22 @@ impl<'a> Lowerer<'_, 'a> {
                     "{public}face: js::Face, {public}about: &'static js::FunctionAbout,"
                 );
             }
-            let _ = write!(
-                out,
-                "\n{public}struct {name} {{
-                    {header}
-                    {public}captures: js::Captures,
-                    {public}code: fn(&js::Captures, {types}) -> js::Completion<{returns}>,
-                }}\n",
-                types = types.join(", "),
-            );
+            let is_own = self.has_own_code(StructId(index));
+            let held = self.held.get(&StructId(index)).filter(|_| is_own);
+            let held = held.map_or(&[][..], Vec::as_slice);
+            if is_own {
+                for held in held {
+                    let _ = write!(header, "{}: {},", held.field, held.rust);
+                }
+            } else {
+                let _ = write!(
+                    header,
+                    "{public}captures: js::Captures,
+                    {public}code: fn(&js::Captures, {types}) -> js::Completion<{returns}>,",
+                    types = types.join(", "),
+                );
+            }
+            let _ = write!(out, "\n{public}struct {name} {{ {header} }}\n");
             let is_passed_on = self.is_passed_on(StructId(index));
             if it.is_foreign {
                 out.push_str(&self.foreign_function(StructId(index), &types, is_passed_on));
@@ -73,18 +80,20 @@ impl<'a> Lowerer<'_, 'a> {
                 let names: Vec<String> = names.collect();
                 let named = names.iter().zip(&types);
                 let named: Vec<String> = named.map(|(it, ty)| format!("{it}: {ty}")).collect();
+                let code = self.code_of(StructId(index), "self");
+                let code_of_it = self.code_of(StructId(index), "it");
                 let _ = write!(
                     out,
                     "\nimpl {name} {{
                         {public}fn closure(&self) -> impl Fn({}) -> js::Completion<{returns}> + '_ {{
-                            |{}| (self.code)(&self.captures, {})
+                            |{}| Ok({code}, {})?)
                         }}
                         {public}fn called<'a>(
                             it: &'a js::Nullable<Self>, source: &'a str,
                         ) -> impl Fn({}) -> js::Completion<{returns}> + 'a {{
                             move |{}| {{
                                 let it = it.callable(source)?;
-                                (it.code)(&it.captures, {})
+                                Ok({code_of_it}, {})?)
                             }}
                         }}
                     }}\n",
@@ -97,6 +106,11 @@ impl<'a> Lowerer<'_, 'a> {
                 );
             }
             if it.is_cyclic {
+                let links = if is_own {
+                    held.iter().map(|it| it.links.as_str()).collect()
+                } else {
+                    "links.captures(&self.captures);".to_owned()
+                };
                 let face = if it.is_opened {
                     "links.face(&self.face);"
                 } else {
@@ -106,7 +120,7 @@ impl<'a> Lowerer<'_, 'a> {
                     out,
                     "\nimpl js::Cyclic for {name} {{
                         fn header(&self) -> &js::Header {{ &self.header }}
-                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ links.captures(&self.captures); {face} }}
+                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ {links} {face} }}
                     }}\n"
                 );
             }
@@ -115,6 +129,26 @@ impl<'a> Lowerer<'_, 'a> {
             }
         }
         out
+    }
+
+    /// Whether functions of a kind are structs with fields for what the only one captures, instead
+    /// of a pointer to its code.
+    fn has_own_code(&self, id: StructId) -> bool {
+        let structure = self.structure(id).0;
+        let on_stack = &self.graph.0[structure.module].analysis.on_stack;
+        let is_struct = |it| !on_stack.functions.contains(&it);
+        structure.only.is_some_and(is_struct) && !self.names.async_kinds.contains(&id)
+    }
+
+    /// The start of a call of the function of a kind that `function` holds: what is called, and
+    /// what it captures.
+    fn code_of(&self, id: StructId, function: &str) -> String {
+        if self.has_own_code(id) {
+            let reference = if function == "self" { "" } else { "&" };
+            format!("{}({reference}{function}", self.maker(id))
+        } else {
+            format!("({function}.code)(&{function}.captures")
+        }
     }
 
     /// Says how the objects of functions call those.
@@ -336,11 +370,26 @@ impl<'a> Lowerer<'_, 'a> {
         let frames = functions.iter().map(|it| analysis.frame_of[&it.node_id()]);
         let frames: Vec<_> = frames.collect();
         self.holders.extend(frames.iter().map(|it| (*it, of)));
-        let (structure, names) = self.structure(of);
-        let has_captures = structure.has_captures;
+        let values = if self.structure(of).0.has_captures {
+            self.hold_captures(&frames, of)
+        } else {
+            self.held.insert(of, Vec::new());
+            Vec::new()
+        };
+        for it in functions {
+            self.typed_function(it, "");
+        }
+        values.into_iter().map(|(_, value)| value).collect()
+    }
+
+    /// Has the instances of a struct hold what these functions capture. Returns the names of the
+    /// fields, and code for the values.
+    fn hold_captures(&mut self, frames: &[FrameId], of: StructId) -> Vec<(String, String)> {
+        let analysis = &self.module.analysis;
+        let names = self.structure(of).1;
         let mut held: Vec<Held> = Vec::new();
         let mut values = Vec::new();
-        for frame in frames.iter().filter(|_| has_captures) {
+        for frame in frames {
             for &capture in &analysis.frames[frame.0].captures {
                 if held.iter().any(|it| it.capture == capture) || self.is_itself(capture, of) {
                     continue;
@@ -351,14 +400,11 @@ impl<'a> Lowerer<'_, 'a> {
                     field.push('_');
                 }
                 let (it, value) = self.hold(capture, &name, field);
+                values.push((it.field.clone(), value));
                 held.push(it);
-                values.push(value);
             }
         }
         self.held.insert(of, held);
-        for it in functions {
-            self.typed_function(it, "");
-        }
         values
     }
 
@@ -437,6 +483,13 @@ impl<'a> Lowerer<'_, 'a> {
             self.captured_around(id)
         } else {
             String::new()
+        };
+        let has_own_code = self.has_own_code(ty.of);
+        let held = if has_own_code {
+            self.holders.insert(frame, ty.of);
+            self.hold_captures(&[frame], ty.of)
+        } else {
+            Vec::new()
         };
         let is_async = function.is_async();
         let kinds = &self.names.async_kinds;
@@ -537,6 +590,26 @@ impl<'a> Lowerer<'_, 'a> {
             );
             self.items.push_str(&item);
             return None;
+        }
+        if has_own_code {
+            let (name, new) = (self.type_name(ty.of), self.maker(ty.of));
+            let public = public(self.structure(ty.of).0);
+            let returns = self.representation(fields[0]);
+            let item = format!(
+                "\n{public}fn {}(call: &{name}, {}) -> js::Completion<{returns}> {{
+                    let _depth = js::Depth::enter()?; {code}
+                }}\n",
+                new.rsplit("::").next().unwrap_or_default(),
+                signature.join(", ")
+            );
+            self.items.push_str(&item);
+            let values = held.into_iter();
+            let mut values: Vec<_> = values.map(|(name, it)| format!("{name}: {it}")).collect();
+            if is_cyclic {
+                values.push("header: js::Header::new()".to_owned());
+            }
+            let code = format!("js::Instance::new({name} {{ {} }})", values.join(", "));
+            return Some(Ex::instance(code, ty));
         }
         let captures = &analysis.frames[frame.0].captures;
         let code = if is_async {
@@ -681,12 +754,12 @@ impl<'a> Lowerer<'_, 'a> {
                 let passed = passed.map(String::as_str);
                 return format!("{method}({})?", passed.collect::<Vec<_>>().join(", "));
             }
-            let captures = format!("&{function}.captures");
-            let passed = std::iter::once(&captures).chain(&this).chain(passed);
+            let start = self.code_of(ty.of, function);
+            let passed = std::iter::once(&start).chain(&this).chain(passed);
             let passed = passed.map(String::as_str);
             let caller = Some(caller).filter(|it| !it.is_empty());
             let passed: Vec<&str> = passed.chain(caller).collect();
-            format!("({function}.code)({})?", passed.join(", "))
+            format!("{})?", passed.join(", "))
         };
         let look = format!("let function = {function}.callable({source})?;");
         let _ = match (is_plain, is_nullable) {
@@ -736,7 +809,7 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         let is_async = self.names.async_kinds.contains(&ty.of);
         let mut signature = Vec::new();
-        let mut passed = vec![format!("&{function}.captures")];
+        let mut passed = vec![self.code_of(ty.of, function)];
         for (index, ty) in given.iter().enumerate() {
             let mut representation = self.representation(*ty);
             if is_lent(index) {
@@ -764,7 +837,7 @@ impl<'a> Lowerer<'_, 'a> {
                 *parameter,
             ));
         }
-        let mut code = format!("({function}.code)({}", passed.join(", "));
+        let mut code = passed.join(", ");
         code.push_str(if is_async {
             ", None)?.returned()?"
         } else {

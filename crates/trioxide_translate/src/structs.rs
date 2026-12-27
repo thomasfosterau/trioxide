@@ -167,6 +167,8 @@ pub struct Struct {
     pub is_shown: bool,
     /// Whether `structuredClone` copies its instances.
     pub is_cloned: bool,
+    /// The only function of this kind, if only typed code uses it.
+    pub only: Option<NodeId>,
     /// Whether `in` looks for one of its fields by name, so that a variant says which it has.
     pub is_searched: bool,
     /// What calls pass to the only function that this stands for, if that is the one of a
@@ -4959,6 +4961,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             });
             found[module].0.dispatches.insert(node, targets.collect());
         }
+        let only = self.only_functions();
         for &kind in &self.evaluated {
             let mut it = self.literal_struct(kind, kept);
             if let Some(called) = called.iter().find(|it| it.kind == kind) {
@@ -4986,6 +4989,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             it.is_foreign = foreign.iter().any(|it| it.1 == kind);
+            if let Some(&place) = only.get(&kind)
+                && it.called.is_none()
+                && !it.is_foreign
+                && !it.is_opened
+                && place.0 == it.module
+                && (self.direct(place)).is_some_and(|it| !it.is_coroutine() && !it.gives_promise())
+            {
+                it.only = Some(place.1);
+                it.has_captures = true;
+                let holders = &mut found[it.module].0.holders;
+                holders.entry(place.1).or_default().push(place.1);
+            }
             all.push(it);
         }
         for &class in self.by_symbol.values() {
@@ -5224,6 +5239,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .map(|it| (*it, self.may_omit(root))),
             is_shown: self.shown.contains(&root),
             is_cloned: false,
+            only: None,
             called: None,
             has_captures: false,
             is_searched: false,
@@ -5312,6 +5328,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             json_call: None,
             is_shown: self.shown.contains(&kind),
             is_cloned: self.cloned.contains(&kind),
+            only: None,
             called: None,
             has_captures: false,
             boxing: None,
