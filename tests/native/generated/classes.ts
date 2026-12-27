@@ -29,3 +29,20 @@ class Square extends Shape {
 }
 
 console.log(new Square(3).describe(), Shape.made);
+
+class Bits {
+  readonly words: Uint32Array;
+  constructor(size: number) {
+    this.words = new Uint32Array((size >>> 5) + 1);
+  }
+  add(index: number): boolean {
+    const word = index >>> 5;
+    const bit = 1 << (index & 31);
+    if ((this.words[word]! & bit) !== 0) return false;
+    this.words[word]! |= bit;
+    return true;
+  }
+}
+
+const bits = new Bits(100);
+console.log(bits.add(70), bits.add(70));

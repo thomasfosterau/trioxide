@@ -203,6 +203,9 @@ pub struct Struct {
     /// The fields that something assigns after the constructor of the instance is done, or that
     /// could, for a class.
     pub reassigned: Vec<usize>,
+    /// The names that a literal gives a dictionary, in their order, if they are chosen among the
+    /// texts of the program. Others can have been added or deleted.
+    pub first_names: Vec<String>,
 }
 
 /// The number of [`Struct::primitives`] among the kinds, and where that is in the graph.
@@ -237,6 +240,7 @@ impl Struct {
             given: Vec::new(),
             late: None,
             reassigned: Vec::new(),
+            first_names: Vec::new(),
         }
     }
 
@@ -3357,6 +3361,8 @@ struct Walker<'w, 'c, 'a> {
     turned: Vec<usize>,
     /// See [`Literals::apart`].
     apart: Vec<usize>,
+    /// The names that literals start dictionaries with.
+    first_names: Vec<(usize, Vec<&'a str>)>,
     /// Pairs of candidates that can be in one place, but extend nothing in common.
     met: RefCell<Vec<(usize, usize)>>,
     /// The same for those that are assigned to a property of the same name of unknown objects.
@@ -3524,6 +3530,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             extent: Extent::All,
             evaluated: Vec::new(),
             orders: Vec::new(),
+            first_names: Vec::new(),
             texts: RefCell::default(),
             named: RefCell::default(),
             doubtful: FxHashSet::default(),
@@ -5268,6 +5275,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_opened: self.opened.contains(&root),
             is_foreign: false,
             is_adopting: false,
+            first_names: Vec::new(),
             reassigned: self
                 .reassigned
                 .iter()
@@ -5360,6 +5368,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .enumerate()
                 .filter_map(reassigned)
                 .collect(),
+            first_names: self.first_names(kind),
         }
     }
 

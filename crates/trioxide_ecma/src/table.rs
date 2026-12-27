@@ -16,6 +16,7 @@ use crate::{
     operations::iterate,
     record::Name,
     same_value_zero,
+    tag::Tag,
     trace::{Trace, Tracer},
     value::length_to_number,
 };
@@ -405,13 +406,29 @@ impl<K: Name, V> Entries<K, V> {
     /// The value for a name.
     #[inline]
     pub(crate) fn named(&self, name: &K::Given) -> Option<&V> {
+        self.named_at(usize::MAX, name)
+    }
+
+    /// The same for one that is likely to be at `place`.
+    #[inline]
+    pub(crate) fn named_at(&self, place: usize, name: &K::Given) -> Option<&V> {
+        if let Some(Some(entry)) = self.list.get(place)
+            && entry.key.is_for(name)
+        {
+            return Some(&entry.value);
+        }
         let place = self.find_by(K::hash_of(name), |it| it.is_for(name))?;
         self.list[place].as_ref().map(|it| &it.value)
     }
 
     #[inline]
-    pub(crate) fn named_mut(&mut self, name: &K::Given) -> Option<&mut V> {
-        let place = self.find_by(K::hash_of(name), |it| it.is_for(name))?;
+    pub(crate) fn named_mut_at(&mut self, place: usize, name: &K::Given) -> Option<&mut V> {
+        let is_there = matches!(self.list.get(place), Some(Some(it)) if it.key.is_for(name));
+        let place = if is_there {
+            place
+        } else {
+            self.find_by(K::hash_of(name), |it| it.is_for(name))?
+        };
         self.list[place].as_mut().map(|it| &mut it.value)
     }
 }
@@ -661,6 +678,13 @@ pub trait Collection: Sized + 'static {
     #[inline]
     fn is_older_than(&self, _key: &Self::Key, _value: &Self::Value) -> bool {
         false
+    }
+
+    /// Where the literals of a kind of dictionary put the property that `name` names, or
+    /// `usize::MAX`. It can be somewhere else by now.
+    #[inline]
+    fn place(_name: Tag) -> usize {
+        usize::MAX
     }
 }
 

@@ -85,6 +85,8 @@ struct Ex {
     text: Option<String>,
     /// The integer that a Number is made of, which needs no parentheses.
     integer: Option<Integer>,
+    /// `ToInt32` of a Number or `undefined`, if that takes less than making the Number.
+    word: Option<String>,
     /// The code for the `js::Part`s that a String is the concatenation of.
     parts: Option<Vec<String>>,
     /// The String that this is a part of, and the call that makes that part of it.
@@ -234,6 +236,7 @@ impl Ex {
             boxed: None,
             text: None,
             integer: None,
+            word: None,
             parts: None,
             cut: None,
             stored: None,
@@ -310,6 +313,7 @@ impl Ex {
                 format!("({}_i32)", literal_to_uint32(*value).cast_signed())
             }
             Some(Integer::Optional(code)) => format!("{code}.to_int32()"),
+            None if let Some(code) = &self.word => code.clone(),
             None => format!("js::number_to_int32({})", self.code),
         }
     }
@@ -325,6 +329,7 @@ impl Ex {
                 format!("{}_u32", literal_to_uint32(*value))
             }
             Some(Integer::Optional(code)) => format!("{code}.to_int32().cast_unsigned()"),
+            None if let Some(code) = &self.word => format!("{code}.cast_unsigned()"),
             None => format!("js::number_to_uint32({})", self.code),
         }
     }
@@ -353,7 +358,10 @@ impl Ex {
         }
         let number = match &self.integer {
             Some(Integer::Optional(code)) => Self::integer(Integer::Optional(code.clone())),
-            _ => Self::number(self.to_number()).simple(),
+            _ => Self {
+                word: self.word.clone(),
+                ..Self::number(self.to_number()).simple()
+            },
         };
         if self.is_pure { number.pure() } else { number }
     }
@@ -541,7 +549,14 @@ impl Ex {
             } else if elements.and_then(Elements::small_range).is_some() {
                 Self::optional_integer(code)
             } else {
-                Self::optional(Type::OptionalNumber, code)
+                let word = || match items.and_then(|it| it.view.as_ref()) {
+                    Some(view) => format!("{view}.word({holder}, {index})?"),
+                    None => format!("js::get_typed_word::<{element}>({holder}, {index})?"),
+                };
+                Self {
+                    word: matches!(element, "i32" | "u32").then(word),
+                    ..Self::optional(Type::OptionalNumber, code)
+                }
             }
         } else if is_quiet && object.stored_path().is_some() {
             // The object stays where it is.
@@ -1611,6 +1626,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 boxed: None,
                 text: None,
                 integer: None,
+                word: None,
                 parts: None,
                 cut: None,
                 stored: None,
