@@ -156,7 +156,7 @@ fn increment_direct() -> js::Completion<f64> {
             ),
         );
     let _ = {
-        let callee = own.changed.get();
+        let callee = own.changed.peek().clone();
         let function = callee.callable("own.changed")?;
         (function.code)(&function.captures)?
     };

@@ -84,7 +84,7 @@ fn kept_direct(label: &js::Value) -> js::Completion<js::Instance<List>> {
     return Ok(
         self::list_new([
             js::Nullable::from_nullish(&self::early_direct(label)),
-            js::Nullable::of(passed.clone()),
+            js::Nullable::of(passed),
         ]),
     );
 }
