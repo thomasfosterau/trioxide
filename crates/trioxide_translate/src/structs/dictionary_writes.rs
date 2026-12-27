@@ -67,24 +67,39 @@ impl Walker<'_, '_, '_> {
         if !dictionaries.has_any() {
             return false;
         }
-        let slots: Vec<Slot> = match self.names(kind) {
-            Some(names) => names.into_iter().map(|it| Slot::Field(kind, it)).collect(),
-            None if kind < self.context.candidates.len() => {
-                let fields = self.context.families.fields(kind).iter().enumerate();
-                fields
-                    .filter(|(_, (key, _))| matches!(key, Key::Public(_)))
-                    .map(|(field, _)| Slot::Field(kind, field))
-                    .collect()
-            }
-            None => return true,
-        };
+        if dictionaries.sorts().any(|it| it == Sorts::ALL) {
+            return true;
+        }
+        let first = self.context.candidates.len();
+        if kind < first {
+            let fields = self.context.families.fields(kind).iter().enumerate();
+            let slots = fields
+                .filter(|(_, (key, _))| matches!(key, Key::Public(_)))
+                .map(|(field, _)| Slot::Field(kind, field));
+            return self.may_hold(slots.collect(), dictionaries);
+        }
+        // Each literal counts by itself: `{}` may be a dictionary that has become of one kind with
+        // objects that can't be, because a variable holds either.
+        let records = self.literals.records.iter().enumerate();
+        records
+            .filter(|(it, _)| !self.dropped[first + it] && self.kind(first + it) == kind)
+            .any(|(_, names)| {
+                let Some(names) = names else {
+                    return true;
+                };
+                let slots = names.iter().map(|it| Slot::Field(kind, *it));
+                self.may_hold(slots.collect(), dictionaries)
+            })
+    }
+
+    /// Whether one of these dictionaries can have what all these properties hold.
+    fn may_hold(&self, slots: Vec<Slot>, dictionaries: Dictionaries) -> bool {
         let held: Vec<Ty> = slots.into_iter().map(|it| self.slot(it)).collect();
         dictionaries.sorts().any(|sorts| {
-            sorts == Sorts::ALL
-                || held.iter().all(|ty| {
-                    let is_nullish = *ty != Ty::default() && sorts_of(*ty) == Sorts::NONE;
-                    is_nullish || !sorts_of(*ty).is_disjoint(sorts)
-                })
+            held.iter().all(|ty| {
+                let is_nullish = *ty != Ty::default() && sorts_of(*ty) == Sorts::NONE;
+                is_nullish || !sorts_of(*ty).is_disjoint(sorts)
+            })
         })
     }
 }
