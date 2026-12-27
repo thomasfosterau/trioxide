@@ -52,8 +52,12 @@ impl<'a> Lowerer<'_, 'a> {
             }
             AstKind::ObjectProperty(it) => it.value.node_id() == node,
             // Untyped arguments are looked at where they are.
-            AstKind::CallExpression(it) => ty != Type::Any && it.callee.node_id() != node,
-            AstKind::NewExpression(it) => it.callee.node_id() != node,
+            // Some functions only borrow what they get. Then the variable still has it, which the
+            // collector has to know wherever the function waits.
+            AstKind::CallExpression(it) => {
+                ty != Type::Any && it.callee.node_id() != node && !self.may_wait(node)
+            }
+            AstKind::NewExpression(it) => it.callee.node_id() != node && !self.may_wait(node),
             AstKind::VariableDeclarator(_) | AstKind::ArrayExpression(_) => true,
             _ => false,
         };
@@ -105,6 +109,18 @@ impl<'a> Lowerer<'_, 'a> {
                     && (other < node && !nodes.ancestor_ids(other).any(|it| it == statement)
                         || self.is_instead(node, other))
         })
+    }
+
+    /// Whether the function that a node is in is async or a generator.
+    fn may_wait(&self, node: NodeId) -> bool {
+        let mut around = self.module.nodes.ancestor_kinds(node);
+        around
+            .find_map(|it| match it {
+                AstKind::Function(it) => Some(it.r#async || it.generator),
+                AstKind::ArrowFunctionExpression(it) => Some(it.r#async),
+                _ => None,
+            })
+            .unwrap_or(true)
     }
 
     /// Whether `other`, which comes after `node`, only runs if that doesn't: it is in the `else` of
