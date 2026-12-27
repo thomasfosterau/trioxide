@@ -114,6 +114,7 @@ use self::{
     units::{Extent, Units},
 };
 pub use self::{kept::is_plain, named_writes::NamedWrites};
+use crate::lower::constants::is_long_table;
 use crate::{
     analysis::{Direct, FunctionPlace, Rest, Type, is_decorated},
     bigints::Width,
@@ -3123,7 +3124,9 @@ impl<'a> Visit<'a> for Literals<'a> {
                 *turn = Some(Turn::Tuple(count));
             }
         }
-        walk::walk_array_expression(self, it);
+        if !is_long_table(it) {
+            walk::walk_array_expression(self, it);
+        }
     }
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
@@ -7349,6 +7352,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::CallExpression(it) => {
                 self.make_promise(it);
                 self.note_frozen(it);
+                self.note_prototype(it);
                 self.note_mocked(it);
                 let outer = self.note_given(it);
                 self.note_list_call(it);

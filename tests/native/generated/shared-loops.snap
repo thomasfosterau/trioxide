@@ -27,7 +27,7 @@ fn brighten_direct(
     width: i64,
     height: i64,
     by: i64,
-) -> js::Completion {
+) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     {
         let mut elements = js::TypedView::<f32>::of(from, js::site!("length"));
@@ -130,7 +130,7 @@ fn brighten_direct(
             }
         }
     }
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn add_direct(counts: &js::Value, indexes: &js::Value) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;

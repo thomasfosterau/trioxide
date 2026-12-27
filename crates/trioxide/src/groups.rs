@@ -70,9 +70,10 @@ pub(crate) fn declare(modules: &[Module]) -> Vec<(usize, String)> {
         }
         let mut edits = Vec::new();
         let mut functions = String::new();
-        for (number, (callee, of)) in found.into_iter().enumerate() {
+        for (number, call) in found.into_iter().enumerate() {
+            let GroupCall { callee, of, .. } = call;
             let name = format!("{of}{MADE}{number}");
-            functions += &function(of, &name, module.source_type.is_typescript());
+            functions += &function(&call, &name, module.source_type.is_typescript());
             edits.push(Edit {
                 span: callee,
                 text: name,
@@ -85,8 +86,23 @@ pub(crate) fn declare(modules: &[Module]) -> Vec<(usize, String)> {
     changed
 }
 
-/// What the specification says that the method does, with types if `is_typed`.
-fn function(of: &str, name: &str, is_typed: bool) -> String {
+/// What the specification says that the method does, with types if `is_typed`. Without them, what it
+/// gets can be anything.
+fn function(call: &GroupCall, name: &str, is_typed: bool) -> String {
+    let of = call.of;
+    // This throws the method's own error.
+    let check = if is_typed || call.has_function {
+        String::new()
+    } else {
+        format!("if (typeof key !== \"function\") {of}.{METHOD}(items, key);\n    ")
+    };
+    // Turns an object into the name of a property once.
+    let to_name = if is_typed || of == "Map" {
+        ""
+    } else {
+        "if (typeof name === \"object\" || typeof name === \"function\") name = Reflect.ownKeys({ [name]: 0 })[0];\n        "
+    };
+    let declared = if to_name.is_empty() { "const" } else { "let" };
     let typed = |text: &'static str| if is_typed { text } else { "" };
     let key = typed(": (item: T, index: number) => K");
     let items = typed(": Iterable<T>");
@@ -111,11 +127,11 @@ fn function(of: &str, name: &str, is_typed: bool) -> String {
     };
     format!(
         "\nfunction {name}{generics}(items{items}, key{key}){result} {{
-    {make}
+    {check}{make}
     let index = 0;
     for (const item of items) {{
-        const name = key(item, index++);
-        const group = {get};
+        {declared} name = key(item, index++);
+        {to_name}const group = {get};
         if (group) group.push(item);
         else {set};
     }}
@@ -124,11 +140,19 @@ fn function(of: &str, name: &str, is_typed: bool) -> String {
     )
 }
 
+/// A call that a function of the program can stand for.
+struct GroupCall {
+    callee: Span,
+    /// The name of the global.
+    of: &'static str,
+    /// Whether what gives the keys is certainly a function.
+    has_function: bool,
+}
+
 /// Finds the calls, and whether the program could have methods of its own there.
 struct Calls<F> {
     is_global: F,
-    /// The callees, with the names of the globals.
-    found: Vec<(Span, &'static str)>,
+    found: Vec<GroupCall>,
     is_patched: bool,
 }
 
@@ -157,7 +181,18 @@ impl<'a, F: Fn(&IdentifierReference<'_>) -> bool> Visit<'a> for Calls<F> {
                 && !member.optional
                 && let Some(of) = self.global(&member.object)
             {
-                self.found.push((member.span, of));
+                let key = it.arguments.last().and_then(Argument::as_expression);
+                self.found.push(GroupCall {
+                    callee: member.span,
+                    of,
+                    has_function: key.is_some_and(|it| {
+                        matches!(
+                            it,
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
+                        )
+                    }),
+                });
                 self.visit_arguments(&it.arguments);
                 return;
             }

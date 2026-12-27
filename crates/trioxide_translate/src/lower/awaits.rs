@@ -654,6 +654,8 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 self.is_around(*symbol, node, &scopes)
             };
+            let made = analysis.late_functions.get(symbol);
+            let is_made = made.is_none_or(|statement| *statement <= node);
             let is_plain = !self.is_slot(*symbol)
                 && !self.borrowed.contains(symbol)
                 && !self.empty.contains(symbol);
@@ -662,7 +664,7 @@ impl<'a> Lowerer<'_, 'a> {
                 || !self.is_hoisted(*symbol)
                 || !matches!(variable.ty, Type::Instance(_) | Type::Mixed(_));
             let can_refer = self.tasks.contains_key(symbol) || can_refer(variable);
-            if is_in_scope && is_plain && is_set && can_refer {
+            if is_in_scope && is_made && is_plain && is_set && can_refer {
                 add(*symbol);
             }
         }

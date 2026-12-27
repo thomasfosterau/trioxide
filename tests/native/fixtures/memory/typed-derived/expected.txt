@@ -4,4 +4,7 @@ catch 500 0
 catch of a settled one 500 0
 another promise 500 0
 another settled one 500 0
+itself 500 0
+itself later 500 0
+chain 500 0
 local 500 0

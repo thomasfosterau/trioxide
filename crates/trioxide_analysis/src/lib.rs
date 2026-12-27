@@ -15,6 +15,7 @@ mod callgraph;
 mod constants;
 mod early;
 mod facts;
+pub mod first_uses;
 mod interp;
 mod link;
 mod numeric;

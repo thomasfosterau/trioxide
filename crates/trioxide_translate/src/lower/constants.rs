@@ -13,6 +13,33 @@ use super::{Lowerer, quote};
 /// How many elements a literal has at least.
 const LONG: usize = 1024;
 
+/// Whether this is such a literal of arrays, like a table. Those have to be ordinary arrays then,
+/// which the parser can make.
+pub fn is_long_table(it: &ArrayExpression<'_>) -> bool {
+    fn is_constant(it: &Expression<'_>) -> bool {
+        match it.without_parentheses() {
+            Expression::NullLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_) => true,
+            Expression::UnaryExpression(it) => {
+                it.operator == UnaryOperator::UnaryNegation
+                    && matches!(it.argument, Expression::NumericLiteral(_))
+            }
+            Expression::ArrayExpression(it) => are_constant(it),
+            _ => false,
+        }
+    }
+    fn are_constant(it: &ArrayExpression<'_>) -> bool {
+        let mut elements = it.elements.iter();
+        elements.all(|it| it.as_expression().is_some_and(is_constant))
+    }
+    let mut elements = it.elements.iter();
+    it.elements.len() >= LONG
+        && elements.any(|it| matches!(it, ArrayExpressionElement::ArrayExpression(_)))
+        && are_constant(it)
+}
+
 impl<'a> Lowerer<'_, 'a> {
     /// A `Vec` of a literal's elements, if it is long and has only constants.
     pub(super) fn constants(&self, it: &ArrayExpression<'a>) -> Option<String> {

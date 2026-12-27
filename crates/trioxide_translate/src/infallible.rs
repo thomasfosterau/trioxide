@@ -21,23 +21,15 @@ use syn::{
 use crate::stack;
 
 /// A function by its number.
-type FunctionId = usize;
+pub type FunctionId = usize;
 
 /// The functions at the top level of the program's modules, by module and name.
-type Functions = FxHashMap<(String, String), FunctionId>;
+pub type Functions = FxHashMap<(String, String), FunctionId>;
 
 /// Has the functions in `files`, which are named after their modules, return their value instead
 /// of a completion if they can't throw.
 pub fn lower(files: &mut [(String, File)]) {
-    let mut functions = Functions::default();
-    for (module, file) in &*files {
-        for item in &file.items {
-            if let Item::Fn(it) = item {
-                let id = functions.len();
-                functions.insert((module.clone(), it.sig.ident.to_string()), id);
-            }
-        }
-    }
+    let functions = functions(files);
     let mut found: Vec<Found> = Vec::new();
     found.resize_with(functions.len(), Found::default);
     let mut kept = FxHashSet::default();
@@ -86,6 +78,20 @@ pub fn lower(files: &mut [(String, File)]) {
             }
         }
     }
+}
+
+/// The functions at the top level of `files`, numbered.
+pub fn functions(files: &[(String, File)]) -> Functions {
+    let mut functions = Functions::default();
+    for (module, file) in files {
+        for item in &file.items {
+            if let Item::Fn(it) = item {
+                let id = functions.len();
+                functions.insert((module.clone(), it.sig.ident.to_string()), id);
+            }
+        }
+    }
+    functions
 }
 
 /// What matters about a function.
@@ -162,7 +168,7 @@ fn plain(found: &[Found], calm: &[bool], kept: &FxHashSet<FunctionId>) -> Vec<bo
 }
 
 /// The function that a path in a module is the name of.
-fn named(path: &Path, module: &str, functions: &Functions) -> Option<FunctionId> {
+pub fn named(path: &Path, module: &str, functions: &Functions) -> Option<FunctionId> {
     let mut segments = path.segments.iter().map(|it| it.ident.to_string());
     let module = match segments.next()?.as_str() {
         "self" => module.to_owned(),
@@ -174,7 +180,7 @@ fn named(path: &Path, module: &str, functions: &Functions) -> Option<FunctionId>
 }
 
 /// The function that an expression calls.
-fn called(it: &Expr, module: &str, functions: &Functions) -> Option<FunctionId> {
+pub fn called(it: &Expr, module: &str, functions: &Functions) -> Option<FunctionId> {
     let Expr::Call(it) = it else { return None };
     let Expr::Path(it) = &*it.func else {
         return None;
@@ -182,12 +188,12 @@ fn called(it: &Expr, module: &str, functions: &Functions) -> Option<FunctionId> 
     named(&it.path, module, functions)
 }
 
-fn is_path(it: &Path, names: &[&str]) -> bool {
+pub fn is_path(it: &Path, names: &[&str]) -> bool {
     it.segments.len() == names.len() && it.segments.iter().zip(names).all(|(a, b)| a.ident == b)
 }
 
 /// Whether an expression calls a function with this path.
-fn calls(it: &Expr, names: &[&str]) -> bool {
+pub fn calls(it: &Expr, names: &[&str]) -> bool {
     matches!(it, Expr::Call(it)
         if matches!(&*it.func, Expr::Path(it) if is_path(&it.path, names)))
 }
@@ -204,7 +210,7 @@ fn is_depth_check(it: &Stmt) -> bool {
     clippy::option_option,
     reason = "not a completion, or one without a type"
 )]
-fn completion(it: &ReturnType) -> Option<Option<&Type>> {
+pub fn completion(it: &ReturnType) -> Option<Option<&Type>> {
     let ReturnType::Type(_, ty) = it else {
         return None;
     };
@@ -379,28 +385,38 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 
     fn visit_macro(&mut self, it: &'ast Macro) {
         self.visit_path(&it.path);
+        for function in in_macro(it, self.module, self.functions) {
+            self.kept.insert(function);
+            self.found.uses.push(function);
+        }
         let tokens = it.tokens.to_string();
-        let tokens: Vec<&str> = tokens
-            .split(|it: char| !it.is_alphanumeric() && it != '_')
-            .filter(|it| !it.is_empty())
-            .collect();
-        for (index, token) in tokens.iter().enumerate() {
-            let next = |offset: usize| tokens.get(index + offset).map(|it| (*it).to_owned());
-            let name = match *token {
-                "self" => next(1).map(|name| (self.module.to_owned(), name)),
-                "crate" => next(1).zip(next(2)),
-                "js" => {
-                    self.found.is_noisy |= next(1).is_none_or(|it| !stack::is_quiet(&it));
-                    None
-                }
-                _ => None,
-            };
-            if let Some(function) = name.and_then(|name| self.functions.get(&name)) {
-                self.kept.insert(*function);
-                self.found.uses.push(*function);
-            }
+        let mut words = words(&tokens);
+        while let Some(word) = words.next() {
+            self.found.is_noisy |=
+                word == "js" && words.clone().next().is_none_or(|it| !stack::is_quiet(it));
         }
     }
+}
+
+/// The names and numbers in the text of a macro's tokens.
+fn words(tokens: &str) -> impl Iterator<Item = &str> + Clone {
+    tokens
+        .split(|it: char| !it.is_alphanumeric() && it != '_')
+        .filter(|it| !it.is_empty())
+}
+
+/// The functions that a macro's tokens name.
+pub fn in_macro(it: &Macro, module: &str, functions: &Functions) -> Vec<FunctionId> {
+    let tokens = it.tokens.to_string();
+    let words: Vec<&str> = words(&tokens).collect();
+    let word = |index: usize| words.get(index).map(|it| (*it).to_owned());
+    let name = |(index, it): (usize, &&str)| match *it {
+        "self" => word(index + 1).map(|name| (module.to_owned(), name)),
+        "crate" => word(index + 1).zip(word(index + 2)),
+        _ => None,
+    };
+    let names = words.iter().enumerate().filter_map(name);
+    names.filter_map(|it| functions.get(&it).copied()).collect()
 }
 
 /// Changes the functions and what calls them.

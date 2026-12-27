@@ -49,6 +49,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_analysis::first_uses;
 use trioxide_types::{BuiltInClass, TypedArrayKind};
 
 use crate::reads::Reads;
@@ -705,6 +706,8 @@ pub struct Analysis {
     /// Where functions have the value of a variable whose binding others share, which are the
     /// frames in and below which nothing changes it.
     pub values: FxHashSet<(FrameId, SymbolId)>,
+    /// The function declarations whose objects only this statement next to them needs first.
+    pub late_functions: FxHashMap<SymbolId, NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -2727,6 +2730,8 @@ struct Draft<'s, 'a> {
     /// The calls of other modules' functions.
     imported_calls: FxHashMap<NodeId, FunctionPlace>,
     variables: FxHashMap<SymbolId, Variable>,
+    /// See [`Analysis::late_functions`].
+    late_functions: FxHashMap<SymbolId, NodeId>,
     /// The uses of variables that calls of functions inside others imply.
     passed: Vec<Reference>,
 }
@@ -2772,6 +2777,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             direct_calls: FxHashMap::default(),
             imported_calls: FxHashMap::default(),
             variables: FxHashMap::default(),
+            late_functions: FxHashMap::default(),
             passed: Vec::new(),
         }
     }
@@ -2991,7 +2997,7 @@ impl<'s, 'a> Draft<'s, 'a> {
         };
 
         // When each function declaration could first run, and other functions of the top level.
-        let first_uses = |is_cyclic: bool| {
+        let first_runs = |is_cyclic: bool| {
             let mut first_use: FxHashMap<SymbolId, u32> = collector
                 .hoisted_in_same_frame
                 .iter()
@@ -3051,8 +3057,8 @@ impl<'s, 'a> Draft<'s, 'a> {
             }
             (first_use, first_run)
         };
-        let (first_use, first_run) = first_uses(is_cyclic);
-        let without_cycle = is_cyclic.then(|| first_uses(false));
+        let (first_use, first_run) = first_runs(is_cyclic);
+        let without_cycle = is_cyclic.then(|| first_runs(false));
 
         let mut variables: FxHashMap<SymbolId, Variable> = scoping
             .symbol_ids()
@@ -3088,6 +3094,15 @@ impl<'s, 'a> Draft<'s, 'a> {
         let functions = self.direct.iter();
         let functions = functions.filter_map(|(id, it)| Some((it.symbol?, collector.frame_of[id])));
         let functions: FxHashMap<SymbolId, FrameId> = functions.collect();
+        let late: FxHashMap<SymbolId, NodeId> = collector
+            .hoisted_in_same_frame
+            .iter()
+            .filter_map(|symbol| {
+                let declaration = scoping.symbol_declaration(*symbol);
+                let statement = first_uses::first_use(scoping, collector.nodes, declaration)?;
+                Some((*symbol, statement))
+            })
+            .collect();
         for reference in references.iter().chain(&self.passed) {
             let Some(variable) = variables.get_mut(&reference.symbol) else {
                 continue;
@@ -3153,7 +3168,10 @@ impl<'s, 'a> Draft<'s, 'a> {
                 u32::MAX
             } else if let Some(&first) = function.hoisted.and_then(|symbol| first_use.get(&symbol))
             {
-                variable.is_early = true;
+                // One that is made late finds what is declared before.
+                let declaration = scoping.symbol_declaration(reference.symbol);
+                let made = function.hoisted.and_then(|it| late.get(&it));
+                variable.is_early |= made.is_none_or(|made| *made <= declaration);
                 first
             } else {
                 variable.is_early |= function.created < variable.declared;
@@ -3218,6 +3236,7 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
 
         self.variables = variables;
+        self.late_functions = late;
     }
 
     /// Has the object of a literal hold variables themselves, and not references to them. Those
@@ -3458,6 +3477,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             function_changes: Arc::default(),
             on_stack: passed::Passed::default(),
             values: FxHashSet::default(),
+            late_functions: self.late_functions,
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {

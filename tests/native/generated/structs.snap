@@ -177,9 +177,8 @@ struct Leaf {
     name: ::std::cell::Cell<js::Tag>,
     weight: ::std::cell::Cell<i64>,
 }
-fn leaf_constructor_direct(this: &js::Small<Leaf>, name: js::Tag) -> js::Value {
+fn leaf_constructor_direct(this: &js::Small<Leaf>, name: js::Tag) {
     (this).name.set(name);
-    js::Value::Undefined
 }
 fn leaf_new_2(argument_0: js::Tag) -> js::Small<Leaf> {
     let this = js::Small::new(Leaf {
@@ -206,9 +205,8 @@ impl js::Cyclic for Tree {
         links.link(&self.right);
     }
 }
-fn tree_constructor_direct(this: &js::Instance<Tree>, key: i64) -> js::Value {
+fn tree_constructor_direct(this: &js::Instance<Tree>, key: i64) {
     (this).key.set(key);
-    js::Value::Undefined
 }
 fn tree_insert_direct(
     this: &js::Instance<Tree>,
@@ -282,9 +280,8 @@ fn tree_new_2(argument_0: i64) -> js::Instance<Tree> {
 struct Listed {
     x: ::std::cell::Cell<i64>,
 }
-fn listed_constructor_direct(this: &js::Instance<Listed>, x: i64) -> js::Value {
+fn listed_constructor_direct(this: &js::Instance<Listed>, x: i64) {
     (this).x.set(x);
-    js::Value::Undefined
 }
 fn listed_new_2(argument_0: i64) -> js::Instance<Listed> {
     let this = js::Instance::new(Listed {
@@ -360,13 +357,12 @@ impl js::Cyclic for Branch {
         links.link(&self.branches);
     }
 }
-fn branch_constructor_direct(this: &js::Instance<Branch>, name: js::Tag) -> js::Value {
+fn branch_constructor_direct(this: &js::Instance<Branch>, name: js::Tag) {
     (this).name.set(name);
-    js::Value::Undefined
 }
-fn branch_grow_direct(this: &js::Instance<Branch>, name: js::Tag) -> js::Completion {
+fn branch_grow_direct(this: &js::Instance<Branch>, name: js::Tag) -> js::Completion<()> {
     this.branches.peek().known_ref().push(js::Nullable::of(self::branch_new_2(name)))?;
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn branch_new_2(argument_0: js::Tag) -> js::Instance<Branch> {
     let this = js::Instance::new(Branch {

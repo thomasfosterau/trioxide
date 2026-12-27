@@ -132,7 +132,7 @@ fn parse_error_constructor_direct(
     this: &js::Instance<ParseError>,
     message: js::Tag,
     line: i64,
-) -> js::Completion {
+) -> js::Completion<()> {
     let _ = {
         this.message
             .set(
@@ -150,7 +150,7 @@ fn parse_error_constructor_direct(
         js::Value::Undefined
     };
     (this).line.set(line);
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn parse_error_init(
     this: &js::Instance<ParseError>,

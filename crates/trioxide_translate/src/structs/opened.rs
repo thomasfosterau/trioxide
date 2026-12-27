@@ -634,6 +634,21 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// Notes a call of `setPrototypeOf` with an object that a literal made. A property that only others of
+    /// its kind have can come from the prototype then.
+    pub(super) fn note_prototype(&mut self, it: &CallExpression<'a>) {
+        if self.is_checking
+            && self.is_global_call(it)
+            && let Expression::StaticMemberExpression(member) = &it.callee
+            && member.property.name == "setPrototypeOf"
+            && let Some(object) = it.arguments.first().and_then(|it| it.as_expression())
+            && let Some(kind) = self.ty(object).class
+            && self.form(kind) == Form::Object
+        {
+            self.drop_class(Some(kind));
+        }
+    }
+
     /// Notes a call like `mock.method(object, 'name')`, which can give an object properties that a
     /// struct can't have.
     pub(super) fn note_mocked(&mut self, it: &CallExpression<'a>) {
@@ -874,6 +889,8 @@ impl<'a> Walker<'_, '_, 'a> {
         for name in &writes.assigned {
             self.note_written(name, Ty::OTHER);
         }
+        // Regular expressions' methods take other objects too, and assign this one.
+        self.note_written("lastIndex", Ty::OTHER);
         for name in &writes.given_objects {
             self.note_write(name, Ty::OTHER, false);
         }

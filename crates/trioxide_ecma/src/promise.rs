@@ -58,6 +58,8 @@ pub(crate) enum Reactions {
     None,
     /// An async function goes on in this async context.
     Await(Waiting, Value),
+    /// Something of the runtime settles, in no async context.
+    Follow(Box<dyn Follow>),
     One(Box<Reaction>),
     #[expect(
         clippy::box_collection,
@@ -78,9 +80,21 @@ impl Reactions {
                     context,
                 },
             ) => Self::Await(waiting, context),
+            (
+                Self::None,
+                Reaction {
+                    capability: None,
+                    handler: Handler::Job(follower),
+                    context: Value::Undefined,
+                },
+            ) => Self::Follow(follower),
             (Self::None, reaction) => Self::One(Box::new(reaction)),
             (Self::Await(waiting, context), reaction) => {
                 let first = Reaction::new(Handler::Await(waiting), context);
+                Self::Many(Box::new(vec![Box::new(first), Box::new(reaction)]))
+            }
+            (Self::Follow(follower), reaction) => {
+                let first = Reaction::new(Handler::Job(follower), Value::Undefined);
                 Self::Many(Box::new(vec![Box::new(first), Box::new(reaction)]))
             }
             (Self::One(first), reaction) => Self::Many(Box::new(vec![first, Box::new(reaction)])),
@@ -96,6 +110,7 @@ impl Reactions {
         match self {
             Self::None => {}
             Self::Await(waiting, context) => enqueue(Job::GoOn(waiting, context, outcome)),
+            Self::Follow(follower) => enqueue_follower(follower, outcome),
             Self::One(reaction) => enqueue_reaction(reaction, outcome),
             Self::Many(all) => {
                 for reaction in *all {
@@ -116,6 +131,10 @@ impl IntoIterator for Reactions {
             Self::None => (None, Vec::new()),
             Self::Await(waiting, context) => {
                 let reaction = Reaction::new(Handler::Await(waiting), context);
+                (Some(Box::new(reaction)), Vec::new())
+            }
+            Self::Follow(follower) => {
+                let reaction = Reaction::new(Handler::Job(follower), Value::Undefined);
                 (Some(Box::new(reaction)), Vec::new())
             }
             Self::One(reaction) => (Some(reaction), Vec::new()),
@@ -246,6 +265,12 @@ pub(crate) trait Follow: Trace {
     fn settle(self: Box<Self>, outcome: Completion);
 }
 
+impl std::fmt::Debug for dyn Follow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Follow").finish_non_exhaustive()
+    }
+}
+
 /// What a library does with an outcome.
 pub(crate) trait Continue: Trace {
     fn go_on(self: Box<Self>, outcome: Completion);
@@ -371,6 +396,7 @@ impl Trace for Reactions {
                 waiting.trace(tracer);
                 context.trace(tracer);
             }
+            Self::Follow(follower) => follower.trace(tracer),
             Self::One(reaction) => reaction.trace(tracer),
             Self::Many(all) => all.trace(tracer),
         }
@@ -412,6 +438,8 @@ enum Job {
     Reaction(Box<Reaction>, Completion),
     /// The same for an `await`, with the async context to go on in.
     GoOn(Waiting, Value, Completion),
+    /// The same for something of the runtime, in no async context.
+    Follow(Box<dyn Follow>, Completion),
     Other(Box<dyn FnOnce()>),
 }
 
@@ -432,6 +460,11 @@ fn enqueue(job: Job) {
     JOBS.with_borrow_mut(|jobs| jobs.push_back(job));
 }
 
+/// Has `follower` settle in a job, in no async context.
+pub(crate) fn enqueue_follower(follower: Box<dyn Follow>, outcome: Completion) {
+    enqueue(Job::Follow(follower, outcome));
+}
+
 /// Runs jobs until there are none.
 pub(crate) fn run_jobs() {
     while let Some(job) = JOBS.with_borrow_mut(VecDeque::pop_front) {
@@ -442,6 +475,9 @@ pub(crate) fn run_jobs() {
             }
             Job::GoOn(waiting, context, outcome) => {
                 run_in(context, || waiting.go_on_in_job(outcome));
+            }
+            Job::Follow(follower, outcome) => {
+                run_in(Value::Undefined, || follower.settle(outcome));
             }
             Job::Other(job) => job(),
         }

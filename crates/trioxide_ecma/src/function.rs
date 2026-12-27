@@ -684,6 +684,10 @@ pub(crate) fn too_deep() -> Throw {
 #[cfg(feature = "callers")]
 use crate::callers::Activation;
 
+/// What the `arguments` and the `caller` of functions are in programs where calls change them. V8 says
+/// that they aren't configurable, but the value of such a property can't change (ECMA-262 §6.1.7.3).
+pub(crate) const CHANGING: Attributes = Attributes::CONFIGURABLE;
+
 /// The `name` of a function that is under `key`.
 fn initial_name(key: &PropertyKey) -> JsString {
     match key {
@@ -777,9 +781,14 @@ impl Function {
         match self.kind() {
             Some(kind @ (FunctionKind::Normal | FunctionKind::Sloppy)) => {
                 if kind == FunctionKind::Sloppy {
-                    // As in V8, though what they are during a call isn't known here.
-                    define(key!("arguments"), Value::Null, Attributes::NONE);
-                    define(key!("caller"), Value::Null, Attributes::NONE);
+                    // As in V8, though what they are during a call isn't known without the feature.
+                    let attributes = if cfg!(feature = "callers") {
+                        CHANGING
+                    } else {
+                        Attributes::NONE
+                    };
+                    define(key!("arguments"), Value::Null, attributes);
+                    define(key!("caller"), Value::Null, attributes);
                 }
                 let prototype = Object::new();
                 prototype.define(key!("constructor"), object.into(), Attributes::HIDDEN);
