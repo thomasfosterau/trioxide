@@ -47,6 +47,8 @@ struct Function {
         ::std::option::Option<&js::Coroutine>,
     ) -> js::Completion<js::CalledAs<js::Instance<List>>>,
 }
+type Promise = js::Promised<f64>;
+type Promise_2 = js::Promised<js::Instance<List>>;
 struct List {
     elements: js::Elements<js::OptionalNumber>,
 }
@@ -254,20 +256,19 @@ async fn delayed_direct(
                         js::keeping(
                                 &coroutine,
                                 coroutine
-                                    .async_yield_value({
-                                        let awaited = js::call_method(
-                                            &js::global_at(js::site!("Promise"))?,
-                                            js::site!("resolve"),
-                                            &[js::Value::number(value.number() * 2.0)],
-                                            &"Promise.resolve",
-                                        )?;
-                                        js::keeping(
-                                                &coroutine,
-                                                coroutine.await_value(awaited),
-                                                js::variables![iterator, values],
-                                            )
-                                            .await?
-                                    }),
+                                    .async_yield_value(
+                                        js::Value::number({
+                                            let task = js::Task::of_promise(
+                                                js::Task::settled(value.number() * 2.0).promise(),
+                                            );
+                                            js::keeping(
+                                                    &coroutine,
+                                                    coroutine.task(&task),
+                                                    js::variables![task, iterator, values],
+                                                )
+                                                .await?
+                                        }),
+                                    ),
                                 js::variables![iterator, values],
                             )
                             .await?;

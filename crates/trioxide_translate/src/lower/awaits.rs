@@ -275,7 +275,7 @@ impl<'a> Lowerer<'_, 'a> {
         let structs = &self.module.analysis.structs.all;
         for (index, it) in structs.iter().enumerate() {
             if it.module == self.place && it.form == Form::Promise {
-                let id = StructId(index);
+                let id = it.id(index);
                 let ty = self.representation(self.promised_type(id));
                 let _ = writeln!(
                     out,

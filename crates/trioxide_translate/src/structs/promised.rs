@@ -219,6 +219,7 @@ impl<'a> Walker<'_, '_, 'a> {
                     list.and_then(|it| self.awaited_promise(self.slot(Slot::Element(it))));
                 let element = element.unwrap_or(Ty::OTHER);
                 self.walk(given);
+                self.listed.extend(list);
                 if let Some(made) = self.made(it.node_id.get()) {
                     self.join(Slot::Element(made), element);
                     let made = self.kind(made);
