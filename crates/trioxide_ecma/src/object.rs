@@ -2161,10 +2161,7 @@ impl Object {
             Found::Size(size) => return Some(Ok(size.into())),
             Found::Getter(getter) => getter.clone(),
         };
-        Some(match getter {
-            Value::Undefined => Ok(Value::Undefined),
-            getter => crate::call(&getter, receiver, &[]),
-        })
+        Some(Self::call_getter(getter, receiver))
     }
 
     /// The value of a data property where it is stored, or `undefined` if there is none. `None`
@@ -2177,7 +2174,62 @@ impl Object {
         if let Some(value) = self.peek_own(site) {
             return Some(value);
         }
-        self.peek_further(site)
+        self.peek_elsewhere(site)
+    }
+
+    #[inline(never)]
+    fn peek_elsewhere(&self, site: &Site) -> Option<&Value> {
+        match self.known_plain(site) {
+            Some(Slot::Data(value)) => Some(value),
+            Some(Slot::Accessor(_)) => None,
+            None => self.peek_further(site),
+        }
+    }
+
+    /// The rest of `[[Get]]` for what `site` found before in objects without anything special under
+    /// its key, which is what most reads that miss the first path are.
+    #[expect(
+        clippy::inline_always,
+        reason = "it is all that its caller does, most often"
+    )]
+    #[inline(always)]
+    pub(crate) fn get_known(&self, site: &Site, receiver: &Value) -> Option<Completion> {
+        match self.known_plain(site)? {
+            Slot::Data(value) => Some(Ok(value.clone())),
+            // Typed arrays give these without a call.
+            Slot::Accessor(_) if site.is_length || site.is_byte_length => None,
+            Slot::Accessor(accessor) => Some(Self::call_getter(accessor.0.clone(), receiver)),
+        }
+    }
+
+    #[inline(never)]
+    fn call_getter(getter: Value, receiver: &Value) -> Completion {
+        match getter {
+            Value::Undefined => Ok(Value::Undefined),
+            getter => crate::call(&getter, receiver, &[]),
+        }
+    }
+
+    /// The property that `site` found before, if that still holds and nothing is special.
+    #[expect(clippy::inline_always, reason = "as for `get_known`")]
+    #[inline(always)]
+    fn known_plain(&self, site: &Site) -> Option<&Slot> {
+        if self.0.header.special.get().0 & site.special.0 != 0 {
+            return None;
+        }
+        // SAFETY: as in `known_value`.
+        let properties = unsafe { self.properties() };
+        match site.known(properties.layout(), || self.chain())? {
+            Known::Own(position) => properties.slot_at(position),
+            Known::Inherited(holder, position) => {
+                // SAFETY: the chain is as it was, so it still holds the object.
+                let holder = unsafe { &*holder };
+                // SAFETY: as in `known_value`.
+                let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+                properties.slot_at(position)
+            }
+            Known::Missing => Some(&Slot::Data(Value::Undefined)),
+        }
     }
 
     #[inline(never)]
@@ -2565,6 +2617,38 @@ impl Object {
         value: Value,
         receiver: &Value,
     ) -> Result<Completion<()>, Value> {
+        if matches!(self.slots(), Slots::Ordinary)
+            // SAFETY: as in `known_value`.
+            && let Some(position) = site.first_writable(unsafe { self.properties() }.layout())
+        {
+            return self.replace_own(position, value);
+        }
+        self.set_further(site, value, receiver)
+    }
+
+    /// Replaces the value of the object's own data property at this position, which can be
+    /// assigned.
+    #[inline]
+    fn replace_own(&self, position: usize, value: Value) -> Result<Completion<()>, Value> {
+        self.will_hold(&value);
+        let mut properties = self.0.properties.borrow_mut();
+        let Some(own) = properties.value_at_mut(position) else {
+            return Err(value);
+        };
+        let old = std::mem::replace(own, value);
+        // Freeing the old value can run into this object again.
+        drop(properties);
+        drop(old);
+        Ok(Ok(()))
+    }
+
+    #[inline(never)]
+    fn set_further(
+        &self,
+        site: &Site,
+        value: Value,
+        receiver: &Value,
+    ) -> Result<Completion<()>, Value> {
         if !self.is_plain(site) {
             if let Some((instance, field, true)) = self.field_at(site) {
                 return Ok(instance.write(field, value));
@@ -2592,18 +2676,7 @@ impl Object {
             Place::Own {
                 position,
                 is_writable: true,
-            } => {
-                self.will_hold(&value);
-                let mut properties = self.0.properties.borrow_mut();
-                let Some(own) = properties.value_at_mut(position) else {
-                    return Err(value);
-                };
-                let old = std::mem::replace(own, value);
-                // Freeing the old value can run into this object again.
-                drop(properties);
-                drop(old);
-                Ok(Ok(()))
-            }
+            } => self.replace_own(position, value),
             Place::Added { shape, .. } if self.0.is_extensible() => {
                 self.will_hold(&value);
                 self.will_matter();
