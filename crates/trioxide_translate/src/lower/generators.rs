@@ -86,7 +86,7 @@ impl Generators {
                 if !is_patched && can_run(module, *id) {
                     all.able.insert((place, *id));
                 }
-                if direct.needs_object {
+                if direct.needs_object || has_faced_method(module, *id) {
                     all.suspending.insert((place, *id));
                 }
             }
@@ -318,6 +318,15 @@ impl Way {
                 {
                     Self::Suspending
                 }
+                // Arguments can't be instances, which some yield.
+                AstKind::SpreadElement(_)
+                    if matches!(
+                        nodes.parent_kind(parent),
+                        AstKind::CallExpression(_) | AstKind::NewExpression(_)
+                    ) =>
+                {
+                    Self::Unknown
+                }
                 AstKind::SpreadElement(it) if !is_implied || is_instance(module, &it.argument) => {
                     Self::All
                 }
@@ -325,6 +334,15 @@ impl Way {
             };
         }
     }
+}
+
+/// Whether a function is a method that objects for untyped code have too.
+fn has_faced_method(module: &Module<'_>, function: NodeId) -> bool {
+    let method = module.nodes.parent_id(function);
+    let class = module.nodes.ancestor_ids(method).nth(1);
+    let structs = &module.analysis.structs;
+    let class = class.and_then(|it| structs.by_class.get(&it));
+    class.is_some_and(|(id, _)| structs.all[id.0].is_opened)
 }
 
 /// Whether `it` is an instance for sure.

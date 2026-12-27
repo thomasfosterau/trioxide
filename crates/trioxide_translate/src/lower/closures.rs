@@ -34,6 +34,11 @@ pub(super) struct Held {
     pub is_copied: bool,
 }
 
+/// A Rust literal for how many arguments a call passes.
+fn f64_literal(count: usize) -> String {
+    format!("{count}_f64")
+}
+
 impl<'a> Lowerer<'_, 'a> {
     /// Declares the structs for functions.
     pub(super) fn function_structs(&self) -> String {
@@ -172,6 +177,9 @@ impl<'a> Lowerer<'_, 'a> {
                 ),
             };
         }
+        if self.structure(id).0.counts_arguments {
+            passed.push_str(", call.argument_count()");
+        }
         let caller = if self.gives_called(id) { ", None" } else { "" };
         let call = format!("(this.code)(&this.captures{passed}{caller})?");
         let result = self.seen_from(id, call).handed().owned();
@@ -217,11 +225,17 @@ impl<'a> Lowerer<'_, 'a> {
             value.handed().owned()
         });
         let arguments: Vec<String> = arguments.collect();
-        let call = |source: &str| {
-            let call = format!(
-                "js::call_function(value, &[{}], {source})?",
-                arguments.join(", ")
+        let mut arguments = format!("&[{}]", arguments.join(", "));
+        let count = fields.len() - parameter_field(0);
+        if structure.counts_arguments && count > 0 {
+            let _ = write!(
+                arguments,
+                "[..(it_{} as usize).min({count})]",
+                first + count
             );
+        }
+        let call = |source: &str| {
+            let call = format!("js::call_function(value, {arguments}, {source})?");
             Ex::value(call).represented_as(fields[0].ty)
         };
         // What another function returns can be any value.
@@ -311,6 +325,9 @@ impl<'a> Lowerer<'_, 'a> {
             .into_iter()
             .chain(fields[parameter_field(0)..].iter().map(|field| field.ty));
         let mut types: Vec<String> = types.map(|ty| self.passed_type(ty)).collect();
+        if self.structure(of).0.counts_arguments {
+            types.push("f64".to_owned());
+        }
         if !self.gives_called(of) {
             return (types, self.representation(fields[0].ty));
         }
@@ -543,6 +560,7 @@ impl<'a> Lowerer<'_, 'a> {
         let function = analysis.direct.get(&id)?;
         let (structure, names) = self.structure(ty.of);
         let settles = structure.settles;
+        let counts_arguments = structure.counts_arguments;
         let called = structure.called;
         let called = called.map(|it| (it, names.new.clone(), public(structure)));
         let (is_cyclic, is_opened) = (structure.is_cyclic, structure.is_opened);
@@ -576,6 +594,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_passed: is_on_stack || matches!(called, Some((Passed::Instance, ..))),
             returns: fields[0],
             receiver: receiver.filter(|_| uses_this),
+            is_counted: function.counts_arguments,
             ..Body::PLAIN
         };
         let mut signature = Vec::new();
@@ -646,6 +665,11 @@ impl<'a> Lowerer<'_, 'a> {
             out.push_str(&this.code(None, None, code));
             out
         });
+        if counts_arguments {
+            let is_read = function.counts_arguments && !is_uncalled;
+            let name = if is_read { "argument_count" } else { "_" };
+            signature.push(format!("{name}: f64"));
+        }
         if is_of_async {
             signature.push(format!("caller: {CALLER}"));
         }
@@ -877,6 +901,7 @@ impl<'a> Lowerer<'_, 'a> {
         let source = quote(&self.describe(&it.callee));
         let (structure, names) = self.structure(ty.of);
         let method = structure.called;
+        let counts_arguments = structure.counts_arguments;
         let method = method.map(|it| (it, self.item(structure.module, &names.new)));
 
         let mut code = String::from("{ ");
@@ -917,6 +942,7 @@ impl<'a> Lowerer<'_, 'a> {
             let argument = operands.get(index).unwrap_or(&undefined);
             passed.push(passed_as(argument, *parameter));
         }
+        let count = counts_arguments.then(|| f64_literal(arguments.len()));
         let extra = operands.get(parameters.len()..).unwrap_or_default();
         let extra = extra.iter().filter(|it| !it.is_pure);
         let extra: Vec<String> = extra
@@ -925,6 +951,7 @@ impl<'a> Lowerer<'_, 'a> {
         let is_plain = extra.is_empty() && !(is_nullable && operands.iter().any(|it| !it.is_pure));
         let called = |function: &str, passed: &[String]| {
             let caller = Some(caller.to_owned()).filter(|it| !it.is_empty());
+            let caller: Vec<String> = count.iter().cloned().chain(caller).collect();
             if is_closure {
                 let passed = passed.iter().chain(&caller).map(String::as_str);
                 return format!("{function}({})?", passed.collect::<Vec<_>>().join(", "));
@@ -1019,6 +1046,10 @@ impl<'a> Lowerer<'_, 'a> {
                 if is_whole { whole } else { &undefined },
                 *parameter,
             ));
+        }
+        if self.structure(ty.of).0.counts_arguments {
+            let count = given.len() + usize::from(results != Results::Number);
+            passed.push(f64_literal(count));
         }
         if self.gives_called(ty.of) {
             passed.push("None".to_owned());
