@@ -338,7 +338,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let object = self.expression(&it.right).by_ref();
                 Ex::boolean(format!("js::private_in({name}, {object})?")).simple()
             }
-            Expression::CallExpression(it) => self.call(it),
+            Expression::CallExpression(it) => match self.late_call(it) {
+                Some(result) => result,
+                None => self.call(it),
+            },
             Expression::NewExpression(it) => self.new_expression(it),
             Expression::ChainExpression(it) => match self.type_of(expression) {
                 ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::UNDEFINED"),

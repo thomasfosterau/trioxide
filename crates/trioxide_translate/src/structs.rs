@@ -79,7 +79,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_types::Written;
 
 pub use self::{
-    awaiting::{Maker, MappedAll, awaited_all, held},
+    awaiting::{Maker, MappedAll, all_of, awaited_all, awaited_call, held},
     claims::{Claim, Uses},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, from_entries, is_bare_object, match_call,
@@ -1163,6 +1163,8 @@ pub struct ModuleContext<'c, 'a> {
     pub imported_calls: &'c FxHashMap<NodeId, FunctionPlace>,
     /// Each `await Promise.all([…])`, and the calls in the literals of those.
     pub together: &'c FxHashSet<NodeId>,
+    /// See [`Analysis::late`](crate::analysis::Analysis::late).
+    pub late: &'c FxHashSet<NodeId>,
     pub nodes: &'c AstNodes<'a>,
     /// See [`held`].
     pub held: &'c FxHashMap<SymbolId, NodeId>,
@@ -6343,6 +6345,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn ty_of_call(&self, it: &CallExpression<'a>) -> Ty {
+        let made = self.late_all(it).map(|it| it.node_id.get());
+        if let Some(node) = made.or_else(|| Some(self.late_mapped_all(it)?.node_id.get())) {
+            return self.made(node).map_or(Ty::MADE, Ty::instance);
+        }
         if self.async_result(it).is_some() {
             return self.joined_result(it).unwrap_or(Ty::OTHER);
         }
@@ -6617,6 +6623,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             // Its parts are done then.
             Expression::CallExpression(it) if self.walk_assign(it) => {}
+            Expression::CallExpression(it) if let Some(all) = self.late_all(it) => {
+                self.walk_awaited_all(all);
+            }
+            Expression::CallExpression(it) if self.late_mapped_all(it).is_some() => {
+                self.walk_mapped_all(it.node_id.get(), it);
+            }
             Expression::CallExpression(it) if let Some(result) = self.joined_result(it) => {
                 self.walk_awaited(it, result);
             }
@@ -6638,8 +6650,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::AwaitExpression(it) if let Some(all) = self.awaited_all(it) => {
                 self.walk_awaited_all(all);
             }
-            Expression::AwaitExpression(it) if self.mapped_all(it).is_some() => {
-                self.walk_mapped_all(it);
+            Expression::AwaitExpression(it)
+                if self.mapped_all(it).is_some()
+                    && let Some(call) = awaited_call(it) =>
+            {
+                self.walk_mapped_all(it.node_id.get(), call);
             }
             // Going through the call did all there is.
             Expression::AwaitExpression(it) if self.held_result(&it.argument).is_some() => {}

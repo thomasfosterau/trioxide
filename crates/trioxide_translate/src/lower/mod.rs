@@ -895,6 +895,8 @@ struct Body {
     passes_on: bool,
     /// What the caller does with it.
     results: crate::structs::Results,
+    /// Whether it returns a promise as a `js::Task`.
+    gives_task: bool,
     /// Whether it adds what it returns to `joined_text`, a `js::JoinedText`.
     is_joined: bool,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
@@ -926,6 +928,7 @@ impl Body {
         is_started: false,
         passes_on: false,
         results: crate::structs::Results::Value,
+        gives_task: false,
         is_joined: false,
         receiver: None,
         makes: None,
