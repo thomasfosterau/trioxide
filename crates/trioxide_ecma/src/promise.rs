@@ -17,7 +17,7 @@ use crate::{
         get_prototype_from_constructor,
     },
     get_v_at, heap, hooks,
-    instance::Instance,
+    instance::{Cyclic, Instance},
     invoke, key,
     realm::intrinsics,
     site,
@@ -231,6 +231,8 @@ pub(crate) enum Handler {
     Element(Instance<All>, usize),
     /// The runtime continues with the outcome.
     Native(Box<dyn FnOnce(Completion)>),
+    /// A library does, with an instance of its own.
+    Library(Box<dyn Continue>),
     /// The object of a promise that had none settles right away, without a job.
     Object(Box<dyn Follow>),
     /// Another promise of `%Promise%` was resolved to this one, and settles in the same way.
@@ -240,6 +242,84 @@ pub(crate) enum Handler {
 /// An object that settles together with a promise which has none.
 pub(crate) trait Follow: Trace {
     fn settle(self: Box<Self>, outcome: Completion);
+}
+
+/// What a library does with an outcome.
+pub(crate) trait Continue: Trace {
+    fn go_on(self: Box<Self>, outcome: Completion);
+}
+
+/// The code of a library, with what it needs.
+struct Step<T: Cyclic> {
+    instance: Instance<T>,
+    value: Value,
+    code: StepCode<T>,
+}
+
+/// What a library does with an instance, a value and the outcome of a promise.
+pub type StepCode<T> = fn(&Instance<T>, Value, Completion);
+
+impl<T: Cyclic> Trace for Step<T> {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.instance(&self.instance);
+        self.value.trace(tracer);
+    }
+}
+
+impl<T: Cyclic> Continue for Step<T> {
+    fn go_on(self: Box<Self>, outcome: Completion) {
+        (self.code)(&self.instance, self.value, outcome);
+    }
+}
+
+/// Runs `code` in a job once a promise of `%Promise%` settles, as `then` does with functions, but
+/// without any. The collector sees `instance` and `value` meanwhile.
+///
+/// # Panics
+///
+/// If `promise` isn't a promise.
+pub fn when_settled<T: Cyclic>(
+    promise: &Value,
+    instance: &Instance<T>,
+    value: Value,
+    code: StepCode<T>,
+) {
+    let step = Box::new(Step {
+        instance: instance.clone(),
+        value,
+        code,
+    });
+    match promise {
+        Value::Object(object) if is_promise(promise) => {
+            then_handle(object, Handler::Library(step));
+        }
+        _ => panic!("only promises settle"),
+    }
+}
+
+/// `Promise.resolve(value)`, for the promise that an `await` of the value waits for.
+///
+/// # Errors
+///
+/// What reading the `constructor` of a promise throws.
+pub fn promise_of(value: &Value) -> Completion {
+    promise_resolve(&intrinsics().promise(), value)
+}
+
+/// The same as [`when_settled`] for something that has settled already, whose promise nothing else
+/// needs.
+pub fn when_done<T: Cyclic>(
+    outcome: Completion,
+    instance: &Instance<T>,
+    value: Value,
+    code: StepCode<T>,
+) {
+    let step = Box::new(Step {
+        instance: instance.clone(),
+        value,
+        code,
+    });
+    enqueue_handler(Handler::Library(step), outcome);
 }
 
 /// A function that a job calls.
@@ -319,6 +399,7 @@ impl Trace for Reaction {
             Handler::Await(waiting) => waiting.trace(tracer),
             Handler::Element(all, _) => tracer.instance(all),
             Handler::Object(object) => object.trace(tracer),
+            Handler::Library(step) => step.trace(tracer),
             Handler::Native(_) => {}
         }
     }
@@ -732,6 +813,7 @@ impl Handler {
                 }
             }
             Self::Native(handler) => handler(outcome),
+            Self::Library(step) => step.go_on(outcome),
             Self::Object(object) => object.settle(outcome),
             Self::Adopt(promise) => match outcome {
                 Ok(value) => resolve_promise(&promise, value),

@@ -88,7 +88,7 @@ impl Wait {
 }
 
 /// Runs `body` for each value of an iterable, as `for await` does.
-pub(super) async fn each(
+pub(crate) async fn each(
     coroutine: &Coroutine,
     iterable: &Value,
     mut body: impl AsyncFnMut(Value) -> StatementCompletion,
@@ -252,7 +252,7 @@ impl Source {
 }
 
 /// Runs an async part of a stream whose promise nothing gets.
-pub(super) fn run<F>(body: impl FnOnce(Coroutine) -> F) -> Completion<()>
+pub(crate) fn run<F>(body: impl FnOnce(Coroutine) -> F) -> Completion<()>
 where
     F: Future<Output = StatementCompletion<Value>> + 'static,
 {
@@ -272,7 +272,7 @@ fn new_readable(options: js::Object) -> Completion {
 }
 
 /// A stream of what `iterable` has.
-pub(super) fn from(iterable: &Value, options: &Value) -> Completion {
+pub(crate) fn from(iterable: &Value, options: &Value) -> Completion {
     if matches!(iterable, Value::String(_)) || buffer::is_buffer(iterable)? {
         let own = with_object_mode(options)?;
         let read = js::function_create(

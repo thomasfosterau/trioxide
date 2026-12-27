@@ -1,8 +1,8 @@
 //! `Object` (ECMA-262 §20.1).
 
 use crate::{
-    Attributes, Call, Completion, JsString, Object, PropertyDescriptor, PropertyKey, PropertyValue,
-    StringBuilder, Value,
+    Attributes, Call, Completion, JsString, Object, OptionalString, PropertyDescriptor,
+    PropertyKey, PropertyValue, StringBuilder, Value,
     array::create_array_from_literal,
     builtins::Slots,
     call, create_array_from_list, create_data_property_or_throw, define_property_or_throw, error,
@@ -362,10 +362,15 @@ pub(super) fn own_enumerable(
     value: &Value,
     entry: impl Fn(&PropertyKey, Value) -> Value,
 ) -> Completion {
+    let entries = own_entries(value)?.into_iter();
+    let entries = entries.map(|(key, value)| entry(&key, value));
+    Ok(create_array_from_list(entries).into())
+}
+
+fn own_entries(value: &Value) -> Completion<Vec<(PropertyKey, Value)>> {
     let object = object_for(value)?;
     if let Some(entries) = object.plain_entries() {
-        let entries = entries.into_iter().map(|(key, value)| entry(&key, value));
-        return Ok(create_array_from_list(entries).into());
+        return Ok(entries);
     }
     let mut entries = Vec::new();
     for key in object.own_property_keys()? {
@@ -375,10 +380,26 @@ pub(super) fn own_enumerable(
                 .is_some_and(|property| property.attributes.enumerable)
         {
             let value = object.get(&key, &(&*object).into())?;
-            entries.push(entry(&key, value));
+            entries.push((key, value));
         }
     }
-    Ok(create_array_from_list(entries).into())
+    Ok(entries)
+}
+
+/// The keys and values in the arrays that `Object.entries` gives.
+pub fn object_pairs(value: &Value) -> Completion<impl Iterator<Item = (JsString, Value)>> {
+    let text = |key: PropertyKey| crate::into_string(key.into_value());
+    let entries = own_entries(value)?.into_iter();
+    Ok(entries.map(move |(key, value)| (text(key), value)))
+}
+
+/// `Object.fromEntries` of arrays with these keys and values.
+pub fn object_from_pairs(pairs: impl IntoIterator<Item = (OptionalString, Value)>) -> Completion {
+    let object = Object::new();
+    for (key, value) in pairs {
+        create_data_property_or_throw(&object, &(&key.or_undefined()).into(), value)?;
+    }
+    Ok(object.into())
 }
 
 pub(super) fn own_keys(value: &Value, symbols: bool) -> Completion {

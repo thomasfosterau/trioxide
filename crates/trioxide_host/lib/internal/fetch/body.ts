@@ -4,9 +4,9 @@ import { Blob, blobOf } from 'internal/blob';
 import { FormData, isFormData, parseMultipart, toMultipart } from 'internal/fetch/formdata';
 import { serializeType, typeOf } from 'internal/fetch/mime';
 import { failure, toDOMString, toUSVString } from 'internal/fetch/webidl';
-import { close, enqueue, respondToClose } from 'internal/streams/bytes';
-import { ReadableRecord } from 'internal/streams/common';
-import { ReadableStream, createReadableBytes, readableOf } from 'internal/streams/readable';
+import {
+  ReadableStream, closeBytes, createReadableBytes, enqueue, isDisturbed, isLocked, isReadableStream, isStillReadable,
+} from 'internal/streams/readable';
 
 const encode = (text) => new TextEncoder().encode(text);
 
@@ -22,7 +22,7 @@ export class Body {
 /** Web IDL's `BodyInit`. */
 export function toBodyInit(value, prefix, argument) {
   if (typeof value === 'string') return toUSVString(value);
-  if (readableOf(value) !== undefined || value?.[Symbol.asyncIterator] || blobOf(value) !== undefined) return value;
+  if (isReadableStream(value) || value?.[Symbol.asyncIterator] || blobOf(value) !== undefined) return value;
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
     const buffer = ArrayBuffer.isView(value) ? value.buffer : value;
     if (buffer instanceof SharedArrayBuffer) throw failure('ArrayBuffer', 'SharedArrayBuffer is not allowed.');
@@ -35,7 +35,7 @@ export function toBodyInit(value, prefix, argument) {
 
 /** `{ body, type }`: "extract" a body. `isReadOnce` says that nothing needs the source of bytes after the stream. */
 export function extractBody(object, isKeptAlive = false, isReadOnce = false) {
-  if (readableOf(object) !== undefined) {
+  if (isReadableStream(object)) {
     if (isKeptAlive) throw new TypeError('keepalive');
     checkUnused(object);
     return { body: new Body(object), type: null };
@@ -61,8 +61,7 @@ export function extractBody(object, isKeptAlive = false, isReadOnce = false) {
 }
 
 function checkUnused(object) {
-  const stream: ReadableRecord = readableOf(object);
-  if (stream.isDisturbed || stream.reader !== undefined) {
+  if (isDisturbed(object) || isLocked(object)) {
     throw new TypeError('Response body object should not be disturbed or locked');
   }
 }
@@ -71,23 +70,20 @@ function fromBytes(source, type, isReadOnce = false) {
   const bytes = typeof source === 'string' ? encode(source) : source;
   const length = bytes.byteLength;
   const stream = createReadableBytes(async () => {
-    const { controller } = stream;
-    if (length > 0) enqueue(controller, isReadOnce || typeof source === 'string' ? bytes : bytes.slice());
+    if (length > 0) enqueue(stream, isReadOnce || typeof source === 'string' ? bytes : bytes.slice());
     queueMicrotask(() => endOf(stream));
-  });
-  return { body: new Body(stream.object, source, length), type };
+  }, async () => {});
+  return { body: new Body(stream, source, length), type };
 }
 
 /** Closes a stream, unless it was cancelled before. */
-function endOf(stream: ReadableRecord) {
-  if (stream.state !== 'readable') return;
+function endOf(stream) {
+  if (!isStillReadable(stream)) return;
   try {
-    close(stream.controller);
+    closeBytes(stream);
   } catch {
     // A buffer that is only partly filled, which failed the stream.
-    return;
   }
-  respondToClose(stream.controller);
 }
 
 async function* readParts(parts) {
@@ -132,14 +128,12 @@ export function cloneBody(body: Body) {
 /** Whether something has read from a body. */
 export function isRead(body: Body | null) {
   if (body === null) return false;
-  const stream: ReadableRecord = readableOf(body.stream);
-  return stream.isDisturbed;
+  return isDisturbed(body.stream);
 }
 
 export function isUnusable(body: Body | null) {
   if (body === null) return false;
-  const stream: ReadableRecord = readableOf(body.stream);
-  return stream.reader !== undefined || stream.isDisturbed;
+  return isLocked(body.stream) || isDisturbed(body.stream);
 }
 
 /** The members that Request and Response share. `stateOf` returns an object's `body` and

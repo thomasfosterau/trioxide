@@ -2873,6 +2873,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_pure: true,
             boxed: None,
             integer: None,
+            word: None,
             tag: None,
             path: None,
             is_spread: false,

@@ -22,6 +22,9 @@ use crate::globals::Pattern;
 /// The names of the elements of a tuple, which has no more than these.
 pub const INDEXES: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
 
+/// The code finds the properties of dictionaries that start with no more than these by their place.
+const MAX_PLACES: usize = 32;
+
 /// What else a literal can be taken for than the kind it starts as.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Turn {
@@ -307,6 +310,24 @@ impl Literals<'_> {
 }
 
 impl<'a> Walker<'_, '_, 'a> {
+    /// See [`Struct::first_names`](super::Struct::first_names).
+    pub(super) fn first_names(&self, kind: usize) -> Vec<String> {
+        if self.form(kind) != Form::Record || !self.is_text(Slot::Key(kind)) {
+            return Vec::new();
+        }
+        let own = self
+            .first_names
+            .iter()
+            .filter(|(of, _)| self.kind(*of) == kind);
+        let longest = own.map(|(_, names)| names).max_by_key(|names| names.len());
+        let names = longest.filter(|names| (2..=MAX_PLACES).contains(&names.len()));
+        names
+            .into_iter()
+            .flatten()
+            .map(|name| (*name).to_owned())
+            .collect()
+    }
+
     /// Has the literals of a kind be of the other one that they can be, and returns whether they
     /// can.
     pub(super) fn turn(&mut self, kind: usize) -> bool {
@@ -595,6 +616,42 @@ impl<'a> Walker<'_, '_, 'a> {
         self.made(it.node_id.get()).filter(|_| is_known)
     }
 
+    /// The list that `Object.entries(object)` makes for something that is no dictionary, and the kind
+    /// of its elements.
+    pub(super) fn entries_list(&self, it: &CallExpression<'a>) -> Option<(usize, usize)> {
+        let (object, items) = object_items(it)?;
+        let is_known = matches!(items, Items::Entries)
+            && !self.context.changes.globals
+            && self.is_global_call(it)
+            && self.record(object).is_none();
+        let list = self.made(it.node_id.get()).filter(|_| is_known)?;
+        let made = self.literals.by_node.get(&(self.module, it.node_id.get()));
+        let tuple = self.context.candidates.len() + self.literals.entries.get(made?)?;
+        (!self.dropped[tuple]).then(|| (list, self.kind(tuple)))
+    }
+
+    /// Goes through such a call.
+    pub(super) fn walk_entries_list(&mut self, it: &CallExpression<'a>, tuple: usize) {
+        walk::walk_call_expression(self, it);
+        // It may turn out to be a dictionary.
+        if object_items(it).is_none_or(|(object, _)| self.ty(object) == Ty::default()) {
+            return;
+        }
+        for (index, ty) in [Ty::STRING, Ty::OTHER].into_iter().enumerate() {
+            self.join_element(self.kind(tuple), index, ty);
+        }
+        self.finish_tuple(self.kind(tuple), 2);
+        let Some(list) = self.made(it.node_id.get()) else {
+            return;
+        };
+        let ty = Ty::instance(self.kind(tuple));
+        self.join(Slot::Element(list), ty);
+        self.check_fits(ty, Slot::Element(self.kind(list)), true);
+        if self.is_checking {
+            self.check_items(self.kind(list));
+        }
+    }
+
     /// Goes through such a call.
     pub(super) fn walk_object_items(&mut self, it: &CallExpression<'a>) {
         let Some((object, items)) = object_items(it) else {
@@ -684,6 +741,16 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through an object literal that makes a dictionary.
     pub(super) fn walk_record(&mut self, it: &ObjectExpression<'a>, kind: usize) {
         self.join(Slot::Key(kind), Ty::TEXT);
+        if self.is_checking {
+            let names = parts(it)
+                .unwrap_or_default()
+                .into_iter()
+                .map_while(|part| match part {
+                    Part::Property(name, _) => Some(name),
+                    _ => None,
+                });
+            self.first_names.push((kind, names.collect()));
+        }
         for part in parts(it).unwrap_or_default() {
             let kind = self.kind(kind);
             match part {
@@ -735,6 +802,19 @@ impl<'a> Walker<'_, '_, 'a> {
         let is_known = self.is_global_call(it) && !self.context.changes.globals;
         let record = self.made(it.node_id.get()).filter(|_| is_known)?;
         Some((record, entries))
+    }
+
+    /// The list of keys and values that `Object.fromEntries(list)` goes through, if it makes an
+    /// object that is no dictionary.
+    pub(super) fn loose_entries<'e>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, Ty)> {
+        let from = from_entries(it)?;
+        let is_known = self.is_global_call(it) && !self.context.changes.globals;
+        let list = self.list(from).filter(|_| is_known)?;
+        let [(key, _), (value, _)] = self.entry_of(list)?;
+        (key.primitive() == Some(Primitive::String)).then_some((from, value))
     }
 
     /// Goes through such a call.

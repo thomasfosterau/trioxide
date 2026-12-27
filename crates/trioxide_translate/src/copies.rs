@@ -245,7 +245,9 @@ impl Copies {
                 let name = function_name(&id.name);
                 // `name$key_…` is a copy of it that `named_keys.rs` in `trioxide` makes.
                 let name = name.split_once("$key_").map_or(name, |(name, _)| name);
-                let is_generic = generics.contains(name);
+                // Calls may be of copies of it for arrays and for names of properties.
+                let own = name.split_once("$array_").map_or(name, |it| it.0);
+                let is_generic = generics.contains(own);
                 let Some(symbol) = id.symbol_id.get().filter(|_| is_generic) else {
                     continue;
                 };
