@@ -22,6 +22,11 @@ function inBranches(flag) {
 	else size = 2;
 	return size;
 }
+function captured(count) {
+	var step = count + 1;
+	const next = () => step * 2;
+	return next() + next();
+}
 function capturedEarly() {
 	const read = () => late;
 	const first = read();
@@ -44,5 +49,5 @@ export function main() {
 		3
 	];
 	console.log(twice(items), found(items, 2), inBranches(true));
-	console.log(12, capturedEarly(), thrown("1"), thrown("{"));
+	console.log(captured(2), capturedEarly(), thrown("1"), thrown("{"));
 }

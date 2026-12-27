@@ -21,7 +21,7 @@ pub(super) fn find(analyses: &mut [Analysis]) {
     };
     let mut all = Rc::clone(&first.structs.all);
     for structure in Rc::make_mut(&mut all) {
-        let shapes = std::mem::take(&mut structure.shapes);
+        let shapes = structure.shapes.clone();
         if structure.is_opened
             && let Some(first) = shapes.first()
         {

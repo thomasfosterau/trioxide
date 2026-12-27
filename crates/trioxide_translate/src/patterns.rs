@@ -36,7 +36,7 @@ use trioxide_types::is_primitive_property;
 
 use crate::{
     declared::{OBJECTS, typed_name, untyped_name},
-    statics::member_in_errors,
+    statics::original_name,
 };
 
 /// What V8 calls the value of a loop in its errors. No variable of the program has this name.
@@ -73,7 +73,7 @@ pub fn name_in_errors(variable: &str) -> &str {
     if variable.starts_with(PARAMETER) || variable.starts_with(DEFAULT) {
         ""
     } else {
-        member_in_errors(untyped_name(variable))
+        original_name(untyped_name(variable))
     }
 }
 

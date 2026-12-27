@@ -72,6 +72,7 @@ mod site;
 mod string;
 mod table;
 mod tag;
+mod task;
 mod text;
 mod thin;
 mod thread;
@@ -153,8 +154,9 @@ pub use self::{
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
         Adopting, Extends, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late,
-        Standing, check_constructed, face, fitting, function_face, function_known, get_named,
-        handed, instance_behind, known_instance, method_receiver, start_emitter, unwritable,
+        Standing, Steps, check_constructed, face, fitting, function_face, function_known,
+        get_named, handed, instance_behind, known_instance, method_receiver, start_emitter,
+        unwritable,
     },
     function::{
         AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
@@ -215,6 +217,7 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
+    task::{Element, Results, Task},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
         concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,

@@ -22,7 +22,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{ModuleId, NodeId, NodeRef, SymbolRef};
 
-use crate::{ModuleInput, block_variables::is_block_variable};
+use crate::ModuleInput;
 
 /// The code a unit runs.
 #[derive(Clone, Copy)]
@@ -951,8 +951,7 @@ impl<'a> World<'a> {
                         && !in_class_init,
                     tainted,
                     nested_reads,
-                    hoisted: flags.contains(SymbolFlags::FunctionScopedVariable)
-                        && !is_block_variable(scoping, module.semantic.nodes(), symbol),
+                    hoisted: flags.contains(SymbolFlags::FunctionScopedVariable),
                     import,
                     exported: exported.contains(&symbol),
                     lexical,

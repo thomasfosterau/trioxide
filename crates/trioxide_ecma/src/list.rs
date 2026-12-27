@@ -70,6 +70,35 @@ pub trait List: Sized + 'static {
     }
 }
 
+/// What `join` puts between elements.
+pub trait Separator {
+    /// How long it is.
+    fn length(&self) -> usize;
+
+    /// Appends it.
+    fn add_to(&self, text: &mut StringBuilder);
+}
+
+impl Separator for str {
+    fn length(&self) -> usize {
+        self.len()
+    }
+
+    fn add_to(&self, text: &mut StringBuilder) {
+        text.push_str(self);
+    }
+}
+
+impl Separator for JsString {
+    fn length(&self) -> usize {
+        self.len()
+    }
+
+    fn add_to(&self, text: &mut StringBuilder) {
+        text.push(self);
+    }
+}
+
 /// What lists can hold. The default stands for `undefined` and holes.
 pub trait ListElement: Clone + Default + 'static {
     /// The default, where a reference to it is needed.
@@ -1267,21 +1296,31 @@ pub fn array_length(length: f64) -> Completion<u32> {
 /// What the module does with a list of Numbers or of values.
 impl<L: List> Instance<L> {
     /// `list.join(separator)`.
-    pub fn join(&self, separator: &str) -> Completion<JsString> {
+    pub fn join(&self, separator: &(impl Separator + ?Sized)) -> Completion<JsString> {
+        self.join_with(separator, |value| {
+            (!value.is_nullish()).then(|| value.text()).transpose()
+        })
+    }
+
+    /// The same with the text that a function gives each element, or none.
+    pub fn join_with(
+        &self,
+        separator: &(impl Separator + ?Sized),
+        text_of: impl Fn(&L::Element) -> Completion<Option<JsString>>,
+    ) -> Completion<JsString> {
         let length = self.length();
         // Holes past the elements that are stored can be many.
-        let expected = self.elements().borrow().dense.len() * (separator.len() + 4);
+        let expected = self.elements().borrow().dense.len() * (separator.length() + 4);
         let mut text = StringBuilder::with_capacity(expected);
         let mut total = 0;
         for index in 0..length {
             if index > 0 {
-                text.push_str(separator);
-                total += separator.len();
+                separator.add_to(&mut text);
+                total += separator.length();
             }
             // `toString` can change the list.
             let value = self.at(f64::from(index));
-            if !value.is_nullish() {
-                let shown = value.text()?;
+            if let Some(shown) = text_of(&value)? {
                 total += shown.len();
                 text.push(&shown);
             }

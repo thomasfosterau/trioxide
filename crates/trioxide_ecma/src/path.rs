@@ -31,7 +31,18 @@ impl<'v> Path<'v> {
     #[inline]
     pub fn at(self, site: &'static Site) -> Completion<Self> {
         if let Self::At(Value::Object(object)) = self
-            && let Some(found) = object.peek_at(site)
+            && let Some(found) = object.peek_own(site)
+        {
+            return Ok(Self::At(found));
+        }
+        self.at_elsewhere(site)
+    }
+
+    /// The rest of [`at`](Self::at), apart so that the most common reads need no stack.
+    #[inline(never)]
+    fn at_elsewhere(self, site: &'static Site) -> Completion<Self> {
+        if let Self::At(Value::Object(object)) = self
+            && let Some(found) = object.peek_elsewhere(site)
         {
             return Ok(Self::At(found));
         }

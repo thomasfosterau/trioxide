@@ -28,7 +28,8 @@ use crate::{
     patterns,
     structs::{
         ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place,
-        Struct, StructClass, StructId, Taken, element_name, object_assign, parts, taken_apart,
+        Struct, StructClass, StructId, Taken, element_name, implied_call_at, object_assign, parts,
+        taken_apart,
     },
 };
 
@@ -658,15 +659,9 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn list_literal(&mut self, it: &ArrayExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
         if self.structure(ty.of).0.form == Form::Tuple {
-            let fields = self.structure(ty.of).0.fields.len();
             let elements = it.elements.iter().filter_map(|it| it.as_expression());
             let values = self.operands(&elements.collect::<Vec<_>>());
-            let values = (0..fields).map(|index| match values.get(index) {
-                Some(value) => value.represented_as(self.field_access(ty.of, index).stored()),
-                None => "::std::default::Default::default()".to_owned(),
-            });
-            let values = values.collect::<Vec<_>>().join(", ");
-            return Some(Ex::instance(format!("{}({values})", self.maker(ty.of)), ty));
+            return Some(self.list_of(&values, ty));
         }
         let element = self.structure(ty.of).0.element()?;
         if it.elements.iter().any(ArrayExpressionElement::is_spread) {
@@ -691,6 +686,34 @@ impl<'a> Lowerer<'_, 'a> {
         let elements: Vec<_> = elements.filter_map(|it| it.as_expression()).collect();
         let elements = self.list_values(&elements, element);
         Some(Ex::instance(format!("{new}([{elements}])"), ty))
+    }
+
+    /// A tuple or list of values.
+    pub(super) fn list_of(&self, values: &[Ex], ty: InstanceType) -> Ex {
+        let structure = self.structure(ty.of).0;
+        let stored = |value: &Ex, to: Type| match (to, value.ty) {
+            // What an async function returns.
+            (Type::Any, Type::Instance(_) | Type::Mixed(_)) => value.clone().handed().owned(),
+            _ => value.represented_as(to),
+        };
+        let values: Vec<_> = if let Some(element) = structure.element() {
+            let to = stored_element(element);
+            values.iter().map(|it| stored(it, to)).collect()
+        } else {
+            let fields = (0..structure.fields.len()).map(|index| match values.get(index) {
+                Some(value) => stored(value, self.field_access(ty.of, index).stored()),
+                None => "::std::default::Default::default()".to_owned(),
+            });
+            fields.collect()
+        };
+        let (new, values) = (self.maker(ty.of), values.join(", "));
+        let is_list = structure.form == Form::List;
+        let code = if is_list {
+            format!("{new}([{values}])")
+        } else {
+            format!("{new}({values})")
+        };
+        Ex::instance(code, ty)
     }
 
     /// `[list[i], list[j]] = [list[j], list[i]]`, which is four statements by now.
@@ -1262,10 +1285,26 @@ impl<'a> Lowerer<'_, 'a> {
             }
             ListMethod::Join => {
                 let separator = match arguments.first() {
-                    Some(Expression::StringLiteral(it)) => it.value.as_str().map(quote),
-                    _ => None,
+                    Some(Expression::StringLiteral(it)) if it.value.as_str().is_some() => {
+                        it.value.as_str().map(quote)
+                    }
+                    Some(it) => {
+                        let text = self.expression(it).represented_as(Type::String);
+                        Some(format!("&{text}"))
+                    }
+                    None => None,
                 };
                 let separator = separator.unwrap_or_else(|| "\",\"".to_owned());
+                if matches!(element, Type::Instance(_)) {
+                    let item = self.temporary("item");
+                    let object = Ex {
+                        ty: element,
+                        ..Ex::reference(item.clone())
+                    };
+                    let text = self.text_at(implied_call_at(it.node_id.get()), &object)?;
+                    let code = format!("{list}.join_with({separator}, |{item}| {text})?");
+                    return Some(Ex::string(code));
+                }
                 Ex::string(format!("{list}.join({separator})?"))
             }
             ListMethod::Push => {
@@ -1596,7 +1635,11 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(links, "if links.is_visiting() {{ {held_links} }}");
         }
         if structure.has_late_fields() {
-            let _ = write!(fields, "{public}late: js::Late,");
+            let _ = write!(
+                fields,
+                "{public}late: js::Late<{}>,",
+                structure.late_words()
+            );
             initial.push_str("late: ::std::default::Default::default(),");
         }
         if structure.is_family() {
@@ -1947,6 +1990,22 @@ impl<'a> Lowerer<'_, 'a> {
             let holds = self.variable(it.symbol).map(|it| it.ty);
             let fields = &self.structure(ty.of).0.fields;
             let Some(index) = fields.iter().position(|field| field.name == it.name) else {
+                let accessor = Accessor {
+                    call: it.node,
+                    member: it.node,
+                    of: InstanceType {
+                        is_nullable: false,
+                        ..ty
+                    },
+                    name: it.name.to_owned(),
+                };
+                let instance = if is_kept {
+                    source.clone()
+                } else {
+                    format!("&{source}")
+                };
+                let value = self.get_accessor(&accessor, &instance);
+                self.declare(it.symbol, &value, out);
                 continue;
             };
             let is_lasting = fields[index].is_lasting;
@@ -2874,8 +2933,13 @@ impl<'a> Lowerer<'_, 'a> {
                 target.returns
             }
         });
-        let ty = match analysis.structs.own(call) {
-            Some(ty) => Type::Instance(ty),
+        let own = analysis.structs.own(call).map(Type::Instance);
+        let mixed = || match analysis.structs.mixed.get(&call) {
+            Some(ty @ Type::Mixed(_)) => Some(*ty),
+            _ => None,
+        };
+        let ty = match own.or_else(mixed) {
+            Some(ty) => ty,
             None => analysis.with_others(call, results.fold(Type::Unknown, Type::join)),
         };
         if targets.is_empty() && others.is_none() {

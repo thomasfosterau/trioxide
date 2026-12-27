@@ -2097,11 +2097,7 @@ impl Object {
             Some(_) => return None,
             None => Self::find_field(site, properties)?,
         };
-        Some((
-            instance,
-            instance.field_at(position, &site.key)?,
-            is_writable,
-        ))
+        Some((instance, instance.field_at(position, site)?, is_writable))
     }
 
     /// What `site` finds in the face of `instance`, looking only once.
@@ -2120,7 +2116,7 @@ impl Object {
         };
         let slot = match place {
             Place::Own { position, .. } => {
-                if let Some(field) = instance.field_at(position, &site.key) {
+                if let Some(field) = instance.field_at(position, site) {
                     return Some(FaceFound::Field(field));
                 }
                 properties.slot_at(position)?
@@ -2134,7 +2130,8 @@ impl Object {
                 let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
                 properties.slot_at(position)?
             }
-            Place::Missing(_) | Place::Added { .. } => return None,
+            Place::Missing(_) => return Some(FaceFound::Other(Found::Value(&Value::Undefined))),
+            Place::Added { .. } => return None,
         };
         Some(FaceFound::Other(Found::of(slot)))
     }
@@ -2245,9 +2242,7 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
-        let found = if let Some(found) = self.known_value(site) {
-            found
-        } else if self.0.header.special.get().0 & site.special.0 != 0
+        let found = if self.0.header.special.get().0 & site.special.0 != 0
             // Faces of instances always have something special.
             && let Slots::Instance(instance) = self.slots()
         {
@@ -2256,6 +2251,8 @@ impl Object {
                 Some(FaceFound::Other(found)) => found,
                 None => self.find_value(site)?,
             }
+        } else if let Some(found) = self.known_value(site) {
+            found
         } else {
             self.find_value(site)?
         };
@@ -2280,8 +2277,9 @@ impl Object {
         self.peek_elsewhere(site)
     }
 
+    /// The rest of [`peek_at`](Self::peek_at).
     #[inline(never)]
-    fn peek_elsewhere(&self, site: &Site) -> Option<&Value> {
+    pub(crate) fn peek_elsewhere(&self, site: &Site) -> Option<&Value> {
         match self.known_plain(site) {
             Some(Slot::Data(value)) => Some(value),
             Some(Slot::Accessor(_)) => None,
@@ -2335,8 +2333,40 @@ impl Object {
         }
     }
 
+    /// The method that `site` expects in the prototype chain, if it is a data property without
+    /// anything special. As for [`peek_at`](Self::peek_at), nothing may change it while the
+    /// reference is used.
+    ///
+    /// Nothing here can panic, so that its caller needs no stack.
+    #[inline]
+    pub(crate) fn known_method(&self, site: &Site) -> Option<&Self> {
+        if self.0.header.special.get().0 & site.special.0 != 0 {
+            return None;
+        }
+        // SAFETY: as in `known_value`.
+        let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
+        let (holder, position) = site.first_inherited(properties.layout(), || self.chain())?;
+        // SAFETY: as in `known_plain`.
+        let holder = unsafe { &*holder };
+        // SAFETY: as in `known_value`.
+        let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+        match properties.slot_at(position)? {
+            Slot::Data(Value::Object(method)) => Some(method),
+            _ => None,
+        }
+    }
+
     #[inline(never)]
     fn peek_further(&self, site: &Site) -> Option<&Value> {
+        if self.0.header.special.get().0 & site.special.0 != 0
+            && let Slots::Instance(instance) = self.slots()
+            && let Some(found) = self.face_at(instance, site)
+        {
+            return match found {
+                FaceFound::Other(Found::Value(value)) => Some(value),
+                _ => None,
+            };
+        }
         match self.known_value(site).or_else(|| self.find_value(site))? {
             Found::Value(value) => Some(value),
             Found::Getter(_) | Found::Size(_) => None,
@@ -2528,14 +2558,14 @@ impl Object {
     }
 
     /// The same, where it is stored. As for [`peek_at`](Self::peek_at), nothing may change it
-    /// while the reference is used.
+    /// while the reference is used. Nothing here can panic, so that callers need no stack for it.
     #[inline]
-    fn peek_own(&self, site: &Site) -> Option<&Value> {
+    pub(crate) fn peek_own(&self, site: &Site) -> Option<&Value> {
         if self.0.header.special.get().0 & site.special.0 != 0 {
             return None;
         }
         // SAFETY: as in `known_value`.
-        let properties = unsafe { self.properties() };
+        let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
         match properties.slot_at(site.first_own(properties.layout())?)? {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
@@ -2724,16 +2754,25 @@ impl Object {
             // SAFETY: as in `known_value`.
             && let Some(position) = site.first_writable(unsafe { self.properties() }.layout())
         {
+            if self.0.header.is_older_than(&value) {
+                return self.replace_with_newer(position, value);
+            }
             return self.replace_own(position, value);
         }
         self.set_further(site, value, receiver)
     }
 
+    /// [`replace_own`](Self::replace_own) with a value that may lead back to the object.
+    #[inline(never)]
+    fn replace_with_newer(&self, position: usize, value: Value) -> Result<Completion<()>, Value> {
+        self.will_hold(&value);
+        self.replace_own(position, value)
+    }
+
     /// Replaces the value of the object's own data property at this position, which can be
-    /// assigned.
+    /// assigned. [`will_hold`](Self::will_hold) has to know of the value.
     #[inline]
     fn replace_own(&self, position: usize, value: Value) -> Result<Completion<()>, Value> {
-        self.will_hold(&value);
         let mut properties = self.0.properties.borrow_mut();
         let Some(own) = properties.value_at_mut(position) else {
             return Err(value);
@@ -2779,7 +2818,7 @@ impl Object {
             Place::Own {
                 position,
                 is_writable: true,
-            } => self.replace_own(position, value),
+            } => self.replace_with_newer(position, value),
             Place::Added { shape, .. } if self.0.is_extensible() => {
                 self.will_hold(&value);
                 self.will_matter();

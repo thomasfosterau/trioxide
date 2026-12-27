@@ -1123,6 +1123,33 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   properties. The analysis starts again when it finds two that meet. Methods dispatch on the class
   as they do there; a property can be a field in some of them and a getter in others, `?.()` gives
   `undefined` for those without the method, and `"name" in object` compares the class.
+- A generic class or function that is used with several types is copied for each of them, as Rust
+  does (`trioxide_translate::copies`). `Queue<Job>` and `Queue<string>` are then two structs with
+  fields of one type each, and the jobs don't have to be objects. The JS passes have removed the
+  types by then, so only the names of what has type parameters are taken from the source
+  (`trioxide::generics`). Each call, `new` or `extends` of those gets a copy of its own at first, a
+  class or function called `02.Queue`. Copies whose fields, parameters and results have the same
+  types after an analysis become one again, and so do those whose instances meet in a variable or
+  are seen by untyped code. Then the analysis runs again. If a class would stop being a struct,
+  its modules get no copies. What the program uses in any other way, such as a class as a value,
+  isn't copied, and neither is what is used in more than 24 places.
+- `if (!count.ok) return count;` passes a `Result<number>` on as a `Result<Item>`. That would make
+  both one struct, with a `value` that is a number or an item. `trioxide_translate::narrowed`
+  returns `{ ok: false, error: count.error }` instead, as Rust code has to. It finds the tests that
+  hold where a variable is returned, assigned or yielded, and which object literals of the program
+  pass them. If those have different properties, it asks for their tag. It leaves objects alone that
+  the program changes, compares with `===`, uses as keys or shows to untyped code, for which a new
+  object would be another one, and undoes everything if that makes no more structs.
+- `add(items: Item | Item[])` that asks `Array.isArray(items)` gets a copy for calls that pass an
+  array and one for those that pass anything else, `add$array_l` and `add$array_o`, in which the
+  test is `true` or `false` (`one_or_many.rs` in `trioxide`). So `items` has one type in each, and
+  the items can be structs. That happens before the JS passes, while TypeScript still knows what
+  each call passes, and also for functions that pass such a parameter on. Calls for which it
+  doesn't know use the original. Methods are only copied if no other object can stand in for one of
+  their class, functions only at the top of a module, and nothing of a module whose exports the
+  program can list is copied for other modules.
+- `new this.constructor(…)` makes structs. The classes that the object can be of are then
+  constructed with any arguments, which are checked (`structs/class_values.rs`).
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
   program uses the class for nothing but `new`, `extends`, `instanceof` and those members, and
   mentions `constructor` as a property only to compare it or read its `name`.
@@ -1251,6 +1278,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   function returned (`sort(by('name'))`), a field or an element of a dictionary. The closure calls
   that then, and what the list passes counts like what calls pass (`walk_given` in
   `structs/functions.rs`). `reduce` keeps what it has so far in the type of the first parameter.
+- `join` of a list of instances calls their `toString()` directly, so
+  the list and its elements can be structs (`element_texts` in `structs/iterables.rs`).
 - What only ever holds a few literals (`'asc' | 'desc'`), or tells the kinds of a union apart
   (`{ kind: 'num', … } | { kind: 'op', … }`), is a small number (`js::Tag`): fields, variables,
   parameters, results, elements of lists, and the keys and values of `Map`s, `Set`s and
@@ -1385,6 +1414,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`). The bodies of functions that
   can call themselves are a stack too (`Coroutine::call_recursive`), so going on with one takes as
   long however deep it is.
+- `await Promise.all([f(a), g(b)])` makes no promise objects either. Each call of such an async
+  function starts its body in a coroutine of its own, whose promise is a `js::Task` that only the
+  waiting code has (`trioxide_ecma/src/task.rs`). Its result keeps its Rust type, so instances can
+  go through it and their classes stay structs. The jobs are the promises' in the same order. An
+  element can be any other value, too. If nothing handles a rejection, or a function returns
+  something that can have a method `then`, the task gets a real promise, which it follows. Programs
+  that use `Promise` as a value or change `Promise.prototype` get promises as before
+  (`Changes::promises`). Other calls of `Promise.all` make one promise and a record of what is
+  missing, which the collector can see through.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:
   a job of the microtask queue runs it, with only other async functions in between, and no other
   job waits (`would_go_on` in `trioxide_ecma/src/coroutine.rs`). Once a program calls

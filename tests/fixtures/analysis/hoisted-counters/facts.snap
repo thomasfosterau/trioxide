@@ -93,12 +93,12 @@ nodes:
   23:14 binary `count + 1`: 3@proven
   23:14 ref `count`: 2@proven
   24:9 bind `next`: function@proven
-  24:22 binary `step * 2`: 6@proven
-  24:22 ref `step`: 3@proven
-  25:10 binary `next() + next()`: 12@proven
-  25:10 call `next()`: 6@proven
+  24:22 binary `step * 2`: number@proven
+  24:22 ref `step`: undefined | 3@proven
+  25:10 binary `next() + next()`: number@proven
+  25:10 call `next()`: number@proven
   25:10 ref `next`: function@proven
-  25:19 call `next()`: 6@proven
+  25:19 call `next()`: number@proven
   25:19 ref `next`: function@proven
   28:10 bind `capturedEarly`: function@proven
   29:9 bind `read`: function@proven
@@ -142,7 +142,7 @@ nodes:
   48:3 call `console.log(captured(2), capturedEarl...`: unknown
   48:3 member `console.log`: unknown
   48:3 ref `console`: unknown
-  48:15 call `captured(2)`: 12@proven
+  48:15 call `captured(2)`: number@proven
   48:15 ref `captured`: function@proven
   48:28 call `capturedEarly()`: unknown[]@proven
   48:28 ref `capturedEarly`: function@proven

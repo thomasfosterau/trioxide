@@ -352,6 +352,56 @@ fn classes_that_extend_collections() {
     assert!(text.contains("struct List"), "no list is one: {text}");
 }
 
+/// Globals of the program's own leave classes structs, except for those that code mostly uses
+/// without knowing them, which no output shows.
+#[test]
+fn classes_beside_untyped_code() {
+    let dir = repo().join("tests/native/fixtures");
+    for (name, class, is_struct) in [
+        ("structs-own-globals", "Wide", true),
+        ("structs-own-globals", "Point", true),
+        ("structs-patched-globals", "Item", false),
+        ("structs-destructured-getters", "Store", true),
+        ("structs-mostly-foreign", "Known", true),
+        ("structs-mostly-foreign", "Loose", false),
+    ] {
+        let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
+        assert_eq!(
+            text.contains(&format!("struct {class} {{")),
+            is_struct,
+            "{class} in {name}: {text}"
+        );
+    }
+}
+
+/// Generic classes and functions have a copy for each type they are used with, which no output
+/// shows.
+#[test]
+fn copies_of_generic_classes() {
+    let source = repo().join("tests/native/fixtures/structs-generics/input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    for name in ["Queue", "Queue_2", "Queue_3", "Cell_2", "Point"] {
+        assert!(
+            text.contains(&format!("struct {name} {{")),
+            "{name} is no struct: {text}"
+        );
+    }
+}
+
+/// A result that is passed on as one of another type doesn't make both one struct.
+#[test]
+fn results_of_several_types() {
+    let source = repo().join("tests/native/fixtures/structs-results/input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    for name in ["Item", "Order"] {
+        let field = format!("value: js::Nullable<{name}>");
+        assert!(
+            text.contains(&field),
+            "no result has a typed {name}: {text}"
+        );
+    }
+}
+
 #[test]
 fn methods_of_lists_keep_instances_typed() {
     let dir = repo().join("tests/native/fixtures");
@@ -361,6 +411,9 @@ fn methods_of_lists_keep_instances_typed() {
         ("structs-list-methods-unusual", "P"),
         ("structs-given-functions", "Item"),
         ("structs-named-fields", "Named"),
+        ("structs-join", "Money"),
+        ("structs-one-or-many-typed", "Rule"),
+        ("structs-one-or-many-typed", "Engine"),
     ] {
         let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
         let start = format!("struct {class} {{");

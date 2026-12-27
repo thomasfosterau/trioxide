@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use oxc_ast::{
     AstKind,
-    ast::{AwaitExpression, CallExpression, Expression},
+    ast::{ArrayExpression, AwaitExpression, CallExpression, Expression},
 };
 use oxc_syntax::{node::NodeId, scope::ScopeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -26,6 +26,9 @@ impl<'a> Lowerer<'_, 'a> {
             self.awaited.insert(call.node_id.get());
             return self.call(call);
         }
+        if let Some(all) = self.module.analysis.awaited_all(it) {
+            return self.await_all(it, all);
+        }
         if let Some((call, kind)) = called_kind(&self.module.analysis, &it.argument)
             && self.names.async_kinds.contains(&kind)
             && let Some(called) = self.call_of_kind(call, "Some(coroutine.handle())")
@@ -36,9 +39,19 @@ impl<'a> Lowerer<'_, 'a> {
         let value = self.expression(&it.argument);
         match value.ty {
             Type::Any | Type::Unknown | Type::Undefined | Type::Instance(_) => {
-                let settled = format!("coroutine.await_value({})", value.owned());
+                if value.is_pure {
+                    let settled = format!("coroutine.await_value({})", value.owned());
+                    let settled = self.keeping(it.node_id.get(), &settled);
+                    return Ex::value(format!("{settled}.await?"));
+                }
+                // What the value is made of would live as long as the `await` in one expression.
+                let name = self.temporary("awaited");
+                let settled = format!("coroutine.await_value({name})");
                 let settled = self.keeping(it.node_id.get(), &settled);
-                Ex::value(format!("{settled}.await?"))
+                Ex::value(format!(
+                    "{{ let {name} = {}; {settled}.await? }}",
+                    value.owned()
+                ))
             }
             ty => {
                 let value = value.represented_as(ty);
@@ -48,6 +61,56 @@ impl<'a> Lowerer<'_, 'a> {
                     format!("{{ let {name} = {value}; coroutine.turn().await; {name} }}"),
                 )
             }
+        }
+    }
+
+    /// `await Promise.all([…])`, where each promise that nothing else sees has no object.
+    fn await_all(&mut self, it: &AwaitExpression<'a>, all: &ArrayExpression<'a>) -> Ex {
+        let mut code = "{ ".to_owned();
+        let (mut tasks, mut types) = (Vec::new(), Vec::new());
+        for element in all.elements.iter().filter_map(|it| it.as_expression()) {
+            let task = self.unique("task");
+            let value = self.expression(element);
+            let is_joined = matches!(element, Expression::CallExpression(call)
+                if self.module.analysis.is_joined(call.node_id.get()));
+            let (made, ty) = match value.ty {
+                ty if is_joined => (value.code, ty),
+                Type::Any | Type::Unknown | Type::Undefined => {
+                    (format!("js::Task::given({})", value.owned()), Type::Any)
+                }
+                ty => {
+                    let value = value.represented_as(ty);
+                    (format!("js::Task::settled({value})"), ty)
+                }
+            };
+            let _ = write!(code, "let {task} = {made}; ");
+            tasks.push(task);
+            types.push(ty);
+        }
+        let elements: Vec<_> = tasks.iter().map(|it| format!("{it}.element()")).collect();
+        let future = format!("coroutine.all([{}])", elements.join(", "));
+        let future = self.keeping_with(it.node_id.get(), &future, &tasks);
+        let results = self.unique("results");
+        let _ = write!(code, "let {results} = {future}.await?; ");
+        let values = tasks.iter().zip(types).enumerate();
+        let values = values.map(|(index, (task, ty))| match ty {
+            Type::Any => Ex::value(format!("{results}.value({index})")),
+            ty => returned(ty, format!("{task}.result()")),
+        });
+        let values: Vec<_> = values.collect();
+        let structs = &self.module.analysis.structs;
+        let made = if let Some(ty) = structs.types.get(&all.node_id.get()) {
+            self.list_of(&values, *ty)
+        } else {
+            let values = values.into_iter().map(|it| it.handed().owned());
+            let values = values.collect::<Vec<_>>().join(", ");
+            Ex::value(format!(
+                "js::Value::Object(js::create_array_from_list([{values}]))"
+            ))
+        };
+        Ex {
+            code: format!("{code}{} }}", made.code),
+            ..made
         }
     }
 
@@ -81,6 +144,16 @@ impl<'a> Lowerer<'_, 'a> {
                 body
             });
         }
+        if self.module.analysis.is_joined(call) {
+            let ty = match function.result() {
+                Type::Unknown => Type::Any,
+                ty => ty,
+            };
+            return Ex {
+                ty,
+                ..Ex::value(format!("{path}_task({arguments})?"))
+            };
+        }
         if function.is_generator() || !self.awaited.contains(&call) {
             return Ex::value(format!("{path}_start({arguments})?"));
         }
@@ -98,9 +171,15 @@ impl<'a> Lowerer<'_, 'a> {
     /// Code for a future that the code at `node` awaits, which lets the collector see what the
     /// variables there refer to.
     pub(super) fn keeping(&self, node: NodeId, future: &str) -> String {
+        self.keeping_with(node, future, &[])
+    }
+
+    /// The same with variables that aren't in the source.
+    fn keeping_with(&self, node: NodeId, future: &str, own: &[String]) -> String {
         let analysis = &self.module.analysis;
         let scoping = &self.module.scoping;
-        let mut names = self.kept.names.clone();
+        let mut names = own.to_vec();
+        names.extend_from_slice(&self.kept.names);
         let mut add = |symbol: SymbolId| {
             // Another variable can have the name now. Each may only be reported once.
             let name = self.name(Capture::Symbol(symbol));
@@ -273,23 +352,20 @@ impl<'a> Lowerer<'_, 'a> {
         suspends: bool,
     ) {
         let returns = function.result();
+        if self.names.joined.contains(&(self.place, id)) {
+            self.task_function(name, public, types, function, suspends);
+        }
         // Otherwise a promise can't be for an instance.
         let is_opened = |of: StructId| self.module.analysis.structs.all[of.0].is_opened;
         if returns.structure().is_some_and(|of| !is_opened(of)) {
             return;
         }
-        let (mut signature, mut kept, mut passed) = (String::new(), String::new(), String::new());
-        let mut owned = Vec::new();
-        for (index, ty) in types.iter().enumerate() {
-            let _ = write!(signature, "argument_{index}: {ty}, ");
-            if ty.starts_with('&') {
-                let _ = write!(kept, "let argument_{index} = argument_{index}.clone(); ");
-                let _ = write!(passed, ", &argument_{index}");
-                owned.push(format!("argument_{index}"));
-            } else {
-                let _ = write!(passed, ", argument_{index}");
-            }
-        }
+        let Passing {
+            signature,
+            kept,
+            passed,
+            owned,
+        } = Passing::of(types);
         if !suspends && !function.is_generator() {
             let passed = passed.replace("&argument_", "argument_");
             let result = returned(returns, format!("self::{name}(&coroutine{passed}).await?"));
@@ -328,6 +404,50 @@ impl<'a> Lowerer<'_, 'a> {
         self.each_function(id, name, public, function, (&signature, &kept, &passed));
     }
 
+    /// The function that starts an async one without an object for its promise.
+    fn task_function(
+        &mut self,
+        name: &str,
+        public: &str,
+        types: &[String],
+        function: &Direct,
+        suspends: bool,
+    ) {
+        let Passing {
+            signature,
+            kept,
+            passed,
+            owned,
+        } = Passing::of(types);
+        let returns = function.result();
+        let any = match returns {
+            Type::Any | Type::Unknown => "_any",
+            _ => "",
+        };
+        let ty = self.representation(returns);
+        let body = if suspends {
+            let mut body = format!("self::{name}(&coroutine{passed})");
+            if !owned.is_empty() {
+                body = keeping(&body, &owned);
+            }
+            format!(
+                "{kept} Ok(js::Task::start{any}(move |coroutine| async move {{ {body}.await }}))"
+            )
+        } else {
+            let passed = passed.replace("&argument_", "argument_");
+            format!(
+                "let coroutine = js::Coroutine::idle();
+                Ok(js::Task::run{any}(self::{name}(&coroutine{passed})))"
+            )
+        };
+        let _ = write!(
+            self.items,
+            "\n{public}fn {name}_task({signature}) -> js::Completion<js::Task<{ty}>> {{
+                let _depth = js::Depth::enter()?; {body}
+            }}\n"
+        );
+    }
+
     /// The function that gives a loop the code of a generator, if there is such a loop. It keeps the
     /// arguments, which come with the code that declares, keeps and passes them.
     fn each_function(
@@ -352,6 +472,36 @@ impl<'a> Lowerer<'_, 'a> {
                 Ok(async move {{ self::{name}(coroutine{yields}{passed}).await }})
             }}\n",
         );
+    }
+}
+
+/// How a function that starts another passes on its arguments.
+#[derive(Default)]
+struct Passing {
+    signature: String,
+    /// What keeps those that are references.
+    kept: String,
+    passed: String,
+    /// The variables with what is kept.
+    owned: Vec<String>,
+}
+
+impl Passing {
+    /// For parameters of these types.
+    fn of(types: &[String]) -> Self {
+        let mut all = Self::default();
+        for (index, ty) in types.iter().enumerate() {
+            let name = format!("argument_{index}");
+            let _ = write!(all.signature, "{name}: {ty}, ");
+            if ty.starts_with('&') {
+                let _ = write!(all.kept, "let {name} = {name}.clone(); ");
+                let _ = write!(all.passed, ", &{name}");
+                all.owned.push(name);
+            } else {
+                let _ = write!(all.passed, ", {name}");
+            }
+        }
+        all
     }
 }
 
@@ -409,6 +559,20 @@ pub(super) fn passed_on(module: &Module<'_>, function: NodeId) -> Option<StructI
     };
     let value = it.body.as_expression().filter(|_| !it.r#async)?;
     Some(called_kind(&module.analysis, value)?.1)
+}
+
+/// The async functions whose promises only an `await Promise.all([…])` sees somewhere.
+pub(super) fn joined(graph: &Graph<'_>) -> FxHashSet<FunctionPlace> {
+    let mut found = FxHashSet::default();
+    for (place, module) in graph.0.iter().enumerate() {
+        let analysis = &module.analysis;
+        let calls = analysis
+            .together
+            .iter()
+            .filter(|it| analysis.is_joined(**it));
+        found.extend(calls.filter_map(|it| analysis.called(place, *it)));
+    }
+    found
 }
 
 /// The generators that a loop goes through.

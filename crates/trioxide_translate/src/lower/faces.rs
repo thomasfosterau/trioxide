@@ -164,7 +164,7 @@ impl<'a> Lowerer<'_, 'a> {
             }}\n{adopting}",
             adopting = if is_literal { self.adopting(id) } else { String::new() },
             late = if structure.has_late_fields() {
-                "fn late(&self) -> ::std::option::Option<&js::Late> { Some(&self.late) }"
+                "fn late(&self) -> ::std::option::Option<&js::Steps> { Some(self.late.steps()) }"
             } else {
                 ""
             },

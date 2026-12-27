@@ -15,9 +15,9 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashSet;
 
-use super::{Direct, ModuleContext, Slot, Ty, Walker};
+use super::{Direct, ModuleContext, Slot, Ty, Walker, is_json_call};
 
-impl Walker<'_, '_, '_> {
+impl<'a> Walker<'_, '_, 'a> {
     /// Goes through a name of a class that is used as a value.
     pub(super) fn use_class(&mut self, node: NodeId, class: usize) {
         let candidates = &self.context.candidates;
@@ -37,6 +37,35 @@ impl Walker<'_, '_, '_> {
             self.class_values.push((self.module, node, class));
         } else {
             self.drop_class(Some(class));
+        }
+    }
+
+    /// Goes through `object.constructor`, which `node` is. If the program does more with that than
+    /// to compare it, it may construct the class with it.
+    pub(super) fn hand_out_class(&mut self, node: NodeId, object: &Expression<'a>) {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let class = self.ty(object).only();
+        let Some(class) = class.filter(|it| *it < candidates.len()) else {
+            return;
+        };
+        if (self.context.modules[self.module].only_reads)(node) {
+            return;
+        }
+        let classes = families.below(class);
+        let classes: Vec<_> = classes.filter(|it| self.constructed.contains(it)).collect();
+        for class in classes {
+            let can_be_value =
+                self.context.has_plain_classes && !candidates[class].is_early_variable();
+            if !self.is_checking {
+                if can_be_value && self.is_opened(class) {
+                    self.construct_anyhow(class);
+                }
+            } else if can_be_value && !self.has_other_prototype(class) && self.open(class) {
+                self.construct_anyhow(class);
+                self.handed_out.insert(class);
+            } else {
+                self.drop_class(Some(class));
+            }
         }
     }
 
@@ -148,6 +177,19 @@ fn given_prototype<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e IdentifierR
     }
 }
 
+/// Whether a call is `Object.setPrototypeOf({}, …)` or that of what `JSON.parse` returns, which changes no class.
+fn is_of_new_object(it: &CallExpression<'_>) -> bool {
+    matches!(&it.callee, Expression::StaticMemberExpression(callee)
+        if callee.property.name == "setPrototypeOf"
+            && matches!(&callee.object, Expression::Identifier(id)
+                if matches!(id.name.as_str(), "Object" | "Reflect")))
+        && match it.arguments.first() {
+            Some(Argument::ObjectExpression(_) | Argument::ArrayExpression(_)) => true,
+            Some(Argument::CallExpression(call)) => is_json_call(call, "parse"),
+            _ => false,
+        }
+}
+
 /// Whether a call is `Object.setPrototypeOf(this, new.target.prototype)`.
 fn gives_own_prototype(it: &CallExpression<'_>) -> bool {
     matches!(&it.callee, Expression::StaticMemberExpression(callee)
@@ -186,6 +228,10 @@ impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         // `super(…)` constructs what that of a class is.
         self.found |= given_prototype(it).is_some_and(|it| self.can_be_class(it));
+        if is_of_new_object(it) {
+            self.visit_arguments(&it.arguments);
+            return;
+        }
         // This is the prototype that the instance has.
         if !gives_own_prototype(it) {
             walk::walk_call_expression(self, it);

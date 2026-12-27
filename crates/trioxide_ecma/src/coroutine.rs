@@ -22,10 +22,11 @@ use crate::{
     function::too_deep,
     function_result, get_v_at, hooks,
     instance::Links,
-    promise::{self, Capability, Handler},
+    promise::{self, Capability, Handler, Reaction},
     realm::{Entered, Intrinsics, intrinsics},
     site,
     site::symbol_site,
+    task::Settles,
     to_boolean,
     trace::{Trace, Tracer},
 };
@@ -67,11 +68,12 @@ impl fmt::Debug for Channel {
 }
 
 /// Why a body suspended.
-#[derive(Debug)]
-enum Suspension {
+pub(crate) enum Suspension {
     Await(Value),
     /// Like awaiting a primitive value.
     Turn,
+    /// Awaiting a promise without an object.
+    Task(Rc<dyn Settles>),
     Yield(Value),
     /// A result object passed on by `yield*` as it is.
     YieldResult(Value),
@@ -81,7 +83,7 @@ impl Suspension {
     fn awaited(self) -> Value {
         match self {
             Self::Await(value) | Self::Yield(value) | Self::YieldResult(value) => value,
-            Self::Turn => Value::Undefined,
+            Self::Turn | Self::Task(_) => Value::Undefined,
         }
     }
 }
@@ -187,6 +189,11 @@ impl Coroutine {
         }
     }
 
+    /// Whether the collector looks into the body.
+    pub(crate) fn is_traced(&self) -> bool {
+        self.0.is_traced()
+    }
+
     /// This, for a function that may run as part of the body.
     #[must_use]
     pub fn handle(&self) -> &Self {
@@ -194,12 +201,12 @@ impl Coroutine {
     }
 
     /// Says why the body is about to suspend.
-    fn will_suspend(&self, with: Suspension) {
+    pub(crate) fn will_suspend(&self, with: Suspension) {
         *self.0.suspended_with.borrow_mut() = Some(with);
     }
 
     /// What the body was resumed with.
-    fn resumed(&self) -> StatementCompletion<Value> {
+    pub(crate) fn resumed(&self) -> StatementCompletion<Value> {
         self.0
             .resumed_with
             .borrow_mut()
@@ -605,7 +612,7 @@ impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
                 self.is_done = value.is_err();
                 value.map(Some)
             }
-            Some(Suspension::Await(_) | Suspension::Turn) => {
+            Some(Suspension::Await(_) | Suspension::Turn | Suspension::Task(_)) => {
                 unreachable!("generators can't await")
             }
         }
@@ -761,12 +768,31 @@ struct Apart<'c, T, F> {
 }
 
 /// Such a body.
-struct Ending<T, F> {
+pub(crate) struct Ending<T, F> {
     body: F,
     /// The caller's, once this starts.
     result: Option<NonNull<Cell<Option<T>>>>,
     /// Leaves the result there, or gives it to be awaited if that could be a promise.
     leave: fn(&Cell<Option<T>>, T) -> Value,
+}
+
+impl<T, F> Ending<T, F> {
+    /// One that leaves what `body` returns in `result`.
+    ///
+    /// # Safety
+    ///
+    /// The result has to be there whenever this is polled.
+    pub(crate) unsafe fn new(
+        body: F,
+        result: NonNull<Cell<Option<T>>>,
+        leave: fn(&Cell<Option<T>>, T) -> Value,
+    ) -> Self {
+        Self {
+            body,
+            result: Some(result),
+            leave,
+        }
+    }
 }
 
 impl<'c, T: 'c, F: Future<Output = Completion<T>> + 'c> Apart<'c, T, F> {
@@ -1112,7 +1138,7 @@ enum Step {
 }
 
 impl Suspended {
-    fn new<F>(body: impl FnOnce(Coroutine) -> F) -> Self
+    pub(crate) fn new<F>(body: impl FnOnce(Coroutine) -> F) -> Self
     where
         F: Future<Output = StatementCompletion<Value>> + 'static,
     {
@@ -1246,7 +1272,10 @@ impl Suspended {
 /// Continues with `value`'s outcome once it settles (`Await` steps 2 to 9).
 fn when_settled(value: &Value, handler: Handler) {
     if hooks::hears_promises() {
-        if let Handler::Await(Waiting { promise: outer, .. }) = &handler
+        if let Handler::Await(Waiting {
+            goal: Goal::Promise(outer),
+            ..
+        }) = &handler
             && !promise::is_promise(value)
         {
             // The same, for hooks to hear where the promise is from.
@@ -1278,12 +1307,21 @@ fn when_settled(value: &Value, handler: Handler) {
 pub(crate) struct Waiting {
     body: Rc<Suspended>,
     /// The function's own.
-    promise: Object,
+    goal: Goal,
+}
+
+/// The promise of an async function.
+enum Goal {
+    Promise(Object),
+    Task(Rc<dyn Settles>),
 }
 
 impl Trace for Waiting {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        self.promise.trace(tracer);
+        match &self.goal {
+            Goal::Promise(promise) => promise.trace(tracer),
+            Goal::Task(task) => tracer.instance(task),
+        }
         if Rc::strong_count(&self.body) == 1 {
             self.body.trace(tracer);
         }
@@ -1291,6 +1329,19 @@ impl Trace for Waiting {
 }
 
 impl Waiting {
+    /// The body of a function that hasn't started, whose promise is `task`.
+    pub(crate) fn of_task(body: Suspended, task: Rc<dyn Settles>) -> Self {
+        Self {
+            body: Rc::new(body),
+            goal: Goal::Task(task),
+        }
+    }
+
+    /// Runs the function up to its first `await`.
+    pub(crate) fn start(self) {
+        self.go_on(Ok(Value::Undefined), false);
+    }
+
     /// Runs the function until it waits again or ends, as all that a job does.
     pub(crate) fn go_on_in_job(self, with: Completion) {
         self.go_on(with, true);
@@ -1298,9 +1349,16 @@ impl Waiting {
 
     fn go_on(self, with: Completion, is_all_of_job: bool) {
         match self.body.resume_in(with.map_err(Into::into), is_all_of_job) {
-            Step::Completed(Ok(value)) => promise::resolve_promise(&self.promise, value),
-            Step::Completed(Err(throw)) => {
-                promise::reject_promise(&self.promise, throw.into_value());
+            Step::Completed(outcome) => match (self.goal, outcome) {
+                (Goal::Promise(promise), Ok(value)) => promise::resolve_promise(&promise, value),
+                (Goal::Promise(promise), Err(throw)) => {
+                    promise::reject_promise(&promise, throw.into_value());
+                }
+                (Goal::Task(task), outcome) => task.settlement().settle(outcome),
+            },
+            Step::Suspended(Suspension::Task(task)) => {
+                let reaction = Reaction::new(Handler::Await(self), context::async_context());
+                task.settlement().react(reaction);
             }
             Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
                 when_settled(&suspension.awaited(), Handler::Await(self));
@@ -1324,9 +1382,9 @@ fn start(body: Suspended) -> Value {
     let promise = promise::new_promise();
     let waiting = Waiting {
         body: Rc::new(body),
-        promise: promise.clone(),
+        goal: Goal::Promise(promise.clone()),
     };
-    waiting.go_on(Ok(Value::Undefined), false);
+    waiting.start();
     promise.into()
 }
 
@@ -1384,7 +1442,7 @@ pub(crate) fn generator_next(generator: &Suspended) -> Completion<Next> {
         Step::Completed(result) => result.map(|_| Next::Done),
         Step::Suspended(Suspension::Yield(value)) => Ok(Next::Value(value)),
         Step::Suspended(Suspension::YieldResult(result)) => Ok(Next::Result(result)),
-        Step::Suspended(Suspension::Await(_) | Suspension::Turn) => {
+        Step::Suspended(Suspension::Await(_) | Suspension::Turn | Suspension::Task(_)) => {
             unreachable!("generators can't await")
         }
     }
@@ -1424,7 +1482,7 @@ pub(crate) fn generator_resume(
         Step::Completed(result) => Ok(create_iter_result_object(result?, true)),
         Step::Suspended(Suspension::Yield(value)) => Ok(create_iter_result_object(value, false)),
         Step::Suspended(Suspension::YieldResult(result)) => Ok(result),
-        Step::Suspended(Suspension::Await(_) | Suspension::Turn) => {
+        Step::Suspended(Suspension::Await(_) | Suspension::Turn | Suspension::Task(_)) => {
             unreachable!("generators can't await")
         }
     }
@@ -1579,6 +1637,11 @@ fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
         }
         Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
             when_settled(&suspension.awaited(), Handler::Generator(object.clone()));
+        }
+        Step::Suspended(Suspension::Task(task)) => {
+            let handler = Handler::Generator(object.clone());
+            let reaction = Reaction::new(handler, context::async_context());
+            task.settlement().react(reaction);
         }
     }
 }

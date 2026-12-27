@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 
 use trioxide_analysis::{Analysis, AnalysisOptions, Facts};
@@ -21,7 +21,7 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    declared_names, function_texts, islands, json_types,
+    declared_names, function_texts, generics, islands, json_types, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -66,7 +66,7 @@ pub struct Project {
     refreshes: (usize, std::time::Duration),
     /// Modules whose last compile dropped exports no module used: an edit elsewhere may start
     /// using one, so [`update`](Self::update) invalidates them too.
-    unexported: rustc_hash::FxHashSet<ModuleId>,
+    unexported: FxHashSet<ModuleId>,
     partition: Partition,
     /// Islands from the partition that built: calls to their exports go to their glue.
     links: Vec<islands::IslandLink>,
@@ -168,7 +168,7 @@ impl Project {
             debug_islands: Vec::new(),
             island_builder: None,
             refreshes: (0, std::time::Duration::ZERO),
-            unexported: rustc_hash::FxHashSet::default(),
+            unexported: FxHashSet::default(),
             partition: Partition::default(),
             links: Vec::new(),
         })
@@ -348,7 +348,15 @@ impl Project {
             self.options.environment == Environment::default()
                 || self
                     .graph_errors()
-                    .and_then(|()| self.translate(entry, &workers, None, &FxHashMap::default()))
+                    .and_then(|()| {
+                        self.translate(
+                            entry,
+                            &workers,
+                            None,
+                            &FxHashMap::default(),
+                            &FxHashSet::default(),
+                        )
+                    })
                     .is_ok_and(|program| program.warnings.is_empty())
         };
         let is_binary = self.native_target == Target::Native;
@@ -416,10 +424,10 @@ impl Project {
     ) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
         // Errors have to point at the program as it was written.
         let mut warnings = Vec::new();
-        let unchanged = FxHashMap::default();
+        let (unchanged, none) = (FxHashMap::default(), FxHashSet::default());
         let program = loop {
             let result = self.graph_errors();
-            match result.and_then(|()| self.translate(entry, workers, None, &unchanged)) {
+            match result.and_then(|()| self.translate(entry, workers, None, &unchanged, &none)) {
                 Ok(program) => break program,
                 Err(errors) => {
                     let errors: Vec<_> = errors.into_iter().filter(Diagnostic::is_error).collect();
@@ -450,11 +458,19 @@ impl Project {
             .any(|it| matches!(*it, "source" | "interpret"));
         let texts = has_texts.then(|| function_texts::of(self.graph.modules()));
         let texts = texts.unwrap_or_default();
+        let mut generics = generics::names(self.graph.modules());
+        let copies: Vec<String> = generics
+            .iter()
+            .flat_map(|it| one_or_many::copy_names(it))
+            .collect();
+        generics.extend(copies);
         let optimised =
             self.optimised_for_native(entry, workers)
                 .and_then(|(project, entry, workers)| {
                     let facts = &project.analysis.facts;
-                    project.translate(entry, &workers, Some(facts), &texts).ok()
+                    project
+                        .translate(entry, &workers, Some(facts), &texts, &generics)
+                        .ok()
                 });
         debug_assert!(
             optimised.is_some(),
@@ -569,7 +585,19 @@ impl Project {
         if !self.settings.strict_null_checks {
             return false;
         }
-        let mut has_any = false;
+        let split = one_or_many::split(&mut *self.oracle, self.graph.modules());
+        let mut has_any = !split.is_empty();
+        if has_any {
+            let modules = self.graph.modules();
+            let sources = split.into_iter();
+            let sources: Vec<_> = sources
+                .map(|(place, source)| (modules[place].path.clone(), source))
+                .collect();
+            for (path, source) in sources {
+                self.graph.set_source(&path, Some(source));
+            }
+            self.analyse();
+        }
         for index in 0..2 {
             // The first step changes where they are.
             let oracle = &mut *self.oracle;
@@ -630,6 +658,7 @@ impl Project {
         workers: &[ModuleId],
         facts: Option<&Facts>,
         texts: &FxHashMap<String, String>,
+        generics: &FxHashSet<String>,
     ) -> std::result::Result<trioxide_translate::Program, Vec<Diagnostic>> {
         let imports = self.module_imports();
         let modules: Vec<trioxide_translate::SourceModule<'_>> = self
@@ -652,6 +681,7 @@ impl Project {
             transform: &self.native_transform,
             facts,
             texts,
+            generics,
             environment: &self.options.environment,
             server_threads: self.options.server_threads.map(ServerThreads::count),
             target: self.native_target,

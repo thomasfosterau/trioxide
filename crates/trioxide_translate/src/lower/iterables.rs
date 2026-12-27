@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{BinaryExpression, Expression};
+use oxc_syntax::node::NodeId;
 
 use super::{Ex, Kind, Lowerer, quote};
 use crate::{
@@ -117,7 +118,24 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Calls the method that using the value of `it`, which is `object`, implies, if there is one.
     fn implied(&mut self, it: &Expression<'a>, object: &Ex, name: &str) -> Option<Implied> {
-        let call = implied_call(it);
+        self.implied_at(implied_call(it), object, name)
+    }
+
+    /// The text of `object`, which the call for that at `call` gives, as an `Option` in a
+    /// completion. There is none for `null` and `undefined`.
+    pub(super) fn text_at(&mut self, call: NodeId, object: &Ex) -> Option<String> {
+        let Implied { instance, value } = self.implied_at(call, object, "")?;
+        let text = Ex::concatenation(value.string_parts("to_string")).string_owned();
+        Some(match instance {
+            Some(instance) => format!(
+                "match {} {{ {instance} => Ok(if {instance}.is_nullish() {{ None }} else {{ Some({text}) }}) }}",
+                object.by_ref()
+            ),
+            None => format!("Ok(Some({text}))"),
+        })
+    }
+
+    fn implied_at(&mut self, call: NodeId, object: &Ex, name: &str) -> Option<Implied> {
         let Type::Instance(of) = object.ty else {
             return None;
         };
