@@ -1170,6 +1170,19 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   name differs. Programs that could see that, because they ask for prototypes or use `Player` as
   a value, stay as they are. The function can be in another module if the class uses none of that
   module's variables.
+- Three more things are written as other TypeScript before the JS passes (all in `trioxide`), as the
+  types that they need are gone later:
+  - `Object.groupBy(items, key)` and `Map.groupBy` become calls of a function of the module that does
+    what the specification says, one for each call (`groups.rs`), unless the program changes them.
+  - `const { [id]: _, ...others } = items` becomes `const others = { ...items }; delete others[id];`
+    (`omitted.rs`), as dictionaries have operations for that. If something uses `_`, that is read
+    first, which only programs without getters in objects and without proxies can't notice.
+  - A function whose declared result can't be `undefined` or `void`, and that ends with a `switch`
+    without a `default`, gets a `throw` after that (`complete.rs`). With `strictNullChecks` it only
+    type checks because TypeScript knows that the `switch` has all cases.
+- `Object.create(null)` makes a dictionary like `{}` does, which has no inherited properties. An
+  object literal is a dictionary too if it meets one, as in `{ items: {} }` and later
+  `{ items: { ...state.items, [id]: item } }`, and all its properties could be values of that.
 - The constructor of an object can be the key of a `Map` or `Set`, as in
   `parts.set(part.constructor, part)`. It may come out again somewhere else, so built-in classes
   only count as unchanged if nothing in the program does more with a `prototype` than to read it,
@@ -1296,7 +1309,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
   which stay on the stack, and `this` directly, as nothing calls it once the method is done.
   `map` makes a list of what the function returns, if anything is known of that, and `flatMap` does
-  if that is always a list. A last parameter can get the list itself. `Boolean`, `Number` and
+  if that is always a list. `list.map(…).join(", ")` makes no list if the function returns primitive
+  values: the closure adds each to the text (`js::JoinedText`), and of a template literal each part.
+  A last parameter can get the list itself. `Boolean`, `Number` and
   `String` count as such functions (`global_function` in `statics.rs`). Functions
   that are async or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
@@ -1455,6 +1470,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that use `Promise` as a value or change `Promise.prototype` get promises as before
   (`Changes::promises`). `await Promise.all(list.map((it) => f(it)))` is the same for a typed list:
   the closure returns tasks (`js::Tasks`), and what they are for goes into a list of its own type.
+  An async arrow function there is a coroutine for each element, which has a copy of what the
+  function captures (`async_closure` in `lower/closures.rs`).
+  A constant whose value is such a call holds the task, if only `await`s and awaited literals in the
+  same function use it (`held` in `structs/awaiting.rs`, `Coroutine::task`).
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - An `await` whose value is ready doesn't suspend if the function would be the next to run anyway:

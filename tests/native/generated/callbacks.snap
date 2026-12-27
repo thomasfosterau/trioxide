@@ -70,6 +70,14 @@ fn list_new_3<const N: usize>(
 ) -> js::Instance<List_3> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
+impl js::CopyStruct for List_3 {
+    fn empty(&self) -> js::Object {
+        js::create_array_from_list([])
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        js::copy_elements(self, object, copies);
+    }
+}
 struct Point {
     x: ::std::cell::Cell<i64>,
     y: ::std::cell::Cell<i64>,

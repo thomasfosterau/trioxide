@@ -32,6 +32,12 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(map) = self.module.analysis.mapped_all(it) {
             return self.await_mapped(it, map);
         }
+        if let Some((name, ty)) = self.held_task(&it.argument) {
+            let any = if ty == Type::Any { "_any" } else { "" };
+            let future = format!("coroutine.task{any}(&{name})");
+            let future = self.keeping(it.node_id.get(), &future);
+            return returned(ty, format!("{future}.await?"));
+        }
         if let Some((call, kind)) = called_kind(&self.module.analysis, &it.argument)
             && self.names.async_kinds.contains(&kind)
             && let Some(called) = self.call_of_kind(call, "Some(coroutine.handle())")
@@ -67,11 +73,29 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// The Rust variable of a constant that holds a task, if this reads one, and what that is for.
+    fn held_task(&self, it: &Expression<'a>) -> Option<(String, Type)> {
+        let Expression::Identifier(id) = it.get_inner_expression() else {
+            return None;
+        };
+        let symbol = self.symbol(id)?;
+        let ty = *self.tasks.get(&symbol)?;
+        Some((self.name(Capture::Symbol(symbol)), ty))
+    }
+
     /// `await Promise.all([…])`, where each promise that nothing else sees has no object.
     fn await_all(&mut self, it: &AwaitExpression<'a>, all: &ArrayExpression<'a>) -> Ex {
         let mut code = "{ ".to_owned();
         let (mut tasks, mut types) = (Vec::new(), Vec::new());
+        // Those whose tasks others may use too.
+        let mut held = Vec::new();
         for element in all.elements.iter().filter_map(|it| it.as_expression()) {
+            if let Some((task, ty)) = self.held_task(element) {
+                held.push(task.clone());
+                tasks.push(task);
+                types.push(ty);
+                continue;
+            }
             let task = self.unique("task");
             let value = self.expression(element);
             let is_joined = matches!(element, Expression::CallExpression(call)
@@ -92,12 +116,18 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let elements: Vec<_> = tasks.iter().map(|it| format!("{it}.element()")).collect();
         let future = format!("coroutine.all([{}])", elements.join(", "));
-        let future = self.keeping_with(it.node_id.get(), &future, &tasks);
+        let own: Vec<_> = tasks
+            .iter()
+            .filter(|it| !held.contains(it))
+            .cloned()
+            .collect();
+        let future = self.keeping_with(it.node_id.get(), &future, &own);
         let results = self.unique("results");
         let _ = write!(code, "let {results} = {future}.await?; ");
         let values = tasks.iter().zip(types).enumerate();
         let values = values.map(|(index, (task, ty))| match ty {
             Type::Any => Ex::value(format!("{results}.value({index})")),
+            ty if held.contains(task) => returned(ty, format!("{task}.shared_result()")),
             ty => returned(ty, format!("{task}.result()")),
         });
         let values: Vec<_> = values.collect();
@@ -252,7 +282,8 @@ impl<'a> Lowerer<'_, 'a> {
             let is_set = variable.storage == Storage::Shared
                 || !self.is_hoisted(*symbol)
                 || !matches!(variable.ty, Type::Instance(_) | Type::Mixed(_));
-            if is_in_scope && is_plain && is_set && can_refer(variable) {
+            let can_refer = self.tasks.contains_key(symbol) || can_refer(variable);
+            if is_in_scope && is_plain && is_set && can_refer {
                 add(*symbol);
             }
         }

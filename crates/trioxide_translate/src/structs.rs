@@ -65,7 +65,7 @@ use oxc_ast::ast::{
     YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::Scoping;
+use oxc_semantic::{AstNodes, Scoping};
 use oxc_syntax::{
     node::NodeId,
     operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
@@ -75,11 +75,11 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use self::{
-    awaiting::{MappedAll, awaited_all, mapped_call},
+    awaiting::{Maker, MappedAll, awaited_all, held},
     claims::{Claim, Uses},
     dictionaries::{
-        INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
-        object_items, own_test, plain_name, split_call,
+        INDEXES, MatchMethod, Separator, element_name, is_bare_object, match_call, name_variable,
+        object_assign, object_items, own_test, plain_name, split_call,
     },
     emitters::EMITTER,
     errors::ErrorStatement,
@@ -107,7 +107,8 @@ use crate::{
     copies::is_copy,
     declared::{
         Declared, DeclaredPrimitive, DeclaredResult, DeclaredShape, declared_class,
-        declared_fields, declared_primitive, has_any_receiver, json_parse, untyped_name,
+        declared_fields, declared_primitive, has_any_receiver, holds_objects, json_parse,
+        untyped_name,
     },
     globals::Pattern,
     integers::Range,
@@ -1148,6 +1149,9 @@ pub struct ModuleContext<'c, 'a> {
     pub imported_calls: &'c FxHashMap<NodeId, FunctionPlace>,
     /// Each `await Promise.all([…])`, and the calls in the literals of those.
     pub together: &'c FxHashSet<NodeId>,
+    pub nodes: &'c AstNodes<'a>,
+    /// See [`held`].
+    pub held: &'c FxHashMap<SymbolId, NodeId>,
     /// Whether closures share a variable.
     pub is_shared: Box<dyn Fn(SymbolId) -> bool + 'c>,
     /// Whether they share the `this` of a function or field definition.
@@ -2721,6 +2725,8 @@ impl<'a> Visit<'a> for Literals<'a> {
             }
             self.add(it.node_id.get(), Form::List);
             self.add_entries();
+        } else if is_bare_object(it) {
+            self.add(it.node_id.get(), Form::Record);
         } else if first_call(it).is_some() {
             let record = FIRST.map(|name| self.number(name)).to_vec();
             self.add_object(it.node_id.get(), record);
@@ -2992,8 +2998,9 @@ struct Walker<'w, 'c, 'a> {
     /// The candidates to drop unless something else is found out about the program first, which
     /// may give them the field that they lack.
     lacking: Vec<usize>,
-    /// The lists that something puts a tuple in the place of.
-    clashes: RefCell<Vec<usize>>,
+    /// The lists that something puts a tuple in the place of, and the objects with a dictionary,
+    /// with that.
+    clashes: RefCell<Vec<(usize, usize)>>,
     by_symbol: FxHashMap<Variable, usize>,
     narrowed: Narrowed,
     /// What [`Narrowed::inexact`] lacks.
@@ -3259,9 +3266,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 break;
             }
         }
-        for list in self.clashes.take() {
-            let list = self.kind(list);
-            self.turn(list);
+        for (literal, other) in self.clashes.take() {
+            let (kind, other) = (self.kind(literal), self.kind(other));
+            if self.form(other) != Form::Record || self.is_like(kind, other) {
+                self.turn(kind);
+            }
         }
         if self.has_dropped {
             return;
@@ -3294,6 +3303,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.check_written();
             self.drop_mixed();
         }
+    }
+
+    /// Whether all properties of a kind of object could be values of a dictionary.
+    fn is_like(&self, object: usize, record: usize) -> bool {
+        let value = self.slot(Slot::Element(record));
+        let names = self.names(object).unwrap_or_default();
+        let mut slots = names.into_iter().map(|it| Slot::Field(object, it));
+        let form = |ty: Ty| ty.class.map(|it| self.form(it));
+        let plain = |ty: Ty| Ty { class: None, ..ty };
+        slots.all(|it| {
+            let ty = self.slot(it);
+            let is_known = ty.class.is_none() || form(ty) == form(value);
+            is_known && plain(ty).join(plain(value)) == plain(value)
+        })
     }
 
     /// Drops what something unknown flows to, unless something else changed first. More code may
@@ -4180,8 +4203,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if let (Some(a), Some(b)) = (a.class, b.class) {
             match (self.form(a), self.form(b)) {
-                (Form::List, Form::Tuple) => self.clashes.borrow_mut().push(a),
-                (Form::Tuple, Form::List) => self.clashes.borrow_mut().push(b),
+                (Form::List, Form::Tuple) | (Form::Object, Form::Record) => {
+                    self.clashes.borrow_mut().push((a, b));
+                }
+                (Form::Tuple, Form::List) | (Form::Record, Form::Object) => {
+                    self.clashes.borrow_mut().push((b, a));
+                }
                 _ => {}
             }
         }
@@ -5282,6 +5309,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         declared_primitive(name).map_or(ty, Ty::declared)
     }
 
+    /// The part of a union that a parameter gets if functions of its kind are called with that:
+    /// what the program declares it to be. Any other value throws.
+    fn declared_part(&self, (module, symbol): Variable, ty: Ty) -> Ty {
+        if self.union(ty).is_none() {
+            return ty;
+        }
+        let name = self.context.modules[module].scoping.symbol_name(symbol);
+        if holds_objects(name) {
+            return Ty {
+                others: Kinds::NONE,
+                ..ty
+            };
+        }
+        declared_primitive(name).map_or(ty, Ty::declared)
+    }
+
     /// The name with its type of a field, and a module that declares it, if every class of the
     /// family that has one, or one that it extends, declares the same.
     fn declared_field(&self, root: usize, key: Key<'_>) -> Option<(usize, &'a str)> {
@@ -5972,6 +6015,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     let list = self.made(map.node_id.get());
                     return list.map_or(Ty::MADE, Ty::instance);
                 }
+                if let Some(result) = self.held_result(&it.argument) {
+                    return result;
+                }
                 // Awaiting a primitive value gives that.
                 let ty = self.ty(&it.argument);
                 let is_primitive = ty.class.is_none() && !ty.others.has(Kinds::UNKNOWN);
@@ -6172,6 +6218,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(ty) = self.ty_of_global_call(it) {
             return ty;
         }
+        if let Some(record) = self.bare_record(it) {
+            return Ty::instance(record);
+        }
         match self.list_call(it) {
             Some((
                 _,
@@ -6235,8 +6284,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(list) = self.names_list(it) {
             return Ty::instance(list);
         }
-        if let Some((list, _)) = self.split_list(it) {
-            return Ty::instance(list);
+        if let Some((ty, _)) = self.split_list(it) {
+            return ty;
         }
         if let Some(matched) = self.matched(it) {
             return matched.ty;
@@ -6445,6 +6494,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::AwaitExpression(it) if self.mapped_all(it).is_some() => {
                 self.walk_mapped_all(it);
             }
+            // Going through the call did all there is.
+            Expression::AwaitExpression(it) if self.held_result(&it.argument).is_some() => {}
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
@@ -7084,6 +7135,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut given: Vec<(usize, bool)> = Vec::new();
         let mut order = Vec::new();
         let mut texts: Vec<(usize, String)> = Vec::new();
+        // Whether something is spread whose type isn't known yet.
+        let mut is_early = false;
         for part in parts {
             match part {
                 Part::Property(name, value) => {
@@ -7104,6 +7157,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 // These are dictionaries.
                 Part::Computed(..) => {}
                 Part::Spread(from) => {
+                    let ty = self.ty(from);
+                    is_early |= !self.is_checking && ty.class.is_none() && !ty.has_others();
                     self.walk_spread_object(from, kind, &mut given);
                     if let Some(from) = self.ty(from).class {
                         let names = self.names(self.kind(from)).unwrap_or_default();
@@ -7114,7 +7169,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         let kind = self.kind(kind);
-        for name in self.names(kind).unwrap_or_default() {
+        let names = self.names(kind).filter(|_| !is_early);
+        for name in names.unwrap_or_default() {
             let is_given = given.iter().find(|(other, _)| *other == name);
             if is_given.is_none_or(|(_, is_certain)| !is_certain) {
                 self.join(Slot::Lacks(kind, name), Ty::UNDEFINED);
@@ -7274,7 +7330,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.visit_expression(from);
                 if ty == Ty::default() {
                     self.unknown.push(to);
-                } else {
+                } else if self.record(from).is_none() || !self.turn(self.kind(to)) {
                     self.drop_class(Some(to));
                 }
             } else {
@@ -7388,8 +7444,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if self.is_checking {
                 self.check_items(self.kind(list));
             }
-        } else if let Some((list, has_groups)) = self.split_list(it) {
+        } else if let Some((ty, has_groups)) = self.split_list(it) {
             walk::walk_call_expression(self, it);
+            let Some(list) = ty.class else {
+                return;
+            };
             self.join(Slot::Element(list), Ty::STRING);
             if has_groups {
                 self.join(Slot::Element(list), Ty::UNDEFINED);
@@ -7536,6 +7595,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         } else if let Some(kind) = self.called_kind(it) {
             self.walk_function_call(it, kind);
+        } else if let Some(record) = self.bare_record(it) {
+            self.join(Slot::Key(record), Ty::TEXT);
+            if self.is_checking {
+                self.check_items(self.kind(record));
+            }
         } else if self.walk_iterating_call(it) || self.walk_text_call(it) {
             // Those go through their arguments.
         } else {
@@ -7585,6 +7649,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.give(function.node_id(), &given);
         self.enter_callback(function, method);
         let value = self.slot(result);
+        let value = self.awaited_from(function, value);
         if method == ListMethod::FlatMap {
             match (self.made(call), self.flat_result(value)) {
                 (Some(mapped), Some(list)) => {

@@ -21,7 +21,8 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    declared_names, function_texts, generics, islands, json_types, mixins, named_keys, one_or_many,
+    complete, declared_names, function_texts, generics, groups, helpers, islands, json_types,
+    mixins, named_keys, omitted, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -542,8 +543,14 @@ impl Project {
         project.built_from_entries = true;
         let classes = mixins::declare(project.graph.modules());
         project.replace_sources(classes);
+        let functions = groups::declare(project.graph.modules());
+        project.replace_sources(functions);
+        let copies = omitted::declare(project.graph.modules());
+        project.replace_sources(copies);
         project.analyse();
-        if project.describe_types() | project.name_keys() {
+        let has_types = project.describe_types();
+        let has_helpers = project.copy_helpers();
+        if project.name_keys() || has_helpers || has_types {
             project.analyse();
         }
         for round in 0..NATIVE_ROUNDS {
@@ -599,12 +606,22 @@ impl Project {
         named_keys::split(&mut self.graph)
     }
 
+    /// Copies small functions into the modules that call them. Returns whether there are any.
+    fn copy_helpers(&mut self) -> bool {
+        let copied = helpers::copy(self.graph.modules());
+        self.replace_sources(copied)
+    }
+
     /// Writes the types of variables, and those that calls of `JSON.parse` are declared to return,
     /// into their modules. Returns whether there are any.
     fn describe_types(&mut self) -> bool {
         // Otherwise a declaration doesn't say what can be `null`.
         if !self.settings.strict_null_checks {
             return false;
+        }
+        let ends = complete::declare(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(ends) {
+            self.analyse();
         }
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());
         let mut has_any = self.replace_sources(split);

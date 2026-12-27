@@ -17,7 +17,7 @@ use std::{
 use crate::{
     Completion, Coroutine, Object, Throw, Value,
     context::async_context,
-    coroutine::{Ending, Suspended, Suspension, Waiting},
+    coroutine::{Ending, Suspended, Suspension, Waiting, would_go_on},
     create_array_from_list,
     function::closure,
     function_result, get_v_at,
@@ -78,7 +78,7 @@ impl Settlement {
     pub(crate) fn react(&self, reaction: Reaction) {
         let mut state = self.state.borrow_mut();
         match &mut *state {
-            State::Pending(reactions) => reactions.push(Box::new(reaction)),
+            State::Pending(reactions) => reactions.push(reaction),
             State::Fulfilled(value) => {
                 promise::enqueue_reaction(Box::new(reaction), Ok(value.clone()));
             }
@@ -143,8 +143,15 @@ impl Settlement {
             }
         };
         self.state.replace(state);
-        for reaction in reactions {
-            promise::enqueue_reaction(reaction, outcome.clone());
+        reactions.enqueue(outcome);
+    }
+
+    /// What it is for, if it is fulfilled.
+    fn ready_value(&self) -> Option<Value> {
+        match &*self.state.borrow() {
+            State::Fulfilled(value) => Some(value.clone()),
+            State::Promise(promise) => promise::ready_value(&promise.clone().into()),
+            _ => None,
         }
     }
 
@@ -307,6 +314,19 @@ impl<T: 'static> Task<T> {
     }
 }
 
+impl<T: Clone + 'static> Task<T> {
+    /// [`result`](Self::result) of one that is awaited more than once.
+    #[must_use]
+    pub fn shared_result(&self) -> T {
+        let value = self.0.result.take();
+        self.0.result.set(value.clone());
+        match value {
+            Some(value) => value,
+            None => unreachable!("only read once the function has returned"),
+        }
+    }
+}
+
 /// The promises that `list.map(f)` gives for an async `f`, without any for holes.
 pub struct Tasks<T: 'static>(Vec<Option<Task<T>>>);
 
@@ -464,7 +484,7 @@ impl All {
     }
 
     fn fulfill(&self) {
-        self.settle_now(State::Fulfilled(Value::Undefined), &Ok(Value::Undefined));
+        self.settle_now(State::Fulfilled(Value::Undefined), Ok(Value::Undefined));
         if let Some(promise) = &self.promise {
             let values = create_array_from_list(self.values.take());
             promise::resolve_promise(promise, values.into());
@@ -475,15 +495,13 @@ impl All {
         if let Some(promise) = &self.promise {
             promise::reject_promise(promise, throw.value().clone());
         }
-        self.settle_now(State::Rejected(throw.value().clone()), &Err(throw));
+        self.settle_now(State::Rejected(throw.value().clone()), Err(throw));
     }
 
     /// Settles it, which the function that called `Promise.all` awaits, or is about to.
-    fn settle_now(&self, state: State, outcome: &Completion) {
+    fn settle_now(&self, state: State, outcome: Completion) {
         if let State::Pending(reactions) = self.settlement.state.replace(state) {
-            for reaction in reactions {
-                promise::enqueue_reaction(reaction, outcome.clone());
-            }
+            reactions.enqueue(outcome);
         }
     }
 }
@@ -510,6 +528,26 @@ impl Results {
 }
 
 impl Coroutine {
+    /// `await` of the promise that a call of an async function gave.
+    pub async fn task<T: Clone + 'static>(&self, task: &Task<T>) -> Completion<T> {
+        self.task_any(task).await?;
+        Ok(task.shared_result())
+    }
+
+    /// The same for a function that can return anything.
+    pub fn task_any<T: 'static>(&self, task: &Task<T>) -> impl Future<Output = Completion> {
+        self.await_unless(|coroutine| {
+            if would_go_on()
+                && let Some(value) = task.0.settlement.ready_value()
+            {
+                return Some(Ok(value));
+            }
+            let own: Rc<dyn Settles> = task.0.clone().into_rc();
+            coroutine.will_suspend(Suspension::Task(own));
+            None
+        })
+    }
+
     /// `await Promise.all([…])`.
     pub fn all<E: ExactSizeIterator<Item = Element> + Unpin>(
         &self,

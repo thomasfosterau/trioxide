@@ -5,7 +5,7 @@
 //! return `Pending`, and resuming polls the future again with a completion.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     fmt,
     future::{Future, poll_fn, ready},
@@ -47,6 +47,11 @@ struct Channel {
     calls: Cell<Option<Box<Calls>>>,
     /// While the collector looks into the body: see [`keeping`](crate::keeping()).
     tracer: Cell<Option<NonNull<Tracer<'static>>>>,
+    /// The body itself, until it ends. It has the channel too, so [`Suspended`] drops it.
+    body: RefCell<Option<Body>>,
+    started: Cell<bool>,
+    /// The promise of the function, if it is an async one.
+    goal: OnceCell<Goal>,
 }
 
 impl Channel {
@@ -100,13 +105,13 @@ thread_local! {
 /// makes no difference if it goes on at once, except to hooks, which hear of the promises. Once code
 /// changed the async context for what comes after, which one it suspends in matters too.
 #[inline]
-fn would_go_on() -> bool {
+pub(crate) fn would_go_on() -> bool {
     IS_ALL_OF_JOB.get() && promise::is_idle() && context::is_scoped() && !hooks::hears_promises()
 }
 
 /// Goes on at once instead of suspending.
 #[inline]
-fn skip() {
+pub(crate) fn skip() {
     SKIPPED.set(SKIPPED.get().wrapping_add(1));
 }
 
@@ -147,36 +152,78 @@ impl CallerContext {
     }
 }
 
-/// Suspends once.
-struct Suspend<'c> {
-    channel: &'c Channel,
-    is_suspended: bool,
+/// [`Coroutine::suspend_unless`]. Bodies wait in these all the time, so this is no `async fn` made
+/// of others, each of which would keep its state and look at it.
+struct Suspend<'c, S> {
+    coroutine: &'c Coroutine,
+    /// Until it suspends.
+    start: Option<S>,
 }
 
-impl Future for Suspend<'_> {
-    type Output = ();
+impl<S> Unpin for Suspend<'_, S> {}
 
-    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        if self.is_suspended && !self.channel.is_traced() {
-            return Poll::Ready(());
+impl<S: FnOnce(&Coroutine) -> Option<Completion>> Future for Suspend<'_, S> {
+    type Output = StatementCompletion<Value>;
+
+    #[inline]
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+        let coroutine = self.coroutine;
+        if let Some(start) = self.start.take() {
+            return match start(coroutine) {
+                Some(known) => {
+                    skip();
+                    Poll::Ready(known.map_err(Into::into))
+                }
+                None => Poll::Pending,
+            };
         }
-        self.is_suspended = true;
-        Poll::Pending
+        if coroutine.is_traced() {
+            return Poll::Pending;
+        }
+        Poll::Ready(coroutine.resumed())
+    }
+}
+
+/// The same as an `await`, which nothing can return from.
+struct Await<'c, S>(Suspend<'c, S>);
+
+impl<S: FnOnce(&Coroutine) -> Option<Completion>> Future for Await<'_, S> {
+    type Output = Completion;
+
+    #[inline]
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Completion> {
+        Pin::new(&mut self.0).poll(cx).map(function_result)
     }
 }
 
 impl Coroutine {
-    async fn suspend(&self, with: Suspension) -> StatementCompletion<Value> {
-        self.will_suspend(with);
-        self.pause().await;
-        self.resumed()
+    pub(crate) fn suspend(
+        &self,
+        with: Suspension,
+    ) -> impl Future<Output = StatementCompletion<Value>> {
+        self.suspend_unless(move |coroutine| {
+            coroutine.will_suspend(with);
+            None
+        })
     }
 
-    fn pause(&self) -> Suspend<'_> {
+    /// Suspends for what `start` says to the coroutine, or goes on at once with what it gives.
+    fn suspend_unless<S>(&self, start: S) -> Suspend<'_, S>
+    where
+        S: FnOnce(&Self) -> Option<Completion>,
+    {
         Suspend {
-            channel: &self.0,
-            is_suspended: false,
+            coroutine: self,
+            start: Some(start),
         }
+    }
+
+    /// The same for an `await`.
+    pub(crate) fn await_unless<S>(&self, start: S) -> impl Future<Output = Completion> + Unpin
+    where
+        S: FnOnce(&Self) -> Option<Completion>,
+    {
+        Await(self.suspend_unless(start))
     }
 
     /// If the collector looks into the body, lets `report` tell it what the body refers to.
@@ -223,23 +270,28 @@ impl Coroutine {
     }
 
     /// `Await`.
-    pub async fn await_value(&self, value: Value) -> Completion {
-        if would_go_on()
-            && let Some(value) = promise::ready_value(&value)
-        {
-            skip();
-            return Ok(value);
-        }
-        function_result(self.suspend(Suspension::Await(value)).await)
+    pub fn await_value(&self, value: Value) -> impl Future<Output = Completion> {
+        self.await_unless(move |coroutine| {
+            if would_go_on()
+                && let Some(value) = promise::ready_value(&value)
+            {
+                return Some(Ok(value));
+            }
+            coroutine.will_suspend(Suspension::Await(value));
+            None
+        })
     }
 
     /// Lets the jobs run that are waiting, as awaiting a value does that isn't a promise.
     pub async fn turn(&self) {
-        if would_go_on() {
-            skip();
-            return;
-        }
-        let _ = self.suspend(Suspension::Turn).await;
+        let start = |coroutine: &Self| {
+            if would_go_on() {
+                return Some(Ok(Value::Undefined));
+            }
+            coroutine.will_suspend(Suspension::Turn);
+            None
+        };
+        let _ = self.await_unless(start).await;
     }
 
     /// Awaits a call of an async function that nothing else sees the promise of. Its body then
@@ -309,9 +361,11 @@ impl Coroutine {
             }
             Outcome::Suspends { body, .. } => {
                 // Whatever resumes this one runs that one first.
-                self.0.called.set(Some(body));
-                self.pause().await;
-                function_result(self.resumed())
+                let call = |coroutine: &Self| {
+                    coroutine.0.called.set(Some(body));
+                    None
+                };
+                self.await_unless(call).await
             }
         }
     }
@@ -1027,13 +1081,8 @@ where
     Box::into_pin(unsafe { place.assume_init() })
 }
 
-/// A function body that can suspend, and its state.
-pub(crate) struct Suspended {
-    /// Until it ends.
-    body: RefCell<Option<Body>>,
-    channel: Coroutine,
-    started: Cell<bool>,
-}
+/// A function body that can suspend, and its state, all of it in its channel.
+pub(crate) struct Suspended(Coroutine);
 
 impl fmt::Debug for Suspended {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1043,17 +1092,23 @@ impl fmt::Debug for Suspended {
 
 impl Drop for Suspended {
     fn drop(&mut self) {
-        drop(self.channel.0.calls.take());
+        let channel = &*self.0.0;
+        if let Some(calls) = channel.calls.take() {
+            drop(calls);
+        }
+        // Nothing runs it now, as that has this.
+        let body = channel.body.take();
+        drop(body);
     }
 }
 
 impl Trace for Suspended {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         // One that runs is in use.
-        let Ok(mut own) = self.body.try_borrow_mut() else {
+        let channel = &*self.0.0;
+        let Ok(mut own) = channel.body.try_borrow_mut() else {
             return;
         };
-        let channel = &*self.channel.0;
         if tracer.is_clearing() {
             // Those that others called may borrow from them.
             drop(channel.calls.take());
@@ -1063,7 +1118,7 @@ impl Trace for Suspended {
             return;
         }
         // Polling one that didn't start would start it.
-        if !self.started.get() {
+        if !channel.started.get() {
             return;
         }
         let mut calls = channel.calls.take();
@@ -1148,11 +1203,8 @@ impl Suspended {
     }
 
     fn of(channel: Coroutine, body: Body) -> Self {
-        Self {
-            body: RefCell::new(Some(body)),
-            channel,
-            started: Cell::new(false),
-        }
+        channel.0.body.replace(Some(body));
+        Self(channel)
     }
 
     /// Runs the body until it next suspends. The body must not be running already.
@@ -1169,18 +1221,18 @@ impl Suspended {
     }
 
     fn go_on(&self, with: StatementCompletion<Value>) -> Step {
-        self.started.set(true);
-        let own = &mut *self.body.borrow_mut();
-        let channel = &*self.channel.0;
+        let channel = &*self.0.0;
+        channel.started.set(true);
+        let own = &mut *channel.body.borrow_mut();
         let mut calls = channel.calls.take();
         let step = Self::run(channel, own, &mut calls, with);
-        if let Some(calls) = &mut calls {
+        if let Some(mut calls) = calls {
             let new = calls.frames.iter_mut().rev();
             for frame in new.take_while(|it| it.context.start.is_some()) {
                 frame.context.find();
             }
+            channel.calls.set(Some(calls));
         }
-        channel.calls.set(calls);
         step
     }
 
@@ -1257,25 +1309,27 @@ impl Suspended {
 
     /// Ends the body where it is.
     fn end(&self) {
-        *self.body.borrow_mut() = None;
+        *self.0.0.body.borrow_mut() = None;
     }
 
     fn is_running(&self) -> bool {
-        self.body.try_borrow_mut().is_err()
+        self.0.0.body.try_borrow_mut().is_err()
+    }
+
+    fn is_started(&self) -> bool {
+        self.0.0.started.get()
     }
 
     fn is_completed(&self) -> bool {
-        self.body.try_borrow().is_ok_and(|body| body.is_none())
+        self.0.0.body.try_borrow().is_ok_and(|body| body.is_none())
     }
 }
 
 /// Continues with `value`'s outcome once it settles (`Await` steps 2 to 9).
 fn when_settled(value: &Value, handler: Handler) {
     if hooks::hears_promises() {
-        if let Handler::Await(Waiting {
-            goal: Goal::Promise(outer),
-            ..
-        }) = &handler
+        if let Handler::Await(waiting) = &handler
+            && let Some(Goal::Promise(outer)) = waiting.goal()
             && !promise::is_promise(value)
         {
             // The same, for hooks to hear where the promise is from.
@@ -1304,11 +1358,7 @@ fn when_settled(value: &Value, handler: Handler) {
 }
 
 /// An async function that waits for a promise.
-pub(crate) struct Waiting {
-    body: Rc<Suspended>,
-    /// The function's own.
-    goal: Goal,
-}
+pub(crate) struct Waiting(Suspended);
 
 /// The promise of an async function.
 enum Goal {
@@ -1316,25 +1366,37 @@ enum Goal {
     Task(Rc<dyn Settles>),
 }
 
+impl fmt::Debug for Waiting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Waiting").finish_non_exhaustive()
+    }
+}
+
 impl Trace for Waiting {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        match &self.goal {
-            Goal::Promise(promise) => promise.trace(tracer),
-            Goal::Task(task) => tracer.instance(task),
+        match self.goal() {
+            Some(Goal::Promise(promise)) => promise.trace(tracer),
+            Some(Goal::Task(task)) => tracer.instance(task),
+            None => {}
         }
-        if Rc::strong_count(&self.body) == 1 {
-            self.body.trace(tracer);
-        }
+        self.0.trace(tracer);
     }
 }
 
 impl Waiting {
     /// The body of a function that hasn't started, whose promise is `task`.
     pub(crate) fn of_task(body: Suspended, task: Rc<dyn Settles>) -> Self {
-        Self {
-            body: Rc::new(body),
-            goal: Goal::Task(task),
-        }
+        Self::new(body, Goal::Task(task))
+    }
+
+    fn new(body: Suspended, goal: Goal) -> Self {
+        let _ = body.0.0.goal.set(goal);
+        Self(body)
+    }
+
+    /// The function's own promise.
+    fn goal(&self) -> Option<&Goal> {
+        self.0.0.0.goal.get()
     }
 
     /// Runs the function up to its first `await`.
@@ -1348,13 +1410,16 @@ impl Waiting {
     }
 
     fn go_on(self, with: Completion, is_all_of_job: bool) {
-        match self.body.resume_in(with.map_err(Into::into), is_all_of_job) {
-            Step::Completed(outcome) => match (self.goal, outcome) {
-                (Goal::Promise(promise), Ok(value)) => promise::resolve_promise(&promise, value),
-                (Goal::Promise(promise), Err(throw)) => {
-                    promise::reject_promise(&promise, throw.into_value());
+        match self.0.resume_in(with.map_err(Into::into), is_all_of_job) {
+            Step::Completed(outcome) => match (self.goal(), outcome) {
+                (Some(Goal::Promise(promise)), Ok(value)) => {
+                    promise::resolve_promise(promise, value);
                 }
-                (Goal::Task(task), outcome) => task.settlement().settle(outcome),
+                (Some(Goal::Promise(promise)), Err(throw)) => {
+                    promise::reject_promise(promise, throw.into_value());
+                }
+                (Some(Goal::Task(task)), outcome) => task.settlement().settle(outcome),
+                (None, _) => unreachable!("set when it was made"),
             },
             Step::Suspended(Suspension::Task(task)) => {
                 let reaction = Reaction::new(Handler::Await(self), context::async_context());
@@ -1383,11 +1448,7 @@ where
 /// Runs the body of an async function up to its first `await`, and returns its promise.
 fn start(body: Suspended) -> Value {
     let promise = promise::new_promise();
-    let waiting = Waiting {
-        body: Rc::new(body),
-        goal: Goal::Promise(promise.clone()),
-    };
-    waiting.start();
+    Waiting::new(body, Goal::Promise(promise.clone())).start();
     promise.into()
 }
 
@@ -1471,7 +1532,7 @@ pub(crate) fn generator_resume(
     if body.is_running() {
         return Err(error::type_error("Generator is already running"));
     }
-    if with.is_err() && !body.started.get() {
+    if with.is_err() && !body.is_started() {
         // Suspended at the start: it completes without running.
         body.end();
     }
@@ -1584,7 +1645,7 @@ fn async_generator_drain(object: &Object) {
         let Some((with, _)) = generator.queue.borrow().front().cloned() else {
             return;
         };
-        if with.is_err() && !generator.body.started.get() {
+        if with.is_err() && !generator.body.is_started() {
             generator.body.end();
         }
         if generator.body.is_completed() {

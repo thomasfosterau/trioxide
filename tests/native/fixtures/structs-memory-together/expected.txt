@@ -4,4 +4,6 @@ mapped 0
 one 0
 typed 0
 typed list 0
+arrows 0
+variable 0
 true

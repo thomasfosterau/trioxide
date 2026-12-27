@@ -11,7 +11,7 @@ use crate::{
     environment::{Binding, Slot},
     error,
     instance::Field,
-    list::{ListKey, OptionalNumber, OptionalString},
+    list::{JoinedText, ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string, trimmed},
     string::{Piece, StackText, StringBuilder, Units, latin1_unit},
 };
@@ -253,6 +253,18 @@ fn concat_any(pieces: &[Piece<'_>]) -> Completion<JsString> {
         return Ok(JsString::clone(text));
     }
     Ok(JsString::of_pieces(pieces))
+}
+
+impl JoinedText<'_> {
+    /// Adds an element that is the string-concatenation of all parts.
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
+    pub fn concat<const N: usize>(&mut self, parts: &[Part<'_>; N]) {
+        self.push_pieces(&pieces(parts));
+    }
 }
 
 /// `text += parts`, where a program's variable holds `text`.

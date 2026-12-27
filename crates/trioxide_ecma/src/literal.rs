@@ -35,7 +35,7 @@ impl Literal {
 
     #[cold]
     fn find_shape(&self) -> Option<&'static Shape> {
-        self.shape.set(Shape::of(&self.keys));
+        self.shape.set(Shape::of_literal(&self.keys));
         self.shape.get()
     }
 }
@@ -45,9 +45,11 @@ impl Literal {
 macro_rules! literal {
     ($($key:expr),* $(,)?) => {{
         ::std::thread_local!(
-            static LITERAL: &'static $crate::Literal = $crate::Literal::new(::std::vec![$($key),*])
+            static LITERAL: $crate::Made<$crate::Literal> = const { $crate::Made::new() }
         );
-        LITERAL.with(|literal| *literal)
+        LITERAL.with(|literal| {
+            literal.get_or(|literal| literal.set($crate::Literal::new(::std::vec![$($key),*])))
+        })
     }};
 }
 

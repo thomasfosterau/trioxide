@@ -11,4 +11,6 @@ export function main(): void {
   console.log(welcome({ name: 'Ada' }), welcome({ name: null }));
   console.log(named('a').length + named('b') + named('c'), named('d'), search('a'), search('e'));
   console.log(source());
+  // A module that only calls these would get copies of them.
+  console.log([cast, guessed, plus].length);
 }

@@ -16,7 +16,7 @@ use oxc_syntax::{
         AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator,
     },
 };
-use trioxide_types::{NumberType, Type};
+use trioxide_types::{NumberType, Type, is_primitive_property};
 
 use super::{Cx, EffectKind, Escape, ObjKind, call::Accessor};
 use crate::{
@@ -1773,9 +1773,30 @@ impl<'a> Cx<'_, '_, 'a> {
             let read = self.site_prop(site, key, object, node, 0);
             value = value.join(&read);
         }
-        // Objects the analysis made: reading their props reads state unless the unit owns
-        // them.
-        value
+        value.join(&self.primitive_prop(&object.ty, key))
+    }
+
+    /// What reading property `key` of the primitive values of a type gives, if it has any besides
+    /// `null` and `undefined`, which throw.
+    fn primitive_prop(&self, ty: &Type, key: &Key) -> Val {
+        const WRAPPERS: [&str; 6] = ["Object", "String", "Number", "Boolean", "BigInt", "Symbol"];
+        let is_primitive = |ty: &Type| {
+            matches!(
+                ty,
+                Type::Number(_) | Type::Boolean | Type::String | Type::BigInt | Type::Symbol
+            )
+        };
+        if !ty.members().iter().any(is_primitive) {
+            return Val::never();
+        }
+        let is_missing = key.name().is_some_and(|name| !is_primitive_property(name))
+            && !key.is_index()
+            && !WRAPPERS.iter().any(|it| self.an.patched.contains(*it));
+        if is_missing {
+            Val::proven(Type::Undefined)
+        } else {
+            Val::unknown()
+        }
     }
 
     /// Effects of reading a property of something not tracked.

@@ -2,14 +2,20 @@
 //!
 //! In `await Promise.all([f(a), g(b)])` that goes for each of the calls, and the array literal
 //! stands for the array that this gives. In `await Promise.all(list.map((it) => f(it)))` it goes for
-//! the calls of the arrow function, and the call of `map` stands for the array.
+//! the calls of the arrow function, and the call of `map` stands for the array. An async arrow
+//! function there is called without a promise, too.
 
-use oxc_ast::ast::{
-    ArrayExpression, ArrayExpressionElement, ArrowFunctionBody, AwaitExpression, CallExpression,
-    Expression, IdentifierReference,
+use oxc_ast::{
+    AstKind,
+    ast::{
+        ArrayExpression, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression,
+        AwaitExpression, BindingPattern, CallExpression, Expression, IdentifierReference,
+        VariableDeclarator,
+    },
 };
-
-use oxc_syntax::node::NodeId;
+use oxc_semantic::{AstNodes, Scoping};
+use oxc_syntax::{node::NodeId, symbol::SymbolId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::analysis::Direct;
 
@@ -29,14 +35,38 @@ pub fn awaited_all<'e, 'a>(
     has_plain.then_some((promise, elements))
 }
 
-/// The parts of an `await Promise.all(list.map((it) => f(it)))`.
+/// The parts of an `await Promise.all(list.map((it) => f(it)))`, or one with an async function.
 pub struct MappedAll<'e, 'a> {
     /// The `Promise`. If that is a variable, then this is no such thing.
     pub promise: &'e IdentifierReference<'a>,
     /// `list.map(…)`.
     pub map: &'e CallExpression<'a>,
-    /// `f(it)`.
-    pub call: &'e CallExpression<'a>,
+    /// What makes the promises: `f(it)`, or the async function.
+    pub maker: Maker<'e, 'a>,
+}
+
+/// What is called to make each promise.
+#[derive(Clone, Copy)]
+pub enum Maker<'e, 'a> {
+    Call(&'e CallExpression<'a>),
+    Function(&'e ArrowFunctionExpression<'a>),
+}
+
+impl<'e, 'a> Maker<'e, 'a> {
+    /// That of the function that `map` gets.
+    pub fn of(function: &'e Expression<'a>) -> Option<Self> {
+        match function {
+            Expression::ArrowFunctionExpression(it) if it.r#async => Some(Self::Function(it)),
+            _ => mapped_call(function).map(Self::Call),
+        }
+    }
+
+    pub fn node_id(self) -> NodeId {
+        match self {
+            Self::Call(it) => it.node_id.get(),
+            Self::Function(it) => it.node_id.get(),
+        }
+    }
 }
 
 impl<'e, 'a> MappedAll<'e, 'a> {
@@ -46,13 +76,17 @@ impl<'e, 'a> MappedAll<'e, 'a> {
             return None;
         };
         let callback = Callback::of(map).filter(|it| it.method == ListMethod::Map)?;
-        let call = mapped_call(callback.function)?;
-        Some(Self { promise, map, call })
+        let maker = Maker::of(callback.function)?;
+        Some(Self {
+            promise,
+            map,
+            maker,
+        })
     }
 }
 
 /// The call in an arrow function like `(it) => f(it)`.
-pub fn mapped_call<'e, 'a>(function: &'e Expression<'a>) -> Option<&'e CallExpression<'a>> {
+fn mapped_call<'e, 'a>(function: &'e Expression<'a>) -> Option<&'e CallExpression<'a>> {
     let Expression::ArrowFunctionExpression(function) = function else {
         return None;
     };
@@ -64,6 +98,84 @@ pub fn mapped_call<'e, 'a>(function: &'e Expression<'a>) -> Option<&'e CallExpre
         Expression::CallExpression(call) if !function.r#async => Some(call),
         _ => None,
     }
+}
+
+/// The constants that hold the promise of a call which only `await`s and awaited `Promise.all([…])`s
+/// use, with the calls. `together` has the latter, and gets those calls. The constant then needs no
+/// check that it has a value, and no function captures it.
+pub fn held(
+    scoping: &Scoping,
+    nodes: &AstNodes<'_>,
+    together: &mut FxHashSet<NodeId>,
+) -> FxHashMap<SymbolId, NodeId> {
+    let mut found = FxHashMap::default();
+    for node in nodes.iter() {
+        let AstKind::VariableDeclarator(it) = node.kind() else {
+            continue;
+        };
+        if let (BindingPattern::BindingIdentifier(id), Some(Expression::CallExpression(call))) =
+            (&it.id, &it.init)
+            && let Some(symbol) = id.symbol_id.get()
+            && is_only_awaited(scoping, nodes, together, it, symbol)
+        {
+            found.insert(symbol, call.node_id.get());
+        }
+    }
+    together.extend(found.values().copied());
+    found
+}
+
+fn is_only_awaited(
+    scoping: &Scoping,
+    nodes: &AstNodes<'_>,
+    together: &FxHashSet<NodeId>,
+    it: &VariableDeclarator<'_>,
+    symbol: SymbolId,
+) -> bool {
+    let id = it.node_id.get();
+    let declaration = nodes.parent_id(id);
+    let is_plain = matches!(nodes.kind(declaration), AstKind::VariableDeclaration(it)
+        if it.kind.is_lexical() && !it.kind.is_using());
+    // Another case of a `switch` could use it without a value.
+    let is_in_code = matches!(
+        nodes.parent_kind(declaration),
+        AstKind::Program(_) | AstKind::FunctionBody(_) | AstKind::BlockStatement(_)
+    );
+    if !is_plain || !is_in_code || scoping.symbol_is_mutated(symbol) {
+        return false;
+    }
+    let function = |node: NodeId| {
+        let mut around = nodes.ancestor_ids(node);
+        around.find(|it| {
+            let kind = nodes.kind(*it);
+            kind.is_function_like() || matches!(kind, AstKind::Class(_))
+        })
+    };
+    let own = function(id);
+    let is_awaited = |node: NodeId| match nodes.parent_kind(node) {
+        AstKind::AwaitExpression(_) => true,
+        AstKind::ArrayExpression(all) => {
+            let of = |node: &NodeId| match nodes.kind(*node) {
+                AstKind::AwaitExpression(it) => awaited_all(it),
+                _ => None,
+            };
+            nodes.ancestor_ids(node).take(4).any(|node| {
+                together.contains(&node)
+                    && of(&node).is_some_and(|(_, it)| it.node_id.get() == all.node_id.get())
+            })
+        }
+        _ => false,
+    };
+    let mut uses = scoping.get_resolved_references(symbol).peekable();
+    uses.peek().is_some()
+        && uses.all(|it| {
+            let node = it.node_id();
+            // The code after it, as it is in the same function.
+            node > id
+                && !nodes.ancestor_ids(node).any(|it| it == id)
+                && function(node) == own
+                && is_awaited(node)
+        })
 }
 
 /// The `Promise` and the only argument of an `await Promise.all(…)`.
@@ -153,13 +265,52 @@ impl<'a> Walker<'_, '_, 'a> {
         let given = given_to_all(it).map(|it| it.1);
         if self.is_checking {
             let is_list = matches!(self.list_call(all.map), Some((_, ListMethod::Map)));
-            if is_list && self.joined_result(all.call).is_some() {
+            let is_direct = match all.maker {
+                Maker::Call(call) => self.joined_result(call).is_some(),
+                Maker::Function(it) => self.is_async((self.module, it.node_id.get())),
+            };
+            if is_list && is_direct {
                 self.mapped.push((self.module, it.node_id.get()));
             }
         }
         if let Some(given) = given {
             self.walk(given);
         }
+    }
+
+    /// What a list gets of a function that returns `value`, if that makes promises for an
+    /// `await Promise.all(list.map(…))`.
+    pub(super) fn awaited_from(&mut self, function: &Expression<'a>, mut value: Ty) -> Ty {
+        let maker = Maker::of(function).filter(|it| self.is_together(it.node_id()));
+        if maker.is_none() {
+            return value;
+        }
+        if value.others.has(Kinds::UNKNOWN) {
+            // Awaiting it can give something else.
+            value.others = Kinds::ANY;
+        }
+        if self.is_checking && value.class.is_some_and(|class| self.has_then(class)) {
+            self.drop_class(value.class);
+        }
+        value
+    }
+
+    /// The type of what the promise is for that a [constant](held) holds, if this reads one.
+    pub(super) fn held_result(&self, it: &Expression<'a>) -> Option<Ty> {
+        let Expression::Identifier(id) = it.get_inner_expression() else {
+            return None;
+        };
+        let (_, symbol) = self.symbol(id)?;
+        let here = self.here();
+        let AstKind::CallExpression(call) = here.nodes.kind(*here.held.get(&symbol)?) else {
+            return None;
+        };
+        let mut result = self.joined_result(call)?;
+        if result.others.has(Kinds::UNKNOWN) {
+            // Awaiting it can give something else.
+            result.others = Kinds::ANY;
+        }
+        Some(result)
     }
 
     /// Whether this is such an `await`, or a call in its literal.
@@ -189,7 +340,7 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn hand_out_of(&mut self, element: &Expression<'a>, ty: Ty) {
         let is_joined = matches!(element, Expression::CallExpression(it)
             if self.joined_result(it).is_some());
-        if is_joined {
+        if is_joined || self.held_result(element).is_some() {
             self.hand_out(ty);
         } else {
             self.use_as_value(element, ty);

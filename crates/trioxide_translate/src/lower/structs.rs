@@ -642,6 +642,27 @@ impl<'a> Lowerer<'_, 'a> {
                     js::Instance::new(js::List::holding(js::Elements::new(elements)))
                 }}\n"
             );
+            if list.is_shown {
+                let _ = write!(
+                    out,
+                    "\nimpl js::CopyStruct for {name} {{
+                        fn empty(&self) -> js::Object {{ js::create_array_from_list([]) }}
+                        fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{
+                            js::copy_elements(self, object, copies);
+                        }}
+                    }}\n"
+                );
+            }
+            if list.is_written {
+                let _ = write!(
+                    out,
+                    "\nimpl js::ToJsonStruct for {name} {{
+                        fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {{
+                            js::write_elements(self, out)
+                        }}
+                    }}\n"
+                );
+            }
             if is_cyclic {
                 let _ = write!(
                     out,
@@ -1174,8 +1195,49 @@ impl<'a> Lowerer<'_, 'a> {
             let code = format!("{{ let {this} = {receiver}.clone(); let _ = {call}; {this} }}");
             return Some(Ex::instance(code, ty));
         }
-        let object = self.object_of(&member.object, member.optional);
+        let object = match self.joined_map(it, method, element) {
+            Some(joined) if joined.ty == Type::String => return Some(joined),
+            Some(list) => list,
+            None => self.object_of(&member.object, member.optional),
+        };
         self.call_of_list(it, method, object, (ty, element))
+    }
+
+    /// The text of `list.map(function).join(separator)`, which needs no list in between. For other
+    /// functions than closures it is the list.
+    fn joined_map(
+        &mut self,
+        it: &CallExpression<'a>,
+        method: ListMethod,
+        element: Type,
+    ) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let Expression::CallExpression(map) = member.object.get_inner_expression() else {
+            return None;
+        };
+        let separator = match &it.arguments[..] {
+            [] => quote(","),
+            [Argument::StringLiteral(it)] => quote(it.value.as_str()?),
+            _ => return None,
+        };
+        let is_primitive = matches!(
+            stored_element(element).defined(),
+            Type::String | Type::Tag | Type::Number | Type::Boolean
+        );
+        let (_, inner) = self.module.analysis.list_call(map)?;
+        if method != ListMethod::Join
+            || inner != ListMethod::Map
+            || member.optional
+            || !is_primitive
+        {
+            return None;
+        }
+        self.joined = Some((map.node_id.get(), separator));
+        let made = self.expression(&member.object);
+        self.joined = None;
+        Some(made)
     }
 
     /// The same once the list is known.
@@ -3462,6 +3524,16 @@ impl Ex {
         }
     }
 
+    /// A reference to the instance in a union that the program declares to be one.
+    pub(super) fn declared_part(&self, ty: InstanceType) -> String {
+        let method = if ty.is_nullable {
+            "declared_nullable"
+        } else {
+            "declared"
+        };
+        format!("{}.{method}()?", self.operand())
+    }
+
     /// The value of a variable, in which the program found one of type `ty`.
     pub(super) fn found(self, ty: Type) -> Self {
         let place = self.operand();
@@ -3533,6 +3605,7 @@ impl Ex {
                 format!("js::Nullable::of({})", self.owned())
             }
             Type::Instance(_) => format!("{}.known()", self.owned()),
+            Type::Mixed(_) => format!("{}.clone()", self.declared_part(ty)),
             // Only for a part that never runs, like the argument for a parameter that every call
             // leaves to its default value, or a function that nothing calls.
             Type::Any if !ty.is_nullable => {

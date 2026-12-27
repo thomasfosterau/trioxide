@@ -52,6 +52,18 @@ pub fn object_items<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Expressio
     }
 }
 
+/// Whether this is `Object.create(null)`. If `Object` is a variable, then this is no such call.
+pub fn is_bare_object(it: &CallExpression<'_>) -> bool {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return false;
+    };
+    matches!(&member.object, Expression::Identifier(id) if id.name == "Object")
+        && member.property.name == "create"
+        && !it.optional
+        && !member.optional
+        && matches!(&it.arguments[..], [Argument::NullLiteral(_)])
+}
+
 /// The target and source of `Object.assign(target, source)`. If `Object` is a variable, then this
 /// is no such call.
 pub fn object_assign<'e, 'a>(
@@ -95,6 +107,16 @@ pub fn own_test<'e, 'a>(
 pub enum Separator<'e, 'a> {
     Text(&'e Expression<'a>),
     Pattern(Pattern),
+}
+
+impl Separator<'_, '_> {
+    /// Whether nothing can see when it is evaluated.
+    fn has_no_effects(&self) -> bool {
+        match self {
+            Self::Text(it) => it.is_literal() || matches!(it, Expression::Identifier(_)),
+            Self::Pattern(_) => true,
+        }
+    }
 }
 
 /// The receiver and separator of `text.split(separator)`.
@@ -543,6 +565,13 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// The dictionary that `Object.create(null)` makes.
+    pub(super) fn bare_record(&self, it: &CallExpression<'a>) -> Option<usize> {
+        let is_known =
+            is_bare_object(it) && self.is_global_call(it) && !self.context.changes.globals;
+        is_known.then(|| self.made(it.node_id.get())).flatten()
+    }
+
     /// Goes through `for (const name in object)`, and returns whether it is that.
     pub(super) fn walk_names(&mut self, it: &ForInStatement<'a>) -> bool {
         let Some(symbol) = name_variable(it) else {
@@ -657,21 +686,30 @@ impl<'a> Walker<'_, '_, 'a> {
         self.context.modules[module].regexps.get(&symbol)
     }
 
-    /// The kind of list that splitting a String makes, and whether some of it can be `undefined`.
-    pub(super) fn split_list(&self, it: &CallExpression<'a>) -> Option<(usize, bool)> {
+    /// The list that splitting a String makes, and whether some of it can be `undefined`. It is no
+    /// type at all as long as that of the String isn't known.
+    pub(super) fn split_list(&self, it: &CallExpression<'a>) -> Option<(Ty, bool)> {
         let (text, separator) = split_call(it)?;
         let list = self.made(it.node_id.get())?;
         let changes = self.context.changes;
-        let is_text = |it: &Expression<'a>| self.ty(it).is_string();
         let pattern = match &separator {
             Separator::Text(it) => self.held_pattern(it),
             Separator::Pattern(it) => Some(it),
         };
-        let is_known = match &separator {
-            Separator::Text(it) if pattern.is_none() => is_text(it),
-            _ => !changes.patterns,
+        let types = match &separator {
+            Separator::Text(it) if pattern.is_none() => [self.ty(text), self.ty(it)],
+            _ => [self.ty(text), Ty::STRING],
         };
+        if changes.strings || pattern.is_some() && changes.patterns {
+            return None;
+        }
+        if types.contains(&Ty::default()) {
+            return Some((Ty::default(), false));
+        }
+        // Calling this on `undefined` throws, before it evaluates the separator.
+        let is_text = types[0].is_string()
+            || types[0].primitive() == Some(Primitive::String) && separator.has_no_effects();
         let has_groups = pattern.is_some_and(|it| it.source.contains('('));
-        (is_known && !changes.strings && is_text(text)).then_some((list, has_groups))
+        (is_text && types[1].is_string()).then_some((Ty::instance(list), has_groups))
     }
 }

@@ -42,6 +42,14 @@ impl js::List for List {
 fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
+impl js::CopyStruct for List {
+    fn empty(&self) -> js::Object {
+        js::create_array_from_list([])
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        js::copy_elements(self, object, copies);
+    }
+}
 struct List_2 {
     elements: js::Elements<js::OptionalNumber>,
 }
@@ -98,23 +106,25 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[
-                self::forward_direct(
-                    &{
-                        let left = js::Method::member(
-                                &js::global_at(js::site!("JSON"))?,
-                                js::site!("parse"),
-                            )?
-                            .call(&[js::string!("null")], "JSON.parse")?;
-                        if left.is_nullish() {
-                            js::global_at(js::site!("String"))?
-                        } else {
-                            left
-                        }
-                    },
-                    &js::Lent::new([&js::string!("a"), &js::Value::number(1.0)]),
-                )?,
-            ],
+            js::only(
+                &*js::passing(
+                    self::forward_direct(
+                        &{
+                            let left = js::Method::member(
+                                    &js::global_at(js::site!("JSON"))?,
+                                    js::site!("parse"),
+                                )?
+                                .call(&[js::string!("null")], "JSON.parse")?;
+                            if left.is_nullish() {
+                                js::global_at(js::site!("String"))?
+                            } else {
+                                left
+                            }
+                        },
+                        &js::Lent::new([&js::string!("a"), &js::Value::number(1.0)]),
+                    )?,
+                ),
+            ),
             "console.log",
         )?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?

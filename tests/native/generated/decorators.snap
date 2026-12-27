@@ -136,7 +136,9 @@ pub fn evaluate() -> js::Completion<()> {
                                 &object,
                                 INSTANCES.private_name(),
                                 js::increment(
-                                    &js::private_get(&object, INSTANCES.private_name())?,
+                                    &*js::passing(
+                                        js::private_get(&object, INSTANCES.private_name())?,
+                                    ),
                                 )?,
                             )?;
                         };

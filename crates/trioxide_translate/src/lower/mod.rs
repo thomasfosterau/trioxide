@@ -608,18 +608,22 @@ impl Ex {
     /// [`by_ref`](Self::by_ref) for an operation that only looks at the value, which often is a
     /// Number: nothing has to be called to drop that then.
     fn passing(&self) -> String {
-        let is_made = self.boxed.is_none()
+        if self.is_made() {
+            format!("&*js::passing({})", self.code)
+        } else {
+            self.by_ref()
+        }
+    }
+
+    /// Whether it is a value of any type that this code makes, and so has to drop.
+    fn is_made(&self) -> bool {
+        self.boxed.is_none()
             && self.kind == Kind::Owned
             && matches!(self.ty, Type::Any | Type::Unknown)
             && self.code.ends_with([')', '?', '}'])
             && !["js::Value::", "js::passed("]
                 .iter()
-                .any(|it| self.code.starts_with(it));
-        if is_made {
-            format!("&*js::passing({})", self.code)
-        } else {
-            self.by_ref()
-        }
+                .any(|it| self.code.starts_with(it))
     }
 
     /// As a `js::Operand`: a Number, Boolean or String as it is, for a function that is generic
@@ -745,11 +749,17 @@ impl Ex {
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
+            (Type::OptionalNumber, Type::Mixed(_)) => {
+                format!("{}.declared_number()?", self.operand())
+            }
             (Type::OptionalNumber, _) => {
                 format!("js::OptionalNumber::declared({})?", self.passing())
             }
             (Type::OptionalBoolean, Type::Boolean) => {
                 format!("js::OptionalBoolean::from({})", self.code)
+            }
+            (Type::OptionalBoolean, Type::Mixed(_)) => {
+                format!("{}.declared_boolean()?", self.operand())
             }
             (Type::OptionalBoolean, _) => {
                 format!("js::OptionalBoolean::declared({})?", self.passing())
@@ -761,6 +771,9 @@ impl Ex {
                 self.string_owned()
             }
             (Type::String, _) => format!("js::into_string({})", self.owned()),
+            (Type::OptionalString, Type::Mixed(_)) => {
+                format!("{}.declared_text()?", self.operand())
+            }
             (Type::OptionalString, _) => {
                 format!("js::OptionalString::declared({})?", self.owned())
             }
@@ -861,6 +874,8 @@ struct Body {
     passes_on: bool,
     /// What the caller does with it.
     results: crate::structs::Results,
+    /// Whether it adds what it returns to `joined_text`, a `js::JoinedText`.
+    is_joined: bool,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
     receiver: Option<Type>,
 }
@@ -877,6 +892,7 @@ impl Body {
         is_started: false,
         passes_on: false,
         results: crate::structs::Results::Value,
+        is_joined: false,
         receiver: None,
     };
 
@@ -951,6 +967,8 @@ struct Lowerer<'g, 'a> {
     regexps: FxHashMap<(String, String), String>,
     /// The variables that are constants among them.
     constants: FxHashSet<SymbolId>,
+    /// What the promises are for that constants [hold](crate::analysis::Analysis::held).
+    tasks: FxHashMap<SymbolId, Type>,
     /// The names of items.
     item_names: crate::names::Names,
     /// Names that other modules can use.
@@ -971,6 +989,8 @@ struct Lowerer<'g, 'a> {
     destructured: Destructured,
     /// The iterators of the array patterns around what is lowered, in this function.
     patterns: Vec<String>,
+    /// The call of `map` whose list is only joined, and the separator.
+    joined: Option<(NodeId, String)>,
     /// Whether this is a part of a class, which is strict in any code.
     is_in_class: bool,
     /// The strings whose code units the loops around here have at hand.
@@ -1229,6 +1249,7 @@ pub fn program(
             items: String::new(),
             regexps: FxHashMap::default(),
             constants: FxHashSet::default(),
+            tasks: FxHashMap::default(),
             item_names,
             names: &names,
             new_names,
@@ -1240,6 +1261,7 @@ pub fn program(
             uses_import_meta: false,
             destructured: Destructured::Nested,
             patterns: Vec::new(),
+            joined: None,
             is_in_class: false,
             views: Vec::new(),
             array_views: Vec::new(),

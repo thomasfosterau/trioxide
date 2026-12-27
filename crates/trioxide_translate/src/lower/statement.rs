@@ -226,7 +226,7 @@ impl<'a> Lowerer<'_, 'a> {
                         "js::Value::Undefined".to_owned()
                     }
                     None if self.is_in_boundary() => "js::Value::Undefined".to_owned(),
-                    None => Ex::undefined().represented_as(self.body.returns),
+                    None => self.no_result(),
                 };
                 if self.body.is_async && self.body.is_generator && it.argument.is_some() {
                     value = format!("coroutine.await_value({value}).await?");
@@ -361,6 +361,16 @@ impl<'a> Lowerer<'_, 'a> {
                 if self.constants.insert(symbol) {
                     let _ = writeln!(self.items, "const {name}: {ty} = {value};");
                 }
+                continue;
+            }
+            if let Some(symbol) = id
+                && self.module.analysis.held_by(symbol).is_some()
+            {
+                let task = self.expression(init);
+                self.tasks.insert(symbol, task.ty);
+                self.kept.symbols.push(symbol);
+                let name = self.name(Capture::Symbol(symbol));
+                let _ = writeln!(out, "let {name} = {};", task.code);
                 continue;
             }
             if !it.kind.is_using() && self.take_apart(&declarator.id, init, out) {
@@ -1346,6 +1356,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             // A boundary keeps a `js::Value`, or the function what it returns.
             let result = match self.body.returns {
+                _ if self.body.is_joined && !self.is_in_boundary() => self.joined_element(&result),
                 _ if self.keeps_result() && !self.is_in_boundary() => {
                     "returned.take().unwrap()".to_owned()
                 }

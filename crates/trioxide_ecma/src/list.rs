@@ -20,6 +20,7 @@ use rustc_hash::FxHashMap;
 use self::dense::Dense;
 pub use self::{
     bigint::OptionalBigInt,
+    callbacks::JoinedText,
     changes::ListPart,
     integer::{OptionalInteger, is_at_least, is_at_most, is_greater, is_less},
     view::Elements,
@@ -187,6 +188,11 @@ pub(crate) fn wrong_type(value: &Value, ty: &str) -> Throw {
         Value::Object(_) => "an object".to_owned(),
         value => error::describe(value),
     };
+    found_instead(&found, ty)
+}
+
+/// The same for a value with this description.
+pub(crate) fn found_instead(found: &str, ty: &str) -> Throw {
     error::type_error(&format!(
         "Found {found}, where the program's types say a {ty}"
     ))

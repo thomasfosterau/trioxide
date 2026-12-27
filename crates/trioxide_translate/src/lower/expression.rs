@@ -1112,6 +1112,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.split(it) {
             return list;
         }
+        if let Some(record) = self.bare_record(it) {
+            return record;
+        }
         if let Some(list) = self.matched(it) {
             return list;
         }
@@ -1478,6 +1481,8 @@ impl<'a> Lowerer<'_, 'a> {
                 && matches!(value.kind, Kind::Variable(_) | Kind::Reference)
             {
                 format!("js::only({})", value.by_ref())
+            } else if value.is_made() {
+                format!("js::only({})", value.passing())
             } else {
                 format!("&[{}]", value.owned())
             };
@@ -1515,7 +1520,7 @@ impl<'a> Lowerer<'_, 'a> {
             if value.ty.structure().is_some() {
                 format!("&{}", value.owned())
             } else {
-                value.by_ref()
+                value.passing()
             }
         });
         let values = values.collect::<Vec<_>>().join(", ");
