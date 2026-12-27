@@ -133,6 +133,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Some(symbol) => {
                     let value = self.read(symbol);
                     let value = self.narrowed(value, it.node_id.get());
+                    let value = self.given_away(it, value);
                     self.last_use(it.node_id.get(), value)
                 }
                 None => self.read_global(&it.name),

@@ -19,6 +19,7 @@ mod integers;
 mod iterables;
 mod json;
 mod list_views;
+mod moves;
 mod records;
 mod renewed;
 mod runs;
@@ -1011,6 +1012,8 @@ struct Lowerer<'g, 'a> {
     /// Concatenations that the function returns, and the variable that each starts with; and
     /// uses of variables as what it returns.
     consumed: Vec<(NodeId, SymbolId)>,
+    /// The variables that others have references into, which can't give away what they hold.
+    lenders: FxHashSet<SymbolId>,
     /// The array and object literals that may take over what they copy first.
     renewed: Vec<NodeId>,
     body: Body,
@@ -1311,6 +1314,7 @@ pub fn program(
             has_hidden_globals: !missing.is_empty(),
             frame: PROGRAM,
             consumed: Vec::new(),
+            lenders: FxHashSet::default(),
             renewed: Vec::new(),
             body: Body {
                 is_async: module.is_async,

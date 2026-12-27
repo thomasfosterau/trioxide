@@ -186,6 +186,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Storage::Local if self.can_borrow(symbol, variable, value) => {
                 self.borrowed.insert(symbol);
+                self.lend(value);
                 writeln!(out, "let {name} = {};", value.code)
             }
             Storage::Local | Storage::Fixed => {

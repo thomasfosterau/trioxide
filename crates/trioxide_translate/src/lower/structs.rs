@@ -2150,6 +2150,9 @@ impl<'a> Lowerer<'_, 'a> {
         // A variable that nothing changes still has it for as long as these are in scope.
         let is_kept = value.ty == Type::Instance(ty)
             && matches!(value.kind, Kind::Variable(Some(symbol)) if !self.module.scoping.symbol_is_mutated(symbol));
+        if is_kept {
+            self.lend(&value);
+        }
         let (kept, known) = if is_kept {
             (value.by_ref(), "known_ref")
         } else {

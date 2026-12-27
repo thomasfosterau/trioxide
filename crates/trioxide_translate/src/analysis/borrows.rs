@@ -621,9 +621,16 @@ impl Program {
         let mut runs_unknown = vec![false; self.functions.len()];
         let mut suspends = vec![false; self.functions.len()];
         let mut unknown = Vec::new();
-        for effect in effects.iter().flatten() {
-            if let (_, Effect::Change(place) | Effect::Start(place)) = effect {
-                self.all.add(*place);
+        // Code that a function lets run doesn't go on with a constructor that waits for it.
+        let mut changed = self.all.clone();
+        for (_, effect) in effects.iter().flatten() {
+            match effect {
+                Effect::Change(place) => {
+                    changed.add(*place);
+                    self.all.add(*place);
+                }
+                Effect::Start(place) => self.all.add(*place),
+                _ => {}
             }
         }
         for (&(module, node), &number) in &self.functions {
@@ -670,7 +677,7 @@ impl Program {
                     changes.add_all(&self.unknown);
                 }
                 if suspends[number] {
-                    changes.add_all(&self.all);
+                    changes.add_all(&changed);
                 }
                 if changes != self.changes[number] {
                     self.changes[number] = changes;
@@ -804,6 +811,13 @@ impl<'a> Uses<'_, 'a> {
                         Expression::ComputedMemberExpression(it) => self.path(&it.object, region),
                         Expression::PrivateFieldExpression(it) => self.path(&it.object, region),
                         _ => {}
+                    }
+                }
+                AstKind::CallExpression(it) if source.analysis.called_value(it).is_some() => {
+                    let region = (id, source.end(id));
+                    self.arguments(&it.arguments, region);
+                    if !it.optional {
+                        self.path(&it.callee, region);
                     }
                 }
                 AstKind::CallExpression(it) => {

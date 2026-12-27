@@ -75,7 +75,8 @@ impl<T: ListElement> Elements<T> {
             return self.push_further(value);
         }
         // The others stay where they are.
-        match self.contents.borrow_mut().dense.push_in_room(value) {
+        let pushed = self.contents.borrow_mut().dense.push_in_room(value);
+        match pushed {
             Ok(()) => {
                 self.count.set(count + 1);
                 Ok(count as u32)
