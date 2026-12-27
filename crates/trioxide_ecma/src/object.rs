@@ -125,6 +125,24 @@ impl Data {
     const fn is_extensible(&self) -> bool {
         self.header.special.get().0 & Special::FIXED.0 == 0
     }
+
+    /// The properties, for the shortest paths. Nothing but the few steps of a change borrows them
+    /// for longer than it looks at them, and those run no code of the program and read nothing by
+    /// a [`Site`], so this needn't ask whether one is under way.
+    ///
+    /// # Safety
+    ///
+    /// Nothing may change them while the reference is used.
+    #[inline]
+    unsafe fn properties_now(&self) -> &Properties {
+        // SAFETY: only for the check, which looks at nothing else.
+        debug_assert!(
+            unsafe { self.properties.try_borrow_unguarded() }.is_ok(),
+            "nothing reads properties while they change"
+        );
+        // SAFETY: nothing is changing them, and the caller sees to it that nothing will.
+        unsafe { &*self.properties.as_ptr() }
+    }
 }
 
 /// Objects are the most common allocation, so what every one has should stay small: 128 bytes with
@@ -160,6 +178,15 @@ impl Prototype {
         // SAFETY: comparing objects only looks at pointers.
         let own = unsafe { self.look() };
         own == Some(object)
+    }
+
+    /// A number that only this object has, to compare. Unlike its address, there is nothing to
+    /// calculate.
+    #[inline]
+    fn identity(&self) -> usize {
+        const { assert!(size_of::<Option<Object>>() == size_of::<usize>()) };
+        // SAFETY: an object is a pointer, whose bits this copies without counting a reference.
+        unsafe { self.0.get().cast::<*const ()>().read() }.addr()
     }
 
     /// The object's address, or 0.
@@ -2251,16 +2278,9 @@ impl Object {
     #[inline]
     fn chain(&self) -> Chain {
         Chain {
-            first: self.first_ancestor(),
+            first: self.0.prototype.identity(),
             version: VERSION.get(),
         }
-    }
-
-    #[inline]
-    fn first_ancestor(&self) -> *const Data {
-        // SAFETY: this only looks at the pointer.
-        let prototype = unsafe { self.0.prototype.look() };
-        prototype.map_or(std::ptr::null(), |it| Rc::as_ptr(&it.0))
     }
 
     /// Has to be called when the object gets other properties than it had, or another prototype.
@@ -2417,13 +2437,13 @@ impl Object {
     #[inline]
     pub(crate) fn known_method(&self, site: &Site) -> Option<&Self> {
         // SAFETY: as in `known_value`.
-        let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
+        let properties = unsafe { self.0.properties_now() };
         let (holder, position) = site.first_method(properties, || self.chain())?;
         debug_assert!(!self.is_special(site), "set apart");
         // SAFETY: as in `known_plain`.
         let holder = unsafe { &*holder };
         // SAFETY: as in `known_value`.
-        let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+        let properties = unsafe { holder.properties_now() };
         match properties.slot_at(position)? {
             Slot::Data(Value::Object(method)) => Some(method),
             _ => None,
@@ -2659,13 +2679,19 @@ impl Object {
     #[inline]
     pub(crate) fn peek_own(&self, site: &Site) -> Option<&Value> {
         // SAFETY: as in `known_value`.
-        let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
+        let properties = unsafe { self.0.properties_now() };
         let slot = site.first_slot(properties)?;
         debug_assert!(!self.is_special(site), "set apart");
         match slot {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
         }
+    }
+
+    /// The same if it is an object.
+    #[inline]
+    pub(crate) fn own_method(&self, site: &Site) -> Option<&Self> {
+        self.peek_own(site)?.as_object()
     }
 
     /// Whether the property is the object's own.
