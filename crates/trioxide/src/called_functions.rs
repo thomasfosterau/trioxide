@@ -15,7 +15,7 @@
 
 use oxc_ast::{
     AstKind,
-    ast::{CallExpression, Expression},
+    ast::{CallExpression, Expression, WithStatement},
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Semantic;
@@ -140,6 +140,12 @@ impl Namer<'_, '_> {
 }
 
 impl<'a> Visit<'a> for Namer<'_, '_> {
+    /// Every name in the statement can be a property of the object, for the function's code and
+    /// for the call.
+    fn visit_with_statement(&mut self, it: &WithStatement<'a>) {
+        self.visit_expression(&it.object);
+    }
+
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         walk::walk_call_expression(self, it);
         let _ = self.name(it);
