@@ -158,7 +158,126 @@ function memory(): void {
   console.log(Object.keys(profiler.stop()).sort(), profiler.stop());
 }
 
+/** What a value is after it was written and read, and its bytes. */
+function again(...given: unknown[]): void {
+  attempt(() => {
+    const serializer = new Serializer();
+    serializer.writeHeader();
+    for (const value of given) serializer.writeValue(value);
+    const bytes = serializer.releaseBuffer();
+    const deserializer = new Deserializer(bytes);
+    deserializer.readHeader();
+    return [bytes.toString('hex'), ...given.map(() => deserializer.readValue())];
+  });
+}
+
+function views(): void {
+  const resizable = new ArrayBuffer(4, { maxByteLength: 8 });
+  again(new Uint8Array(resizable), new Uint16Array(resizable, 2, 1), new DataView(resizable));
+  const bytes = new Uint8Array([1, 2]);
+  const object = {};
+  again(object, object, bytes, [bytes, bytes.buffer]);
+  again(new SharedArrayBuffer(2));
+  const detached = new ArrayBuffer(3);
+  structuredClone(detached, { transfer: [detached] });
+  again(detached);
+}
+
+function unusual(): void {
+  again(globalThis);
+  again(Object(Symbol('x')));
+  again((function () { return arguments; })());
+  again(Math.max);
+  again(new Proxy({}, {}));
+  again(new Proxy([], {}));
+  again(new WeakRef({}));
+  again(Math, new URL('http://a.b'), Object.create(null));
+  again(Object.assign(new Array(5), { 3: 1, x: 2 }));
+  again({ 4294967294: 1, 4294967295: 2, '-1': 3, 2147483648: 3 });
+  again({ get a() { delete (this as { b?: number }).b; return 1; }, b: 2, c: 3 });
+  const shrinking = [1, 2, 3];
+  Object.defineProperty(shrinking, 0, {
+    configurable: true,
+    enumerable: true,
+    get() { shrinking.length = 1; return 9; },
+  });
+  again(shrinking);
+  again([1, 'a', { b: [2.5, 3] }], [new Date(5), [-0]], new Map([[0, 1]]));
+  const error = new Error('c');
+  error.stack = 's';
+  error.cause = error;
+  again(error);
+  again(Object.assign(new TypeError('x'), { stack: 's', message: 5 }));
+
+  let deep = {};
+  for (let depth = 0; depth < 100_000; depth++) deep = { deep };
+  attempt(() => serialize(deep));
+}
+
+function read(text: string): void {
+  attempt(() => {
+    const deserializer = new Deserializer(hex(text));
+    deserializer.readHeader();
+    return deserializer.readValue();
+  });
+}
+
+/** What others may have written. */
+function foreign(): void {
+  for (const text of [
+    'ff0f52016122', 'ff0f520161c000', 'ff0f5201618004', 'ff0f52012800', 'ff0f722e', 'ff0f72546d2201612e', 'ff0f727322017a2e',
+    'ff0f55ffffffff0f', 'ff0f5a02ff00', 'ff0f4100240000', 'ff0f61052249016101', 'ff0f3f0049023f', 'ff0f420256000100',
+    'ff0d42020102564200024902', 'ff0f4b', 'ff0f41ffff7f',
+  ]) read(text);
+}
+
+function classes(): void {
+  const { prototype } = Serializer;
+  console.log(Object.keys(prototype), Object.keys(Deserializer.prototype), Object.keys(DefaultSerializer.prototype));
+  console.log(Serializer.length, Deserializer.length, DefaultSerializer.name, new DefaultDeserializer(hex('6162')));
+  console.log(new DefaultSerializer() instanceof Serializer, Object.keys(new Serializer()));
+  attempt(() => (Serializer as unknown as () => void)());
+  attempt(() => (DefaultSerializer as unknown as () => void)());
+  attempt(() => prototype.writeHeader.call({} as never));
+  attempt(() => new Deserializer(1 as never));
+
+  const serializer = new Serializer() as Serializer & Record<string, unknown>;
+  attempt(() => serializer.transferArrayBuffer(1, 2 as never));
+  attempt(() => serializer.writeUint32('a' as never));
+  attempt(() => serializer.writeDouble(Symbol('x') as never));
+  serializer._getDataCloneError = function (this: unknown, ...given: unknown[]) {
+    return new RangeError(`${this === serializer} ${given} ${new.target}`);
+  };
+  attempt(() => serializer.writeValue(Symbol('x')));
+  (serializer._setTreatArrayBufferViewsAsHostObjects as (is: boolean) => void)(true);
+  attempt(() => serializer.writeValue(new Uint8Array(1)));
+  serializer.releaseBuffer();
+
+  serializer._writeHostObject = () => {};
+  serializer.writeHeader();
+  serializer.writeValue(new Uint8Array(2));
+  const deserializer = new Deserializer(serializer.releaseBuffer()) as Deserializer & Record<string, unknown>;
+  deserializer.readHeader();
+  deserializer._readHostObject = () => 5;
+  attempt(() => deserializer.readValue());
+  attempt(() => deserializer.transferArrayBuffer(1, 2 as never));
+  attempt(() => new Deserializer(hex('616263')).readRawBytes(-1));
+  attempt(() => new Deserializer(hex('616263')).readRawBytes('2' as never));
+
+  // The bytes can change until they are read.
+  const bytes = hex('ff0f4902');
+  const changed = new Deserializer(bytes);
+  changed.readHeader();
+  bytes[3] = 4;
+  console.log(changed.readValue());
+  console.log(deserialize(serialize(Buffer.from('abcdef').subarray(1, 3))), deserialize(new Uint8Array(serialize([new Float64Array([1.5])]))));
+}
+
 export function main(): void {
+  views();
+  unusual();
+  foreign();
+  classes();
   formats();
   parts();
   subclasses();

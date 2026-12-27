@@ -58,7 +58,10 @@ const MODULES: &[Source] = sources![
         notDeepEqual notDeepStrictEqual notEqual notStrictEqual ok partialDeepStrictEqual rejects
         strict strictEqual throws
     ],
-    "async_hooks",
+    "async_hooks" = async_hooks::exports [
+        AsyncLocalStorage AsyncResource asyncWrapProviders createHook executionAsyncId
+        executionAsyncResource triggerAsyncId
+    ],
     "buffer" = buffer::exports [
         Blob Buffer File INSPECT_MAX_BYTES SlowBuffer atob btoa constants isAscii isUtf8
         kMaxLength kStringMaxLength resolveObjectURL transcode
@@ -80,9 +83,27 @@ const MODULES: &[Source] = sources![
         webcrypto
     ],
     "dgram",
-    "diagnostics_channel",
-    "dns",
-    "dns/promises",
+    "diagnostics_channel" = diagnostics::exports [
+        Channel channel hasSubscribers subscribe tracingChannel unsubscribe
+    ],
+    "dns" = dns::exports [
+        ADDRCONFIG ADDRGETNETWORKPARAMS ALL BADFAMILY BADFLAGS BADHINTS BADNAME BADQUERY
+        BADRESP BADSTR CANCELLED CONNREFUSED DESTRUCTION EOF FILE FORMERR LOADIPHLPAPI
+        NODATA NOMEM NONAME NOTFOUND NOTIMP NOTINITIALIZED REFUSED Resolver SERVFAIL
+        TIMEOUT V4MAPPED getDefaultResultOrder getServers lookup lookupService promises
+        resolve resolve4 resolve6 resolveAny resolveCaa resolveCname resolveMx
+        resolveNaptr resolveNs resolvePtr resolveSoa resolveSrv resolveTlsa resolveTxt
+        reverse setDefaultResultOrder setServers
+    ],
+    "dns/promises" = dns::promises [
+        ADDRGETNETWORKPARAMS BADFAMILY BADFLAGS BADHINTS BADNAME BADQUERY BADRESP BADSTR
+        CANCELLED CONNREFUSED DESTRUCTION EOF FILE FORMERR LOADIPHLPAPI NODATA NOMEM
+        NONAME NOTFOUND NOTIMP NOTINITIALIZED REFUSED Resolver SERVFAIL TIMEOUT
+        getDefaultResultOrder getServers lookup lookupService resolve resolve4 resolve6
+        resolveAny resolveCaa resolveCname resolveMx resolveNaptr resolveNs resolvePtr
+        resolveSoa resolveSrv resolveTlsa resolveTxt reverse setDefaultResultOrder
+        setServers
+    ],
     "domain",
     "events" = events::exports [
         EventEmitter EventEmitterAsyncResource addAbortListener captureRejectionSymbol
@@ -102,9 +123,9 @@ const MODULES: &[Source] = sources![
     "https" = https::exports [Agent Server createServer get globalAgent request],
     "inspector",
     "inspector/promises",
-    "internal/async_hooks",
+    "internal/async_hooks" = async_hooks::hooks [],
     "internal/blob",
-    "internal/blocklist",
+    "internal/blocklist" = blocklist::exports [BlockList SocketAddress],
     "internal/broadcast",
     "internal/child_process",
     "internal/cluster/child",
@@ -135,9 +156,6 @@ const MODULES: &[Source] = sources![
     "internal/crypto/web" = crypto::globals [Crypto crypto],
     "internal/crypto/web_keys" = web_keys::exports [],
     "internal/crypto/x509" = certificate::exports [X509Certificate],
-    "internal/dns/errors",
-    "internal/dns/lookup",
-    "internal/dns/resolver",
     "internal/errors" = errors::exports [
         AbortError SystemError checkArray checkBoolean checkFunction checkInteger checkNumber
         checkObject checkString codedError describeSystemError describedError fileError
@@ -191,13 +209,11 @@ const MODULES: &[Source] = sources![
     "internal/object_urls",
     "internal/optional" = optional::exports [builtInModules provide provided required],
     "internal/package_json",
-    "internal/performance",
-    "internal/performance/histogram",
-    "internal/performance/node_timing",
-    "internal/performance/resource",
-    "internal/performance/timeline",
-    "internal/performance/user_timing",
-    "internal/performance/utilization",
+    "internal/performance" = performance::exports [
+        Performance PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver
+        PerformanceObserverEntryList PerformanceResourceTiming performance
+    ],
+    "internal/performance/histogram" = histogram::exports [],
     "internal/process/channel",
     "internal/process/credentials",
     "internal/process/environment",
@@ -252,7 +268,6 @@ const MODULES: &[Source] = sources![
     "internal/util/deprecate" = util::deprecates [deprecate],
     "internal/util/parse_env" = util::parse_envs [parseEnv],
     "internal/util/types" = util::types [types],
-    "internal/v8/serdes",
     "internal/websocket",
     "internal/websocket/events",
     "internal/worker/errors",
@@ -294,7 +309,11 @@ const MODULES: &[Source] = sources![
         _makeLong basename delimiter dirname extname format isAbsolute join matchesGlob
         normalize parse posix relative resolve sep toNamespacedPath win32
     ],
-    "perf_hooks",
+    "perf_hooks" = histogram::perf_hooks [
+        Performance PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver
+        PerformanceObserverEntryList PerformanceResourceTiming constants createHistogram
+        monitorEventLoopDelay performance
+    ],
     "process",
     "punycode" = punycode::exports [decode encode toASCII toUnicode ucs2 version],
     "querystring" = querystring::exports [
@@ -303,7 +322,7 @@ const MODULES: &[Source] = sources![
     "readline",
     "readline/promises",
     "sea",
-    "sqlite",
+    "sqlite" = sqlite::exports [DatabaseSync StatementSync backup constants],
     "stream" = streams::exports [
         Duplex PassThrough Readable Stream Transform Writable _isArrayBufferView _isUint8Array
         _uint8ArrayToBuffer addAbortSignal compose destroy duplexPair finished
@@ -351,7 +370,12 @@ const MODULES: &[Source] = sources![
         isTypedArray isUint16Array isUint32Array isUint8Array isUint8ClampedArray isWeakMap
         isWeakSet
     ],
-    "v8",
+    "v8" = v8::exports [
+        DefaultDeserializer DefaultSerializer Deserializer GCProfiler Serializer
+        cachedDataVersionTag deserialize getCppHeapStatistics getHeapCodeStatistics
+        getHeapSpaceStatistics getHeapStatistics isStringOneByteRepresentation serialize
+        setFlagsFromString setHeapSnapshotNearHeapLimit startupSnapshot stopCoverage takeCoverage
+    ],
     "worker_threads",
     "zlib",
 ];

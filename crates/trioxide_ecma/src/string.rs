@@ -340,6 +340,11 @@ impl JsString {
         self.len() == text.len() && matches!(self.units(), Units::Latin1(units) if units == text)
     }
 
+    /// Whether all code units are at most U+00FF.
+    pub fn is_one_byte(&self) -> bool {
+        !self.units().is_wide()
+    }
+
     /// The string's code units as bytes, for comparing it with ASCII texts. `None` if it isn't
     /// equal to any.
     pub fn case_text(&self) -> Option<&[u8]> {

@@ -147,7 +147,12 @@ fn write(process: &Value, text: &str) -> Completion<()> {
 }
 
 /// A warning that something is deprecated, which `source` stands for in its stack.
-#[cfg(any(feature = "url", feature = "util"))]
+#[cfg(any(
+    feature = "async_hooks",
+    feature = "dns",
+    feature = "url",
+    feature = "util"
+))]
 pub(crate) fn deprecated(message: &Value, code: &Value, source: Value) -> Completion<()> {
     let kind = "DeprecationWarning".into();
     let arguments = if code.is_undefined() {
