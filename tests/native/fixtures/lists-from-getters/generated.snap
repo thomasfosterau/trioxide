@@ -160,14 +160,96 @@ impl js::Faced for Object_2 {
     pub static OBJECT_OBJECTS_2 : js::FacedClass =
     js::FacedClass::of_literal(::std::vec![js::key!("key"),]);
 }
+struct Object_3 {
+    header: js::Header,
+    face: js::Face,
+    key: js::Tag,
+    on_change: js::ValueLink,
+}
+impl js::Cyclic for Object_3 {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.face(&self.face);
+        links.value(&self.on_change);
+    }
+}
+fn object_new_3(argument_0: js::Tag, argument_1: js::Value) -> js::Instance<Object_3> {
+    js::Instance::new(Object_3 {
+        header: js::Header::new(),
+        face: ::std::default::Default::default(),
+        key: argument_0,
+        on_change: js::ValueLink::new(argument_1),
+    })
+}
+impl js::Standing for Object_3 {
+    fn object(this: &js::Instance<Self>) -> js::Object {
+        js::face(this)
+    }
+    fn behind(value: &js::Value) -> ::std::option::Option<js::Instance<Self>> {
+        js::instance_behind(value)
+    }
+}
+impl js::Faced for Object_3 {
+    fn face(&self) -> &js::Face {
+        &self.face
+    }
+    fn class(&self) -> &'static ::std::thread::LocalKey<js::FacedClass> {
+        match () {
+            _ => &self::OBJECT_OBJECTS_3,
+        }
+    }
+    fn read(this: &js::Instance<Self>, field: usize) -> js::Value {
+        match ((), field) {
+            (_, 0) => js::Value::String(this.key.text(&crate::TAGS).known_string()),
+            _ => js::Value::Undefined,
+        }
+    }
+    fn position(&self, name: &[u8]) -> ::std::option::Option<usize> {
+        Some(
+            match ((), name) {
+                (_, b"key") => 0,
+                _ => return None,
+            },
+        )
+    }
+    fn write(
+        this: &js::Instance<Self>,
+        field: usize,
+        value: js::Value,
+    ) -> js::Completion<()> {
+        match ((), field) {
+            (_, 0) => return Err(js::unwritable("key")),
+            _ => {}
+        }
+        Ok(())
+    }
+    fn is_assigned(&self, field: usize) -> bool {
+        match ((), field) {
+            _ => false,
+        }
+    }
+}
+::std::thread_local! {
+    pub static OBJECT_OBJECTS_3 : js::FacedClass =
+    js::FacedClass::of_literal(::std::vec![js::key!("key"),]);
+}
 pub struct Function {
-    get_deps: js::Instance<crate::input::Function_10>,
+    get_deps: js::Instance<crate::input::Function_11>,
     deps: js::Binding,
     result: ::std::cell::Cell<js::OptionalNumber>,
     fn_: js::Value,
     opts: js::Instance<Object>,
 }
 pub struct Function_2 {
+    get_deps: js::Instance<crate::input::Function_10>,
+    deps: js::Binding,
+    result: ::std::cell::Cell<js::OptionalNumber>,
+    fn_: js::Value,
+    opts: js::Instance<Object_2>,
+}
+pub struct Function_3 {
     pub header: js::Header,
     get_deps: js::Instance<crate::input::Function>,
     deps: js::Binding,
@@ -175,7 +257,7 @@ pub struct Function_2 {
     fn_: js::Instance<crate::input::Function_2>,
     opts: js::Instance<crate::input::Object_2>,
 }
-impl js::Cyclic for Function_2 {
+impl js::Cyclic for Function_3 {
     fn header(&self) -> &js::Header {
         &self.header
     }
@@ -187,14 +269,14 @@ impl js::Cyclic for Function_2 {
         links.instance(self.opts.as_nullable());
     }
 }
-pub struct Function_3 {
+pub struct Function_4 {
     get_deps: js::Instance<crate::input::Function_6>,
     deps: js::Binding,
     result: js::Binding,
     fn_: js::Instance<crate::input::Function_7>,
-    opts: js::Instance<Object_2>,
+    opts: js::Instance<Object_3>,
 }
-pub struct Function_4 {
+pub struct Function_5 {
     pub header: js::Header,
     deps: js::Instance<crate::input::Function_4>,
     last: js::Binding,
@@ -202,7 +284,7 @@ pub struct Function_4 {
     fn_: js::Instance<crate::input::Function_5>,
     count: ::std::cell::Cell<i64>,
 }
-impl js::Cyclic for Function_4 {
+impl js::Cyclic for Function_5 {
     fn header(&self) -> &js::Header {
         &self.header
     }
@@ -213,18 +295,18 @@ impl js::Cyclic for Function_4 {
         links.instance(self.fn_.as_nullable());
     }
 }
-pub struct Function_5 {
+pub struct Function_6 {
     deps: js::Instance<crate::input::Function_8>,
     last: js::Binding,
     result: ::std::cell::Cell<js::OptionalNumber>,
     fn_: js::Instance<crate::input::Function_9>,
     count: ::std::cell::Cell<i64>,
 }
-pub struct Function_6 {
-    deps: js::Instance<crate::input::Function_11>,
+pub struct Function_7 {
+    deps: js::Instance<crate::input::Function_12>,
     last: js::Binding,
     result: js::Binding,
-    fn_: js::Instance<crate::input::Function_12>,
+    fn_: js::Instance<crate::input::Function_13>,
     count: ::std::cell::Cell<i64>,
 }
 pub fn function_code(
@@ -238,39 +320,30 @@ pub fn function_code(
     let fn_ = &call.fn_;
     let opts = &call.opts;
     let new_deps = { (get_deps.code)(&get_deps.captures)? };
-    let changed = (js::get_number_at(&new_deps, js::site!("length"))?
-        != deps.path().number(js::site!("length"))?)
-        || js::known_boolean(
-            &js::Visited::of(&new_deps, js::site!("some"))?
-                .some(
-                    &js::Visitor {
-                        kind: js::FunctionKind::Method,
-                        name: &js::key!(""),
-                        length: 2,
-                        captures: &js::lend_bindings([&deps]),
-                        values: &[],
-                        instances: &[],
-                    },
-                    |call| {
-                        let [deps] = call.captures();
-                        let dep = js::to_number(call.borrowed(0))?;
-                        let index = js::to_number(call.borrowed(1))?;
-                        Ok(
-                            js::Value::boolean({
-                                COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
-                                js::OptionalNumber::declared(
-                                    &deps.path().get_element(index)?,
-                                )? != dep
-                            }),
-                        )
-                    },
-                    "newDeps.some",
-                )?,
-        );
+    let changed = (i64::from(new_deps.length())
+        != i64::from(deps.known_instance::<crate::input::List_2>("deps")?.length()))
+        || ({
+            new_deps
+                .some(|
+                    argument_0: js::OptionalNumber,
+                    argument_1: f64,
+                | -> js::Completion<bool> {
+                    let dep = argument_0.number();
+                    let index = js::known_integer(argument_1);
+                    Ok(
+                        ({
+                            COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
+                            deps
+                                .known_instance::<crate::input::List_2>("deps")?
+                                .at(index) != dep
+                        }),
+                    )
+                })?
+        });
     if !changed {
         return Ok(result.get());
     }
-    deps.initialize(new_deps.clone());
+    deps.hold_cyclic::<crate::input::List_2>(js::Nullable::of(new_deps.clone()));
     result
         .set(
             js::OptionalNumber::from(
@@ -279,7 +352,12 @@ pub fn function_code(
                         fn_,
                         &{
                             let mut list = ::std::vec::Vec::new();
-                            js::add_arguments(&mut list, &new_deps, "newDeps", 0)?;
+                            js::add_arguments(
+                                &mut list,
+                                &js::handed(&new_deps),
+                                "newDeps",
+                                0,
+                            )?;
                             list
                         },
                         "fn",
@@ -309,7 +387,7 @@ pub fn function_code(
     return Ok(result.get());
 }
 pub fn memo_direct(
-    get_deps: &js::Instance<crate::input::Function_10>,
+    get_deps: &js::Instance<crate::input::Function_11>,
     fn_: &js::Value,
     default2: &js::Value,
 ) -> js::Completion<js::Instance<Function>> {
@@ -322,7 +400,9 @@ pub fn memo_direct(
     } else {
         js::Nullable::declared(default2)?.known()
     };
-    let deps = js::Binding::new(js::Value::Object(js::create_array_from_list([])));
+    let deps = js::Binding::holding_cyclic::<
+        crate::input::List_2,
+    >(js::Nullable::of(crate::input::list_new_2([])));
     let result = ::std::cell::Cell::new(js::OptionalNumber::UNDEFINED);
     return Ok(
         js::Instance::new(Function {
@@ -336,6 +416,110 @@ pub fn memo_direct(
 }
 pub fn function_code_2(
     call: &Function_2,
+    force: &js::Value,
+) -> js::Completion<js::OptionalNumber> {
+    let _depth = js::Depth::enter()?;
+    let get_deps = &call.get_deps;
+    let deps = &call.deps;
+    let result = &call.result;
+    let fn_ = &call.fn_;
+    let opts = &call.opts;
+    let new_deps = { crate::input::function_code_10(&get_deps) };
+    let changed = (i64::from(new_deps.length())
+        != i64::from(deps.known_instance::<crate::input::List>("deps")?.length()))
+        || ({
+            new_deps
+                .some(|
+                    argument_0: js::OptionalInteger,
+                    argument_1: f64,
+                | -> js::Completion<bool> {
+                    let dep = argument_0.integer();
+                    let index = js::known_integer(argument_1);
+                    Ok(
+                        ({
+                            COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
+                            deps.known_instance::<crate::input::List>("deps")?.at(index)
+                                != dep
+                        }),
+                    )
+                })?
+        });
+    if !changed {
+        return Ok(result.get());
+    }
+    deps.hold_cyclic::<crate::input::List>(js::Nullable::of(new_deps.clone()));
+    result
+        .set(
+            js::OptionalNumber::from(
+                js::known_number(
+                    &js::call_function(
+                        fn_,
+                        &{
+                            let mut list = ::std::vec::Vec::new();
+                            js::add_arguments(
+                                &mut list,
+                                &js::handed(&new_deps),
+                                "newDeps",
+                                0,
+                            )?;
+                            list
+                        },
+                        "fn",
+                    )?,
+                ),
+            ),
+        );
+    let _ = 'chain1: {
+        js::evaluate_call(
+            &{
+                let callee = {
+                    let object = opts.clone();
+                    js::Callee {
+                        function: object.on_change.get(),
+                        this: js::handed(&object),
+                    }
+                };
+                if callee.function.is_nullish() {
+                    break 'chain1 js::Value::Undefined;
+                }
+                callee
+            },
+            &[result.get().value()],
+            "opts.onChange",
+        )?
+    };
+    return Ok(result.get());
+}
+pub fn n02_memo_direct(
+    get_deps: &js::Instance<crate::input::Function_10>,
+    fn_: &js::Value,
+    default2: &js::Value,
+) -> js::Completion<js::Instance<Function_2>> {
+    let _depth = js::Depth::enter()?;
+    let opts = if default2.is_undefined() {
+        {
+            let value_0 = const { js::Tag::of(&crate::TAGS, "none") };
+            self::object_new_2(value_0, ::std::default::Default::default())
+        }
+    } else {
+        js::Nullable::declared(default2)?.known()
+    };
+    let deps = js::Binding::holding_cyclic::<
+        crate::input::List,
+    >(js::Nullable::of(crate::input::list_new([])));
+    let result = ::std::cell::Cell::new(js::OptionalNumber::UNDEFINED);
+    return Ok(
+        js::Instance::new(Function_2 {
+            get_deps: get_deps.clone(),
+            deps: deps.clone(),
+            result: ::std::cell::Cell::new(result.get()),
+            fn_: fn_.clone(),
+            opts: opts.clone(),
+        }),
+    );
+}
+pub fn function_code_3(
+    call: &Function_3,
     force: &js::Value,
 ) -> js::Completion<js::Value> {
     let _depth = js::Depth::enter()?;
@@ -414,7 +598,7 @@ pub fn memo_list_0n2_direct(
     get_deps: &js::Instance<crate::input::Function>,
     fn_: &js::Instance<crate::input::Function_2>,
     default2: &js::Instance<crate::input::Object_2>,
-) -> js::Completion<js::Instance<Function_2>> {
+) -> js::Completion<js::Instance<Function_3>> {
     let _depth = js::Depth::enter()?;
     let opts = if (&js::Nullable::of(default2.clone())) == (&js::Nullable::UNDEFINED) {
         {
@@ -429,7 +613,7 @@ pub fn memo_list_0n2_direct(
     >(js::Nullable::UNDEFINED);
     let result = js::Binding::new(js::Value::Undefined);
     return Ok(
-        js::Instance::new(Function_2 {
+        js::Instance::new(Function_3 {
             get_deps: get_deps.clone(),
             deps: deps.clone(),
             result: result.clone(),
@@ -439,8 +623,8 @@ pub fn memo_list_0n2_direct(
         }),
     );
 }
-pub fn function_code_3(
-    call: &Function_3,
+pub fn function_code_4(
+    call: &Function_4,
     force: &js::Value,
 ) -> js::Completion<js::Value> {
     let _depth = js::Depth::enter()?;
@@ -546,12 +730,12 @@ pub fn memo_list_0n3_direct(
     get_deps: &js::Instance<crate::input::Function_6>,
     fn_: &js::Instance<crate::input::Function_7>,
     default2: &js::Value,
-) -> js::Completion<js::Instance<Function_3>> {
+) -> js::Completion<js::Instance<Function_4>> {
     let _depth = js::Depth::enter()?;
     let opts = if default2.is_undefined() {
         {
             let value_0 = const { js::Tag::of(&crate::TAGS, "none") };
-            self::object_new_2(value_0, ::std::default::Default::default())
+            self::object_new_3(value_0, ::std::default::Default::default())
         }
     } else {
         js::Nullable::declared(default2)?.known()
@@ -561,7 +745,7 @@ pub fn memo_list_0n3_direct(
     >(js::Nullable::UNDEFINED);
     let result = js::Binding::new(js::Value::Undefined);
     return Ok(
-        js::Instance::new(Function_3 {
+        js::Instance::new(Function_4 {
             get_deps: get_deps.clone(),
             deps: deps.clone(),
             result: result.clone(),
@@ -570,7 +754,7 @@ pub fn memo_list_0n3_direct(
         }),
     );
 }
-pub fn function_code_4(call: &Function_4) -> js::Completion<js::Value> {
+pub fn function_code_5(call: &Function_5) -> js::Completion<js::Value> {
     let _depth = js::Depth::enter()?;
     let deps = &call.deps;
     let last = &call.last;
@@ -618,7 +802,7 @@ pub fn function_code_4(call: &Function_4) -> js::Completion<js::Value> {
 pub fn remember_list_0n1_direct(
     deps: &js::Instance<crate::input::Function_4>,
     fn_: &js::Instance<crate::input::Function_5>,
-) -> js::Completion<js::Instance<Function_4>> {
+) -> js::Completion<js::Instance<Function_5>> {
     let _depth = js::Depth::enter()?;
     let last = js::Binding::holding_cyclic::<
         crate::input::Tuple_2,
@@ -626,7 +810,7 @@ pub fn remember_list_0n1_direct(
     let result = js::Binding::new(js::Value::Undefined);
     let count = ::std::cell::Cell::new(0_i64);
     return Ok(
-        js::Instance::new(Function_4 {
+        js::Instance::new(Function_5 {
             deps: deps.clone(),
             last: last.clone(),
             result: result.clone(),
@@ -636,7 +820,7 @@ pub fn remember_list_0n1_direct(
         }),
     );
 }
-pub fn function_code_5(call: &Function_5) -> js::Completion<js::OptionalNumber> {
+pub fn function_code_6(call: &Function_6) -> js::Completion<js::OptionalNumber> {
     let _depth = js::Depth::enter()?;
     let deps = &call.deps;
     let last = &call.last;
@@ -705,7 +889,7 @@ pub fn function_code_5(call: &Function_5) -> js::Completion<js::OptionalNumber> 
 pub fn remember_list_0n2_direct(
     deps: &js::Instance<crate::input::Function_8>,
     fn_: &js::Instance<crate::input::Function_9>,
-) -> js::Completion<js::Instance<Function_5>> {
+) -> js::Completion<js::Instance<Function_6>> {
     let _depth = js::Depth::enter()?;
     let last = js::Binding::holding_cyclic::<
         crate::input::Tuple_4,
@@ -713,7 +897,7 @@ pub fn remember_list_0n2_direct(
     let result = ::std::cell::Cell::new(js::OptionalNumber::UNDEFINED);
     let count = ::std::cell::Cell::new(0_i64);
     return Ok(
-        js::Instance::new(Function_5 {
+        js::Instance::new(Function_6 {
             deps: deps.clone(),
             last: last.clone(),
             result: ::std::cell::Cell::new(result.get()),
@@ -722,14 +906,14 @@ pub fn remember_list_0n2_direct(
         }),
     );
 }
-pub fn function_code_6(call: &Function_6) -> js::Completion<js::OptionalString> {
+pub fn function_code_7(call: &Function_7) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     let deps = &call.deps;
     let last = &call.last;
     let result = &call.result;
     let fn_ = &call.fn_;
     let count = &call.count;
-    let next = { crate::input::function_code_10(&deps)? };
+    let next = { crate::input::function_code_11(&deps)? };
     if (((if last.instance::<crate::input::Tuple_5>().is_undefined() {
         0.0
     } else {
@@ -771,7 +955,7 @@ pub fn function_code_6(call: &Function_6) -> js::Completion<js::OptionalString> 
     return Ok(
         js::OptionalString::from({
             let assigned = {
-                crate::input::function_code_11(
+                crate::input::function_code_12(
                     &fn_,
                     (({
                         let old = count.get();
@@ -789,9 +973,9 @@ pub fn function_code_6(call: &Function_6) -> js::Completion<js::OptionalString> 
     );
 }
 pub fn n02_remember_list_0n2_direct(
-    deps: &js::Instance<crate::input::Function_11>,
-    fn_: &js::Instance<crate::input::Function_12>,
-) -> js::Completion<js::Instance<Function_6>> {
+    deps: &js::Instance<crate::input::Function_12>,
+    fn_: &js::Instance<crate::input::Function_13>,
+) -> js::Completion<js::Instance<Function_7>> {
     let _depth = js::Depth::enter()?;
     let last = js::Binding::holding_cyclic::<
         crate::input::Tuple_5,
@@ -799,7 +983,7 @@ pub fn n02_remember_list_0n2_direct(
     let result = js::Binding::new(js::OptionalString::UNDEFINED.value());
     let count = ::std::cell::Cell::new(0_i64);
     return Ok(
-        js::Instance::new(Function_6 {
+        js::Instance::new(Function_7 {
             deps: deps.clone(),
             last: last.clone(),
             result: result.clone(),

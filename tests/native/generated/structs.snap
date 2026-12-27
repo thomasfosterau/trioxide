@@ -441,9 +441,8 @@ pub fn evaluate() -> js::Completion<()> {
     let trunk = self::branch_new_2(const { js::Tag::of(&crate::TAGS, "trunk") });
     self::branch_grow_direct(&trunk, const { js::Tag::of(&crate::TAGS, "left") })?;
     {
-        let object = trunk.branches.get().known();
         let index = 1.0;
-        (&object)
+        (trunk.branches.peek().known_ref())
             .set_at(
                 index,
                 js::Nullable::of(

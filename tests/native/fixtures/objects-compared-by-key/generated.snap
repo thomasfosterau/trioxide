@@ -27,6 +27,25 @@ pub fn object_new(
         is_stale: argument_3,
     })
 }
+pub struct Object_2 {
+    pub data: js::Tag,
+    pub updates: js::OptionalNumber,
+    pub error: js::Mixed<js::Primitives>,
+    pub status: js::Tag,
+}
+pub fn object_new_2(
+    argument_0: js::Tag,
+    argument_1: js::OptionalNumber,
+    argument_2: js::Mixed<js::Primitives>,
+    argument_3: js::Tag,
+) -> js::Instance<Object_2> {
+    js::Instance::new(Object_2 {
+        data: argument_0,
+        updates: argument_1,
+        error: argument_2,
+        status: argument_3,
+    })
+}
 pub struct List {
     pub elements: js::Elements<js::Tag>,
 }
@@ -42,48 +61,19 @@ impl js::List for List {
 pub fn list_new<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-pub struct Record {
-    table: js::Table<js::Tag, js::Value>,
-}
-impl js::Collection for Record {
-    type Key = js::Tag;
-    type Value = js::Value;
-    fn holding(table: js::Table<js::Tag, js::Value>) -> Self {
-        Record { table }
-    }
-    fn table(&self) -> &js::Table<js::Tag, js::Value> {
-        &self.table
-    }
-    #[inline]
-    fn place(name: js::Tag) -> usize {
-        const NAME_0: u32 = js::Tag::of(&crate::TAGS, "data").number();
-        const NAME_1: u32 = js::Tag::of(&crate::TAGS, "error").number();
-        const NAME_2: u32 = js::Tag::of(&crate::TAGS, "status").number();
-        const NAME_3: u32 = js::Tag::of(&crate::TAGS, "updates").number();
-        match name.number() {
-            NAME_0 => 0,
-            NAME_1 => 1,
-            NAME_2 => 2,
-            NAME_3 => 3,
-            _ => usize::MAX,
-        }
-    }
-}
 struct List_2 {
-    elements: js::Elements<js::OptionalString>,
+    elements: js::Elements<js::Tag>,
 }
 impl js::List for List_2 {
-    type Element = js::OptionalString;
-    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
         List_2 { elements }
     }
-    fn elements(&self) -> &js::Elements<js::OptionalString> {
+    fn elements(&self) -> &js::Elements<js::Tag> {
         &self.elements
     }
 }
-fn list_new_2<const N: usize>(
-    elements: [js::OptionalString; N],
-) -> js::Instance<List_2> {
+fn list_new_2<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_2> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_3 {
@@ -99,6 +89,53 @@ impl js::List for List_3 {
     }
 }
 fn list_new_3<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_3> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_4 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_4 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_4 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_4<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_4> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_5 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_5 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_5 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_5<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_5> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_6 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_6 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_6 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_6<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_6> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 pub fn make_result_direct(step: i64) -> js::Completion<js::Small<Object>> {
@@ -141,207 +178,200 @@ pub fn changes_direct(
     result: &js::Small<Object>,
     previous: &js::Small<Object>,
 ) -> js::Completion<js::Instance<List>> {
+    let _depth = js::Depth::enter()?;
     let changed = self::list_new([]);
     {
-        {
-            if result.status != previous.status {
-                changed.push(const { js::Tag::of(&crate::TAGS, "status") })?;
-            }
-        }
-        {
-            if *(&result.data) != *(&previous.data) {
-                changed.push(const { js::Tag::of(&crate::TAGS, "data") })?;
-            }
-        }
-        {
-            if result.count != previous.count {
-                changed.push(const { js::Tag::of(&crate::TAGS, "count") })?;
-            }
-        }
-        {
-            if result.is_stale != previous.is_stale {
-                changed.push(const { js::Tag::of(&crate::TAGS, "isStale") })?;
+        let mut iterator = ({
+            let object = result;
+            self::list_new_2([
+                const { js::Tag::of(&crate::TAGS, "status") },
+                const { js::Tag::of(&crate::TAGS, "data") },
+                const { js::Tag::of(&crate::TAGS, "count") },
+                const { js::Tag::of(&crate::TAGS, "isStale") },
+            ])
+        })
+            .iterate();
+        while let Some(value) = iterator.next() {
+            let key = value;
+            if !js::is_strictly_equal(
+                &*js::passing(
+                    if key == const { js::Tag::of(&crate::TAGS, "count") } {
+                        js::Value::number(result.count)
+                    } else {
+                        if key == const { js::Tag::of(&crate::TAGS, "data") } {
+                            (&result.data).clone().value()
+                        } else {
+                            if key == const { js::Tag::of(&crate::TAGS, "isStale") } {
+                                js::Value::boolean(result.is_stale)
+                            } else {
+                                js::Value::String(
+                                    result.status.text(&crate::TAGS).known_string(),
+                                )
+                            }
+                        }
+                    },
+                ),
+                &*js::passing(
+                    if key == const { js::Tag::of(&crate::TAGS, "count") } {
+                        js::Value::number(previous.count)
+                    } else {
+                        if key == const { js::Tag::of(&crate::TAGS, "data") } {
+                            (&previous.data).clone().value()
+                        } else {
+                            if key == const { js::Tag::of(&crate::TAGS, "isStale") } {
+                                js::Value::boolean(previous.is_stale)
+                            } else {
+                                js::Value::String(
+                                    previous.status.text(&crate::TAGS).known_string(),
+                                )
+                            }
+                        }
+                    },
+                ),
+            ) {
+                changed.push(key)?;
             }
         }
     }
     return Ok(changed.clone());
 }
 pub fn pairs_direct(
-    a: &js::Small<crate::input::Object>,
+    a: &js::Small<crate::input::Object_2>,
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let mut text = js::text!("");
     {
         {
-            's1: {
-                {
-                    {
-                        if js::text!("x").is("x") {
-                            break 's1;
-                        }
-                        if a.x == a.x {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("x"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("x"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
+            {
+                let mut iterator = ({
+                    let object = a;
+                    self::list_new_3([
+                        const { js::Tag::of(&crate::TAGS, "x") },
+                        const { js::Tag::of(&crate::TAGS, "y") },
+                        const { js::Tag::of(&crate::TAGS, "label") },
+                    ])
+                })
+                    .iterate();
+                'l1: while let Some(value) = iterator.next() {
+                    let other = value;
+                    if other == const { js::Tag::of(&crate::TAGS, "x") } {
+                        break 'l1;
                     }
-                    {
-                        if js::text!("x").is("y") {
-                            break 's1;
-                        }
-                        if a.x == a.y {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("x"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("y"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
-                    }
-                    {
-                        if js::text!("x").is("label") {
-                            break 's1;
-                        }
-                        if js::is_strictly_equal(
-                            (a.x as f64),
-                            &a.label.text(&crate::TAGS).known_string(),
-                        ) {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("x"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("label"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
+                    if js::is_strictly_equal(
+                        (a.x as f64),
+                        &*js::passing(
+                            if other == const { js::Tag::of(&crate::TAGS, "label") } {
+                                js::Value::String(a.label.text(&crate::TAGS).known_string())
+                            } else {
+                                js::Value::number(
+                                    ((if other == const { js::Tag::of(&crate::TAGS, "x") } {
+                                        a.x
+                                    } else {
+                                        a.y
+                                    }) as f64),
+                                )
+                            },
+                        ),
+                    ) {
+                        text = js::concat(
+                            &[
+                                js::Part::text(&text),
+                                js::Part::ascii("x"),
+                                js::Part::ascii("="),
+                                js::Part::text(&other.text(&crate::TAGS).known_string()),
+                                js::Part::ascii(" "),
+                            ],
+                        )?;
                     }
                 }
             }
         }
         {
-            's2: {
-                {
-                    {
-                        if js::text!("y").is("x") {
-                            break 's2;
-                        }
-                        if a.y == a.x {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("y"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("x"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
+            {
+                let mut iterator_2 = ({
+                    let object = a;
+                    self::list_new_4([
+                        const { js::Tag::of(&crate::TAGS, "x") },
+                        const { js::Tag::of(&crate::TAGS, "y") },
+                        const { js::Tag::of(&crate::TAGS, "label") },
+                    ])
+                })
+                    .iterate();
+                'l2: while let Some(value_2) = iterator_2.next() {
+                    let other_2 = value_2;
+                    if other_2 == const { js::Tag::of(&crate::TAGS, "y") } {
+                        break 'l2;
                     }
-                    {
-                        if js::text!("y").is("y") {
-                            break 's2;
-                        }
-                        if a.y == a.y {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("y"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("y"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
-                    }
-                    {
-                        if js::text!("y").is("label") {
-                            break 's2;
-                        }
-                        if js::is_strictly_equal(
-                            (a.y as f64),
-                            &a.label.text(&crate::TAGS).known_string(),
-                        ) {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("y"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("label"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
+                    if js::is_strictly_equal(
+                        (a.y as f64),
+                        &*js::passing(
+                            if other_2 == const { js::Tag::of(&crate::TAGS, "label") } {
+                                js::Value::String(a.label.text(&crate::TAGS).known_string())
+                            } else {
+                                js::Value::number(
+                                    ((if other_2 == const { js::Tag::of(&crate::TAGS, "x") } {
+                                        a.x
+                                    } else {
+                                        a.y
+                                    }) as f64),
+                                )
+                            },
+                        ),
+                    ) {
+                        text = js::concat(
+                            &[
+                                js::Part::text(&text),
+                                js::Part::ascii("y"),
+                                js::Part::ascii("="),
+                                js::Part::text(&other_2.text(&crate::TAGS).known_string()),
+                                js::Part::ascii(" "),
+                            ],
+                        )?;
                     }
                 }
             }
         }
         {
-            's3: {
-                {
-                    {
-                        if js::text!("label").is("x") {
-                            break 's3;
-                        }
-                        if js::is_strictly_equal(
-                            &a.label.text(&crate::TAGS).known_string(),
-                            (a.x as f64),
-                        ) {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("label"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("x"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
+            {
+                let mut iterator_3 = ({
+                    let object = a;
+                    self::list_new_5([
+                        const { js::Tag::of(&crate::TAGS, "x") },
+                        const { js::Tag::of(&crate::TAGS, "y") },
+                        const { js::Tag::of(&crate::TAGS, "label") },
+                    ])
+                })
+                    .iterate();
+                'l3: while let Some(value_3) = iterator_3.next() {
+                    let other_3 = value_3;
+                    if other_3 == const { js::Tag::of(&crate::TAGS, "label") } {
+                        break 'l3;
                     }
-                    {
-                        if js::text!("label").is("y") {
-                            break 's3;
-                        }
-                        if js::is_strictly_equal(
-                            &a.label.text(&crate::TAGS).known_string(),
-                            (a.y as f64),
-                        ) {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("label"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("y"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
-                    }
-                    {
-                        if js::text!("label").is("label") {
-                            break 's3;
-                        }
-                        if a.label == a.label {
-                            js::append(
-                                &mut text,
-                                &[
-                                    js::Part::ascii("label"),
-                                    js::Part::ascii("="),
-                                    js::Part::ascii("label"),
-                                    js::Part::ascii(" "),
-                                ],
-                            )?;
-                        }
+                    if js::is_strictly_equal(
+                        &a.label.text(&crate::TAGS).known_string(),
+                        &*js::passing(
+                            if other_3 == const { js::Tag::of(&crate::TAGS, "label") } {
+                                js::Value::String(a.label.text(&crate::TAGS).known_string())
+                            } else {
+                                js::Value::number(
+                                    ((if other_3 == const { js::Tag::of(&crate::TAGS, "x") } {
+                                        a.x
+                                    } else {
+                                        a.y
+                                    }) as f64),
+                                )
+                            },
+                        ),
+                    ) {
+                        text = js::concat(
+                            &[
+                                js::Part::text(&text),
+                                js::Part::ascii("label"),
+                                js::Part::ascii("="),
+                                js::Part::text(&other_3.text(&crate::TAGS).known_string()),
+                                js::Part::ascii(" "),
+                            ],
+                        )?;
                     }
                 }
             }
@@ -350,146 +380,126 @@ pub fn pairs_direct(
     return Ok(text);
 }
 pub fn reduce_direct(
-    state: &js::Instance<Record>,
-    action: &js::Small<crate::input::Object_2>,
-) -> js::Completion<js::Instance<Record>> {
-    let _depth = js::Depth::enter()?;
-    return Ok(
-        if !action.manual {
-            if action.times.is_undefined() {
-                {
-                    let record = state.spread();
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "data") },
-                            js::Value::String(
-                                action.data.text(&crate::TAGS).known_string(),
-                            ),
-                        )?;
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "error") },
-                            js::Value::Null,
-                        )?;
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "status") },
-                            js::string!("success"),
-                        )?;
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "updates") },
-                            js::add(
-                                &*js::passing(
-                                    state
-                                        .property(&const { js::Tag::of(&crate::TAGS, "updates") })?,
-                                ),
-                                1.0,
-                            )?,
-                        )?;
-                    record
-                }
-            } else {
-                {
-                    let record = state.spread();
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "data") },
-                            js::Value::String(
-                                action.data.text(&crate::TAGS).known_string(),
-                            ),
-                        )?;
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "error") },
-                            js::Value::Null,
-                        )?;
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "status") },
-                            js::string!("success"),
-                        )?;
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "updates") },
-                            action.times.value(),
-                        )?;
-                    record
-                }
+    state: &js::Instance<Object_2>,
+    action: &js::Small<crate::input::Object_3>,
+) -> js::Instance<Object_2> {
+    return if !action.manual {
+        if action.times.is_undefined() {
+            {
+                let source_0 = state;
+                let value_1 = action.data;
+                let value_2 = js::Mixed::Null;
+                let value_3 = const { js::Tag::of(&crate::TAGS, "success") };
+                let value_4 = js::OptionalNumber::from(state.updates.number() + 1.0);
+                self::object_new_2(value_1, value_4, value_2, value_3)
             }
         } else {
-            if action.times.is_undefined() {
-                {
-                    let record = state.spread();
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "data") },
-                            js::Value::String(
-                                action.data.text(&crate::TAGS).known_string(),
-                            ),
-                        )?;
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "updates") },
-                            js::add(
-                                &*js::passing(
-                                    state
-                                        .property(&const { js::Tag::of(&crate::TAGS, "updates") })?,
-                                ),
-                                1.0,
-                            )?,
-                        )?;
-                    record
-                }
-            } else {
-                {
-                    let record = state.spread();
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "data") },
-                            js::Value::String(
-                                action.data.text(&crate::TAGS).known_string(),
-                            ),
-                        )?;
-                    record
-                        .set_property(
-                            &const { js::Tag::of(&crate::TAGS, "updates") },
-                            action.times.value(),
-                        )?;
-                    record
-                }
+            {
+                let source_0 = state;
+                let value_1 = action.data;
+                let value_2 = js::Mixed::Null;
+                let value_3 = const { js::Tag::of(&crate::TAGS, "success") };
+                let value_4 = action.times;
+                self::object_new_2(value_1, value_4, value_2, value_3)
             }
-        },
-    );
+        }
+    } else {
+        if action.times.is_undefined() {
+            {
+                let source_0 = state;
+                let value_0_2 = (&source_0.error).clone();
+                let value_0_3 = source_0.status;
+                let value_1 = action.data;
+                let value_2 = js::OptionalNumber::from(state.updates.number() + 1.0);
+                self::object_new_2(value_1, value_2, value_0_2, value_0_3)
+            }
+        } else {
+            {
+                let source_0 = state;
+                let value_0_2 = (&source_0.error).clone();
+                let value_0_3 = source_0.status;
+                let value_1 = action.data;
+                let value_2 = action.times;
+                self::object_new_2(value_1, value_2, value_0_2, value_0_3)
+            }
+        }
+    };
 }
-pub fn show_direct(state: &js::Instance<Record>) -> js::Completion<js::JsString> {
+pub fn show_direct(state: &js::Instance<Object_2>) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let parts = self::list_new_2([]);
-    let _ = {
-        let list = js::Instance::<
-            List_3,
-        >::collected(state.properties(|key, _| key.clone()).collect());
-        list.for_each(|argument_0: js::Tag, _: f64| -> js::Completion<js::Value> {
-            let key = argument_0;
-            let value = state.property(&key)?;
-            if (!value.is_null()) && (!value.is_undefined()) {
+    let parts = js::Local::<js::OptionalString>::new([]);
+    {
+        {
+            let value = state.data;
+            if (!value.text(&crate::TAGS).value().is_null())
+                && (!value.text(&crate::TAGS).is_undefined())
+            {
                 parts
                     .push(
                         js::OptionalString::from(
                             js::concat(
                                 &[
-                                    js::Part::text(&key.text(&crate::TAGS).known_string()),
+                                    js::Part::ascii("data"),
                                     js::Part::ascii(":"),
-                                    js::Part::text(&js::to_string(&value)?),
+                                    js::Part::optional(&value.text(&crate::TAGS)),
                                 ],
                             )?,
                         ),
                     )?;
             }
-            Ok(js::Value::Undefined)
-        })?;
-        js::Value::Undefined
-    };
+        }
+        {
+            let value_2 = (&state.error);
+            if (!value_2.is_null()) && true {
+                parts
+                    .push(
+                        js::OptionalString::from(
+                            js::concat(
+                                &[
+                                    js::Part::ascii("error"),
+                                    js::Part::ascii(":"),
+                                    js::Part::text(value_2.known_text()),
+                                ],
+                            )?,
+                        ),
+                    )?;
+            }
+        }
+        {
+            let value_3 = state.status;
+            if true && true {
+                parts
+                    .push(
+                        js::OptionalString::from(
+                            js::concat(
+                                &[
+                                    js::Part::ascii("status"),
+                                    js::Part::ascii(":"),
+                                    js::Part::text(&value_3.text(&crate::TAGS).known_string()),
+                                ],
+                            )?,
+                        ),
+                    )?;
+            }
+        }
+        {
+            let value_4 = state.updates;
+            if (!value_4.value().is_null()) && (!value_4.is_undefined()) {
+                parts
+                    .push(
+                        js::OptionalString::from(
+                            js::concat(
+                                &[
+                                    js::Part::ascii("updates"),
+                                    js::Part::ascii(":"),
+                                    js::Part::text(&js::to_string(&value_4.value())?),
+                                ],
+                            )?,
+                        ),
+                    )?;
+            }
+        }
+    }
     return Ok(parts.join(",")?);
 }
 /// Creates the module's functions.

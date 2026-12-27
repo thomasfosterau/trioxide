@@ -338,7 +338,14 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                         const { js::Tag::of(&crate::TAGS, "c") },
                     )? as f64),
                 ),
-                js::Value::number(coroutine.call(self::waits_direct(&coroutine)).await?),
+                js::Value::number(
+                    js::keeping(
+                            &coroutine,
+                            coroutine.call(self::waits_direct(&coroutine)),
+                            js::variables![items_2],
+                        )
+                        .await?,
+                ),
             ],
             "console.log",
         )?;
