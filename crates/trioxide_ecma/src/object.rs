@@ -926,6 +926,16 @@ impl Object {
         }
     }
 
+    /// How many names [`plain_names`](Self::plain_names) gives.
+    pub(crate) fn count_plain_names(&self) -> Option<u32> {
+        let properties = self.0.properties.borrow();
+        match self.slots() {
+            Slots::Ordinary => properties.count_enumerable_names(),
+            Slots::Array(array) if properties.is_empty() => Some(array.count_indices()),
+            _ => None,
+        }
+    }
+
     /// Whether it is an ordinary object or an array, and none of its keys is a Symbol. Only looks
     /// at objects with few properties.
     pub(crate) fn is_without_symbols(&self) -> bool {
@@ -3100,6 +3110,24 @@ impl Object {
             site.note(layout, place);
         }
         Some(place)
+    }
+
+    /// Whether looking for the property finds nothing, and runs nothing.
+    pub(crate) fn plainly_lacks(&self, key: &PropertyKey) -> bool {
+        let mut object = self.clone();
+        loop {
+            let is_missing = match object.slots() {
+                Slots::Instance(_) => matches!(object.own(key), Ok(Own::Missing)),
+                _ => object.has_plain(key) && object.plain_properties().slot(key).is_none(),
+            };
+            if !is_missing {
+                return false;
+            }
+            let Some(prototype) = object.0.prototype.get() else {
+                return true;
+            };
+            object = prototype;
+        }
     }
 
     /// `[[Get]]`.

@@ -1886,6 +1886,11 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             spread: it.arguments.iter().position(Argument::is_spread),
         });
         walk::walk_new_expression(self, it);
+        if let Some((promise, callback)) = structs::executor(it)
+            && self.symbol(promise).is_none()
+        {
+            self.may_be_callback(it.node_id.get(), callback);
+        }
     }
 
     fn visit_await_expression(&mut self, it: &AwaitExpression<'a>) {
@@ -2207,7 +2212,8 @@ impl<'a> Collector<'_, 'a> {
         };
         let most = method.callback().map_or(0, |(count, _)| count);
         // The last can be the array.
-        if params.items.len() > most + usize::from(!method.is_sort()) {
+        let gets_list = !method.is_sort() && method != ListMethod::Settle;
+        if params.items.len() > most + usize::from(gets_list) {
             return;
         }
         let Some((frame, direct)) = self.describe(id, params, body) else {
@@ -2401,7 +2407,9 @@ pub fn analyse(
                 collector.together.clear();
                 collector.held.clear();
                 collector.mapped.clear();
-                collector.callbacks.retain(|_, (_, it)| !it.is_async);
+                collector
+                    .callbacks
+                    .retain(|_, (_, it)| !it.is_async && !it.is_executor());
             }
             Draft::new(collector, links, known)
         })
@@ -4092,6 +4100,11 @@ impl Direct {
     pub fn results(&self) -> Results {
         let results = self.callback.and_then(|(method, _)| method.callback());
         results.map_or(Results::Value, |(_, results)| results)
+    }
+
+    /// Whether it is the function of a `new Promise(…)` and becomes a Rust closure there.
+    fn is_executor(&self) -> bool {
+        matches!(self.callback, Some((ListMethod::Settle, _)))
     }
 
     /// Whether it is a closure, which has no name.

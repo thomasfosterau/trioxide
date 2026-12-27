@@ -52,7 +52,7 @@ impl<T> Instance<T> {
     }
 
     /// How many references to it there are.
-    #[cfg(test)]
+    #[inline]
     pub(crate) fn strong_count(&self) -> usize {
         // SAFETY: it is from `Rc::into_raw`, and the count stays with `self`.
         Rc::strong_count(&ManuallyDrop::new(unsafe { Rc::from_raw(self.0.as_ptr()) }))
@@ -776,11 +776,39 @@ impl<T: Cyclic> Instance<T> {
     pub fn link<U: Cyclic>(&self, field: impl FnOnce(&T) -> &Link<U>, value: Nullable<U>) {
         let is_newer = matches!(value.object(), Some(other)
             if self.header().is_older_than_node(other.header()));
+        let field = field(self);
         // Dropped once the field has its new value.
-        let _old = field(self).0.replace(value);
-        if is_newer {
+        let _old = field.0.replace(value);
+        if is_newer && !self.header().is_noted() {
+            // SAFETY: nothing changes the field while this looks at it.
+            if let Some(value) = unsafe { &*field.0.as_ptr() }.object() {
+                self.now_holds(value);
+            }
+        }
+    }
+
+    /// Notes that the instance now refers to a newer one. If that refers to nothing newer than this one,
+    /// it is numbered as if it had been there first, as in `this.last.next = new Node()`.
+    #[inline(never)]
+    fn now_holds<U: Cyclic>(&self, value: &Instance<U>) {
+        let birth = self.header().before();
+        if birth > 0 && value.is_from_before(birth) {
+            value.header().predate(birth);
+        } else {
             heap::add_candidate(Reference::instance(self));
         }
+    }
+
+    /// Whether the instance could have been created with the number `birth`: whether all it refers to
+    /// is older than that, or a collection finds the cycles that it is in anyway.
+    fn is_from_before(&self, birth: u64) -> bool {
+        let mut is_older = true;
+        if !self.header().is_noted() {
+            self.trace(&mut Links(&mut Tracer::Visit(&mut |reference| {
+                is_older &= !reference.header().is_since(birth);
+            })));
+        }
+        is_older
     }
 
     /// Assigns one of the instance's own fields for unions.
@@ -800,6 +828,55 @@ impl<T: Cyclic> Instance<T> {
         let _old = field(self).0.replace(value);
         if is_newer {
             heap::add_candidate(Reference::instance(self));
+        }
+    }
+}
+
+/// The same while the instance's constructor runs, on the reference to it that this has.
+impl<T: Cyclic> Instance<T> {
+    /// Notes that the instance now refers to a newer node. While only its constructor refers to it, it
+    /// becomes the newest instead of a candidate.
+    #[inline]
+    fn now_holds_newer(&self) {
+        if self.strong_count() > 1 {
+            heap::add_candidate(Reference::instance(self));
+        } else {
+            self.header().renew();
+        }
+    }
+
+    /// [`link`](Self::link) in the constructor.
+    #[inline]
+    pub fn start_link<U: Cyclic>(&self, field: impl FnOnce(&T) -> &Link<U>, value: Nullable<U>) {
+        let is_newer = matches!(value.object(), Some(other)
+            if self.header().is_older_than_node(other.header()));
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            self.now_holds_newer();
+        }
+    }
+
+    /// [`link_mixed`](Self::link_mixed) in the constructor.
+    #[inline]
+    pub fn start_link_mixed<U: Cyclic>(
+        &self,
+        field: impl FnOnce(&T) -> &MixedLink<U>,
+        value: Mixed<U>,
+    ) {
+        let is_newer = is_newer_mixed(&**self, &value);
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            self.now_holds_newer();
+        }
+    }
+
+    /// [`link_value`](Self::link_value) in the constructor.
+    #[inline]
+    pub fn start_link_value(&self, field: impl FnOnce(&T) -> &ValueLink, value: Value) {
+        let is_newer = self.header().is_older_than(&value);
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            self.now_holds_newer();
         }
     }
 }
@@ -894,6 +971,77 @@ mod tests {
         collect(true);
         assert!(weak.upgrade().is_some(), "still in use");
         assert!(first.next.get().known().next.get().known().next.get() == Nullable::of(first));
+        collect(true);
+        assert!(weak.upgrade().is_none());
+    }
+
+    /// What a constructor does that gives its instance a new one, after `register`.
+    fn start(register: impl FnOnce(&Instance<Node>)) -> Instance<Node> {
+        let this = Instance::new(Node {
+            header: Header::new(),
+            next: Link::default(),
+        });
+        register(&this);
+        this.start_link(|it| &it.next, Nullable::of(node(Nullable::NULL)));
+        this
+    }
+
+    /// Whether the collector knows the instance, and frees it once the next one refers to it.
+    fn check(this: Instance<Node>, is_known: bool) {
+        assert_eq!(this.header.is_noted(), is_known);
+        let next = this.next.get().known();
+        next.link(|it| &it.next, Nullable::of(this.clone()));
+        let weak = std::rc::Rc::downgrade(&this.into_rc());
+        drop(next);
+        assert!(weak.upgrade().is_some(), "a cycle");
+        collect(true);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_constructor_makes_no_candidate_until_something_refers_to_its_instance() {
+        crate::heap::start();
+        check(start(|_| ()), false);
+        let known = node(Nullable::NULL);
+        let this = start(|this| known.link(|it| &it.next, Nullable::of(this.clone())));
+        known.link(|it| &it.next, Nullable::NULL);
+        check(this, true);
+    }
+
+    /// `last.next = new Node(next)`, and then whether the collector knows `last`.
+    fn append(last: &Instance<Node>, next: Nullable<Node>) -> (Instance<Node>, bool) {
+        let new = node(next);
+        last.link(|it| &it.next, Nullable::of(new.clone()));
+        (new, last.header.is_noted())
+    }
+
+    #[test]
+    fn new_instances_in_older_ones_make_no_candidates_until_they_lead_back() {
+        crate::heap::start();
+        let first = node(Nullable::NULL);
+        let mut last = first.clone();
+        for _ in 0..1_000 {
+            let (next, is_known) = append(&last, Nullable::NULL);
+            assert!(!is_known);
+            last = next;
+        }
+        // The new one leads back to the first.
+        let (_, is_known) = append(&last, Nullable::of(first.clone()));
+        assert!(is_known);
+        let weak = std::rc::Rc::downgrade(&first.into_rc());
+        drop(last);
+        assert!(weak.upgrade().is_some(), "a cycle");
+        collect(true);
+        assert!(weak.upgrade().is_none());
+
+        // And one that refers to something newer than the one it is in.
+        let old = node(Nullable::NULL);
+        let between = node(Nullable::NULL);
+        let (_, is_known) = append(&old, Nullable::of(between.clone()));
+        assert!(is_known);
+        between.link(|it| &it.next, Nullable::of(old.clone()));
+        let weak = std::rc::Rc::downgrade(&old.into_rc());
+        drop(between);
         collect(true);
         assert!(weak.upgrade().is_none());
     }

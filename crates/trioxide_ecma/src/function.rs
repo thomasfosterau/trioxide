@@ -408,6 +408,20 @@ pub trait Capturing {
     /// Puts it into the function with the rest of its slots.
     #[doc(hidden)]
     fn put_into(self, rest: Rest) -> FunctionSlots;
+
+    /// Keeps it for a function without an object.
+    #[doc(hidden)]
+    fn keep(self) -> KeptCaptures;
+}
+
+/// What a function without an object captured.
+#[doc(hidden)]
+pub struct KeptCaptures(Box<dyn AnyCaptured>);
+
+impl fmt::Debug for KeptCaptures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeptCaptures").finish_non_exhaustive()
+    }
 }
 
 /// The internal slots of a function that captures something.
@@ -429,6 +443,11 @@ impl<const N: usize> Capturing for [&Binding; N] {
     #[inline]
     fn put_into(self, rest: Rest) -> FunctionSlots {
         captured(self, [], []).put_into(rest)
+    }
+
+    #[inline]
+    fn keep(self) -> KeptCaptures {
+        captured(self, [], []).keep()
     }
 }
 
@@ -461,6 +480,16 @@ pub fn captured<'a, const N: usize, const M: usize, const K: usize>(
     }
 }
 
+impl<const N: usize, const M: usize, const K: usize> AllCaptured<'_, N, M, K> {
+    fn copy(self) -> Captured<N, M, K> {
+        Captured {
+            bindings: self.bindings.map(Binding::clone),
+            values: self.values.map(Value::clone),
+            instances: self.instances,
+        }
+    }
+}
+
 impl<const N: usize, const M: usize, const K: usize> Capturing for AllCaptured<'_, N, M, K> {
     fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
         FunctionSlots(Box::new(Function {
@@ -470,12 +499,12 @@ impl<const N: usize, const M: usize, const K: usize> Capturing for AllCaptured<'
             initial: rest.initial,
             #[cfg(feature = "source")]
             source: rest.source,
-            captured: Captured {
-                bindings: self.bindings.map(Binding::clone),
-                values: self.values.map(Value::clone),
-                instances: self.instances,
-            },
+            captured: self.copy(),
         }))
+    }
+
+    fn keep(self) -> KeptCaptures {
+        KeptCaptures(Box::new(self.copy()))
     }
 }
 
@@ -491,6 +520,10 @@ impl Capturing for Box<[Binding]> {
             source: rest.source,
             captured: self,
         }))
+    }
+
+    fn keep(self) -> KeptCaptures {
+        KeptCaptures(Box::new(self))
     }
 }
 
@@ -527,6 +560,10 @@ impl Capturing for CopiedCaptures {
             source: rest.source,
             captured: self,
         }))
+    }
+
+    fn keep(self) -> KeptCaptures {
+        KeptCaptures(Box::new(self))
     }
 }
 
@@ -971,6 +1008,89 @@ pub fn function_create(
     compiled_function(kind, captures.put_into(Rest(rest)))
 }
 
+/// A function that a method of promises gets, which needs no object if that is the language's own.
+#[derive(Debug)]
+pub struct Later<C> {
+    kind: FunctionKind,
+    name: PropertyKey,
+    length: u32,
+    captures: C,
+    code: Code,
+}
+
+/// The same as [`function_create`] for a [`Later`].
+#[inline]
+pub fn later<C: Capturing>(
+    kind: FunctionKind,
+    name: &PropertyKey,
+    length: u32,
+    captures: C,
+    code: Code,
+) -> Later<C> {
+    Later {
+        kind,
+        name: name.clone(),
+        length,
+        captures,
+        code,
+    }
+}
+
+impl<C: Capturing> Later<C> {
+    /// The function with an object.
+    pub(crate) fn object(self) -> Object {
+        function_create(self.kind, &self.name, self.length, self.captures, self.code)
+    }
+
+    /// The function without one.
+    pub(crate) fn job(self) -> JobCode {
+        JobCode {
+            captures: self.captures.keep(),
+            code: self.code,
+        }
+    }
+}
+
+/// A function without an object that a job calls.
+#[derive(Debug)]
+pub(crate) struct JobCode {
+    captures: KeptCaptures,
+    code: Code,
+}
+
+impl JobCode {
+    pub(crate) fn call(&self, arguments: &[Value]) -> Completion {
+        let _depth = Depth::enter()?;
+        let captures = &*self.captures.0;
+        (self.code)(&Call {
+            // Code that needs its function has an object.
+            function: &intrinsics().function_prototype,
+            this: &Value::Undefined,
+            arguments,
+            new_target: None,
+            visitor: Some(&Visitor {
+                kind: FunctionKind::Method,
+                name: &key!(""),
+                length: 0,
+                captures: captures.bindings(),
+                values: captures.values(),
+                instances: captures.instances(),
+            }),
+        })
+    }
+}
+
+impl Trace for JobCode {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        let captures = &*self.captures.0;
+        captures.bindings().trace(tracer);
+        captures.values().trace(tracer);
+        for instance in captures.instances() {
+            instance.trace(tracer);
+        }
+    }
+}
+
 /// [`function_create`] for a function that turned out to need its object.
 #[cold]
 pub(crate) fn function_for(visitor: &Visitor<'_>, code: Code) -> Object {
@@ -1100,19 +1220,21 @@ pub(crate) fn closure(length: u32, code: impl Fn(&Call<'_>) -> Completion + 'sta
 /// `CreateResolvingFunctions`: the functions that resolve and reject `promise`, of which only the
 /// first call counts.
 pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
-    let turn = turn(promise);
-    let settling = |rejects| {
-        let behaviour = Behaviour::Settling {
-            promise: promise.clone(),
-            turn,
-            rejects,
-        };
-        Object::with_slots(
-            Some(intrinsics().function_prototype.clone()),
-            Slots::Function(Box::new(Function::new(behaviour.here(), key!(""), 1))),
-        )
+    let resolve = create_resolving_function(promise, false);
+    (resolve, create_resolving_function(promise, true))
+}
+
+/// One of the two.
+pub(crate) fn create_resolving_function(promise: &Object, rejects: bool) -> Object {
+    let behaviour = Behaviour::Settling {
+        promise: promise.clone(),
+        turn: turn(promise),
+        rejects,
     };
-    (settling(false), settling(true))
+    Object::with_slots(
+        Some(intrinsics().function_prototype.clone()),
+        Slots::Function(Box::new(Function::new(behaviour.here(), key!(""), 1))),
+    )
 }
 
 /// `CreateBuiltinFunction`, for an abstract closure with a name.
