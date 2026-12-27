@@ -59,7 +59,6 @@ pub fn object_create(prototype: &Value) -> Completion {
 }
 
 /// `Object.is(left, right)`.
-#[expect(clippy::unnecessary_wraps, reason = "called like the others")]
 pub fn object_is(left: &Value, right: &Value) -> Completion<bool> {
     Ok(same_value(left, right))
 }
