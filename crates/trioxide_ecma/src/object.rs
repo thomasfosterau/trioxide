@@ -73,6 +73,19 @@ impl Special {
         }
     }
 
+    /// Whether such an object can have something else under a key than what its [`Properties`] have
+    /// there or inherit, other than under `length` or a number.
+    #[inline]
+    const fn is_apart(self) -> bool {
+        self.0 & Self::ANY.0 != 0
+    }
+
+    /// Whether what such a key finds in the prototype chain of one object says nothing of others
+    /// with the same shape and prototype.
+    pub(crate) const fn is_of_some_objects(self) -> bool {
+        self.0 & (Self::LENGTH.0 | Self::NUMERIC.0) != 0
+    }
+
     /// Those that a key can be among.
     pub(crate) const fn of_key(is_length: bool, is_numeric: bool) -> Self {
         let length = if is_length { Self::LENGTH.0 } else { 0 };
@@ -510,10 +523,14 @@ impl Object {
     }
 
     fn allocate(prototype: Option<Self>, slots: Slots, special: Special) -> Self {
+        let mut properties = Properties::new();
+        if special.is_apart() {
+            properties.set_apart(true);
+        }
         Self(Rc::new(Data {
             header: Header::of_object(special),
             prototype: Prototype::new(prototype),
-            properties: RefCell::new(Properties::new()),
+            properties: RefCell::new(properties),
             rare: OnceCell::new(),
             slots: Kept::new(slots),
         }))
@@ -591,7 +608,8 @@ impl Object {
         let face = Self::with_slots(Some(prototype), slots);
         let mut properties = face.0.properties.borrow_mut();
         if let Some(shape) = shape {
-            *properties = Properties::with_values(shape, vec![Value::Undefined; fields.len()]);
+            let values = vec![Value::Undefined; fields.len()];
+            properties.replace(Properties::with_values(shape, values));
         } else {
             for key in fields {
                 properties.insert(key, Property::data(Value::Undefined, Attributes::ALL));
@@ -621,7 +639,9 @@ impl Object {
     /// Makes an ordinary object the face of an instance, which has the values of the properties
     /// `fields` from now on.
     pub(crate) fn become_face(&self, slots: Slots, fields: &[PropertyKey]) {
-        self.0.header.special.set(Special::of(&slots));
+        let special = Special::of(&slots);
+        self.0.header.special.set(special);
+        self.0.properties.borrow_mut().set_apart(special.is_apart());
         self.0.slots.fill(slots);
         for key in fields {
             // Nothing reads it there.
@@ -2047,6 +2067,11 @@ impl Object {
         self.0.header.special.get().0 & site.special.0 == 0 || self.becomes_plain(site)
     }
 
+    /// Whether the object may have something else under the site's key than [`Properties`] say.
+    fn is_special(&self, site: &Site) -> bool {
+        self.0.header.special.get().0 & site.special.0 != 0
+    }
+
     #[cold]
     fn becomes_plain(&self, site: &Site) -> bool {
         let is_final = match self.slots() {
@@ -2075,6 +2100,7 @@ impl Object {
         if is_final {
             let special = self.0.header.special.get().0 & Special::FIXED.0;
             self.0.header.special.set(Special(special));
+            self.0.properties.borrow_mut().set_apart(false);
         }
         true
     }
@@ -2340,12 +2366,10 @@ impl Object {
     /// Nothing here can panic, so that its caller needs no stack.
     #[inline]
     pub(crate) fn known_method(&self, site: &Site) -> Option<&Self> {
-        if self.0.header.special.get().0 & site.special.0 != 0 {
-            return None;
-        }
         // SAFETY: as in `known_value`.
         let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
         let (holder, position) = site.first_method(properties, || self.chain())?;
+        debug_assert!(!self.is_special(site), "set apart");
         // SAFETY: as in `known_plain`.
         let holder = unsafe { &*holder };
         // SAFETY: as in `known_value`.
@@ -2520,7 +2544,9 @@ impl Object {
     /// Looks for the property itself, and notes where it is.
     fn find_at(&self, site: &Site, properties: &Properties) -> Option<Place> {
         let is_crowded = site.is_crowded();
-        if is_crowded && let Some(place) = site.find_shared(properties.layout(), || self.chain()) {
+        if is_crowded
+            && let Some(place) = site.find_shared(properties.layout(), || self.chain(), true)
+        {
             site.note_repeated(properties.layout(), place);
             return Some(place);
         }
@@ -2532,7 +2558,7 @@ impl Object {
             None => self.find_inherited(site)?,
         };
         if is_crowded {
-            site.note_shared(properties.layout(), place);
+            site.note_shared(properties.layout(), place, true);
         } else {
             site.note(properties.layout(), place);
         }
@@ -2582,12 +2608,11 @@ impl Object {
     /// while the reference is used. Nothing here can panic, so that callers need no stack for it.
     #[inline]
     pub(crate) fn peek_own(&self, site: &Site) -> Option<&Value> {
-        if self.0.header.special.get().0 & site.special.0 != 0 {
-            return None;
-        }
         // SAFETY: as in `known_value`.
         let properties = unsafe { self.0.properties.try_borrow_unguarded() }.ok()?;
-        match site.first_slot(properties)? {
+        let slot = site.first_slot(properties)?;
+        debug_assert!(!self.is_special(site), "set apart");
+        match slot {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
         }
@@ -2805,8 +2830,29 @@ impl Object {
         Ok(Ok(()))
     }
 
+    /// Adds the property if `site` expects that, or calls [`set_elsewhere`](Self::set_elsewhere).
     #[inline(never)]
     fn set_further(
+        &self,
+        site: &Site,
+        value: Value,
+        receiver: &Value,
+    ) -> Result<Completion<()>, Value> {
+        if matches!(self.slots(), Slots::Ordinary)
+            && self.0.is_extensible()
+            && !self.0.header.is_watched.get()
+            // SAFETY: as in `known_value`.
+            && let Some(shape) = site.first_added(unsafe { self.properties() }, || self.chain())
+        {
+            self.will_hold(&value);
+            self.0.properties.borrow_mut().add(shape, value);
+            return Ok(Ok(()));
+        }
+        self.set_elsewhere(site, value, receiver)
+    }
+
+    #[inline(never)]
+    fn set_elsewhere(
         &self,
         site: &Site,
         value: Value,
@@ -2895,6 +2941,12 @@ impl Object {
 
     /// Looks for where an assignment goes, and notes it.
     fn find_target_at(&self, site: &Site, properties: &Properties) -> Option<Place> {
+        let layout = properties.layout();
+        let is_crowded = site.is_crowded();
+        if is_crowded && let Some(place) = site.find_shared(layout, || self.chain(), false) {
+            site.note_repeated(layout, place);
+            return Some(place);
+        }
         let place = match properties.position(&site.key) {
             Some(position) => Place::Own {
                 position,
@@ -2924,7 +2976,11 @@ impl Object {
                 _ => return None,
             },
         };
-        site.note(properties.layout(), place);
+        if is_crowded {
+            site.note_shared(layout, place, false);
+        } else {
+            site.note(layout, place);
+        }
         Some(place)
     }
 
