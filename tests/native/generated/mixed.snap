@@ -184,7 +184,7 @@ pub fn evaluate() -> js::Completion<()> {
                                 const { js::Tag::of(&crate::TAGS, "p") },
                                 self::list_new([
                                     js::Mixed::Text(js::text!("text ")),
-                                    js::Mixed::Object(nested.clone()),
+                                    js::Mixed::Object(nested),
                                 ]),
                             ),
                         ),

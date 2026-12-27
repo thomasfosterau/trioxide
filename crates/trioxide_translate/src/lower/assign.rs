@@ -194,6 +194,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Storage::Local if self.can_borrow(symbol, variable, value) => {
                 self.borrowed.insert(symbol);
+                self.lend(value);
                 writeln!(out, "let {name} = {};", value.code)
             }
             Storage::Local | Storage::Fixed => {
@@ -769,7 +770,21 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = writeln!(out, "{{ {code} {added} }}");
             return;
         }
+        if let Place::Field(object, field) = &place
+            && it.operator == AssignmentOperator::Assign
+            && let Expression::ArrayExpression(list) = it.right.without_parentheses()
+            && list.elements.is_empty()
+            && let value = self.expression(&it.right)
+            && let Some(emptied) = field.empty(object, &value)
+        {
+            let _ = writeln!(out, "{{ {code} {emptied} }}");
+            return;
+        }
+        let is_renewed = it.operator == AssignmentOperator::Assign && self.renew_assigned(it);
         let value = self.assigned_value(it, target, &place);
+        if is_renewed {
+            self.renewed.pop();
+        }
         let put = self.put(&place, &value);
         let _ = if code.is_empty() && !put.starts_with("let ") {
             writeln!(out, "{put}")

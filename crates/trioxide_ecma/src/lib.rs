@@ -44,6 +44,7 @@ mod heap;
 mod hooks;
 mod host;
 mod html_dda;
+mod index_key;
 mod inspect;
 mod instance;
 #[cfg(feature = "interpret")]
@@ -71,6 +72,7 @@ mod properties;
 mod proxy;
 mod realm;
 mod record;
+mod renewed;
 mod replicas;
 mod site;
 mod small;
@@ -127,18 +129,20 @@ pub use self::{
         number::{number_to_radix, to_fixed},
         own_date::OwnDate,
         regexp::{
-            Matcher, RegExp, is_at_edge, position_of, regexp_create, regexp_exec_in,
+            Matcher, RegExp, Replaced, is_at_edge, position_of, regexp_create, regexp_exec_in,
             regexp_is_match_in, regexp_literal, regexp_match_all_in, regexp_match_in,
             regexp_split_in, regexp_test_in, unit_table,
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
             ViewBytes, ViewMethod, array_buffer, buffer_length, from_bytes as create_uint8_array,
-            is_uint8_array, transfer_buffer, uint8_array, uint8_array_constructor, uint8_part,
-            uint8_view, view_bytes, view_number, viewed_part, with_bytes, with_bytes_mut,
+            is_uint8_array, put_view_bytes, transfer_buffer, uint8_array, uint8_array_constructor,
+            uint8_part, uint8_view, view_bytes, view_number, viewed_part, with_bytes,
+            with_bytes_mut,
         },
         typed_element::{
-            Clamped, Holder, TypedView, get_typed_element, get_typed_word, put_typed_element,
+            Clamped, Holder, TypedValue, TypedView, get_typed_element, get_typed_word,
+            put_typed_element,
         },
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
         web::forgiving_base64,
@@ -197,6 +201,7 @@ pub use self::{
         run_timer, set_event_source, set_exit_action, set_host_timer, set_immediate,
         set_process_events, write_standard,
     },
+    index_key::IndexKey,
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,
         set_inspect_defaults, set_inspect_function, string_width,
@@ -246,6 +251,7 @@ pub use self::{
         when_settled,
     },
     realm::{Realm, define_library_global, hide_globals, host_global},
+    renewed::empties,
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
     },

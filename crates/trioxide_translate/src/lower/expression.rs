@@ -14,6 +14,7 @@ use oxc_syntax::{
     node::NodeId,
     operator::{BinaryOperator, LogicalOperator, UnaryOperator},
 };
+use trioxide_types::BuiltInClass;
 
 use super::{
     Chain, Ex, Integer, Kind, Lasts, Lender, Lowerer, Unit, argument_expressions,
@@ -134,6 +135,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Some(symbol) => {
                     let value = self.read(symbol);
                     let value = self.narrowed(value, it.node_id.get());
+                    let value = self.given_away(it, value);
                     self.last_use(it.node_id.get(), value)
                 }
                 None => self.read_global(&it.name),
@@ -1130,6 +1132,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(read) = self.module.analysis.view_read(&self.module.scoping, it) {
             return self.view_read(read, it);
         }
+        if let Some(write) = self.view_write(it) {
+            return write;
+        }
         let spread = self.module.analysis.math_spread(&self.module.scoping, it);
         if let Some((MathFunction::List(name), list)) = spread {
             let lowered = self.expression(list);
@@ -1340,6 +1345,54 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
+    /// A call such as `view.setInt32(…)` of a `DataView` with a Number.
+    fn view_write(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let set = view_method(it)?;
+        let element = set.strip_prefix("set_")?;
+        let analysis = &self.module.analysis;
+        let view = analysis.type_of(&self.module.scoping, &member.object);
+        if it.optional || member.optional || view != Type::BuiltIn(BuiltInClass::DataView) {
+            return None;
+        }
+        let expressions: Vec<&Expression<'a>> =
+            it.arguments.iter().map(argument_expression).collect();
+        let types: Vec<Type> = expressions.iter().map(|it| self.type_of(it)).collect();
+        // Finding the method comes before the arguments, and may throw.
+        let is_plain = matches!(
+            types[..],
+            [Type::Number, Type::Number] | [Type::Number, Type::Number, Type::Boolean]
+        ) && expressions
+            .iter()
+            .all(|it| matches!(it, Expression::BooleanLiteral(_)) || self.is_quiet(it));
+        if !is_plain {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let operands = self.operands(&expressions);
+        let number = |operand: &Ex| {
+            if operand.is_whole() {
+                operand.to_whole()
+            } else {
+                operand.to_number()
+            }
+        };
+        let little_endian = operands
+            .get(2)
+            .map_or_else(|| "false".to_owned(), Ex::condition);
+        let view = self.expression(&member.object).by_ref();
+        Some(Ex::value(format!(
+            "js::view_write!({} of {view}, {}, {}, {little_endian}, {}, {set}, {}, {source})?",
+            operands.len(),
+            number(&operands[0]),
+            number(&operands[1]),
+            view_number(element),
+            quote(&member.property.name)
+        )))
+    }
+
     /// A call such as `view.getInt32(…)` that gives a Rust number.
     fn view_read(&mut self, read: ViewRead, it: &CallExpression<'a>) -> Ex {
         let source = quote(&self.describe(&it.callee));
@@ -1366,11 +1419,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let view = self.expression(&member.object).by_ref();
             let element = &read.method["read_".len()..];
-            let number = match element.split_at(1) {
-                ("i", bits) => format!("i{}", bits.trim_start_matches(char::is_alphabetic)),
-                ("u", bits) => format!("u{}", bits.trim_start_matches(char::is_alphabetic)),
-                (_, bits) => format!("f{}", bits.trim_start_matches(char::is_alphabetic)),
-            };
+            let number = view_number(element);
             let bytes = self.view_bytes(&member.object);
             let bytes = bytes.map(|it| format!("{it} of ")).unwrap_or_default();
             format!(
@@ -3155,6 +3204,12 @@ fn common_method(it: &CallExpression<'_>) -> Option<(&'static str, &'static str)
         _ => "CommonMethod::of_text",
     };
     Some((of, call))
+}
+
+/// The Rust type of an element that `DataView`s call `int32`, `uint8` or `float64`.
+fn view_number(element: &str) -> String {
+    let bits = element.trim_start_matches(char::is_alphabetic);
+    format!("{}{bits}", &element[..1])
 }
 
 /// The runtime's function for a call of a method that is called like one of `DataView`'s.

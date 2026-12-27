@@ -15,6 +15,7 @@ use trioxide_types::BuiltInClass;
 use crate::{
     analysis::{Analysis, Assigned, Collector, Type},
     intrinsics::Changes,
+    structs::replacing::replacement,
 };
 
 /// A global function that can't be another one.
@@ -410,6 +411,16 @@ impl Analysis {
             _ => return None,
         };
         Some((pattern, it.arguments.first()?.as_expression()?))
+    }
+
+    /// `text.replace(/pattern/, replacement)` whose function is a closure.
+    pub fn replacing<'e, 'a>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, &'e RegExpLiteral<'a>)> {
+        let (callback, pattern) = replacement(it)?;
+        let direct = self.direct.get(&callback.function.node_id())?;
+        direct.is_callback().then_some((callback.function, pattern))
     }
 
     /// `object.replace(/pattern/, replacement)`, which needs no object for the pattern if `object`

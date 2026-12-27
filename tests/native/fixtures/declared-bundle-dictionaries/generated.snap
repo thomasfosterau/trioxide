@@ -144,7 +144,7 @@ pub fn form_set_direct(
             {
                 let listener = listeners.peek(i);
                 let _ = {
-                    match (&this.state.get().known(),) {
+                    match (this.state.peek().known_ref(),) {
                         (passed_0,) => {
                             let function = listener.callable("listener")?;
                             crate::input::function_code(&function, passed_0)?

@@ -56,7 +56,7 @@ pub fn format_direct(
                     &[
                         js::Part::text(&note.text(&crate::TAGS).known_string()),
                         js::Part::text(
-                            &js::json_stringify(&js::Nullable::of(parts.clone()), "")?
+                            &js::json_stringify(&js::Nullable::of(parts), "")?
                                 .known_string(),
                         ),
                     ],
@@ -95,7 +95,7 @@ pub fn format_direct_into(
                     &[
                         js::Part::text(&note.text(&crate::TAGS).known_string()),
                         js::Part::text(
-                            &js::json_stringify(&js::Nullable::of(parts.clone()), "")?
+                            &js::json_stringify(&js::Nullable::of(parts), "")?
                                 .known_string(),
                         ),
                     ],
