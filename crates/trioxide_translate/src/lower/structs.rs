@@ -722,6 +722,18 @@ impl<'a> Lowerer<'_, 'a> {
         out
     }
 
+    /// The array of `[...array].map(…)` that a program has as `array.map(…)`, which needs no copy.
+    pub(super) fn copied_list<'e>(
+        &self,
+        it: &'e ArrayExpression<'a>,
+    ) -> Option<&'e Expression<'a>> {
+        let [ArrayExpressionElement::SpreadElement(it)] = &it.elements[..] else {
+            return None;
+        };
+        let lists = &self.module.said.lists;
+        lists.contains(&it.argument.span()).then_some(&it.argument)
+    }
+
     /// An array literal that is a list.
     pub(super) fn list_literal(&mut self, it: &ArrayExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
@@ -732,6 +744,17 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let element = self.structure(ty.of).0.element()?;
         if it.elements.iter().any(ArrayExpressionElement::is_spread) {
+            if let Some(list) = self.copied_list(it) {
+                let value = self.evaluated(list);
+                if value.ty == Type::Instance(ty) {
+                    return Some(value);
+                }
+                if value.ty == Type::Any && stored_element(element) == Type::Any {
+                    let (name, value) = (self.type_name(ty.of), value.by_ref());
+                    let code = format!("js::declared_elements::<{name}>({value})?");
+                    return Some(Ex::instance(code, ty));
+                }
+            }
             let name = self.type_name(ty.of);
             let elements = it.elements.iter().filter_map(|it| match it {
                 ArrayExpressionElement::SpreadElement(it) => Some((&it.argument, true)),

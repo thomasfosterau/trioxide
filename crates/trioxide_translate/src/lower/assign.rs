@@ -1276,10 +1276,10 @@ impl<'a> Lowerer<'_, 'a> {
                 ))
             };
         }
-        let default = default.owned();
+        let default = default.represented_as(Type::Any);
         Ex::value(format!(
             "{{ let {name} = {}; if {name}.is_undefined() {{ {default} }} else {{ {name} }} }}",
-            value.owned()
+            value.represented_as(Type::Any)
         ))
     }
 

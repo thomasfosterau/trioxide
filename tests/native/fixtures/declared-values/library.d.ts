@@ -16,3 +16,9 @@ export class Store {
   readonly name: string;
   readonly size: number;
 }
+export interface Row {
+  id: number;
+  name: string;
+  tags: string[];
+}
+export function table(count: number, how?: 'frozen' | 'proxy'): Row[];

@@ -10,14 +10,17 @@
 //!
 //! `[a, b] = [b, a];` also becomes `{ const x = b; const y = a; a = x; b = y; }`,
 //! `let [a, b] = [0, 1];` becomes `let a = 0, b = 1;`,
+//! `({ a: x, b: y } = it);` becomes
+//! `{ const s = it, { a: v } = s; x = v; const { b: w } = s; y = w; }`,
 //! and `Array.from({ length: 3 }, (_, i) => i)` becomes `new Array(3).fill(0).map((_, i) => i)`.
 
-use oxc_allocator::{Allocator, ArenaVec, GetAllocator as _, TakeIn as _};
+use oxc_allocator::{Allocator, ArenaBox, ArenaVec, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
     ast::{
         Argument, ArrayAssignmentTarget, ArrayAssignmentTargetElement, ArrayExpression,
         ArrayExpressionElement, ArrayPatternElement, ArrowFunctionBody, ArrowFunctionExpression,
-        AssignmentTarget, BindingIdentifier, BindingPattern, BindingProperty, Declaration,
+        AssignmentExpression, AssignmentTarget, AssignmentTargetMaybeDefault,
+        AssignmentTargetProperty, BindingIdentifier, BindingPattern, BindingProperty, Declaration,
         ExportDeclaration, Expression, ForOfStatement, ForStatementLeft, FormalParameter,
         FormalParameters, Function, FunctionBody, IdentifierName, IdentifierReference,
         ObjectPattern, ObjectPropertyKind, Program, PropertyKey, Statement, VariableDeclaration,
@@ -56,6 +59,9 @@ const SWAPPED: &str = ".element";
 /// The start of the names of variables for the properties that patterns take apart in turn.
 const NESTED: &str = ".nested";
 
+/// The start of the names of variables for the properties that an assignment takes from an object.
+const TAKEN: &str = ".taken";
+
 /// The start of the names of variables for objects with such properties.
 const SOURCE: &str = ".source";
 
@@ -69,10 +75,15 @@ pub fn is_source(variable: &str) -> bool {
     variable.starts_with(SOURCE)
 }
 
+/// How the variables start that hold functions which the program calls where they are written.
+const CALLED: &str = "called$f";
+
 /// How errors refer to a variable, if this made it.
 pub fn name_in_errors(variable: &str) -> &str {
     if variable.starts_with(PARAMETER) || variable.starts_with(DEFAULT) {
         ""
+    } else if variable.starts_with(CALLED) {
+        "(intermediate value)"
     } else {
         original_name(untyped_name(variable))
     }
@@ -198,6 +209,48 @@ fn is_still(it: &Expression<'_>) -> bool {
     }
 }
 
+/// The assignment of a statement that takes an object apart, if it gives properties with fixed
+/// names to variables or fields of `this`. Finding those has no effects, so it doesn't matter when
+/// that happens.
+fn taking<'e, 'a>(it: &'e mut Statement<'a>) -> Option<&'e mut AssignmentExpression<'a>> {
+    let Statement::ExpressionStatement(it) = it else {
+        return None;
+    };
+    let Expression::AssignmentExpression(it) = it.expression.without_parentheses_mut() else {
+        return None;
+    };
+    let AssignmentTarget::ObjectAssignmentTarget(pattern) = &it.left else {
+        return None;
+    };
+    let is_target = |it: &AssignmentTarget<'_>| match it {
+        AssignmentTarget::AssignmentTargetIdentifier(_) => true,
+        AssignmentTarget::StaticMemberExpression(it) => {
+            matches!(it.object, Expression::ThisExpression(_))
+        }
+        _ => false,
+    };
+    // A function would get another name.
+    let is_default = |it: &Expression<'_>| !it.is_anonymous_function_definition();
+    let is_plain = |it: &AssignmentTargetProperty<'_>| match it {
+        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(it) => {
+            it.init.as_ref().is_none_or(is_default)
+        }
+        AssignmentTargetProperty::AssignmentTargetPropertyProperty(it) => {
+            matches!(it.name, PropertyKey::StaticIdentifier(_))
+                && match &it.binding {
+                    AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(it) => {
+                        is_target(&it.binding) && is_default(&it.init)
+                    }
+                    target => is_target(target.to_assignment_target()),
+                }
+        }
+    };
+    let is_taking = pattern.rest.is_none()
+        && !pattern.properties.is_empty()
+        && pattern.properties.iter().all(is_plain);
+    is_taking.then_some(&mut **it)
+}
+
 impl<'a> Lowering<'a> {
     /// Appends declarators for the variables that [`is_apart`] tells of. All values come before the
     /// variables if they could see one.
@@ -252,6 +305,72 @@ impl<'a> Lowering<'a> {
         }));
     }
 
+    /// The statements that take one property after another from an object and assign it.
+    fn taken(&mut self, it: &mut AssignmentExpression<'a>) -> Option<Statement<'a>> {
+        let AssignmentTarget::ObjectAssignmentTarget(pattern) = &mut it.left else {
+            return None;
+        };
+        let properties = pattern.properties.take_in(&self.ast);
+        let mut value = it.right.take_in(&self.ast);
+        let mut statements = Vec::new();
+        let source = (properties.len() > 1).then(|| self.step(SOURCE));
+        let source = source.map(|(variable, name)| {
+            let value = std::mem::replace(
+                &mut value,
+                Expression::new_identifier(SPAN, name, &self.ast),
+            );
+            let kind = VariableDeclarationKind::Const;
+            statements.push(self.declaration(kind, variable, value));
+            name
+        });
+        let mut value = Some(value);
+        for property in properties {
+            let (key, target, default) = match property {
+                AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(it) => {
+                    let it = it.unbox();
+                    let key = PropertyKey::new_static_identifier(SPAN, it.binding.name, &self.ast);
+                    let target = AssignmentTarget::AssignmentTargetIdentifier(ArenaBox::new_in(
+                        it.binding, &self.ast,
+                    ));
+                    (key, target, it.init)
+                }
+                AssignmentTargetProperty::AssignmentTargetPropertyProperty(it) => {
+                    let it = it.unbox();
+                    match it.binding {
+                        AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(target) => {
+                            let target = target.unbox();
+                            (it.name, target.binding, Some(target.init))
+                        }
+                        target => (it.name, target.into_assignment_target(), None),
+                    }
+                }
+            };
+            let (mut variable, name) = self.step(TAKEN);
+            if let Some(default) = default {
+                variable =
+                    BindingPattern::new_assignment_pattern(SPAN, variable, default, &self.ast);
+            }
+            let property = BindingProperty::new(SPAN, key, variable, false, &self.ast);
+            let properties = ArenaVec::from_iter_in([property], &self.ast);
+            let pattern = BindingPattern::new_object_pattern(SPAN, properties, None, &self.ast);
+            let value = value
+                .take()
+                .or_else(|| Some(Expression::new_identifier(SPAN, source?, &self.ast)))?;
+            statements.push(self.declaration(VariableDeclarationKind::Const, pattern, value));
+            let value = Expression::new_identifier(SPAN, name, &self.ast);
+            statements.push(self.assignment(target, value));
+        }
+        let statements = ArenaVec::from_iter_in(statements, &self.ast.allocator());
+        Some(Statement::new_block_statement(SPAN, statements, &self.ast))
+    }
+
+    fn assignment(&self, target: AssignmentTarget<'a>, value: Expression<'a>) -> Statement<'a> {
+        let operator = AssignmentOperator::Assign;
+        let assignment =
+            Expression::new_assignment_expression(SPAN, operator, target, value, &self.ast);
+        Statement::new_expression_statement(SPAN, assignment, &self.ast)
+    }
+
     /// The statements that evaluate all `values` and then assign them to the `targets`.
     fn swapped(
         &mut self,
@@ -271,13 +390,7 @@ impl<'a> Lowering<'a> {
                 statements.push(self.declaration(kind, variable, value));
                 value = Expression::new_identifier(SPAN, name, &self.ast);
             }
-            let target = target.into_assignment_target();
-            let operator = AssignmentOperator::Assign;
-            let assignment =
-                Expression::new_assignment_expression(SPAN, operator, target, value, &self.ast);
-            assignments.push(Statement::new_expression_statement(
-                SPAN, assignment, &self.ast,
-            ));
+            assignments.push(self.assignment(target.into_assignment_target(), value));
         }
         statements.append(&mut assignments);
         let statements = ArenaVec::from_iter_in(statements, &self.ast.allocator());
@@ -681,6 +794,11 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
         {
             *it = self.swapped(targets, values);
             self.has_swapped = true;
+        }
+        if let Some(assignment) = taking(it)
+            && let Some(taken) = self.taken(assignment)
+        {
+            *it = taken;
         }
     }
 

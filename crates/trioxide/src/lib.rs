@@ -27,6 +27,7 @@ mod analysis;
 mod calculated_names;
 mod called_functions;
 mod complete;
+mod declared_lists;
 mod declared_names;
 mod declared_properties;
 mod declared_values;

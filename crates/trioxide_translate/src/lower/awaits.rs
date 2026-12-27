@@ -120,11 +120,23 @@ impl<'a> Lowerer<'_, 'a> {
             return self.call(it);
         };
         let any = if result.ty == Type::Any { "_any" } else { "" };
+        let tracing = self.tracing(result.ty);
         let code = format!(
-            "{{ {code} js::Task::all{any}({group}, |{pattern}, results| Ok({})) }}",
+            "{{ {code} js::Task::all{any}({group}, |{pattern}, results| Ok({})){tracing} }}",
             result.code
         );
         Ex { code, ..result }
+    }
+
+    /// Code after that for a `js::Task`, which lets the collector see what a result of type `ty`
+    /// refers to.
+    pub(super) fn tracing(&self, ty: Type) -> String {
+        match ty {
+            Type::Instance(_) | Type::Mixed(_) => {
+                format!(".tracing(js::reports!({}))", self.representation(ty))
+            }
+            _ => String::new(),
+        }
     }
 
     /// The type of what the `js::Task` is for that a function returns.
@@ -209,7 +221,8 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 ty => {
                     let value = value.represented_as(ty);
-                    (format!("js::Task::settled({value})"), ty)
+                    let tracing = self.tracing(ty);
+                    (format!("js::Task::settled({value}){tracing}"), ty)
                 }
             };
             let _ = write!(parts.code, "let {task} = {made}; ");
@@ -275,9 +288,9 @@ impl<'a> Lowerer<'_, 'a> {
             (Some((_, element)), _) => result.represented_as(stored_element(element)),
         };
         let values = if ty == Type::Any {
-            format!("{tasks}.values({results}, |result| {stored})")
+            format!("{tasks}.values({results}, |result| Ok({stored}))?")
         } else {
-            format!("{tasks}.results(|result| {stored})")
+            format!("{tasks}.results(|result| Ok({stored}))?")
         };
         match element {
             Some((list, _)) => {
@@ -565,19 +578,20 @@ impl<'a> Lowerer<'_, 'a> {
             _ => "",
         };
         let ty = self.representation(returns);
+        let tracing = self.tracing(returns);
         let body = if suspends {
             let mut body = format!("self::{name}(&coroutine{passed})");
             if !owned.is_empty() {
                 body = keeping(&body, &owned);
             }
             format!(
-                "{kept} Ok(js::Task::start{any}(move |coroutine| async move {{ {body}.await }}))"
+                "{kept} Ok(js::Task::start{any}(move |coroutine| async move {{ {body}.await }}){tracing})"
             )
         } else {
             let passed = passed.replace("&argument_", "argument_");
             format!(
                 "let coroutine = js::Coroutine::idle();
-                Ok(js::Task::run{any}(self::{name}(&coroutine{passed})))"
+                Ok(js::Task::run{any}(self::{name}(&coroutine{passed})){tracing})"
             )
         };
         let _ = write!(
@@ -676,8 +690,9 @@ pub(super) fn called_kind<'e, 'a>(
     (!call.optional).then_some((call, kind.of))
 }
 
-/// The kinds of functions without objects whose calls can be awaited without a promise: some of
-/// their functions are async, or only return what such a call gives, as `() => next()` does.
+/// The kinds of functions without objects whose calls can be awaited without a promise, though not
+/// all return one: some of their functions are async, or only return what such a call gives, as
+/// `() => next()` does.
 pub(super) fn async_kinds(graph: &Graph<'_>) -> FxHashSet<StructId> {
     let mut kinds = FxHashSet::default();
     let mut passing = Vec::new();
@@ -688,6 +703,9 @@ pub(super) fn async_kinds(graph: &Graph<'_>) -> FxHashSet<StructId> {
             let Some(ty) = analysis.structs.types.get(id) else {
                 continue;
             };
+            if analysis.structs.all[ty.of.0].settles {
+                continue;
+            }
             if function.is_async() {
                 kinds.insert(ty.of);
             } else if let Some(called) = passed_on(module, *id) {

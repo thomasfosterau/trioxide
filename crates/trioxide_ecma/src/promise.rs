@@ -16,13 +16,13 @@ use crate::{
         Capturing, JobCode, Later, closure, create_resolving_function, create_resolving_functions,
         get_prototype_from_constructor,
     },
-    get_v_at, hooks,
+    get_v_at, heap, hooks,
     instance::{Cyclic, Instance},
     invoke, key,
     realm::intrinsics,
     site,
     task::All,
-    trace::{Trace, Tracer},
+    trace::{Reference, Trace, Tracer},
 };
 
 /// A promise's internal slots.
@@ -805,7 +805,13 @@ impl Handler {
         match self {
             Self::Await(waiting) => waiting.go_on_in_job(outcome),
             Self::Generator(object) => async_generator_go_on(&object, outcome),
-            Self::Element(all, index) => all.element_settled(index, outcome),
+            Self::Element(all, index) => {
+                all.element_settled(index, outcome);
+                if all.is_pending() {
+                    // It has what only this job had, which may lead back to it.
+                    heap::add_candidate(Reference::instance(&all));
+                }
+            }
             Self::Native(handler) => handler(outcome),
             Self::Library(step) => step.go_on(outcome),
             Self::Object(object) => object.settle(outcome),
