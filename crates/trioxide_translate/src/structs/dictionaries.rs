@@ -64,6 +64,20 @@ pub fn is_bare_object(it: &CallExpression<'_>) -> bool {
         && matches!(&it.arguments[..], [Argument::NullLiteral(_)])
 }
 
+/// What `Object.fromEntries(entries)` goes through. If `Object` is a variable, then this is no such
+/// call.
+pub fn from_entries<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e Expression<'a>> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    let is_object = matches!(&member.object, Expression::Identifier(id) if id.name == "Object");
+    let is_plain = !it.optional && !member.optional && member.property.name == "fromEntries";
+    match &it.arguments[..] {
+        [entries] if is_object && is_plain => entries.as_expression(),
+        _ => None,
+    }
+}
+
 /// The target and source of `Object.assign(target, source)`. If `Object` is a variable, then this
 /// is no such call.
 pub fn object_assign<'e, 'a>(
@@ -570,6 +584,61 @@ impl<'a> Walker<'_, '_, 'a> {
         let is_known =
             is_bare_object(it) && self.is_global_call(it) && !self.context.changes.globals;
         is_known.then(|| self.made(it.node_id.get())).flatten()
+    }
+
+    /// The dictionary that `Object.fromEntries(entries)` makes, with the entries.
+    pub(super) fn record_from<'e>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(usize, &'e Expression<'a>)> {
+        let entries = from_entries(it)?;
+        let is_known = self.is_global_call(it) && !self.context.changes.globals;
+        let record = self.made(it.node_id.get()).filter(|_| is_known)?;
+        Some((record, entries))
+    }
+
+    /// Goes through such a call.
+    pub(super) fn walk_record_from(&mut self, record: usize, from: &Expression<'a>) {
+        let entry = if let Some((other, object, Items::Entries)) = self.iterated(from)
+            && matches!(self.form(other), Form::Map | Form::Record)
+        {
+            self.walk_keeper(object);
+            let slots = [Slot::Key(other), Slot::Element(other)];
+            Some(slots.map(|slot| self.slot(slot)))
+        } else if let Some(list) = self.list(from)
+            && let Some(entry) = self.entry_of(list)
+        {
+            self.walk_keeper(from);
+            self.check_iterable(from, record);
+            Some(entry.map(|(ty, _)| ty))
+        } else {
+            self.visit_iterable(from, false);
+            None
+        };
+        let Some([name, value]) = entry else {
+            if self.is_checking {
+                self.drop_class(Some(record));
+            }
+            return;
+        };
+        if name.primitive() == Some(Primitive::String) {
+            if name.is_text() {
+                self.text("undefined");
+            }
+            let name = Ty {
+                undefined: false,
+                ..name
+            };
+            self.join(Slot::Key(self.kind(record)), name);
+        } else if self.is_checking {
+            self.drop_class(Some(record));
+        }
+        let to = Slot::Element(self.kind(record));
+        self.join(to, value);
+        self.check_fits(value, to, true);
+        if self.is_checking {
+            self.check_items(self.kind(record));
+        }
     }
 
     /// Goes through `for (const name in object)`, and returns whether it is that.

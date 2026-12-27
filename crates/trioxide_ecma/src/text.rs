@@ -777,6 +777,16 @@ impl JsString {
         self.index_of(search, start).is_some()
     }
 
+    /// `includes` of the character that is this code unit, or of `undefined`.
+    #[inline]
+    #[must_use]
+    pub fn includes_unit(&self, unit: Option<u16>) -> bool {
+        match unit {
+            Some(unit) => self.units().position(unit, 0).is_some(),
+            None => self.includes(&crate::text!("undefined"), None),
+        }
+    }
+
     /// `indexOf`.
     #[inline]
     pub fn first_index(&self, search: &Self, start: Option<f64>) -> f64 {
@@ -971,6 +981,15 @@ impl Iterator for Characters {
         }
         self.next += 1;
         Some(JsString::from_unit(unit))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let most = self.text.len() - self.next;
+        // Two units can be one character.
+        let is_exact = matches!(self.text.units(), Units::Latin1(_));
+        let least = if is_exact { most } else { most.div_ceil(2) };
+        (least, Some(most))
     }
 }
 

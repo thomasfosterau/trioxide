@@ -41,6 +41,7 @@ mod kept;
 mod named_writes;
 mod narrowing;
 mod opened;
+mod split;
 mod units;
 
 use std::{
@@ -78,8 +79,8 @@ pub use self::{
     awaiting::{Maker, MappedAll, awaited_all, held},
     claims::{Claim, Uses},
     dictionaries::{
-        INDEXES, MatchMethod, Separator, element_name, is_bare_object, match_call, name_variable,
-        object_assign, object_items, own_test, plain_name, split_call,
+        INDEXES, MatchMethod, Separator, element_name, from_entries, is_bare_object, match_call,
+        name_variable, object_assign, object_items, own_test, plain_name, split_call,
     },
     emitters::EMITTER,
     errors::ErrorStatement,
@@ -89,6 +90,7 @@ pub use self::{
         implied_call, implied_call_at, symbol_function, symbol_in_errors, symbol_key, symbol_name,
     },
     narrowing::Narrowing,
+    split::{Splits, property_name},
 };
 use self::{
     boxing::Boxes,
@@ -982,6 +984,8 @@ pub struct Structs {
     pub by_class: FxHashMap<NodeId, (StructId, usize)>,
     /// What each `new` makes an instance of, by the class's number.
     pub made: FxHashMap<NodeId, usize>,
+    /// See [`Splits`].
+    pub splits: Splits,
     /// The variant of what each object literal makes, if that is an enum.
     pub variants: FxHashMap<NodeId, usize>,
     /// The object literals whose objects hold what functions among their fields capture, with
@@ -1043,6 +1047,8 @@ pub struct Structs {
     pub callbacks: FxHashSet<NodeId>,
     /// Each `await Promise.all(list.map((it) => f(it)))` whose list and function are known.
     pub mapped: FxHashSet<NodeId>,
+    /// The Strings whose characters go to a list or `Set`, as in `[...text]`.
+    pub characters: FxHashSet<NodeId>,
     /// The functions that are values without objects.
     pub functions: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
@@ -2417,6 +2423,14 @@ fn find_in<'a>(
         walker.add_writes(&elsewhere);
         walker.boxable = walker.find_boxable();
         walker.solve();
+        let changes = walker.changes(&before.2);
+        if !changes.is_empty() {
+            for change in changes {
+                literals.change(change);
+            }
+            (dropped, doubted, opened) = before;
+            continue;
+        }
         let unions = walker.tested_unions();
         opened = std::mem::take(&mut walker.opened);
         if !unions.is_empty() {
@@ -2505,6 +2519,18 @@ struct Literals<'a> {
     forms: Vec<Form>,
     /// For each object literal the numbers of its properties' names, and `None` for others.
     records: Vec<Option<Vec<usize>>>,
+    /// The properties that each gives a text that is a literal too.
+    texts: Vec<Vec<(usize, &'a str)>>,
+    /// Those that spread something.
+    spreads: FxHashSet<usize>,
+    /// The names of the properties that something assigns.
+    assigned: FxHashSet<&'a str>,
+    /// The fields of properties that have several, by their numbers.
+    parts: FxHashMap<usize, split::Part<'a>>,
+    /// Those of them that became the same as another one.
+    merged: FxHashMap<usize, usize>,
+    /// The literals whose properties have one field each for good.
+    unsplit: FxHashSet<usize>,
     /// How many parameters each function has.
     counts: Vec<usize>,
     /// Whether each function uses `this`.
@@ -2536,6 +2562,7 @@ impl<'a> Literals<'a> {
         self.modules.push(self.module);
         self.forms.push(form);
         self.records.push(None);
+        self.texts.push(Vec::new());
         self.counts.push(0);
         self.uses_this.push(false);
         self.turns.push(None);
@@ -2692,6 +2719,30 @@ impl<'a> Visit<'a> for Literals<'a> {
         walk::walk_static_member_expression(self, it);
     }
 
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        match it {
+            SimpleAssignmentTarget::StaticMemberExpression(it) => {
+                self.assigned.insert(it.property.name.as_str());
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(it) => {
+                if let Expression::StringLiteral(name) = &it.expression {
+                    self.assigned.extend(name.value.as_str());
+                }
+            }
+            _ => {}
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::Delete
+            && let Expression::StaticMemberExpression(it) = &it.argument
+        {
+            self.assigned.insert(it.property.name.as_str());
+        }
+        walk::walk_unary_expression(self, it);
+    }
+
     fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
         if let PropertyKey::StaticIdentifier(name) = &it.key {
             self.number(name.name.as_str());
@@ -2725,7 +2776,7 @@ impl<'a> Visit<'a> for Literals<'a> {
             }
             self.add(it.node_id.get(), Form::List);
             self.add_entries();
-        } else if is_bare_object(it) {
+        } else if is_bare_object(it) || from_entries(it).is_some() {
             self.add(it.node_id.get(), Form::Record);
         } else if first_call(it).is_some() {
             let record = FIRST.map(|name| self.number(name)).to_vec();
@@ -2742,6 +2793,23 @@ impl<'a> Visit<'a> for Literals<'a> {
             self.add(it.node_id.get(), Form::Record);
         } else if let Some(record) = self.record(it) {
             self.add_object(it.node_id.get(), record);
+            let literal = self.forms.len() - 1;
+            for part in &parts {
+                match part {
+                    Part::Property(name, value) => {
+                        if let Expression::StringLiteral(text) = value.get_inner_expression()
+                            && let Some(text) = text.value.as_str()
+                        {
+                            let name = self.number(name);
+                            self.texts[literal].push((name, text));
+                        }
+                    }
+                    Part::Computed(..) => {}
+                    Part::Spread(_) => {
+                        self.spreads.insert(literal);
+                    }
+                }
+            }
             if let Some(turn) = self.turns.last_mut() {
                 *turn = Some(Turn::Record);
             }
@@ -2993,6 +3061,8 @@ struct Walker<'w, 'c, 'a> {
     turned: Vec<usize>,
     /// Pairs of candidates that can be in one place, but extend nothing in common.
     met: RefCell<Vec<(usize, usize)>>,
+    /// What decides which properties of objects have several fields.
+    noted: RefCell<split::Noted>,
     /// The names of properties that code gives instances of a candidate, which has none like them.
     grown: Vec<(usize, &'a str)>,
     /// The candidates to drop unless something else is found out about the program first, which
@@ -3047,6 +3117,8 @@ struct Walker<'w, 'c, 'a> {
     callbacks: Vec<FunctionPlace>,
     /// See [`Structs::mapped`].
     mapped: Vec<(usize, NodeId)>,
+    /// See [`Structs::characters`].
+    characters: Vec<(usize, NodeId)>,
     /// The callees of calls of functions in fields.
     callees: FxHashSet<(usize, NodeId)>,
     /// Those that are values without objects.
@@ -3180,6 +3252,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             given_target: None,
             turned: Vec::new(),
             met: RefCell::default(),
+            noted: RefCell::default(),
             grown: Vec::new(),
             lacking: Vec::new(),
             clashes: RefCell::default(),
@@ -3209,6 +3282,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             calls: Vec::new(),
             callbacks: Vec::new(),
             mapped: Vec::new(),
+            characters: Vec::new(),
             callees: FxHashSet::default(),
             functions: Vec::new(),
             receivers: Vec::new(),
@@ -4509,6 +4583,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 found[home].0.exposed.insert(function);
             }
         }
+        for (module, node, names) in self.split_names() {
+            let splits = &mut found[module].0.splits;
+            splits.entry(node).or_default().push(names);
+        }
         for (module, node, names) in std::mem::take(&mut self.assigns) {
             found[module].0.assigns.insert(node, names);
         }
@@ -4699,6 +4777,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 found[place.0].0.parsed.insert(place.1, parsed);
             }
         }
+        for &(module, node) in &self.characters {
+            found[module].0.characters.insert(node);
+        }
         for &(module, node) in &self.mapped {
             found[module].0.mapped.insert(node);
         }
@@ -4874,7 +4955,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let fields: Vec<Field> = if let Some(names) = &names {
             let property = |&name: &usize| {
                 let slot = Slot::Field(kind, name);
-                field(self.literals.names[name], slot, Type::Unknown)
+                field(&self.literals.field_name(name), slot, Type::Unknown)
             };
             names.iter().map(property).collect()
         } else if form == Form::Function {
@@ -4936,7 +5017,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return Vec::new();
         }
         let number = |name: usize| {
-            let name = self.literals.names[name];
+            let name = self.literals.field_name(name);
             fields.iter().position(|field| field.name == name)
         };
         let mut shapes: Vec<Shape> = Vec::new();
@@ -5184,6 +5265,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn is_spreadable(&self, it: &Expression<'a>) -> bool {
         self.ty(it) == Ty::default()
             || self.list(it).is_some()
+            || self.gives_characters(it)
             || self.direct_generator(it, false).is_some()
     }
 
@@ -5408,6 +5490,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The same, but `undefined` stands for not having the property.
     fn widen_lacking(&mut self, slot: Slot, ty: Ty) {
+        if matches!(slot, Slot::Field(_, split::NO_FIELD)) {
+            return;
+        }
         let current = self.unconverted(slot);
         // What it is held to has to come first, so that types only ever get wider.
         let mut joined = self.either(current, self.held(slot, ty));
@@ -5421,6 +5506,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             joined = joined.join(Ty::OTHER);
         }
         if joined != current {
+            if let Slot::Field(kind, name) = slot
+                && kind >= self.context.candidates.len()
+            {
+                self.note_types(kind, name, joined);
+            }
             self.has_widened = true;
             self.slots.insert(slot, joined);
             self.units.get_mut().note_change(slot);
@@ -5584,7 +5674,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 return None;
             };
             let name = *self.literals.by_name.get(name)?;
-            return names.contains(&name).then_some((class, name));
+            let field = self.field_among(&names, class, it, name)?;
+            return Some((class, field));
         }
         let families = &self.context.families;
         self.context.candidates.get(class)?;
@@ -6221,6 +6312,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(record) = self.bare_record(it) {
             return Ty::instance(record);
         }
+        if let Some((record, _)) = self.record_from(it) {
+            return Ty::instance(record);
+        }
         match self.list_call(it) {
             Some((
                 _,
@@ -6311,6 +6405,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Some((None, _)) => return Ty::default(),
             None => {}
+        }
+        if let Some(ty) = self.ty_of_text_call(it) {
+            return ty;
         }
         match self.function(it) {
             Some((function, _)) => self.slot(Slot::Result(function)),
@@ -6917,6 +7014,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let (Slot::Element(target) | Slot::Key(target)) = to else {
             return;
         };
+        if self.walk_characters(from, to) {
+            return;
+        }
         let Some((kind, object, items)) = self.iterated(from) else {
             if self.form(target) != Form::List || !self.walk_generated_items(from, target) {
                 self.walk_unknown(from, target);
@@ -7065,6 +7165,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The elements of a list go to another one, so they are of the same kind.
     fn walk_spread(&mut self, from: &Expression<'a>, to: usize) {
+        if self.walk_characters(from, Slot::Element(to)) {
+            return;
+        }
         let Some(list) = self.list(from) else {
             if !self.walk_generated_items(from, to) {
                 self.walk_unknown(from, to);
@@ -7131,6 +7234,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.walk_record(it, kind);
             return;
         }
+        let literal = self.literals.by_node[&(self.module, it.node_id.get())];
         // The properties it has by then, and whether that is certain.
         let mut given: Vec<(usize, bool)> = Vec::new();
         let mut order = Vec::new();
@@ -7141,6 +7245,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             match part {
                 Part::Property(name, value) => {
                     let name = self.literals.by_name[name];
+                    let name = self.literals.field_of(literal, name);
                     texts.retain(|(other, _)| *other != name);
                     if let Expression::StringLiteral(it) = value.get_inner_expression() {
                         texts.extend(it.value.as_str().map(|text| (name, text.to_owned())));
@@ -7198,6 +7303,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The names that spreading an object or instance gives, by their numbers, and what holds them.
     fn spread_slots(&self, source: usize) -> Option<Vec<(usize, Slot)>> {
         if let Some(names) = self.names(source) {
+            self.unsplit(source);
             let slots = names.into_iter().map(|it| (it, Slot::Field(source, it)));
             return Some(slots.collect());
         }
@@ -7218,6 +7324,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn assigned_slots(&self, to: Ty, from: Ty) -> Option<Vec<AssignedSlot>> {
         let to = to.only().filter(|_| !to.undefined && !to.null)?;
         let to = self.kind(to);
+        self.unsplit(to);
         let properties = self.spread_slots(from.only()?)?.into_iter();
         let slots = properties.map(|(name, from)| {
             let field = if let Some(names) = self.names(to) {
@@ -7391,6 +7498,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let Some(kind) = kind.filter(|kind| self.form(*kind) == Form::Object) else {
             return;
         };
+        if self.is_split(kind) && self.field(it).is_some() {
+            return;
+        }
         // A parsed one can have properties that aren't declared.
         let mut parsed = self
             .literals
@@ -7600,6 +7710,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if self.is_checking {
                 self.check_items(self.kind(record));
             }
+        } else if let Some((record, from)) = self.record_from(it) {
+            self.walk_record_from(record, from);
         } else if self.walk_iterating_call(it) || self.walk_text_call(it) {
             // Those go through their arguments.
         } else {
