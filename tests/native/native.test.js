@@ -77,7 +77,7 @@ const MODULE_FIXTURES = 36;
 const isTyped = (name) => /^tests\/native\/fixtures\/(structs|strings|swaps|lexing|globals-direct|declared|dates-typed)(?!-patched|-instances|-thrown-elsewhere)/.test(name);
 
 /** The same for generators without objects, which any `prototype` in the program turns off. */
-const isGenerating = (name) => /fixtures\/structs-(generators|generator-loops|async-generators|async-delegation|async-loops|memory-together)$/.test(name);
+const isGenerating = (name) => /fixtures\/structs-(generators|generator-loops|iterator-methods|own-iterators|async-generators|async-delegation|async-loops|memory-together)$/.test(name);
 
 /** The fixtures that share a program, by the contents of their tsconfig.json and their part. */
 const programs = new Map();

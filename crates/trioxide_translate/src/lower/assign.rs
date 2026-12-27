@@ -1168,7 +1168,24 @@ impl<'a> Lowerer<'_, 'a> {
     /// `value`, or `default` if it is `undefined`.
     pub(super) fn with_default(&mut self, value: &Ex, default: &Expression<'a>, key: &str) -> Ex {
         let name = self.temporary("value");
-        let default = self.named(default, key).owned();
+        let default = self.named(default, key);
+        let ty = value.ty.defined();
+        if value.ty.is_optional()
+            && default.ty == ty
+            && matches!(ty, Type::Number | Type::Boolean | Type::String)
+        {
+            let given = Ex::optional(value.ty, name.clone());
+            return Ex {
+                ty,
+                ..Ex::value(format!(
+                    "{{ let {name} = {}; if {name}.is_undefined() {{ {} }} else {{ {} }} }}",
+                    value.represented_as(value.ty),
+                    default.represented_as(ty),
+                    given.represented_as(ty)
+                ))
+            };
+        }
+        let default = default.owned();
         Ex::value(format!(
             "{{ let {name} = {}; if {name}.is_undefined() {{ {default} }} else {{ {name} }} }}",
             value.owned()

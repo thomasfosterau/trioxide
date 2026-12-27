@@ -93,6 +93,7 @@ fn translated_programs() {
         "classes",
         "coroutines",
         "generators",
+        "iterators",
         "decorators",
         "direct",
         "methods",

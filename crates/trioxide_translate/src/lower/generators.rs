@@ -148,8 +148,10 @@ impl Generators {
     /// goes through with `yield*`.
     fn find_primitives(&mut self, graph: &Graph<'_>, delegates: &[Delegates]) {
         let mut types: FxHashMap<_, _> = FxHashMap::default();
-        for ((place, id), _) in delegates {
-            types.insert((*place, *id), own_primitives(&graph.0[*place], *id));
+        for ((place, id), delegated) in delegates {
+            let generators = delegated.iter().flatten().count();
+            let ty = own_primitives(&graph.0[*place], *id, generators);
+            types.insert((*place, *id), ty);
         }
         // Those that go through each other yield the same.
         loop {
@@ -245,8 +247,9 @@ fn joined(a: Type, b: Type) -> Type {
     }
 }
 
-/// The type of the primitive values that the code of the generator at `id` yields itself.
-fn own_primitives(module: &Module<'_>, id: NodeId) -> Type {
+/// The type of the primitive values that the code of the generator at `id` yields itself, unless it
+/// goes through something else than that many `generators` with `yield*`.
+fn own_primitives(module: &Module<'_>, id: NodeId, generators: usize) -> Type {
     let Some(body) = module
         .nodes
         .kind(id)
@@ -257,8 +260,7 @@ fn own_primitives(module: &Module<'_>, id: NodeId) -> Type {
     };
     let mut finder = Finder::new(module);
     finder.visit_function_body(body);
-    let is_list = |it: &&Expression<'_>| module.analysis.iterated(it).is_some();
-    if finder.delegated.iter().any(is_list) {
+    if finder.delegated.len() != generators {
         return Type::Any;
     }
     let types = finder.yielded.iter().map(|it| {
@@ -340,6 +342,7 @@ fn delegated(graph: &Graph<'_>, place: usize, id: NodeId) -> Option<Vec<Function
     let mut finder = Finder::new(module);
     finder.visit_function_body(function.body.as_ref()?);
     let mut found = Vec::new();
+    let is_typed = analysis.direct.get(&id)?.yields().is_some();
     for values in finder.delegated {
         let is_generator = |call: &NodeId| {
             let direct = analysis.called(place, *call);
@@ -355,13 +358,22 @@ fn delegated(graph: &Graph<'_>, place: usize, id: NodeId) -> Option<Vec<Function
         if let Some(call) = call.or(implied) {
             found.push(analysis.called(place, call)?);
         } else {
-            let (.., items) = analysis.iterated(values)?;
-            if items == Items::Entries {
+            let is_known =
+                matches!(analysis.iterated(values), Some((.., items)) if items != Items::Entries);
+            if !is_known && (is_typed || !is_unused(module, values)) {
                 return None;
             }
         }
     }
     Some(found)
+}
+
+/// Whether nothing uses what the `yield*` of some values gives itself.
+fn is_unused(module: &Module<'_>, values: &Expression<'_>) -> bool {
+    let nodes = &module.nodes;
+    let delegate = nodes.parent_id(values.node_id());
+    matches!(nodes.kind(delegate), AstKind::YieldExpression(_))
+        && matches!(nodes.parent_kind(delegate), AstKind::ExpressionStatement(_))
 }
 
 /// Whether the code of the generator at `id` can call the body of a loop. Leaving the loop has to end
@@ -717,8 +729,14 @@ impl<'a> Lowerer<'_, 'a> {
                 "{{ let completion = {call}; js::delegated(&*loop_body, completion) }}"
             ));
         }
-        let items = self.iteration_of(values, self.body.yields.unwrap_or(Type::Any))?;
-        Some(format!("js::run_all(&mut *loop_body, {items})"))
+        let item = self.body.yields.unwrap_or(Type::Any);
+        if self.module.analysis.iterated(values).is_some()
+            && let Some(items) = self.iteration_of(values, item)
+        {
+            return Some(format!("js::run_all(&mut *loop_body, {items})"));
+        }
+        let values = (item == Type::Any).then(|| self.iterable(values, false).by_ref())?;
+        Some(format!("js::run_values(&mut *loop_body, {values})"))
     }
 
     /// The parameter that a generator gets for the instances that it yields, with a reference that

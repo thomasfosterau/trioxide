@@ -1,0 +1,339 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod iterators;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
+        iterators::instantiate();
+        iterators::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 3] = [
+    js::StaticText::new(" must be positive"),
+    js::StaticText::new("a"),
+    js::StaticText::new("b"),
+];
+
+//- iterators.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct List {
+    elements: js::Elements<js::OptionalInteger>,
+}
+impl js::List for List {
+    type Element = js::OptionalInteger;
+    fn holding(elements: js::Elements<js::OptionalInteger>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalInteger> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalInteger; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_2 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_2 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_3 {
+    elements: js::Elements<js::Nullable<User>>,
+}
+impl js::List for List_3 {
+    type Element = js::Nullable<User>;
+    fn holding(elements: js::Elements<js::Nullable<User>>) -> Self {
+        List_3 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<User>> {
+        &self.elements
+    }
+}
+fn list_new_3<const N: usize>(
+    elements: [js::Nullable<User>; N],
+) -> js::Instance<List_3> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct Map {
+    table: js::Table<js::OptionalNumber, js::Nullable<User>>,
+}
+impl js::Collection for Map {
+    type Key = js::OptionalNumber;
+    type Value = js::Nullable<User>;
+    fn holding(table: js::Table<js::OptionalNumber, js::Nullable<User>>) -> Self {
+        Map { table }
+    }
+    fn table(&self) -> &js::Table<js::OptionalNumber, js::Nullable<User>> {
+        &self.table
+    }
+}
+fn total_direct(users: &js::Instance<Map>) -> js::Completion<i64> {
+    let mut total = 0_i64;
+    {
+        let mut iterator = users.clone().entries(|_, value| value.clone());
+        'l1: while let Some(value) = iterator.next() {
+            let item_i0 = value;
+            if !item_i0.reading("active")?.active.get() {
+                continue 'l1;
+            }
+            let item_i1 = item_i0.reading("age")?.age.get();
+            let age = item_i1;
+            total = js::rounded_integer(total + age);
+        }
+    }
+    return Ok(total);
+}
+fn called_f0_direct(
+    count: i64,
+    users: &js::Instance<Map>,
+) -> js::Completion<js::Instance<List_2>> {
+    let _depth = js::Depth::enter()?;
+    let list_i7 = self::list_new_2([]);
+    let mut left_i4 = count;
+    if !(left_i4 > -1_i64) {
+        return Err(
+            js::Throw::new(
+                    js::evaluate_new(
+                        &js::global_at(js::site!("RangeError"))?,
+                        &[
+                            js::Value::String(
+                                js::concat(
+                                    &[
+                                        js::Part::number((left_i4 as f64)),
+                                        js::Part::ascii(" must be positive"),
+                                    ],
+                                )?,
+                            ),
+                        ],
+                        "RangeError",
+                    )?,
+                )
+                .into(),
+        );
+    }
+    if left_i4 >= 1_i64 {
+        {
+            let mut iterator = users.clone().entries(|_, value| value.clone());
+            'l1: while let Some(value) = iterator.next() {
+                let item_i3 = value;
+                {
+                    {
+                        let item_i6 = item_i3.reading("name")?.name.get();
+                        list_i7.push(item_i6)?;
+                    }
+                }
+                if ({
+                    left_i4 = js::rounded_integer(left_i4 - 1);
+                    left_i4
+                }) < 1_i64
+                {
+                    break 'l1;
+                }
+            }
+        }
+    }
+    return Ok(list_i7.clone());
+}
+fn names_direct(
+    users: &js::Instance<Map>,
+    count: i64,
+) -> js::Completion<js::Instance<List_2>> {
+    let _depth = js::Depth::enter()?;
+    return Ok(self::called_f0_direct(count, users)?);
+}
+fn called_f1_direct(users: &js::Instance<Map>) -> js::Completion<js::Instance<List_3>> {
+    let _depth = js::Depth::enter()?;
+    let list_i12 = self::list_new_3([]);
+    let mut left_i10 = 1_i64;
+    {
+        let mut iterator = users.clone().entries(|_, value| value.clone());
+        'l1: while let Some(value) = iterator.next() {
+            let item_i9 = value;
+            {
+                {
+                    list_i12.push(item_i9.clone())?;
+                }
+            }
+            if ({
+                left_i10 = js::rounded_integer(left_i10 - 1);
+                left_i10
+            }) < 1_i64
+            {
+                break 'l1;
+            }
+        }
+    }
+    return Ok(list_i12.clone());
+}
+fn first_direct(users: &js::Instance<Map>) -> js::Completion<js::Nullable<User>> {
+    let _depth = js::Depth::enter()?;
+    let source = self::called_f1_direct(users)?;
+    let first = source.at(0_f64);
+    return Ok(first.clone());
+}
+fn sum_direct(stack: &js::Instance<Stack>) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let mut sum = 0.0;
+    {
+        match match ((stack).clone(),) {
+            (argument_0,) => {
+                let mut iterations = js::Iterations::of(|
+                    value: js::OptionalNumber,
+                | -> js::StatementCompletion {
+                    let it = value;
+                    sum = sum + it.number();
+                    Ok(())
+                });
+                let completion = self::stack_symbol_iterator_direct_for_each(
+                    &mut iterations,
+                    &argument_0,
+                );
+                iterations.finish(completion)
+            }
+        } {
+            Ok(()) => {}
+            Err(js::Abrupt::Throw(error)) => return Err(js::Throw::new(error).into()),
+            Err(_) => unreachable!(),
+        }
+    }
+    return Ok(sum);
+}
+struct User {
+    name: ::std::cell::Cell<js::Tag>,
+    age: ::std::cell::Cell<i64>,
+    active: ::std::cell::Cell<bool>,
+}
+fn user_constructor_direct(
+    this: &js::Instance<User>,
+    name: js::Tag,
+    age: i64,
+    active: bool,
+) -> js::Completion {
+    (this).name.set(name);
+    (this).age.set(age);
+    (this).active.set(active);
+    Ok(js::Value::Undefined)
+}
+fn user_new_2(
+    argument_0: js::Tag,
+    argument_1: i64,
+    argument_2: bool,
+) -> js::Completion<js::Instance<User>> {
+    let this = js::Instance::new(User {
+        name: ::std::default::Default::default(),
+        age: ::std::default::Default::default(),
+        active: ::std::default::Default::default(),
+    });
+    self::user_constructor_direct(&this, argument_0, argument_1, argument_2)?;
+    Ok(this)
+}
+struct Stack {
+    items: js::Field<js::Nullable<List>>,
+}
+fn stack_symbol_iterator_direct_for_each(
+    loop_body: &mut (impl js::LoopBody<js::OptionalNumber> + ?Sized),
+    this: &js::Instance<Stack>,
+) -> js::StatementCompletion<js::Value> {
+    let _depth = js::Depth::enter()?;
+    let mut at = i64::from(this.items.look(|it| Ok(it.known_ref().length()))?);
+    {
+        'l1: loop {
+            {
+                if at > 0_i64 {
+                    loop_body
+                        .run(
+                            this
+                                .items
+                                .get()
+                                .known()
+                                .at(
+                                    ({
+                                        at = js::rounded_integer(at - 1);
+                                        at
+                                    }),
+                                )
+                                .optional(),
+                        )?;
+                    continue 'l1;
+                } else {
+                    return Ok(js::Value::Undefined);
+                }
+            }
+        }
+    }
+    Ok(js::Value::Undefined)
+}
+fn stack_new() -> js::Completion<js::Instance<Stack>> {
+    let this = js::Instance::new(Stack {
+        items: ::std::default::Default::default(),
+    });
+    this.items.set(js::Nullable::of(self::list_new([])));
+    Ok(this)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let users = js::Instance::<
+        Map,
+    >::with_entries([
+        (
+            js::OptionalNumber::from(1.0),
+            js::Nullable::of(
+                self::user_new_2(const { js::Tag::of(&crate::TAGS, "a") }, 2_i64, true)?,
+            ),
+        ),
+        (
+            js::OptionalNumber::from(2.0),
+            js::Nullable::of(
+                self::user_new_2(const { js::Tag::of(&crate::TAGS, "b") }, 3_i64, false)?,
+            ),
+        ),
+    ]);
+    let stack_2 = self::stack_new()?;
+    stack_2
+        .items
+        .get()
+        .known()
+        .push_all([js::OptionalInteger::of(1_i64), js::OptionalInteger::of(2_i64)])?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::number((self::total_direct(&users)? as f64)),
+                js::Value::number(
+                    f64::from(self::names_direct(&users, 1_i64)?.length()),
+                ),
+                js::Value::String(
+                    self::first_direct(&users)?
+                        .reading("name")?
+                        .name
+                        .get()
+                        .text(&crate::TAGS)
+                        .known_string(),
+                ),
+                js::Value::number(self::sum_direct(&stack_2)?),
+            ],
+            "console.log",
+        )?;
+    Ok(())
+}

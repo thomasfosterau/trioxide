@@ -213,7 +213,7 @@ pub use self::{
         limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
-    loop_body::{Iterations, LoopBody, delegated, run_all},
+    loop_body::{Iterations, LoopBody, delegated, run_all, run_values},
     mixed::{Mixed, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,

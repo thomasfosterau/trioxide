@@ -25,6 +25,7 @@
 
 mod analysis;
 mod calculated_names;
+mod called_functions;
 mod complete;
 mod declared_names;
 mod declared_properties;
@@ -34,6 +35,7 @@ mod generics;
 mod groups;
 mod helpers;
 mod islands;
+mod iterator_methods;
 mod json_types;
 mod mixins;
 mod named_keys;
@@ -42,6 +44,7 @@ mod one_or_many;
 mod options;
 mod originals;
 mod output;
+mod own_iterators;
 mod pipeline;
 mod project;
 mod report;

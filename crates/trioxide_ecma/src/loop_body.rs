@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::{Abrupt, Completion, StatementCompletion, Value, function_result};
+use crate::{Abrupt, Completion, StatementCompletion, Value, function_result, get_iterator};
 
 /// What a generator gives its values to.
 pub trait LoopBody<T> {
@@ -91,6 +91,19 @@ pub fn delegated<T>(
         Ok(_) if body.is_left() => Err(Abrupt::Return(Value::Undefined)),
         completion => completion,
     }
+}
+
+/// `yield*` of any value, where nothing uses what that gives itself.
+pub fn run_values(
+    body: &mut (impl LoopBody<Value> + ?Sized),
+    values: &Value,
+) -> StatementCompletion<Value> {
+    let mut iterator = get_iterator(values, "")?;
+    while let Some(value) = iterator.step_value()? {
+        let completion = body.run(value).map(drop);
+        iterator.close_after(completion)?;
+    }
+    Ok(Value::Undefined)
 }
 
 /// `yield*` of a list, `Map` or `Set`, or of an iterator of one, whose `items` these are.
