@@ -1154,6 +1154,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.bigint_call(it) {
             return call;
         }
+        if let Some(call) = self.date_call(it) {
+            return call;
+        }
         if let Some(call) = self.global_call(it) {
             return call;
         }
@@ -1843,6 +1846,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(new) = self.direct_new(it) {
             return new;
+        }
+        if let Some(date) = self.new_date(it) {
+            return date;
         }
         let source = quote(&self.describe(&it.callee));
         let mut constructor = self.expression(&it.callee);
@@ -2811,7 +2817,7 @@ impl<'a> Lowerer<'_, 'a> {
             .argument
             .as_ref()
             .filter(|_| it.delegate && !self.body.is_async);
-        let body = delegated.and_then(|it| self.generating(it, None));
+        let body = delegated.and_then(|it| self.generating(it, false, None));
         if let Some((body, _)) = body {
             return self.resumed(format!("coroutine.delegate_to({body}).await"));
         }
@@ -2821,7 +2827,14 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Ex::undefined(),
             };
             let value = value.represented_as(ty);
-            return self.resumed(format!("coroutine.yield_into(&yields, {value}).await"));
+            let mut resumed = if self.body.is_async {
+                let yielded = format!("coroutine.async_yield_into(&yields, {value})");
+                self.keeping(it.node_id.get(), &yielded)
+            } else {
+                format!("coroutine.yield_into(&yields, {value})")
+            };
+            resumed.push_str(".await");
+            return self.resumed(resumed);
         }
         let value = match &it.argument {
             Some(argument) if it.delegate => self.iterable(argument, self.body.is_async).owned(),

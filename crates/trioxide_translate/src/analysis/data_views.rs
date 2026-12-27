@@ -8,7 +8,7 @@ use oxc_semantic::Scoping;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashSet;
 
-use super::{Analysis, Assigned, Collector};
+use super::{Analysis, Assigned, Collector, Type};
 use crate::integers::Range;
 
 /// A method of a `DataView` that reads a Number.
@@ -47,7 +47,11 @@ pub(super) fn find(collector: &Collector<'_, '_>) -> FxHashSet<SymbolId> {
 impl Analysis {
     /// Whether the module has a variable for a typed array of Numbers or a `DataView`.
     pub(super) fn has_buffers(&self) -> bool {
-        !self.views.is_empty() || self.variables.values().any(|it| it.numbers.is_some())
+        !self.views.is_empty()
+            || self
+                .variables
+                .values()
+                .any(|it| matches!(it.kept, Some(Type::Numbers(_))))
     }
 
     /// The runtime's method for a call such as `view.getInt32(…)`, if `view` is a `DataView`.

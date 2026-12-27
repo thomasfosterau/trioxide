@@ -42,6 +42,8 @@ pub enum Type {
     Array(Arc<Type>),
     /// A typed array view such as `Float64Array`.
     TypedArray(TypedArrayKind),
+    /// An instance of one of the language's classes, or of a class that extends it.
+    BuiltIn(BuiltInClass),
     /// A fixed-length array with per-position types.
     Tuple(Arc<[Type]>),
     /// A plain object with a closed shape.
@@ -113,6 +115,7 @@ impl PartialEq for Type {
             (Self::Number(a), Self::Number(b)) => a == b,
             (Self::Array(a), Self::Array(b)) => Arc::ptr_eq(a, b) || a == b,
             (Self::TypedArray(a), Self::TypedArray(b)) => a == b,
+            (Self::BuiltIn(a), Self::BuiltIn(b)) => a == b,
             (Self::Tuple(a), Self::Tuple(b)) | (Self::Union(a), Self::Union(b)) => {
                 Arc::ptr_eq(a, b) || a == b
             }
@@ -131,6 +134,26 @@ impl PartialEq for Type {
                 _,
             ) => true,
             _ => false,
+        }
+    }
+}
+
+/// The language's classes, besides those of arrays, whose instances have a type of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltInClass {
+    /// `Date`.
+    Date,
+}
+
+impl BuiltInClass {
+    /// Every one of them.
+    pub const ALL: [Self; 1] = [Self::Date];
+
+    /// The name of the class.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Date => "Date",
         }
     }
 }
@@ -340,6 +363,7 @@ impl Type {
                 Type::Instance(_) => 13,
                 Type::Function(..) => 14,
                 Type::Union(_) => 15,
+                Type::BuiltIn(_) => 16,
             }
         }
         let by_variant = self
@@ -353,6 +377,7 @@ impl Type {
             (Self::Number(a), Self::Number(b)) => number(a, b),
             (Self::Array(a), Self::Array(b)) => a.canonical_cmp(b),
             (Self::TypedArray(a), Self::TypedArray(b)) => (*a as u8).cmp(&(*b as u8)),
+            (Self::BuiltIn(a), Self::BuiltIn(b)) => (*a as u8).cmp(&(*b as u8)),
             (Self::Tuple(a), Self::Tuple(b)) | (Self::Union(a), Self::Union(b)) => list(a, b),
             (Self::Object(a), Self::Object(b)) => a.exact.cmp(&b.exact).then_with(|| {
                 a.properties.len().cmp(&b.properties.len()).then_with(|| {

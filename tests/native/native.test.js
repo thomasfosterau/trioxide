@@ -10,8 +10,9 @@
 // Fixtures are compiled into one program, so the runtime is linked once; its argument picks
 // the fixture to run. Those with their own tsconfig.json get a program for each different one. Those
 // about typed objects (`structs*`) get one too: a module that patches `Array.prototype` or the like
-// turns typed objects off in all of its program. Those for Node's modules get several, as rustc
-// would need more memory than CI has for them all at once.
+// turns typed objects off in all of its program. So do those about generators, which more turns
+// off. Those for Node's modules get several, as rustc would need more memory than CI has for them
+// all at once.
 // Fixtures come from `fixtures/` here, which covers the language and its
 // library piece by piece, and from tests/fixtures, tests/islands and tests/wasm.
 //
@@ -73,7 +74,10 @@ let trioxide = process.env.TRIOXIDE_BIN;
 const MODULE_FIXTURES = 36;
 
 /** Whether a fixture is about typed objects, and leaves the built-ins as they are, also as values. */
-const isTyped = (name) => /^tests\/native\/fixtures\/(structs|strings|swaps|lexing|globals-direct|declared)(?!-patched|-instances|-thrown-elsewhere)/.test(name);
+const isTyped = (name) => /^tests\/native\/fixtures\/(structs|strings|swaps|lexing|globals-direct|declared|dates-typed)(?!-patched|-instances|-thrown-elsewhere)/.test(name);
+
+/** The same for generators without objects, which any `prototype` in the program turns off. */
+const isGenerating = (name) => /fixtures\/structs-(generators|async-generators|async-loops|memory-together)$/.test(name);
 
 /** The fixtures that share a program, by the contents of their tsconfig.json and their part. */
 const programs = new Map();
@@ -84,7 +88,7 @@ for (const name of supported) {
   // 0 is the fixtures for no module.
   const group = name.startsWith('tests/native/fixtures/node/') ? 1 + Math.floor(modules++ / MODULE_FIXTURES) : 0;
   if (group % parts !== part - 1) continue;
-  const key = `${group} ${isTyped(name)} ${config}`;
+  const key = `${group} ${isTyped(name)} ${isGenerating(name)} ${config}`;
   if (!programs.has(key)) {
     programs.set(key, { root: path.join(outDir, `program-${programs.size}`), config, names: [] });
   }

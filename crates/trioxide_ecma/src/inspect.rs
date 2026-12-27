@@ -924,7 +924,7 @@ impl Inspector {
                             Slots::Date(time) => (
                                 "Date",
                                 crate::builtins::date::iso_string(time.get())
-                                    .unwrap_or_else(|| "Invalid Date".into()),
+                                    .map_or_else(|| "Invalid Date".into(), |it| it.to_string()),
                             ),
                             _ => (
                                 "RegExp",

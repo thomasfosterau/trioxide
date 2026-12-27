@@ -97,6 +97,7 @@ fn predicate(ty: &Type) -> String {
             predicate(element)
         ),
         Type::TypedArray(kind) => format!("(v instanceof {})", kind.constructor_name()),
+        Type::BuiltIn(class) => format!("(v instanceof {})", class.name()),
         Type::Tuple(items) => {
             let mut parts = vec![format!("Array.isArray(v) && v.length === {}", items.len())];
             for (index, item) in items.iter().enumerate() {

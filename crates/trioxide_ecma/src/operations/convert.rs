@@ -7,9 +7,9 @@ use num_traits::Num as _;
 
 use super::Operand;
 use crate::{
-    BigInt, Boolean, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error,
-    html_dda::emulates_undefined, key, operations::get_method_at, realm::intrinsics,
-    site::symbol_site, string::Units,
+    BigInt, Boolean, Completion, JsString, Object, PropertyKey, Value, builtins::Slots,
+    builtins::known_date::Date, error, html_dda::emulates_undefined, key,
+    operations::get_method_at, realm::intrinsics, site::symbol_site, string::Units,
 };
 
 /// The type `ToPrimitive` should prefer.
@@ -28,6 +28,11 @@ pub fn to_primitive(value: &Value, hint: Hint) -> Completion {
     let Value::Object(object) = value else {
         return Ok(value.clone());
     };
+    if hint == Hint::Number
+        && let Some(time) = Date::of(value).time()
+    {
+        return Ok(time.into());
+    }
     let exotic = get_method_at(value, symbol_site!(to_primitive))?;
     if !exotic.is_undefined() {
         let hint = match hint {
