@@ -17,6 +17,12 @@ thread_local! {
     static DROPPED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Whether there is a hook.
+#[inline]
+pub(crate) fn is_told() -> bool {
+    IS_TOLD.get()
+}
+
 /// Calls `hook` with the name of each event of an operation, or stops that if it is `undefined`:
 ///
 /// - `init`, a type and the operation's object or `undefined`; it returns what stands for the
