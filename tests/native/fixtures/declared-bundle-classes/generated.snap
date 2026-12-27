@@ -59,7 +59,7 @@ impl Function_2 {
     pub fn closure(
         &self,
     ) -> impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value> + '_ {
-        |it_0: &js::Instance<Renderer>| (self.code)(&self.captures, it_0)
+        |it_0: &js::Instance<Renderer>| Ok((self.code)(&self.captures, it_0)?)
     }
     pub fn called<'a>(
         it: &'a js::Nullable<Self>,
@@ -67,7 +67,7 @@ impl Function_2 {
     ) -> impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value> + 'a {
         move |it_0: &js::Instance<Renderer>| {
             let it = it.callable(source)?;
-            (it.code)(&it.captures, it_0)
+            Ok((it.code)(&it.captures, it_0)?)
         }
     }
 }

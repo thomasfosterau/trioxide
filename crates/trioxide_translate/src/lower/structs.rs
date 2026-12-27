@@ -55,8 +55,8 @@ pub(super) struct StructNames {
     /// Those of the classes, if there are several.
     pub classes: Vec<ClassNames>,
     /// That of the enum with some of the fields.
-    kinds: String,
-    variants: Vec<VariantNames>,
+    pub(super) kinds: String,
+    pub(super) variants: Vec<VariantNames>,
 }
 
 /// The class that isn't the program's that one extends, directly or not.
@@ -70,10 +70,10 @@ enum Native {
 
 /// The names for one of the variants of the enum in a struct.
 #[derive(Debug)]
-struct VariantNames {
-    name: String,
+pub(super) struct VariantNames {
+    pub(super) name: String,
     /// The function that makes an instance.
-    new: String,
+    pub(super) new: String,
     /// As `StructNames::objects`, for its objects.
     objects: String,
 }
@@ -194,6 +194,8 @@ impl StructNames {
             fields: names.map(|field| fields.variable(&field.name)).collect(),
             new: if structure.called.is_some() {
                 items.variable(&structure.name)
+            } else if structure.only.is_some() {
+                items.variable(&format!("{}_code", structure.name))
             } else if structure.is_family() {
                 String::new()
             } else {
@@ -314,15 +316,20 @@ impl FieldAccess {
         }
     }
 
-    /// The value of the field of `self` in one of the types that fields have.
-    pub fn stored_value(&self) -> String {
-        let code = if self.place != Place::Struct && self.is_copied() {
+    /// The value of the field of `self`, as the function that makes an instance takes it.
+    pub fn given_value(&self) -> String {
+        if self.place != Place::Struct && self.is_copied() {
             format!("self.{}()", self.method())
         } else if self.is_fixed {
             format!("({})", self.fixed("self"))
         } else {
             format!("self.{}.get()", self.name)
-        };
+        }
+    }
+
+    /// The same in one of the types that the runtime's traits are for.
+    pub fn stored_value(&self) -> String {
+        let code = self.given_value();
         if self.is_tag {
             format!("{code}.text(&crate::TAGS)")
         } else if self.is_integer() {
@@ -650,6 +657,10 @@ impl<'a> Lowerer<'_, 'a> {
                 if list.form == Form::Record {
                     out.push_str(&self.record_uses(list.id(index)));
                 }
+            }
+            let is_literal = matches!(list.form, Form::Object | Form::Tuple);
+            if list.module == self.place && list.is_cloned && !list.is_small && !is_literal {
+                out.push_str(&self.clone_struct(list.id(index)));
             }
             let Some(element) = list.element().filter(|_| list.module == self.place) else {
                 continue;
@@ -2109,6 +2120,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             if structure.is_shown {
                 out.push_str(&self.copy_object(id));
+            }
+            if structure.is_cloned && !structure.is_small {
+                out.push_str(&self.clone_struct(id));
             }
         }
         out

@@ -1306,6 +1306,28 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     fn direct_code(&mut self, id: NodeId, code: Code<'_, 'a>, function: &Direct, receiver: Type) {
+        let place = (self.place, id);
+        let generators = &self.names.generators;
+        let runs_loop = generators.running.contains(&place);
+        if runs_loop {
+            self.direct_code_as(id, code, function, receiver, true);
+        }
+        // One that nothing uses has code too, for the errors in it.
+        if !runs_loop || generators.suspending.contains(&place) {
+            self.direct_code_as(id, code, function, receiver, false);
+        }
+    }
+
+    /// Lowers one that direct calls call. `runs_loop` is whether it is a generator that calls the
+    /// body of a loop.
+    fn direct_code_as(
+        &mut self,
+        id: NodeId,
+        code: Code<'_, 'a>,
+        function: &Direct,
+        receiver: Type,
+        runs_loop: bool,
+    ) {
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&id];
         let body = Body {
@@ -1313,7 +1335,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             is_async: function.is_async() || function.is_async_generator(),
             is_generator: function.is_generator(),
             gives_task: function.passes().is_some(),
-            yields: function.yields(),
+            yields: if runs_loop {
+                self.given((self.place, id), function)
+            } else {
+                function.yields()
+            },
+            runs_loop,
+            is_recursive: runs_loop && self.names.recursive.contains(&(self.place, id)),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             makes: self.makers.get(&id).copied(),
@@ -1401,6 +1429,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         };
         if function.is_coroutine() {
             let signature = signature.join(", ");
+            if runs_loop {
+                let is_recursive = self.names.recursive.contains(&place);
+                let ty = self.given(place, function);
+                self.loop_function((&name, public), ty, is_recursive, (&signature, &code));
+                return;
+            }
             let yields = self.yields_parameter(function, "");
             // One that is told to return completes with that.
             let completion = if function.is_generator() {

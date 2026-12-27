@@ -626,6 +626,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/literal.rs"),
     ),
     (
+        "loop_body.rs",
+        include_str!("../../trioxide_ecma/src/loop_body.rs"),
+    ),
+    (
         "properties.rs",
         include_str!("../../trioxide_ecma/src/properties.rs"),
     ),
@@ -658,6 +662,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/thread.rs"),
     ),
     ("trace.rs", include_str!("../../trioxide_ecma/src/trace.rs")),
+    (
+        "typed_clone.rs",
+        include_str!("../../trioxide_ecma/src/typed_clone.rs"),
+    ),
     ("value.rs", include_str!("../../trioxide_ecma/src/value.rs")),
 ];
 

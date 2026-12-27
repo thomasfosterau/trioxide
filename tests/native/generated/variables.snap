@@ -22,12 +22,10 @@ js::module_environment! {
     NAMESPACE
 }
 struct Function {
-    captures: js::Captures,
-    code: fn(&js::Captures) -> js::Completion<f64>,
+    count: ::std::cell::Cell<i64>,
 }
 struct Function_2 {
-    captures: js::Captures,
-    code: fn(&js::Captures) -> js::Completion<f64>,
+    later: js::Binding,
 }
 struct List {
     elements: js::Elements<js::OptionalNumber>,
@@ -65,38 +63,31 @@ fn sum_direct(values: &js::Instance<List>) -> f64 {
     return result;
 }
 const STEP: f64 = 2.0;
-fn counter_direct() -> js::Completion<js::Instance<Function>> {
-    let _depth = js::Depth::enter()?;
-    let count = js::Binding::new(js::Value::number(0.0));
-    return Ok(
-        js::Instance::new(Function {
-            captures: js::Captures::new([&count], [], []),
-            code: |call| {
-                let _depth = js::Depth::enter()?;
-                let [count] = call.captures();
-                Ok({
-                    let assigned = count.number() + STEP;
-                    count.set_number(assigned);
-                    assigned
-                })
-            },
-        }),
-    );
+fn function_code(call: &Function) -> f64 {
+    let count = &call.count;
+    (({
+        let assigned = js::rounded_integer(count.get() + 2_i64);
+        count.set(assigned);
+        assigned
+    }) as f64)
+}
+fn counter_direct() -> js::Instance<Function> {
+    let count = ::std::cell::Cell::new(0_i64);
+    return js::Instance::new(Function {
+        count: ::std::cell::Cell::new(count.get()),
+    });
+}
+fn function_code_2(call: &Function_2) -> js::Completion<f64> {
+    let later = &call.later;
+    Ok(js::known_number(later.lasting_of("later")?))
 }
 fn early_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     let later = js::Binding::uninitialized();
-    let read = js::Instance::new(Function_2 {
-        captures: js::Captures::new([&later], [], []),
-        code: |call| {
-            let _depth = js::Depth::enter()?;
-            let [later] = call.captures();
-            Ok(js::known_number(later.lasting_of("later")?))
-        },
-    });
-    let before = read;
+    let read = js::Instance::new(Function_2 { later: later.clone() });
+    let before = read.clone();
     later.initialize(js::Value::number(1.0));
-    return Ok({ (before.code)(&before.captures)? });
+    return Ok({ self::function_code_2(&before)? });
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -111,8 +102,8 @@ pub fn evaluate() -> js::Completion<()> {
         ]),
     )
         + ({
-            let callee = self::counter_direct()?;
-            (callee.code)(&callee.captures)?
+            let callee = self::counter_direct();
+            self::function_code(&callee)
         })) + self::early_direct()?;
     js::call_method(
         &js::global_at(js::site!("console"))?,
