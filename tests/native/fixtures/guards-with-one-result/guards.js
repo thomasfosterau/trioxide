@@ -121,7 +121,7 @@ function list(items) {
 
 // What is called through a test that always holds still has no `this`, and functions no name.
 function apart(value, holder) {
-  const named = typeof value === 'string' && (() => 1);
+  const named = typeof value === 'string' && (() => 'nameless');
   const read = typeof value === 'string' ? holder.read : null;
   return [
     (typeof value === 'string' && holder.read)(),

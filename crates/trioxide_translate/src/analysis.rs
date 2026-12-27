@@ -5494,6 +5494,15 @@ impl Analysis {
         }
     }
 
+    /// The struct of an object whose fields `Object.values(object)` and the like list. Of one that
+    /// other code can get, that takes the object that stands for it.
+    pub fn listed_object(&self, it: &Expression<'_>) -> Option<StructId> {
+        let ty = self.structs.types.get(&it.node_id())?;
+        let structure = &self.structs.all[ty.of.0];
+        let is_known = structure.form == Form::Object && !structure.is_opened && !ty.is_nullable;
+        is_known.then_some(ty.of)
+    }
+
     /// The type of an expression that evaluates to a dictionary, and that of its properties.
     pub fn record(&self, expression: &Expression<'_>) -> Option<(InstanceType, Type)> {
         let ty = *self.structs.types.get(&expression.node_id())?;
