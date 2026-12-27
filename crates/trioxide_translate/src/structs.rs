@@ -4911,6 +4911,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             it.is_foreign = foreign.iter().any(|it| it.1 == kind);
+            // Any module can catch an instance.
+            it.is_shared |= it.boxing.is_some() && self.context.modules.len() > 1;
             all.push(it);
         }
         for &class in self.by_symbol.values() {
