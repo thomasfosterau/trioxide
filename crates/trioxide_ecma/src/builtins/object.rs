@@ -348,6 +348,15 @@ pub fn object_names(value: &Value) -> Completion<Vec<JsString>> {
     Ok(names)
 }
 
+/// How many Strings [`object_names`] gives.
+pub fn count_object_names(value: &Value) -> Completion<u32> {
+    let object = object_for(value)?;
+    if let Some(count) = object.count_plain_names() {
+        return Ok(count);
+    }
+    Ok(u32::try_from(object_names(value)?.len()).unwrap_or(u32::MAX))
+}
+
 /// `EnumerableOwnProperties`.
 pub(super) fn own_enumerable(
     value: &Value,
@@ -482,36 +491,58 @@ fn lookup_accessor(call: &Call<'_>, getter: bool) -> Completion {
 
 /// `Object.prototype.toString`.
 pub(super) fn to_string_method(this: &Value) -> Completion {
+    with_tag(this, |tag| match tag {
+        Tag::Known(name) => {
+            let mut text = StringBuilder::default();
+            text.push_str("[object ");
+            text.push_str(name);
+            text.push_str("]");
+            text.finish().into()
+        }
+        Tag::Own(tag) => {
+            let mut text = StringBuilder::default();
+            text.push_str("[object ");
+            text.push(tag);
+            text.push_str("]");
+            text.finish().into()
+        }
+    })
+}
+
+/// What `Object.prototype.toString` says that an object is.
+pub(super) enum Tag<'t> {
+    /// By its kind.
+    Known(&'static str),
+    /// By its `Symbol.toStringTag`.
+    Own(&'t JsString),
+}
+
+/// Has `read` see what `Object.prototype.toString` says that a value is.
+pub(super) fn with_tag<T>(this: &Value, read: impl FnOnce(Tag<'_>) -> T) -> Completion<T> {
     let object = match this {
-        Value::Undefined => return Ok(crate::string!("[object Undefined]")),
-        Value::Null => return Ok(crate::string!("[object Null]")),
+        Value::Undefined => return Ok(read(Tag::Known("Undefined"))),
+        Value::Null => return Ok(read(Tag::Known("Null"))),
         _ => object_for(this)?,
     };
     let builtin = if is_array_object(&object)? {
-        crate::string!("[object Array]")
+        "Array"
     } else if object.is_callable() {
-        crate::string!("[object Function]")
+        "Function"
     } else {
         match object.slots() {
-            Slots::Arguments(_) => crate::string!("[object Arguments]"),
-            _ if object.is_error() => crate::string!("[object Error]"),
-            Slots::Boolean(_) => crate::string!("[object Boolean]"),
-            Slots::Number(_) => crate::string!("[object Number]"),
-            Slots::String(_) => crate::string!("[object String]"),
-            Slots::Date(_) => crate::string!("[object Date]"),
-            Slots::RegExp(..) => crate::string!("[object RegExp]"),
-            _ => crate::string!("[object Object]"),
+            Slots::Arguments(_) => "Arguments",
+            _ if object.is_error() => "Error",
+            Slots::Boolean(_) => "Boolean",
+            Slots::Number(_) => "Number",
+            Slots::String(_) => "String",
+            Slots::Date(_) => "Date",
+            Slots::RegExp(..) => "RegExp",
+            _ => "Object",
         }
     };
     let tag = object.read(symbol_site!(to_string_tag))?;
     Ok(match tag {
-        Value::String(tag) => {
-            let mut text = StringBuilder::default();
-            text.push_str("[object ");
-            text.push(&tag);
-            text.push_str("]");
-            text.finish().into()
-        }
-        _ => builtin,
+        Value::String(tag) => read(Tag::Own(&tag)),
+        _ => read(Tag::Known(builtin)),
     })
 }
