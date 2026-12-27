@@ -18,6 +18,8 @@
     )
 )]
 
+#[cfg(feature = "assert")]
+pub mod assert;
 #[cfg(feature = "asymmetric")]
 pub mod asymmetric;
 #[cfg(feature = "async_context")]
@@ -31,6 +33,8 @@ mod bytes;
 pub mod child;
 #[cfg(feature = "codec")]
 mod codec;
+#[cfg(any(feature = "os", feature = "timers", feature = "util"))]
+mod common;
 #[cfg(feature = "credentials")]
 pub mod credentials;
 #[cfg(feature = "crypto")]
@@ -97,6 +101,8 @@ pub mod string_decoder;
 pub mod tcp;
 #[cfg(feature = "threads")]
 pub mod threads;
+#[cfg(feature = "timers")]
+pub mod timers;
 #[cfg(feature = "tls")]
 pub mod tls;
 #[cfg(feature = "tty")]

@@ -9,7 +9,7 @@ use crate::{
     function::{
         Code, builtin, builtin_constructor, get_prototype_from_constructor, native_closure,
     },
-    get_v_at, key,
+    get_v_at, key, promise,
     realm::intrinsics,
     site, to_string,
 };
@@ -107,6 +107,66 @@ pub fn prototype_for(call: &Call<'_>, default: &Object) -> Completion<Object> {
 /// `Symbol.for(name)`.
 pub fn shared_symbol(name: &str) -> Symbol {
     symbol_for(&name.into())
+}
+
+/// A promise that a library settles: `Promise.withResolvers()`, without the functions.
+#[derive(Debug, Clone)]
+pub struct Deferred(Object);
+
+impl Default for Deferred {
+    fn default() -> Self {
+        Self(promise::new_promise())
+    }
+}
+
+impl Deferred {
+    /// A new promise of `%Promise%`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The one of a promise that [`promise`](Self::promise) returned, for functions that have the
+    /// promise as a value.
+    ///
+    /// # Panics
+    ///
+    /// If `value` isn't a promise.
+    #[must_use]
+    pub fn of(value: &Value) -> Self {
+        match value {
+            Value::Object(promise) if promise::is_promise(value) => Self(promise.clone()),
+            _ => panic!("only promises can be settled"),
+        }
+    }
+
+    /// The promise.
+    #[must_use]
+    pub fn promise(&self) -> Value {
+        (&self.0).into()
+    }
+
+    /// Resolves the promise, if nothing did yet.
+    pub fn resolve(&self, value: Value) {
+        if promise::use_turn(&self.0, 0) {
+            promise::resolve_promise(&self.0, value);
+        }
+    }
+
+    /// Rejects the promise, if nothing resolved it yet.
+    pub fn reject(&self, reason: Value) {
+        if promise::use_turn(&self.0, 0) {
+            promise::reject_promise(&self.0, reason);
+        }
+    }
+
+    /// Resolves the promise with a value, or rejects it with what was thrown.
+    pub fn settle(&self, outcome: Completion) {
+        match outcome {
+            Ok(value) => self.resolve(value),
+            Err(throw) => self.reject(throw.into_value()),
+        }
+    }
 }
 
 /// Building the objects of a library.

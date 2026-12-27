@@ -196,7 +196,7 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        ErrorKind, coded_error, error_object, native_class, native_method, prototype_for,
+        Deferred, ErrorKind, coded_error, error_object, native_class, native_method, prototype_for,
         set_error_code, shared_symbol,
     },
     list::{
@@ -220,7 +220,7 @@ pub use self::{
     parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     passed::{Callable, Passed, PassedCall, passed},
     path::Path,
-    promise::{Deferred, set_handled},
+    promise::set_handled,
     realm::{Realm, define_library_global, hide_globals, host_global},
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
