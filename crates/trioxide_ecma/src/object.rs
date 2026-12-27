@@ -1349,9 +1349,22 @@ impl Object {
 
     /// The array's elements, if it is an array without holes, accessors or changed attributes.
     pub(crate) fn dense_elements(&self) -> Option<Vec<Value>> {
-        match &*self.as_array()?.elements.borrow() {
-            Elements::Dense(elements) => elements.iter().cloned().collect(),
-            Elements::Sparse(_) => None,
+        let mut values = Vec::new();
+        self.copy_dense_elements(&mut values, 0).then_some(values)
+    }
+
+    /// Adds the same to `values`, with room for `more` after them, and says whether it could.
+    pub(crate) fn copy_dense_elements(&self, values: &mut Vec<Value>, more: usize) -> bool {
+        let Some(array) = self.as_array() else {
+            return false;
+        };
+        match &*array.elements.borrow() {
+            Elements::Dense(elements) if elements.iter().all(Option::is_some) => {
+                values.reserve_exact(elements.len() + more);
+                values.extend(elements.iter().flatten().cloned());
+                true
+            }
+            _ => false,
         }
     }
 }

@@ -506,9 +506,15 @@ impl Drop for Iteration {
 impl Iterator {
     /// All values, if it has just started with an array that has no holes.
     pub(crate) fn take_dense(&self) -> Option<Vec<Value>> {
+        let mut values = Vec::new();
+        self.copy_dense(&mut values, 0).then_some(values)
+    }
+
+    /// Adds the same to `values`, with room for `more` after them, and says whether it could.
+    fn copy_dense(&self, values: &mut Vec<Value>, more: usize) -> bool {
         match &self.steps {
-            Steps::Array(array, 0) => array.dense_elements(),
-            _ => None,
+            Steps::Array(array, 0) => array.copy_dense_elements(values, more),
+            _ => false,
         }
     }
 
@@ -548,15 +554,27 @@ pub(crate) fn not_an_object(result: &Value) -> Throw {
 
 /// `IteratorToList`: every value of an iterable, for spread.
 pub fn iterable_to_list(value: &Value, name: &str) -> Completion<Vec<Value>> {
-    let mut iterator = get_iterator(value, name)?;
-    if let Some(elements) = iterator.take_dense() {
-        return Ok(elements);
-    }
     let mut values = Vec::new();
+    add_iterable(&mut values, value, name, 0)?;
+    Ok(values)
+}
+
+/// Adds every value of an iterable to those that an array literal has so far, and makes room for
+/// `more` that follow.
+pub fn add_iterable(
+    values: &mut Vec<Value>,
+    value: &Value,
+    name: &str,
+    more: usize,
+) -> Completion<()> {
+    let mut iterator = get_iterator(value, name)?;
+    if iterator.copy_dense(values, more) {
+        return Ok(());
+    }
     while let Some(value) = iterator.step_value()? {
         values.push(value);
     }
-    Ok(values)
+    Ok(())
 }
 
 /// The array of what `...value` passes to a rest parameter.
@@ -567,6 +585,19 @@ pub fn spread_argument(value: &Value, name: &str) -> Completion<Value> {
 
 /// `ArgumentListEvaluation` of `...value`.
 pub fn spread_arguments(value: &Value, name: &str) -> Completion<Vec<Value>> {
+    let mut values = Vec::new();
+    add_arguments(&mut values, value, name, 0)?;
+    Ok(values)
+}
+
+/// Adds the values of `...value` to the arguments that a call has so far, and makes room for
+/// `more` that follow.
+pub fn add_arguments(
+    values: &mut Vec<Value>,
+    value: &Value,
+    name: &str,
+    more: usize,
+) -> Completion<()> {
     if value.is_nullish() {
         let value = if matches!(value, Value::Null) {
             "null"
@@ -585,7 +616,7 @@ pub fn spread_arguments(value: &Value, name: &str) -> Completion<Vec<Value>> {
             "Spread syntax requires ...iterable[Symbol.iterator] to be a function",
         ));
     }
-    iterable_to_list(value, name)
+    add_iterable(values, value, name, more)
 }
 
 /// `EnumerateObjectProperties`: the keys `for…in` visits. As in V8, those are the ones that the

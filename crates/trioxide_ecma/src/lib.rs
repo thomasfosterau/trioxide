@@ -184,7 +184,7 @@ pub use self::{
     list::{
         Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,
         OptionalInteger, OptionalNumber, OptionalString, added, array_length, is_at_least,
-        is_at_most, is_greater, is_less, is_newer, is_newer_value,
+        is_at_most, is_greater, is_less, is_newer, is_newer_value, spread_into,
     },
     literal::{Literal, object_literal},
     mixed::{Mixed, is_newer_mixed},
