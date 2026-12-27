@@ -395,12 +395,12 @@ pub fn function_code_2(
         .initialize({
             crate::input::function_code_2(
                 &fn_,
-                &new_deps.n0.get(),
+                new_deps.n0.peek(),
                 &new_deps.n1.text(&crate::TAGS).known_string(),
             )?
         });
     let _ = {
-        let callee = opts.on_change.get();
+        let callee = opts.on_change.peek().clone();
         match (&result.value(),) {
             (passed_0,) => {
                 let function = callee.callable("opts.onChange")?;
@@ -516,7 +516,7 @@ pub fn function_code_3(
         .initialize({
             crate::input::function_code_7(
                 &fn_,
-                &new_deps.n0.get(),
+                new_deps.n0.peek(),
                 new_deps.n1,
                 new_deps.n2,
             )?
@@ -608,7 +608,7 @@ pub fn function_code_4(call: &Function_4) -> js::Completion<js::Value> {
                     count.set(updated);
                     updated
                 }) as f64),
-                &next.n0.get(),
+                next.n0.peek(),
             )?
         };
         result.initialize(assigned.clone());
@@ -693,7 +693,7 @@ pub fn function_code_5(call: &Function_5) -> js::Completion<js::OptionalNumber> 
                         count.set(updated);
                         updated
                     }) as f64),
-                    &next.n0.get(),
+                    next.n0.peek(),
                     next.n1,
                 )?
             };
@@ -780,7 +780,7 @@ pub fn function_code_6(call: &Function_6) -> js::Completion<js::OptionalString> 
                         updated
                     }) as f64),
                     next.n0,
-                    &next.n1.get(),
+                    next.n1.peek(),
                 )?
             };
             result.initialize(js::OptionalString::from(assigned.clone()).value());
