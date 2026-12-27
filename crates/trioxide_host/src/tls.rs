@@ -34,10 +34,16 @@ use trioxide_ecma::{self as js, Attributes, Completion, ErrorKind, Throw, Value}
 
 use self::options::Context;
 
+#[cfg(feature = "tls_certificates")]
+pub mod certificates;
 mod connect;
 mod exports;
 mod listener;
 mod options;
+#[cfg(feature = "tls_passphrase")]
+pub mod passphrase;
+#[cfg(feature = "tls_pfx")]
+pub mod pfx;
 mod server;
 mod sessions;
 mod socket;
@@ -50,7 +56,7 @@ pub(crate) fn server() -> Completion<js::Object> {
 
 #[cfg(any(feature = "http2_client", feature = "https", feature = "websocket"))]
 pub(crate) use self::connect::connect_with;
-pub use self::exports::{client_exports, exports, option_exports};
+pub use self::exports::{client_exports, exports};
 #[cfg(any(feature = "http2_secure", feature = "https"))]
 pub(crate) use self::listener::start as start_server;
 #[cfg(feature = "https")]
@@ -227,7 +233,7 @@ fn certified(
 }
 
 /// The certificates that `NODE_EXTRA_CA_CERTS` adds.
-fn extra_authorities() -> Vec<CertificateDer<'static>> {
+pub(crate) fn extra_authorities() -> Vec<CertificateDer<'static>> {
     std::env::var_os("NODE_EXTRA_CA_CERTS")
         .and_then(|path| CertificateDer::pem_file_iter(path).ok())
         .map(|certificates| certificates.flatten().collect())

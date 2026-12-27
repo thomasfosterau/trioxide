@@ -69,6 +69,16 @@ fn construct(call: &Call<'_>) -> Completion {
     Ok(js::host_object(&prototype.into(), Box::new(own)).into())
 }
 
+/// One of a certificate in DER.
+#[cfg(feature = "tls")]
+pub(crate) fn create(der: &[u8]) -> Completion {
+    let own = Own {
+        certificate: read(der)?,
+        public_key: OnceCell::new(),
+    };
+    Ok(js::host_object(&(&class()?.1).into(), Box::new(own)).into())
+}
+
 fn own(value: &Value) -> Completion<&Own> {
     js::host_data(value).ok_or_else(|| {
         js::type_error(

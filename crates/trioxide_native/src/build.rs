@@ -1898,6 +1898,18 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ("roots.rs", include_str!("../../trioxide_host/src/roots.rs")),
     ("tls.rs", include_str!("../../trioxide_host/src/tls.rs")),
     (
+        "tls/certificates.rs",
+        include_str!("../../trioxide_host/src/tls/certificates.rs"),
+    ),
+    (
+        "tls/passphrase.rs",
+        include_str!("../../trioxide_host/src/tls/passphrase.rs"),
+    ),
+    (
+        "tls/pfx.rs",
+        include_str!("../../trioxide_host/src/tls/pfx.rs"),
+    ),
+    (
         "tls/connect.rs",
         include_str!("../../trioxide_host/src/tls/connect.rs"),
     ),

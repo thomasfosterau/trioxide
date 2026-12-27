@@ -217,7 +217,6 @@ const MODULES: &[Source] = sources![
     "internal/process/warning" = warning::exports [emitWarning],
     "internal/source_map" = source_map::exports [],
     "internal/streams/adapters" = web_adapters::exports [],
-    "internal/streams/common" ts,
     "internal/streams/duplexify" = duplexify::exports [],
     "internal/streams/readable" = web_streams::readable_exports [
         ReadableStream closeBytes createReadableBytes enqueue isDisturbed isLocked isReadableStream
@@ -227,12 +226,11 @@ const MODULES: &[Source] = sources![
     "internal/streams/transform" = web_streams::transform_exports [TransformStream],
     "internal/streams/writable" = web_streams::writable_exports [WritableStream],
     "internal/test/timers" = test_timers::exports [],
-    "internal/tls/certificates",
+    "internal/tls/certificates" = tls_certificates::exports [checkServerIdentity],
     "internal/tls/client" = tls::client_exports [connect],
-    "internal/tls/options" = tls::option_exports [held],
-    "internal/tls/passphrase",
-    "internal/tls/pfx",
-    "internal/tls/roots",
+    "internal/tls/passphrase" = tls_passphrase::exports [],
+    "internal/tls/pfx" = tls_pfx::exports [],
+    "internal/tls/roots" = roots::exports [],
     "internal/util/colors" = util::colors [hasColors palette],
     "internal/util/comparisons" = util::comparisons [
         isDeepEqual isDeepStrictEqual isPartialStrictEqual
@@ -250,7 +248,6 @@ const MODULES: &[Source] = sources![
     "internal/workers/globals",
     "internal/workers/module",
     "internal/workers/process",
-    "internal/x509" = x509::exports [canonicalIp fromPem isIssuedBy read toLegacy toPem],
     "module" = module::exports [
         Module SourceMap _cache _extensions _load _nodeModulePaths _resolveFilename _resolveLookupPaths builtinModules constants createRequire enableCompileCache findPackageJSON findSourceMap flushCompileCache getCompileCacheDir getSourceMapsSupport globalPaths isBuiltin wrap wrapper
     ],
