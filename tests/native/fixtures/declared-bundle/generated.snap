@@ -124,21 +124,42 @@ pub fn cast_direct(value: &js::Value) -> js::Completion<js::JsString> {
         )?,
     );
 }
-pub fn named_direct(key: &js::OptionalString) -> js::Completion<js::OptionalString> {
+fn named_direct(key: &js::OptionalString) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::OptionalString::declared(js::get_element(NAMES.lasting(), &*key.lent())?)?,
     );
 }
-pub fn search_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+pub fn named_key_0_a_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(js::get_v_at(NAMES.lasting(), js::site!("a"))?)?,
+    );
+}
+pub fn named_key_0_b_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(js::get_v_at(NAMES.lasting(), js::site!("b"))?)?,
+    );
+}
+pub fn named_key_0_c_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(js::get_v_at(NAMES.lasting(), js::site!("c"))?)?,
+    );
+}
+pub fn named_key_0_d_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(js::get_v_at(NAMES.lasting(), js::site!("d"))?)?,
+    );
+}
+pub fn search_key_0_a_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::OptionalString::declared(
             if ({
-                let left = js::get_element(
-                    NAMES.lasting(),
-                    &key.text(&crate::TAGS).known_string(),
-                )?;
+                let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
                 if left.is_nullish() { js::Value::Null } else { left }
             })
                 .is_null()
@@ -146,10 +167,27 @@ pub fn search_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
                 js::string!("nobody")
             } else {
                 {
-                    let left = js::get_element(
-                        NAMES.lasting(),
-                        &key.text(&crate::TAGS).known_string(),
-                    )?;
+                    let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
+                    if left.is_nullish() { js::Value::Null } else { left }
+                }
+            },
+        )?,
+    );
+}
+pub fn search_key_0_e_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(
+            if ({
+                let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
+                if left.is_nullish() { js::Value::Null } else { left }
+            })
+                .is_null()
+            {
+                js::string!("nobody")
+            } else {
+                {
+                    let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
                     if left.is_nullish() { js::Value::Null } else { left }
                 }
             },

@@ -1129,12 +1129,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   does (`trioxide_translate::copies`). `Queue<Job>` and `Queue<string>` are then two structs with
   fields of one type each, and the jobs don't have to be objects. The JS passes have removed the
   types by then, so only the names of what has type parameters are taken from the source
-  (`trioxide::generics`). Each call, `new` or `extends` of those gets a copy of its own at first, a
+  (`trioxide::generics`). Nothing says what is generic in JavaScript, so there every class, and
+  every function with parameters, counts as that. Each call, `new` or `extends` of those gets a copy of its own at first, a
   class or function called `02.Queue`. Copies whose fields, parameters and results have the same
   types after an analysis become one again, and so do those whose instances meet in a variable or
   are seen by untyped code. Then the analysis runs again. If a class would stop being a struct,
   its modules get no copies. What the program uses in any other way, such as a class as a value,
   isn't copied, and neither is what is used in more than 24 places.
+- Finding the types of structs goes through the program until nothing changes, and again from the
+  start for each struct that turns out not to be possible. `structs/units.rs` notes which types each
+  statement and method depends on, and leaves out those for which nothing changed. It only ends
+  after going through everything once more.
 - `if (!count.ok) return count;` passes a `Result<number>` on as a `Result<Item>`. That would make
   both one struct, with a `value` that is a number or an item. `trioxide_translate::narrowed`
   returns `{ ok: false, error: count.error }` instead, as Rust code has to. It finds the tests that
@@ -1157,6 +1162,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   such a one, and calls that pass a literal. It goes on for a few rounds, because what a copy
   passes on is a literal as well. A function that gets more than 8 names has no copies, as it
   probably looks something up in a dictionary. Functions that use `arguments` have none either.
+  Only messages of errors tell the difference: `row.city is not a function` instead of
+  `row[key] is not a function`.
 - `class Player extends Named(Entity)`, where all that `Named` does is return a class that extends
   its parameter, extends a class that is declared right before it instead, `Named$mixin_0`
   (`mixins.rs` in `trioxide`). Each call makes a class of its own in JavaScript too, so only its

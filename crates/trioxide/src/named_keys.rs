@@ -548,6 +548,7 @@ impl Reader<'_, '_, '_> {
         })
     }
 
+    /// Only texts: what a number is for is probably a list, whose elements are alike.
     fn literal(it: &Argument<'_>, source: &str) -> Option<Literal> {
         match it {
             Argument::StringLiteral(it) => {
@@ -566,15 +567,6 @@ impl Reader<'_, '_, '_> {
                 Some(Literal {
                     text: it.span.source_text(source).to_owned(),
                     name,
-                })
-            }
-            // The elements of a tuple.
-            Argument::NumericLiteral(it)
-                if (0..10).any(|index| it.value.to_bits() == f64::from(index).to_bits()) =>
-            {
-                Some(Literal {
-                    text: it.value.to_string(),
-                    name: format!("n{}", it.value),
                 })
             }
             _ => None,
