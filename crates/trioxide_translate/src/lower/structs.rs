@@ -721,6 +721,18 @@ impl<'a> Lowerer<'_, 'a> {
         out
     }
 
+    /// The array of `[...array].map(…)` that a program has as `array.map(…)`, which needs no copy.
+    pub(super) fn copied_list<'e>(
+        &self,
+        it: &'e ArrayExpression<'a>,
+    ) -> Option<&'e Expression<'a>> {
+        let [ArrayExpressionElement::SpreadElement(it)] = &it.elements[..] else {
+            return None;
+        };
+        let lists = &self.module.said.lists;
+        lists.contains(&it.argument.span()).then_some(&it.argument)
+    }
+
     /// An array literal that is a list.
     pub(super) fn list_literal(&mut self, it: &ArrayExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
@@ -731,6 +743,17 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let element = self.structure(ty.of).0.element()?;
         if it.elements.iter().any(ArrayExpressionElement::is_spread) {
+            if let Some(list) = self.copied_list(it) {
+                let value = self.evaluated(list);
+                if value.ty == Type::Instance(ty) {
+                    return Some(value);
+                }
+                if value.ty == Type::Any && stored_element(element) == Type::Any {
+                    let (name, value) = (self.type_name(ty.of), value.by_ref());
+                    let code = format!("js::declared_elements::<{name}>({value})?");
+                    return Some(Ex::instance(code, ty));
+                }
+            }
             let name = self.type_name(ty.of);
             let elements = it.elements.iter().filter_map(|it| match it {
                 ArrayExpressionElement::SpreadElement(it) => Some((&it.argument, true)),
@@ -1497,6 +1520,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// The path of a struct's type.
     pub(super) fn type_name(&self, id: StructId) -> String {
         let (structure, names) = self.structure(id);
+        if structure.is_primitives() {
+            return "js::Primitives".to_owned();
+        }
         if structure.module == self.place {
             return names.name.clone();
         }
@@ -3498,12 +3524,17 @@ impl<'a> Lowerer<'_, 'a> {
         let right = self.expression(&it.right);
         // Without instances only a falsy left operand is part of it.
         let ty = match whole {
-            Type::Mixed(_) | Type::Instance(_) => whole,
+            Type::Mixed(_) | Type::Instance(_) | Type::Number | Type::Boolean | Type::String => {
+                whole
+            }
             _ => Type::Any,
         };
         let right = right.represented_as(ty);
         let name = self.temporary("left");
         let own = match ty {
+            Type::Number => format!("{name}.known_number()"),
+            Type::Boolean => format!("{name}.known_boolean()"),
+            Type::String => format!("{name}.known_text().clone()"),
             Type::Mixed(_) => name.clone(),
             Type::Instance(ty) if ty.is_nullable => format!("{name}.nullable().clone()"),
             Type::Instance(_) => format!("{name}.known_ref().clone()"),
@@ -3547,6 +3578,20 @@ impl<'a> Lowerer<'_, 'a> {
             if matches!(value.ty, Type::Mixed(_)) {
                 return Some(Ex::boolean(format!("{not}{}.{test}()", value.operand())));
             }
+        }
+        for (first, other) in [(0, 1), (1, 0)] {
+            let (value, other) = (&operands[first], &operands[other]);
+            let is_in_order = first == 0 || other.is_pure;
+            if !is_strict || !matches!(value.ty, Type::Mixed(_)) || !is_in_order {
+                continue;
+            }
+            let test = match other.ty {
+                Type::Number => format!("is_same_number({})", other.code),
+                Type::Boolean => format!("is_same_boolean({})", other.code),
+                Type::String => format!("is_same_text({})", other.string_ref()),
+                _ => continue,
+            };
+            return Some(Ex::boolean(format!("{not}{}.{test}", value.operand())));
         }
         let ty = Type::Mixed(of);
         let reference = |operand: &Ex| {

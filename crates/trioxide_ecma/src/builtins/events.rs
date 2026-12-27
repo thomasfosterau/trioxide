@@ -525,34 +525,39 @@ fn dispatch_event(call: &Call<'_>) -> Completion {
     Ok(dispatch(target, own, object, event).into())
 }
 
-/// The target a function for the library is about.
-fn target_argument<'v>(call: &'v Call<'_>) -> Completion<(&'v Object, &'v EventTarget)> {
-    call.arguments
-        .first()
-        .and_then(Value::as_object)
+fn target_in(value: &Value) -> Completion<(&Object, &EventTarget)> {
+    value
+        .as_object()
         .and_then(|object| Some((object, target_of(object)?)))
         .ok_or_else(|| invalid_this("EventTarget"))
 }
 
-/// `observe_listeners(target, observer)`: calls `observer` with the type of a listener that
-/// comes or goes, how many there are now and whether one came.
+/// `observe_listeners(target, observer)`: [`observe`] for the modules in JavaScript.
 pub fn observe_listeners(call: &Call<'_>) -> Completion {
-    let (target, own) = target_argument(call)?;
-    let observer = call.argument(1);
-    target.will_hold(&observer);
-    drop(own.observer.replace(Some(observer)));
+    observe(call.borrowed(0), call.argument(1))?;
     Ok(Value::Undefined)
 }
 
-/// `add_value_listener(target, type, listener, once)`: adds a listener that gets the value an
-/// event is about, as `on` of Node's `NodeEventTarget` does.
-pub fn add_value_listener(call: &Call<'_>) -> Completion {
-    let (target, own) = target_argument(call)?;
-    let kind = to_string(call.borrowed(1))?;
-    let callback = call.argument(2);
+/// Calls `observer` with the type of a listener of `target` that comes or goes, how many there are
+/// now and whether one came.
+pub fn observe(target: &Value, observer: Value) -> Completion<()> {
+    let (target, own) = target_in(target)?;
+    target.will_hold(&observer);
+    drop(own.observer.replace(Some(observer)));
+    Ok(())
+}
+
+/// Adds a listener that gets the value an event is about, as `on` of Node's `NodeEventTarget` does.
+pub fn add_value_listener(
+    target: &Value,
+    kind: JsString,
+    callback: Value,
+    is_once: bool,
+) -> Completion<()> {
+    let (target, own) = target_in(target)?;
     match &callback {
         Value::Object(_) => {}
-        Value::Undefined | Value::Null => return Ok(Value::Undefined),
+        Value::Undefined | Value::Null => return Ok(()),
         callback => {
             return Err(invalid_argument(
                 "listener",
@@ -573,20 +578,19 @@ pub fn add_value_listener(call: &Call<'_>) -> Completion {
             kind,
             callback,
             is_capture: false,
-            is_once: to_boolean(call.borrowed(3)),
+            is_once,
             is_passive: false,
             is_handler: false,
             takes_value: true,
         };
         add_listener(target, own, listener);
     }
-    Ok(Value::Undefined)
+    Ok(())
 }
 
-/// `listener_count(target, type)`.
-pub fn listener_count(call: &Call<'_>) -> Completion {
-    let (_, own) = target_argument(call)?;
-    Ok(own.count(&to_string(call.borrowed(1))?).into())
+/// How many listeners a target has for a type.
+pub fn listener_count(target: &Value, kind: &JsString) -> Completion<usize> {
+    Ok(target_in(target)?.1.count(kind))
 }
 
 /// `target_listeners(target, type)`: a target's listeners as `getEventListeners` gives them, or
@@ -619,69 +623,70 @@ pub fn target_listeners(call: &Call<'_>) -> Completion {
     Ok(create_array_from_list(found).into())
 }
 
-/// `listener_types(target)`: the types there are listeners for.
-pub fn listener_types(call: &Call<'_>) -> Completion {
-    let (_, own) = target_argument(call)?;
+/// The types a target has listeners for.
+pub fn listener_types(target: &Value) -> Completion<Vec<JsString>> {
+    let (_, own) = target_in(target)?;
     let mut kinds: Vec<JsString> = Vec::new();
     for listener in &*own.listeners.borrow() {
         if !kinds.contains(&listener.kind) {
             kinds.push(listener.kind.clone());
         }
     }
-    Ok(create_array_from_list(kinds.into_iter().map(Value::from)).into())
+    Ok(kinds)
 }
 
-/// `remove_listeners(target, type)`: removes every listener for a type, or for all of them. The
-/// observer doesn't hear of it, as in Node.
-pub fn remove_listeners(call: &Call<'_>) -> Completion {
-    let (_, own) = target_argument(call)?;
-    let removed: Vec<Listener> = match call.argument(1) {
-        Value::Undefined => own.listeners.take(),
-        kind => {
-            let kind = to_string(&kind)?;
+/// Removes every listener for a type, or for all of them. The observer doesn't hear of it, as in
+/// Node.
+pub fn remove_listeners(target: &Value, kind: Option<&JsString>) -> Completion<()> {
+    let (_, own) = target_in(target)?;
+    let removed: Vec<Listener> = match kind {
+        None => own.listeners.take(),
+        Some(kind) => {
             let mut listeners = own.listeners.borrow_mut();
-            listeners.extract_if(.., |it| it.kind == kind).collect()
+            listeners.extract_if(.., |it| it.kind == *kind).collect()
         }
     };
     drop(removed);
-    Ok(Value::Undefined)
+    Ok(())
 }
 
-/// `needs_event(target, type)`: whether any listener for the type gets an event.
-pub fn needs_event(call: &Call<'_>) -> Completion {
-    let (_, own) = target_argument(call)?;
-    let kind = to_string(call.borrowed(1))?;
-    let listeners = own.listeners.borrow();
-    Ok(listeners
-        .iter()
-        .any(|it| it.kind == kind && !it.takes_value)
-        .into())
-}
-
-/// `dispatch_value(target, type, value, event)`: calls the listeners for a type, with the event
-/// or its value.
-pub fn dispatch_value(call: &Call<'_>) -> Completion {
-    let (target, own) = target_argument(call)?;
-    let kind = to_string(call.borrowed(1))?;
-    let event_object = call.argument(3);
-    let event = event_object
+/// Calls the listeners for a type with a value, or with the event about it, which is only made if
+/// one of them wants that.
+pub fn dispatch_value(
+    target: &Value,
+    kind: &JsString,
+    value: &Value,
+    create_event: impl FnOnce() -> Completion,
+) -> Completion<()> {
+    let (target, own) = target_in(target)?;
+    let needs_event = {
+        let listeners = own.listeners.borrow();
+        listeners
+            .iter()
+            .any(|it| it.kind == *kind && !it.takes_value)
+    };
+    let event = if needs_event {
+        create_event()?
+    } else {
+        Value::Undefined
+    };
+    let known = event
         .as_object()
         .and_then(|object| Some((object, event_of(object)?)));
-    run_listeners(target, own, &kind, call.borrowed(2), event);
-    Ok(Value::Undefined)
+    run_listeners(target, own, kind, value, known);
+    Ok(())
 }
 
-/// `event_handler(target, type)`: the value of an `on…` property.
-pub fn event_handler(call: &Call<'_>) -> Completion {
-    let (_, own) = target_argument(call)?;
-    Ok(own.handler(&to_string(call.borrowed(1))?))
+/// The value of an `on…` property.
+pub fn event_handler(target: &Value, kind: &JsString) -> Completion {
+    Ok(target_in(target)?.1.handler(kind))
 }
 
-/// `set_event_handler(target, type, value)`: sets an `on…` property.
-pub fn set_event_handler(call: &Call<'_>) -> Completion {
-    let (target, own) = target_argument(call)?;
-    set_handler(target, own, to_string(call.borrowed(1))?, call.argument(2));
-    Ok(Value::Undefined)
+/// Sets an `on…` property.
+pub fn set_event_handler(target: &Value, kind: JsString, value: Value) -> Completion<()> {
+    let (target, own) = target_in(target)?;
+    set_handler(target, own, kind, value);
+    Ok(())
 }
 
 /// The method that shows an object as Node does: its class and some of its properties.
@@ -874,6 +879,25 @@ fn new_signal() -> Object {
     };
     let prototype = intrinsics().abort_signal_prototype.clone();
     Object::with_slots(Some(prototype), Slots::EventTarget(Box::new(target)))
+}
+
+/// Whether a value is an `AbortSignal`.
+pub fn is_abort_signal(value: &Value) -> bool {
+    value.as_object().and_then(signal_of).is_some()
+}
+
+/// The signal of a new `AbortController`.
+pub fn new_abort_signal() -> Value {
+    new_signal().into()
+}
+
+/// Aborts a signal, as its `AbortController` does.
+pub fn abort_signal(signal: &Value, reason: Value) {
+    if let Value::Object(signal) = signal
+        && !signal_of(signal).is_some_and(Signal::is_aborted)
+    {
+        abort(signal, &reason_or_default(reason));
+    }
 }
 
 /// The reason for `abort(reason)`.

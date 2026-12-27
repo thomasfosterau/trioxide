@@ -3,12 +3,12 @@
 use super::object::{
     Tag, own_enumerable, own_keys, prototype_argument, to_string_method, with_tag,
 };
-pub use super::object::{count_object_names, object_names};
+pub use super::object::{count_object_names, object_from_pairs, object_names, object_pairs};
 use crate::{
     Completion, JsString, Object, Operand, Site, Value, create_array_from_list, key, name,
     operations::{exact_index, object_for},
     realm::intrinsics,
-    text, to_object, to_string,
+    same_value, text, to_object, to_string,
 };
 
 /// `Object.prototype`.
@@ -56,6 +56,11 @@ pub fn object_prototype_of(value: &Value) -> Completion {
 /// `Object.create(prototype)`.
 pub fn object_create(prototype: &Value) -> Completion {
     Ok(Object::create(prototype_argument(prototype)?).into())
+}
+
+/// `Object.is(left, right)`.
+pub fn object_is(left: &Value, right: &Value) -> Completion<bool> {
+    Ok(same_value(left, right))
 }
 
 /// `Object.hasOwn(value, key)`.

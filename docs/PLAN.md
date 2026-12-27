@@ -1275,6 +1275,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   array only becomes a list for instances.
 - A pattern in an object pattern is taken apart by a declaration of its own, in the same order
   (`patterns.rs`): `const { a: { b }, c } = it` is `const x = it, { a: y } = x, { b } = y, { c } = x`.
+- An assignment that takes an object apart, as a statement whose targets are variables or fields of
+  `this`, becomes such declarations too: `({ a: x, b: y } = f())` is
+  `{ const s = f(), { a: v } = s; x = v; const { b: w } = s; y = w; }`.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Namespace objects (`import * as`, `import()`)
   keep the objects of what they give access to. In an import cycle, imported functions and
@@ -1471,6 +1474,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`js::Called`), which runs in place of the caller until it ends, and the microtask queue takes the
   same turns. Bodies that await each other are a stack of which only the last is resumed. A
   function that only returns such a call, as `() => next()` does, passes the body on.
+  If all functions of such a kind are async or return a promise as below, and what they return can't
+  have a method `then`, the kind says what the promises are for (`settles` in `structs.rs`). Then
+  the pointer returns a `js::CalledAs<T>`, and the result keeps its Rust type. It is awaited in
+  place, or becomes a `js::Task<T>` for a constant or a `Promise.all(…)`.
   A parameter that a function only calls, or passes on to one that does, can also get functions
   that the program knows nothing of: those become such a struct, whose code calls the value
   (`structs/foreign.rs`). That follows a function through calls of methods by their names, and a
@@ -1505,6 +1512,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   returns the `js::Task` (`find_passing` in `analysis.rs`, `Direct::passes`). A `Promise.all(…)` in it
   is a task that settles with its last element (`Task::all`). Where something else than an `await`
   gets the promise, an object follows the task without a job in between (`Task::object`).
+  The collector sees what a settled task still holds through `js::reports!` (`Task::tracing`).
   Other calls of `Promise.all` make one promise and a record of what is missing, which the collector
   can see through.
 - The function in `new Promise((resolve, reject) => …)` is a Rust closure (`js::promise_with`,
@@ -1773,13 +1781,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `WebSocket` (`lib/internal/websocket.js`) is a client over `node:net` and `node:tls` that behaves as
   undici's, down to its messages and limits. Rust makes and masks its frames, and decompresses
   messages; it doesn't compress its own, as undici. There are no servers, as in Node.
-- Message ports (`lib/internal/messaging.js`) and `BroadcastChannel` clone what is sent at once and
+- Message ports (`trioxide_host`'s `messaging.rs`) and `BroadcastChannel` clone what is sent at once and
   pass it on in the next turn of the event loop. The event loop knows of a few things for them:
   messages that don't keep the program running, ports that do, and what runs when something was
   closed. Classes of the library say how `structuredClone` treats their objects
   (`set_clone_steps`), which is how ports are transferred. A stream stays where it is when it's
   transferred: what goes through it goes through a pair of ports too (`streams/transfer.js`).
-- `node:worker_threads` (`lib/worker_threads.js`) gives every worker a thread of the system with a
+- `node:worker_threads` (`worker_threads.rs`) gives every worker a thread of the system with a
   realm, heap and event loop of its own, so nothing is locked or counted atomically for threads:
   values stay `Rc`s. The modules that workers start from have to be found when the program is
   compiled (`trioxide_project`'s `workers.rs`): paths and `new URL(…, import.meta.url)` that are

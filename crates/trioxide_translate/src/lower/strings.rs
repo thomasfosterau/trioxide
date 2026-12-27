@@ -236,6 +236,9 @@ impl Ex {
     /// What `convert`, a function of the runtime, makes a String of this. One that it already is
     /// isn't counted if nothing else has the value.
     pub(super) fn converted(&self, convert: &str) -> String {
+        if matches!(self.ty, Type::Mixed(_)) {
+            return format!("js::{convert}({})?", self.clone().handed().by_ref());
+        }
         match self.taken() {
             Some(value) => format!("js::owned_{convert}({value})?"),
             None => format!("js::{convert}({})?", self.by_ref()),

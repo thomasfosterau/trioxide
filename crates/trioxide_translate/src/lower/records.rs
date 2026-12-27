@@ -265,7 +265,12 @@ impl<'a> Lowerer<'_, 'a> {
     /// `Object.fromEntries(entries)`, if that makes a dictionary.
     pub(super) fn record_from(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let from = from_entries(it)?;
-        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        let Some(&ty) = self.module.analysis.structs.types.get(&it.node_id.get()) else {
+            // This leaves lists alone, so nothing else would do.
+            self.module.analysis.list(from)?;
+            let pairs = self.pairs(from, Type::OptionalString, Type::Any)?;
+            return Some(Ex::value(format!("js::object_from_pairs({pairs})?")));
+        };
         let (key, value) = self.structure(ty.of).0.entry()?;
         let entries = self.pairs(from, stored_element(key), stored_element(value?))?;
         let name = if self.has_tags(ty) {
@@ -344,6 +349,10 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let record = match self.module.analysis.record(object) {
             Some((record, _)) => self.iterated_record(object, record, items),
+            None if items == Items::Entries => Iteration {
+                code: format!("js::object_pairs({})?", self.expression(object).by_ref()),
+                items: vec![Type::String, Type::Any],
+            },
             None => Iteration {
                 code: format!(
                     "js::object_names({})?.into_iter()",

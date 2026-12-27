@@ -10,9 +10,10 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     AssignmentTargetPropertyIdentifier, BinaryExpression, BindingIdentifier, BindingPattern,
-    BindingProperty, CallExpression, ChainElement, Class, ClassBody, ClassElement, Expression,
-    ForOfStatement, ForStatementLeft, FormalParameter, Function, FunctionBody, IdentifierReference,
-    LogicalExpression, MethodDefinition, NewExpression, ObjectProperty, PrivateIdentifier, Program,
+    BindingProperty, CallExpression, ChainElement, Class, ClassBody, ClassElement, Declaration,
+    ExportDeclaration, ExportSpecifier, Expression, ForOfStatement, ForStatementLeft,
+    FormalParameter, Function, FunctionBody, IdentifierReference, LogicalExpression,
+    MethodDefinition, ModuleExportName, NewExpression, ObjectProperty, PrivateIdentifier, Program,
     PropertyDefinition, PropertyKey, ReturnStatement, TSAccessibility, TSNamespaceDeclaration,
     TSThisParameter, TSType, TSTypeName, TSTypePredicateName, UnaryExpression, VariableDeclarator,
 };
@@ -30,14 +31,15 @@ use trioxide_analysis::{Facts, Trust};
 use trioxide_common::{ModuleId, NodeRef};
 use trioxide_project::Module;
 use trioxide_translate::{
-    OBJECTS, any_receiver, declared_value, declared_value_as, instance_name, instance_result,
-    letter_of, letter_of_class, primitive_result, typed_fields, typed_name, typed_property,
-    written_key,
+    OBJECTS, any_receiver, declared_list, declared_value, declared_value_as, instance_name,
+    instance_result, letter_of, letter_of_class, primitive_result, typed_fields, typed_name,
+    typed_property, written_key,
 };
 use trioxide_types::{ClassId, Type, TypeOracle, Written, is_primitive_property};
 
 use crate::{
     calculated_names::{self, Target},
+    declared_lists,
     declared_properties::Doubts,
     declared_values::{self, Value},
     originals::Originals,
@@ -372,7 +374,11 @@ pub(crate) fn describe_bundled(
 /// Whether nothing is proven of the value of an expression that a program makes no object for.
 fn is_unknown(facts: &Facts, module: ModuleId, it: &Expression<'_>) -> bool {
     let at = |node| NodeRef { module, node };
-    if facts.ty(at(it.node_id())).trust == Trust::Proven {
+    let has_sites = |it: &Expression<'_>| {
+        let sites = facts.points_to(at(it.node_id()));
+        sites.value.is_some_and(|it| !it.is_empty())
+    };
+    if facts.ty(at(it.node_id())).trust == Trust::Proven || has_sites(it) {
         return false;
     }
     let inner = match it {
@@ -382,10 +388,36 @@ fn is_unknown(facts: &Facts, module: ModuleId, it: &Expression<'_>) -> bool {
         Expression::ChainExpression(it) => it.expression.as_member_expression(),
         it => it.as_member_expression(),
     };
-    inner.is_none_or(|it| {
-        let sites = facts.points_to(at(it.object().node_id()));
-        sites.value.is_none_or(<[_]>::is_empty)
-    })
+    inner.is_none_or(|it| !has_sites(it.object()))
+}
+
+/// The list that a chain of methods starts with: `list` in `list.map(…).filter(…)`.
+fn first_list<'e, 'a>(it: &'e Expression<'a>) -> &'e Expression<'a> {
+    let mut it = it.get_inner_expression();
+    while let Expression::CallExpression(call) = it
+        && let Expression::StaticMemberExpression(callee) = &call.callee
+        && matches!(
+            callee.property.name.as_str(),
+            "concat"
+                | "copyWithin"
+                | "fill"
+                | "filter"
+                | "flat"
+                | "flatMap"
+                | "map"
+                | "reverse"
+                | "slice"
+                | "sort"
+                | "splice"
+                | "toReversed"
+                | "toSorted"
+                | "toSpliced"
+                | "with"
+        )
+    {
+        it = callee.object.get_inner_expression();
+    }
+    it
 }
 
 /// The expressions of a program that [`declared_values`] finds whose declared types can be trusted.
@@ -431,7 +463,17 @@ fn describe(
         .build(&parsed.program)
         .semantic;
     let scoping = semantic.scoping();
-    let finder = Finder::of(&parsed.program, scoping);
+    let mut finder = Finder::of(&parsed.program, scoping);
+    let Finder {
+        exports, exported, ..
+    } = &mut finder;
+    exports.retain(|(span, symbols)| {
+        let is_plain = span.source_text(source).starts_with("export ");
+        if !is_plain {
+            exported.extend(symbols);
+        }
+        is_plain
+    });
     if finder.has_namespaces {
         return None;
     }
@@ -449,11 +491,10 @@ fn describe(
     let mut names: FxHashMap<SymbolId, String> = FxHashMap::default();
     for symbol in scoping.symbol_ids() {
         let name = scoping.symbol_name(symbol);
-        // Other modules can use those of the module itself.
         let is_known = scoping
             .symbol_flags(symbol)
             .intersects(SymbolFlags::Variable)
-            && scoping.symbol_scope_id(symbol) != scoping.root_scope_id()
+            && !finder.exported.contains(&symbol)
             && scoping.symbol_redeclarations(symbol).is_empty()
             && !of_catches.contains(&scoping.symbol_span(symbol))
             && !finder.doubted.contains(&symbol)
@@ -493,6 +534,24 @@ fn describe(
                 typed.clone(),
             ));
         }
+    }
+    // `export const a = 1` becomes `const typed = 1; export { typed as a };`.
+    for (span, symbols) in &finder.exports {
+        if !symbols.iter().any(|it| names.contains_key(it)) {
+            continue;
+        }
+        let exports = symbols.iter().map(|it| {
+            let name = scoping.symbol_name(*it);
+            match names.get(it) {
+                Some(typed) => format!("{typed} as {name}"),
+                None => name.to_owned(),
+            }
+        });
+        let exports: Vec<String> = exports.collect();
+        places.push((span.start, 0, "export ".to_owned(), String::new()));
+        let text = format!("\nexport {{ {} }};", exports.join(", "));
+        // After what ends there and before what starts there, as `nesting` orders them.
+        places.push((span.end, -(1 << 39), String::new(), text));
     }
     for field in &finder.fields {
         if made_by_language(&field.class) {
@@ -599,6 +658,28 @@ fn describe(
         let before = format!("{name}{separator}{before}");
         places.push((start, opens, String::new(), before));
         places.push((end, closes, String::new(), after));
+    });
+    declared_lists::find(&parsed.program, scoping, &mut |it| {
+        let Some(array) = it
+            .callee
+            .as_member_expression()
+            .map(oxc_ast::ast::MemberExpression::object)
+        else {
+            return;
+        };
+        let is_known = |ty: &Type| !matches!(ty, Type::Unknown);
+        let mut is_list = |span| matches!(type_at(At::Value(span)), Some(Type::Array(element)) if is_known(&element));
+        if is_unknown(array)
+            && is_unknown(first_list(array))
+            && is_list(array.span())
+            && is_list(it.span)
+        {
+            let (opens, closes) = nesting(array.span(), true);
+            let (before, after) = declared_list();
+            let Span { start, end, .. } = array.span();
+            places.push((start, opens, String::new(), before));
+            places.push((end, closes, String::new(), after));
+        }
     });
     let marks = finder.any_receivers.iter();
     places.extend(marks.map(|start| (*start, 0, String::new(), any_receiver())));
@@ -854,6 +935,10 @@ struct Finder<'s> {
     /// The parentheses that a comment before them gives another type, as `as` does.
     casts: FxHashSet<u32>,
     has_namespaces: bool,
+    /// The variables that `export { name }` names.
+    exported: FxHashSet<SymbolId>,
+    /// Where each `export const` starts and ends, and its variables.
+    exports: Vec<(Span, Vec<SymbolId>)>,
 }
 
 impl<'s> Finder<'s> {
@@ -884,6 +969,8 @@ impl<'s> Finder<'s> {
             any_receivers: Vec::new(),
             constructor: None,
             constructors: Vec::new(),
+            exported: FxHashSet::default(),
+            exports: Vec::new(),
             classes: Vec::new(),
             properties: FxHashMap::default(),
             functions: FxHashMap::default(),
@@ -1166,6 +1253,29 @@ impl Finder<'_> {
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
+    fn visit_export_declaration(&mut self, it: &ExportDeclaration<'a>) {
+        if let Declaration::VariableDeclaration(variables) = &it.declaration {
+            let declarations = variables.declarations.iter();
+            let ids = declarations.flat_map(|it| it.id.get_binding_identifiers());
+            let symbols = ids.filter_map(|it| it.symbol_id.get()).collect();
+            if variables.declare {
+                self.exported.extend::<Vec<_>>(symbols);
+            } else {
+                self.exports.push((it.span, symbols));
+            }
+        }
+        walk::walk_export_declaration(self, it);
+    }
+
+    fn visit_export_specifier(&mut self, it: &ExportSpecifier<'a>) {
+        if let ModuleExportName::IdentifierReference(id) = &it.local {
+            let reference = id.reference_id.get();
+            let symbol = reference.and_then(|it| self.scoping.get_reference(it).symbol_id());
+            self.exported.extend(symbol);
+        }
+        walk::walk_export_specifier(self, it);
+    }
+
     fn visit_class(&mut self, it: &Class<'a>) {
         for element in &it.body.body {
             if let ClassElement::MethodDefinition(method) = element

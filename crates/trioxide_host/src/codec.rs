@@ -1,11 +1,14 @@
 //! What the codecs of `node:zlib` have in common: they take bytes a chunk at a time and fill the
 //! space there is for output, here or on another thread.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
-use trioxide_ecma::{self as js, Call, Value};
+use trioxide_ecma::{self as js, Attributes, Completion, ErrorKind, Throw};
 
-use crate::{buffer, reactor};
+use crate::reactor;
 
 /// What went wrong, as the `message`, `errno` and `code` of an error.
 #[derive(Debug, Clone)]
@@ -29,13 +32,13 @@ impl Problem {
         Self::new("unexpected end of file", -5, "Z_BUF_ERROR")
     }
 
-    pub fn to_value(&self) -> Value {
-        js::create_array_from_list([
-            self.message.as_str().into(),
-            self.number.into(),
-            self.code.as_str().into(),
-        ])
-        .into()
+    /// The error that a program gets.
+    #[cold]
+    pub fn into_error(self) -> Throw {
+        let error = js::error_object(ErrorKind::Error, &self.message);
+        error.define_value("errno", self.number, Attributes::ALL);
+        error.define_value("code", self.code, Attributes::ALL);
+        Throw::new(error.into())
     }
 }
 
@@ -69,7 +72,7 @@ struct State<C: ?Sized> {
 }
 
 /// The next output and how much of the input is left.
-type Outcome = Result<(Vec<u8>, usize), Problem>;
+pub type Outcome = Result<(Vec<u8>, usize), Problem>;
 
 impl<C: Codec + ?Sized> State<C> {
     fn step(&mut self, flush: u8, space: usize) -> Outcome {
@@ -85,91 +88,166 @@ impl<C: Codec + ?Sized> State<C> {
     }
 }
 
-/// What turns a codec and its outcome into the value a program gets.
-type Finish<C> = Box<dyn FnOnce((State<C>, Outcome)) -> Value>;
+/// A codec, by where it can work.
+pub enum AnyCodec {
+    Anywhere(Box<dyn Codec + Send>),
+    /// It has to stay on its thread.
+    #[cfg(feature = "zstd")]
+    Here(Box<dyn Codec>),
+}
 
-fn nothing(result: Result<(), Problem>) -> Value {
-    match result {
-        Ok(()) => Value::Undefined,
-        Err(problem) => problem.to_value(),
+enum Work {
+    Anywhere(State<dyn Codec + Send>),
+    #[cfg(feature = "zstd")]
+    Here(State<dyn Codec>),
+}
+
+impl Work {
+    fn codec(&mut self) -> &mut dyn Codec {
+        match self {
+            Self::Anywhere(state) => &mut *state.codec,
+            #[cfg(feature = "zstd")]
+            Self::Here(state) => &mut *state.codec,
+        }
     }
 }
 
-/// A function of an operation and its arguments. 0 takes input, or `undefined` to go on with
-/// what is left, a way to flush, the space for output and maybe a function to call when it's
-/// done on another thread; it returns the output and how much input is left. 1 starts again, and
-/// 2 sets the level to its third. All return an array of three if something is wrong.
-pub fn handle(codec: Result<Box<dyn Codec + Send>, Problem>) -> Value {
-    with(codec, |done, mut state, flush, space, finish| {
-        let work = move || {
-            let outcome = state.step(flush, space);
-            (state, outcome)
-        };
-        reactor::run(done, work, finish)
-    })
+/// A codec that a program uses, which only does one thing at a time.
+pub struct Handle {
+    /// Nothing while another thread works with it, and once it's closed.
+    work: RefCell<Option<Work>>,
+    is_closed: Cell<bool>,
 }
 
-/// [`handle`] for a codec that can't go to another thread: it works here, and calls later.
-#[cfg(feature = "zstd")]
-pub fn handle_here(codec: Result<Box<dyn Codec>, Problem>) -> Value {
-    with(codec, |done, mut state, flush, space, finish| {
-        let outcome = state.step(flush, space);
-        let result = finish((state, outcome));
-        if done.as_callable().is_none() {
-            return result;
-        }
-        let done = done.clone();
-        js::queue_event(move || js::call(&done, &Value::Undefined, &[result]));
-        Value::Undefined
-    })
-}
-
-fn with<C: Codec + ?Sized + 'static>(
-    codec: Result<Box<C>, Problem>,
-    run: impl Fn(&Value, State<C>, u8, usize, Finish<C>) -> Value + 'static,
-) -> Value {
-    let codec = match codec {
-        Ok(codec) => codec,
-        Err(problem) => return problem.to_value(),
-    };
-    let state = Rc::new(RefCell::new(Some(State {
+fn state<C: ?Sized>(codec: Box<C>) -> State<C> {
+    State {
         codec,
         input: Vec::new(),
         start: 0,
-    })));
-    js::native_closure("codec", move |call: &Call<'_>| {
-        let operation = crate::size(call, 0, 0)?;
-        let number = js::to_int32(&call.argument(2))?;
-        let space = crate::size(call, 3, 0)?;
-        // It is away while another thread works on it.
-        let Some(mut own) = state.borrow_mut().take() else {
-            return Ok(Value::Undefined);
+    }
+}
+
+#[cold]
+fn closed() -> Throw {
+    let code = "ERR_INTERNAL_ASSERTION";
+    js::coded_error(ErrorKind::Error, code, "zlib binding closed")
+}
+
+/// `ERR_BUFFER_TOO_LARGE`.
+#[cold]
+pub fn too_large(most: f64) -> Throw {
+    let most = js::number_to_string(most);
+    let message = format!("Cannot create a Buffer larger than {most} bytes");
+    js::coded_error(ErrorKind::Range, "ERR_BUFFER_TOO_LARGE", &message)
+}
+
+impl Handle {
+    pub fn new(codec: AnyCodec) -> Rc<Self> {
+        let work = match codec {
+            AnyCodec::Anywhere(codec) => Work::Anywhere(state(codec)),
+            #[cfg(feature = "zstd")]
+            AnyCodec::Here(codec) => Work::Here(state(codec)),
         };
-        if operation != 0 {
-            let result = match operation {
-                1 => own.codec.reset(),
-                _ => own.codec.set_level(number),
-            };
-            *state.borrow_mut() = Some(own);
-            return Ok(nothing(result));
-        }
-        if let Some(input) = js::with_bytes(&call.argument(1), <[u8]>::to_vec) {
-            own.input = input;
-            own.start = 0;
-        }
-        let flush = u8::try_from(number).unwrap_or(u8::MAX);
-        let state = Rc::clone(&state);
-        let finish = move |(own, outcome): (State<C>, Outcome)| {
-            *state.borrow_mut() = Some(own);
-            match outcome {
-                Ok((output, left)) => js::create_array_from_list([
-                    buffer::create(output),
-                    f64::from(u32::try_from(left).unwrap_or(u32::MAX)).into(),
-                ])
-                .into(),
-                Err(problem) => problem.to_value(),
+        Rc::new(Self {
+            work: RefCell::new(Some(work)),
+            is_closed: Cell::new(false),
+        })
+    }
+
+    fn with_codec<T>(&self, run: impl FnOnce(&mut dyn Codec) -> T) -> Completion<T> {
+        let mut work = self.work.borrow_mut();
+        Ok(run(work.as_mut().ok_or_else(closed)?.codec()))
+    }
+
+    /// Gives it everything at once, for what that makes and how much of the input it read. The
+    /// output has space for `space` bytes at a time, and may have `most` of them.
+    pub fn process_all(
+        &self,
+        input: &[u8],
+        flush: u8,
+        space: usize,
+        most: f64,
+    ) -> Completion<(Vec<u8>, usize)> {
+        self.with_codec(|codec| {
+            let (mut output, mut rest) = (Vec::new(), input);
+            loop {
+                let start = output.len();
+                output.resize(start + space, 0);
+                let progress = codec.process(rest, &mut output[start..], flush);
+                let Progress { written, left } = progress.map_err(Problem::into_error)?;
+                output.truncate(start + written);
+                rest = &rest[rest.len() - left..];
+                #[expect(clippy::cast_precision_loss, reason = "there is less memory")]
+                if output.len() as f64 > most {
+                    return Err(too_large(most));
+                }
+                if written < space {
+                    output.shrink_to_fit();
+                    return Ok((output, input.len() - left));
+                }
             }
-        };
-        Ok(run(&call.argument(4), own, flush, space, Box::new(finish)))
-    })
+        })?
+    }
+
+    /// Takes input, or goes on with what is left of it if there is none, where it doesn't keep the
+    /// program waiting. `finish` runs in a later turn of the event loop.
+    pub fn process(
+        self: &Rc<Self>,
+        input: Option<Vec<u8>>,
+        flush: u8,
+        space: usize,
+        finish: impl FnOnce(Outcome) -> Completion + 'static,
+    ) -> Completion<()> {
+        fn take<C: ?Sized>(state: &mut State<C>, input: Option<Vec<u8>>) {
+            if let Some(input) = input {
+                state.input = input;
+                state.start = 0;
+            }
+        }
+        let work = self.work.borrow_mut().take().ok_or_else(closed)?;
+        let own = self.clone();
+        match work {
+            Work::Anywhere(mut state) => {
+                take(&mut state, input);
+                let step = move || {
+                    let outcome = state.step(flush, space);
+                    (state, outcome)
+                };
+                reactor::perform("ZLIB", step, move |(state, outcome)| {
+                    own.put_back(Work::Anywhere(state));
+                    finish(outcome)
+                });
+            }
+            #[cfg(feature = "zstd")]
+            Work::Here(mut state) => {
+                take(&mut state, input);
+                let outcome = state.step(flush, space);
+                own.put_back(Work::Here(state));
+                js::queue_event(js::bind_task("ZLIB", move || finish(outcome)));
+            }
+        }
+        Ok(())
+    }
+
+    fn put_back(&self, work: Work) {
+        if !self.is_closed.get() {
+            *self.work.borrow_mut() = Some(work);
+        }
+    }
+
+    pub fn reset(&self) -> Completion<()> {
+        let result = self.with_codec(|codec| codec.reset())?;
+        result.map_err(Problem::into_error)
+    }
+
+    /// Sets the level of the data that follows.
+    pub fn set_level(&self, level: i32) -> Completion<()> {
+        let result = self.with_codec(|codec| codec.set_level(level))?;
+        result.map_err(Problem::into_error)
+    }
+
+    pub fn close(&self) {
+        self.is_closed.set(true);
+        self.work.borrow_mut().take();
+    }
 }

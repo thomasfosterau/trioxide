@@ -27,7 +27,7 @@ use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_semantic::Scoping;
 use oxc_str::Ident;
 use oxc_syntax::{operator::BinaryOperator, symbol::SymbolId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use oxc_span::{GetSpan as _, SPAN, Span};
 use trioxide_types::{BuiltInClass, Sorts, TypedArrayKind, Written};
@@ -252,6 +252,16 @@ pub fn written_key(written: &Written) -> Option<String> {
 /// How many names an assignment can have a branch for each of.
 const MOST_BRANCHES: usize = 4;
 
+/// A name that isn't there, before an array whose type only a declaration says.
+const LIST: &str = "trioxide$list";
+
+/// What to write before and after the array in `array.map(…)`, to have it make a list of its own
+/// kind: `[...array].map(…)`. Unlike a real copy, this keeps the holes of the array, and other values
+/// than arrays are an error.
+pub fn declared_list() -> (String, String) {
+    (format!("[...({LIST}, "), ")]".to_owned())
+}
+
 /// What the types of a module say about parts of it, by where those are.
 #[derive(Debug, Default)]
 pub struct Said {
@@ -259,6 +269,8 @@ pub struct Said {
     pub written: FxHashMap<Span, Written>,
     /// The types of values, which can be `undefined` too.
     pub values: FxHashMap<Span, Primitive>,
+    /// The values that are declared to be arrays, of which the program makes its own.
+    pub lists: FxHashSet<Span>,
 }
 
 /// Removes these calls. Returns what they say. Statements that assign one of a few properties,
@@ -266,7 +278,10 @@ pub struct Said {
 /// text;`, as `content` needs no calculated names then.
 pub fn unwrap_calls<'a>(allocator: &'a Allocator, program: &mut Program<'a>) -> Said {
     let mut said = Said::default();
-    if program.source_text.contains(WRITES) || program.source_text.contains(VALUE) {
+    if [WRITES, VALUE, LIST]
+        .iter()
+        .any(|it| program.source_text.contains(it))
+    {
         let ast = AstBuilder::from_program(allocator, program);
         Unwrapper {
             allocator,
@@ -299,6 +314,18 @@ impl<'a> Unwrapper<'_, 'a> {
             let value = value.take_in(&self.ast);
             self.said.values.insert(value.span(), ty);
             *it = value;
+        }
+    }
+
+    /// Takes the array out of what says that it is one.
+    fn unwrap_list(&mut self, it: &mut Expression<'a>) {
+        while let Expression::SequenceExpression(all) = it
+            && let [Expression::Identifier(id), array] = all.expressions.as_mut_slice()
+            && id.name == LIST
+        {
+            let array = array.take_in(&self.ast);
+            self.said.lists.insert(array.span());
+            *it = array;
         }
     }
 
@@ -433,6 +460,7 @@ impl<'a> VisitMut<'a> for Unwrapper<'_, 'a> {
 
     fn visit_expression(&mut self, it: &mut Expression<'a>) {
         self.unwrap(it);
+        self.unwrap_list(it);
         self.unwrap_value(it);
         walk_mut::walk_expression(self, it);
     }
@@ -440,6 +468,15 @@ impl<'a> VisitMut<'a> for Unwrapper<'_, 'a> {
 
 /// Code without those calls.
 fn without_calls(code: &str) -> Cow<'_, str> {
+    if let Some((before, rest)) = code.split_once(LIST)
+        && let Some(before) = before.trim_end().strip_suffix("[...(")
+    {
+        let rest = rest.trim_start_matches([',', ' ', '\n', '\t']);
+        let end = closing(rest);
+        let after = rest[end..].strip_prefix(')').unwrap_or_default();
+        let after = after.trim_start().strip_prefix(']').unwrap_or(after);
+        return Cow::Owned(format!("{before}{}{after}", &rest[..end]));
+    }
     if let Some((before, rest)) = code.split_once(VALUE) {
         let value = rest.split_once(", ").map_or(rest, |(_, value)| value);
         // Another of these calls can end first, but all go.
@@ -451,16 +488,7 @@ fn without_calls(code: &str) -> Cow<'_, str> {
     for part in parts {
         // The key, up to the parenthesis that closes the call.
         let key = part.split_once(", ").map_or("", |(_, key)| key);
-        let mut depth = 0;
-        let end = key.find(|it| {
-            match it {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ => {}
-            }
-            depth < 0
-        });
-        let end = end.unwrap_or(key.len());
+        let end = closing(key);
         out.push_str(&key[..end]);
         out.push_str(key[end..].strip_prefix(')').unwrap_or_default());
     }
@@ -469,6 +497,20 @@ fn without_calls(code: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(format!("{first}{out}"))
     }
+}
+
+/// Where the parenthesis is that closes one before `code`.
+fn closing(code: &str) -> usize {
+    let mut depth = 0;
+    let end = code.find(|it| {
+        match it {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth < 0
+    });
+    end.unwrap_or(code.len())
 }
 
 /// Code without the types that names, directives and keys have.
@@ -772,5 +814,8 @@ mod tests {
         assert_eq!(untyped_code(&code), "(a.text.split(')', 1)[0]) + a.size");
         let nested = marked('s', &format!("f({inner}, 2)"));
         assert_eq!(untyped_code(&nested), "f(a.size, 2)");
+        let (before, after) = super::declared_list();
+        let list = format!("return {before}all(db){after}.map((it) => it.id);");
+        assert_eq!(untyped_code(&list), "return all(db).map((it) => it.id);");
     }
 }

@@ -34,6 +34,27 @@ fn captures() -> Value {
     CAPTURES.with(Clone::clone)
 }
 
+/// `EventEmitter.errorMonitor`.
+#[cfg(feature = "dgram")]
+pub(crate) fn error_monitor() -> Value {
+    ERROR_MONITOR.with(Clone::clone)
+}
+
+/// Calls a listener once a signal aborts, until what this returns is disposed of.
+#[cfg(any(feature = "child_process", feature = "dgram", feature = "readline"))]
+pub(crate) fn on_abort(signal: &Value, listener: Value) -> Completion {
+    let class = class()?.into();
+    js::Method::member(&class, js::site!("addAbortListener"))?
+        .call(&[signal.clone(), listener], "EventEmitter.addAbortListener")
+}
+
+/// `value[Symbol.dispose]()`.
+#[cfg(any(feature = "child_process", feature = "dgram", feature = "readline"))]
+pub(crate) fn dispose(value: &Value) -> Completion {
+    let dispose = js::get_v(value, &Symbol::dispose().into())?;
+    js::call(&dispose, value, &[])
+}
+
 /// `emitter._events`.
 macro_rules! events_of {
     ($emitter:expr) => {
@@ -615,17 +636,9 @@ fn set_max_listeners_of(call: &Call<'_>) -> Completion {
 }
 
 /// `EventEmitter.EventEmitterAsyncResource`, which is only there if the program names it.
-fn async_resource(call: &Call<'_>) -> Completion {
-    thread_local!(static CLASS: std::cell::OnceCell<Value> = const { std::cell::OnceCell::new() });
-    if let Some(class) = CLASS.with(|class| class.get().cloned()) {
-        return Ok(class);
-    }
-    let make = optional::part(&"events/asyncResource".into());
-    if make.is_undefined() {
-        return Ok(make);
-    }
-    let class = js::call(&make, &Value::Undefined, std::slice::from_ref(call.this))?;
-    Ok(CLASS.with(|own| own.get_or_init(|| class).clone()))
+#[expect(clippy::unnecessary_wraps, reason = "as all functions")]
+fn async_resource(_: &Call<'_>) -> Completion {
+    Ok(optional::part(&js::text!("events/asyncResource")))
 }
 
 const METHODS: &[(&str, &str, u32, js::Code)] = &[

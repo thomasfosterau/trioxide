@@ -410,12 +410,12 @@ fn resource_class() -> Completion<Object> {
     Ok(constructor)
 }
 
-fn resource_constructor() -> Completion<Object> {
+pub(crate) fn resource_constructor() -> Completion<Object> {
     Ok(crate::exports!({ resource_class()? }))
 }
 
 /// What `new AsyncResource(type, options)` sets up.
-fn start_resource(resource: &Object, kind: &Value, options: &Value) -> Completion<()> {
+pub(crate) fn start_resource(resource: &Object, kind: &Value, options: &Value) -> Completion<()> {
     let name = check_string(kind, "type")?;
     let state = state();
     let mut trigger = Value::Undefined;

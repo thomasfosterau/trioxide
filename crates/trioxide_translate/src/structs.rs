@@ -69,7 +69,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping};
-use oxc_span::Span;
+use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::{
     node::NodeId,
     operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
@@ -191,6 +191,9 @@ pub struct Struct {
     pub is_opened: bool,
     /// Whether functions that nothing is known of become ones of this kind.
     pub is_foreign: bool,
+    /// Whether what each function of this kind returns is a promise. The field for that is of the
+    /// type that the promise is for.
+    pub settles: bool,
     /// Whether other objects can become such objects of a literal, as untyped code can call their
     /// methods on those.
     pub is_adopting: bool,
@@ -203,6 +206,52 @@ pub struct Struct {
     /// The fields that something assigns after the constructor of the instance is done, or that
     /// could, for a class.
     pub reassigned: Vec<usize>,
+    /// The names that a literal gives a dictionary, in their order, if they are chosen among the
+    /// texts of the program. Others can have been added or deleted.
+    pub first_names: Vec<String>,
+}
+
+/// The number of [`Struct::primitives`] among the kinds, and where that is in the graph.
+const NONE: usize = usize::MAX;
+
+impl Struct {
+    /// What stands for the instances in unions of primitive types, like `number | null`, which
+    /// have none: `js::Primitives` of the runtime.
+    fn primitives() -> Self {
+        Self {
+            name: String::new(),
+            module: NONE,
+            is_shared: true,
+            classes: Vec::new(),
+            form: Form::Object,
+            fields: Vec::new(),
+            shapes: Vec::new(),
+            variants: Vec::new(),
+            is_cyclic: false,
+            is_captured: false,
+            is_written: false,
+            json_call: None,
+            is_shown: false,
+            is_searched: false,
+            called: None,
+            settles: false,
+            has_captures: false,
+            boxing: None,
+            is_small: false,
+            is_opened: false,
+            is_foreign: false,
+            is_adopting: false,
+            given: Vec::new(),
+            late: None,
+            reassigned: Vec::new(),
+            first_names: Vec::new(),
+        }
+    }
+
+    /// Whether this is for unions that have no instances, which the runtime declares.
+    pub fn is_primitives(&self) -> bool {
+        self.module == NONE
+    }
 }
 
 /// What an object literal gives its objects.
@@ -1070,6 +1119,14 @@ pub struct Structs {
     pub characters: FxHashSet<NodeId>,
     /// The functions that are values without objects.
     pub functions: FxHashSet<NodeId>,
+    /// Those of them that nothing calls.
+    pub uncalled: FxHashSet<NodeId>,
+    /// Those that return a promise which has to be an object after all.
+    pub plain: FxHashSet<NodeId>,
+    /// The calls of kinds of functions whose calls all [give promises](Struct::settles).
+    pub settling: FxHashMap<NodeId, StructId>,
+    /// Those whose promise is what a function of such a kind returns.
+    pub forwarded: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
     pub parsed: FxHashMap<NodeId, Parsed>,
 }
@@ -1154,6 +1211,8 @@ pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
     /// See [`crate::module::Parsed::written`].
     pub written: &'c FxHashMap<Span, Written>,
+    /// See [`crate::declared::Said::lists`].
+    pub lists: &'c FxHashSet<Span>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
     /// Whether it is one of those that declares variables to be of a class. Then code that assigns
@@ -1615,6 +1674,12 @@ impl Ty {
         self.class.is_none() && !self.is_mixed && self != Self::default() && self.is_closed()
     }
 
+    /// Whether it is `null` or of one primitive type, and maybe `undefined`.
+    fn is_nullable_primitive(self) -> bool {
+        let of_one = [Kinds::NUMBER, Kinds::BOOLEAN, Kinds::STRING];
+        self.null && self.class.is_none() && !self.is_mixed && of_one.contains(&self.others.whole())
+    }
+
     /// Whether all that it can be besides instances is one of those.
     fn is_closed(self) -> bool {
         !self.others.has(Kinds::UNKNOWN.join(Kinds::BIGINT))
@@ -1657,6 +1722,8 @@ enum Slot {
     /// Whether some objects of a kind lack a property, by the number of its name. It isn't
     /// `undefined` in those, which matters to what spreads them.
     Lacks(usize, usize),
+    /// Whether anything calls the functions of a kind.
+    Called(usize),
 }
 
 /// The class that isn't the program's that one extends.
@@ -2341,12 +2408,20 @@ fn static_key<'a>(
 /// The structs of the program, and what each module has of them.
 pub type Found<'a> = (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>);
 
-/// Finds the structs of the program, or else what isn't called directly after all (see [`inlined`]).
-/// `before` is how far it got when those were still taken to be called directly.
+/// What was taken to need no object, but does.
+pub struct Undone {
+    /// What isn't called directly after all (see [`inlined`]).
+    pub inlined: Vec<FunctionPlace>,
+    /// For each module the functions that return a promise which has to be an object.
+    pub passed: Vec<FxHashSet<NodeId>>,
+}
+
+/// Finds the structs of the program, or else what needs objects after all. `before` is how far it got
+/// when that was still taken to need none.
 pub fn find<'a>(
     mut context: Context<'_, 'a>,
     before: &mut Option<Earlier<'a>>,
-) -> Result<Found<'a>, Vec<FunctionPlace>> {
+) -> Result<Found<'a>, Undone> {
     let classes: Vec<_> = context.candidates.iter().map(Candidate::place).collect();
     let earlier = before.take().filter(|it| it.classes == classes);
     let mut states = FxHashMap::default();
@@ -2409,8 +2484,15 @@ pub fn find<'a>(
         families: context.families,
         states: kept,
     });
-    if !unserved.is_empty() {
-        return Err(unserved);
+    let passed = found
+        .iter_mut()
+        .map(|(it, _)| std::mem::take(&mut it.plain));
+    let passed: Vec<_> = passed.collect();
+    if !unserved.is_empty() || passed.iter().any(|it| !it.is_empty()) {
+        return Err(Undone {
+            inlined: unserved,
+            passed,
+        });
     }
     let mut open: Vec<usize> = (0..all.len()).collect();
     // What a shared one holds is as public as it is.
@@ -2557,6 +2639,7 @@ impl<'a> State<'a> {
         for &module in modules {
             literals.module = module;
             literals.add_functions(context.modules[module].direct);
+            literals.set_passing(context.modules[module].direct);
         }
         if !used_this && literals.uses_this.contains(&true) {
             for module in &context.modules {
@@ -2751,6 +2834,10 @@ struct Literals<'a> {
     counts: Vec<usize>,
     /// Whether each function uses `this`.
     uses_this: Vec<bool>,
+    /// Whether each function returns something else than a promise, as far as is known.
+    plain: Vec<bool>,
+    /// The calls whose value is all that a function without an object returns, with that function.
+    forwards: FxHashMap<FunctionPlace, NodeId>,
     /// How the program can get methods to other objects, if it has functions that use `this`.
     borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
@@ -2783,6 +2870,7 @@ impl<'a> Literals<'a> {
         self.texts.push(Vec::new());
         self.counts.push(0);
         self.uses_this.push(false);
+        self.plain.push(true);
         self.turns.push(None);
     }
 
@@ -2813,9 +2901,12 @@ impl<'a> Literals<'a> {
         self.declared.insert((self.module, node), (first, declared));
     }
 
-    /// The candidate or kind of the instances in a union with primitive values. The literals come
-    /// after `count` candidates.
+    /// The candidate or kind of the instances in a union with primitive values, or [`NONE`] in a
+    /// union of a primitive type and `null`. The literals come after `count` candidates.
     fn union(&self, ty: Ty, count: usize) -> Option<usize> {
+        if ty.is_nullable_primitive() {
+            return Some(NONE);
+        }
         let is_union = ty.has_others() && ty.is_closed();
         let is_function = |class: &usize| {
             let literal = class.checked_sub(count);
@@ -3206,6 +3297,8 @@ struct Walker<'w, 'c, 'a> {
     counts: RefCell<Vec<usize>>,
     /// Whether one of the functions uses `this`, for each kind of function.
     uses_this: RefCell<Vec<bool>>,
+    /// Whether some function of a kind returns something else than a promise.
+    plain: RefCell<Vec<bool>>,
     /// Whether kinds turned out to be the same.
     has_merged: Cell<bool>,
     /// The types of member expressions and calls, which chains of them ask for again and again,
@@ -3307,6 +3400,8 @@ struct Walker<'w, 'c, 'a> {
     turned: Vec<usize>,
     /// See [`Literals::apart`].
     apart: Vec<usize>,
+    /// The names that literals start dictionaries with.
+    first_names: Vec<(usize, Vec<&'a str>)>,
     /// Pairs of candidates that can be in one place, but extend nothing in common.
     met: RefCell<Vec<(usize, usize)>>,
     /// The same for those that are assigned to a property of the same name of unknown objects.
@@ -3377,6 +3472,10 @@ struct Walker<'w, 'c, 'a> {
     callees: FxHashSet<(usize, NodeId)>,
     /// Those that are values without objects.
     functions: Vec<FunctionPlace>,
+    /// Those of them that nothing calls.
+    uncalled: Vec<FunctionPlace>,
+    /// The calls of kinds of functions that return promises, with those.
+    settling: Vec<(FunctionPlace, usize)>,
     /// Those that use `this`, with the kind of literal that it is.
     receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
@@ -3468,12 +3567,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             records: RefCell::new(literals.records.clone()),
             counts: RefCell::new(literals.counts.clone()),
             uses_this: RefCell::new(literals.uses_this.clone()),
+            plain: RefCell::new(literals.plain.clone()),
             has_merged: Cell::new(false),
             known: RefCell::default(),
             units: RefCell::default(),
             extent: Extent::All,
             evaluated: Vec::new(),
             orders: Vec::new(),
+            first_names: Vec::new(),
             texts: RefCell::default(),
             named: RefCell::default(),
             doubtful: FxHashSet::default(),
@@ -3554,6 +3655,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             characters: Vec::new(),
             callees: FxHashSet::default(),
             functions: Vec::new(),
+            uncalled: Vec::new(),
+            settling: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
@@ -3725,7 +3828,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ..Narrowed::default()
         };
         for (slot, ty) in &self.slots {
-            if ty.class.is_none() || !ty.has_others() {
+            let is_union = ty.class.is_some() && ty.has_others() || ty.is_nullable_primitive();
+            if !is_union {
                 continue;
             }
             match slot {
@@ -4567,6 +4671,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             counts[to - count] = counts[to - count].max(counts[from - count]);
             let mut uses_this = self.uses_this.borrow_mut();
             uses_this[to - count] |= uses_this[from - count];
+            let mut plain = self.plain.borrow_mut();
+            plain[to - count] |= plain[from - count];
             self.kinds.borrow_mut()[from - count] = to - count;
             self.has_merged.set(true);
             self.known.borrow_mut().clear();
@@ -4615,6 +4721,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Slot::Key(kind) => Slot::Key(self.kind(kind)),
                 Slot::Field(class, field) => Slot::Field(self.kind(class), field),
                 Slot::Lacks(kind, name) => Slot::Lacks(self.kind(kind), name),
+                Slot::Called(kind) => Slot::Called(self.kind(kind)),
                 slot => slot,
             };
             // Most stay as they are, and what reads them doesn't have to be gone through again.
@@ -4741,6 +4848,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &class in roots.iter().chain(&self.evaluated) {
             let id = StructId(all.len() + ids.len(), small.contains(&class));
             ids.insert(class, id);
+        }
+        let has_primitives = self.slots.values().any(|ty| ty.is_nullable_primitive())
+            || self.types.values().any(|ty| ty.is_nullable_primitive());
+        if has_primitives {
+            ids.insert(NONE, StructId(all.len() + ids.len(), false));
         }
         let (called, itselves) = self.called_fields(&roots);
         for (module, symbol, literal) in itselves {
@@ -4930,11 +5042,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             });
             found[module].0.dispatches.insert(node, targets.collect());
         }
+        let mut waiting = Vec::new();
         for &kind in &self.evaluated {
             let mut it = self.literal_struct(kind, kept);
             it.is_small = small.contains(&kind);
             if let Some(called) = called.iter().find(|it| it.kind == kind) {
                 it.called = Some(called.passed);
+                let function = self.direct((it.module, called.function));
+                if function.is_some_and(Direct::is_async) {
+                    // What waits for something holds the object.
+                    waiting.push(called.of);
+                }
                 let name = self.field_name(called.of, called.field);
                 let name = name.map_or_else(
                     || families.private_field(called.of, called.field),
@@ -4961,6 +5079,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Any module can catch an instance.
             it.is_shared |= it.boxing.is_some() && self.context.modules.len() > 1;
             all.push(it);
+        }
+        for of in waiting {
+            all[ids[&of].0].is_captured = true;
+        }
+        if has_primitives {
+            all.push(Struct::primitives());
         }
         for &class in self.by_symbol.values() {
             if !ids.contains_key(&families.root(class)) {
@@ -4992,7 +5116,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 | Slot::Field(..)
                 | Slot::Element(_)
                 | Slot::Key(_)
-                | Slot::Lacks(..) => {}
+                | Slot::Lacks(..)
+                | Slot::Called(_) => {}
             }
         }
         for (slot, ty) in &self.slots {
@@ -5014,7 +5139,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     use_in(*module, of, all);
                     found[*module].0.yields.insert(*function, ty);
                 }
-                Slot::Field(..) | Slot::Element(_) | Slot::Key(_) | Slot::Lacks(..) => {}
+                Slot::Field(..)
+                | Slot::Element(_)
+                | Slot::Key(_)
+                | Slot::Lacks(..)
+                | Slot::Called(_) => {}
             }
         }
         for ((module, node), ty) in std::mem::take(&mut self.types) {
@@ -5086,6 +5215,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &(module, function) in &self.functions {
             found[module].0.functions.insert(function);
         }
+        for &(module, function) in &self.uncalled {
+            found[module].0.uncalled.insert(function);
+        }
+        self.finish_settling(&ids, found);
         for &((module, function), of) in &self.receivers {
             let of = ids[&self.kind(of)];
             found[module].0.receivers.insert(function, of);
@@ -5208,7 +5341,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             late: None,
             is_opened: self.opened.contains(&root),
             is_foreign: false,
+            settles: false,
             is_adopting: false,
+            first_names: Vec::new(),
             reassigned: self
                 .reassigned
                 .iter()
@@ -5294,6 +5429,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             late,
             is_opened: self.is_opened(kind),
             is_foreign: false,
+            settles: form == Form::Function && self.settles(kind),
             is_adopting: self.is_adopting(kind),
             reassigned: names
                 .iter()
@@ -5301,6 +5437,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .enumerate()
                 .filter_map(reassigned)
                 .collect(),
+            first_names: self.first_names(kind),
         }
     }
 
@@ -5697,7 +5834,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return ty;
         }
         let name = self.context.modules[module].scoping.symbol_name(symbol);
-        if holds_objects(name) {
+        if ty.class.is_some() && holds_objects(name) {
             return Ty {
                 others: Kinds::NONE,
                 ..ty
@@ -5876,17 +6013,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
                 self.doubtful.insert(slot);
-                // Such code never runs, so that an instance is behind any value is enough there.
-                // Where any value can be, an instance is in an object.
-                let count = self.context.candidates.len();
-                let is_enough =
-                    |class| class < count || self.is_boxable(class) && self.can_be_boxed(holds);
-                if !holds.class.is_some_and(is_enough) {
-                    self.unknown.extend(holds.class);
-                }
-                if let Slot::Element(kind) | Slot::Key(kind) = slot {
-                    self.unknown.push(kind);
-                }
+                // Such code never runs, so what the slot holds can stay as it is: there the value has
+                // to be one of those.
             }
             if let Slot::Field(class, field) = slot {
                 let expression = self.alloc(expression);
@@ -6581,8 +6709,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    /// The type of a property of `object`, or its result, if it isn't a candidate's: nothing, if
-    /// isn't known yet that `object` can be an object, or which properties it has.
+    /// The type of a property of `object`, or its result, or that of a call of it, if it isn't a
+    /// candidate's: nothing, if it isn't known yet that `object` can be an object, or which
+    /// properties it has.
     fn ty_of_unknown(&self, object: &Expression<'a>) -> Ty {
         let object = self.ty(object);
         if object.only().is_some_and(|kind| self.names(kind).is_some()) {
@@ -6690,6 +6819,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(list) = self.names_list(it) {
             return Ty::instance(list);
         }
+        if let Some((list, _)) = self.entries_list(it) {
+            return Ty::instance(list);
+        }
         if let Some((ty, _)) = self.split_list(it) {
             return ty;
         }
@@ -6738,7 +6870,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             let ty = self.ty(expression);
-            if ty.class.is_some() || self.is_narrowed(expression) {
+            // `x ?? 0`, say, where `x` is in a union.
+            let is_defined = matches!(expression, Expression::LogicalExpression(it)
+                if !ty.undefined && ty.primitive().is_some() && self.union(self.ty(&it.left)).is_some());
+            // The value of `x ? 1 : null` is made as any value where it is used as one.
+            let is_made = matches!(
+                expression,
+                Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)
+            ) && self.faced.contains(&(self.module, expression.node_id()));
+            if ty.class.is_some()
+                || ty.is_nullable_primitive() && !is_made
+                || is_defined
+                || self.is_narrowed(expression)
+            {
                 self.types.insert((self.module, expression.node_id()), ty);
             }
         }
@@ -6891,12 +7035,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.walk_awaited(it, result);
             }
             Expression::CallExpression(it) => {
-                if self.is_checking
-                    && let Some(result) = self.async_result(it)
-                {
-                    // What the promise is for is any value.
-                    self.hand_out(result);
-                }
+                self.hand_out_result(it);
                 self.note_frozen(it);
                 let outer = self.note_given(it);
                 self.walk_call(it);
@@ -6926,7 +7065,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 ChainElement::PrivateFieldExpression(it) => self.walk_private(it),
                 ChainElement::ComputedMemberExpression(it) => self.walk_element(it),
-                ChainElement::CallExpression(it) => self.walk_call(it),
+                ChainElement::CallExpression(it) => {
+                    self.hand_out_result(it);
+                    self.walk_call(it);
+                }
                 ChainElement::TSNonNullExpression(_) => walk::walk_expression(self, expression),
             },
             Expression::BinaryExpression(it) if it.operator == BinaryOperator::In => {
@@ -7341,7 +7483,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         let Some((kind, object, items)) = self.iterated(from) else {
-            if self.form(target) != Form::List || !self.walk_generated_items(from, target) {
+            if self.form(target) != Form::List
+                || !self.walk_declared_list(from, target)
+                    && !self.walk_generated_items(from, target)
+            {
                 self.walk_unknown(from, target);
             }
             return;
@@ -7351,6 +7496,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         self.walk_entries(literal, object, (kind, items), to);
+    }
+
+    /// The same if only a declaration says that `from` is an array, for a list.
+    fn walk_declared_list(&mut self, from: &Expression<'a>, list: usize) -> bool {
+        let lists = self.context.modules[self.module].lists;
+        if !lists.contains(&from.span()) || !self.ty(from).is_value() {
+            return false;
+        }
+        self.join(Slot::Element(list), Ty::OTHER);
+        self.element_value(list, Assigned::Known(Type::Any));
+        self.visit_expression(from);
+        true
     }
 
     /// Something this knows nothing of, or that isn't what `to` can get items of.
@@ -7883,12 +8040,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if self.is_checking {
                 self.check_items(self.kind(list));
             }
+        } else if let Some((_, tuple)) = self.entries_list(it) {
+            self.walk_entries_list(it, tuple);
         } else if let Some((ty, has_groups)) = self.split_list(it) {
             walk::walk_call_expression(self, it);
-            let Some(list) = ty.class else {
+            let Some(list) = ty.class.or_else(|| self.made(it.node_id.get())) else {
                 return;
             };
             self.join(Slot::Element(list), Ty::STRING);
+            if ty.class.is_none() {
+                return;
+            }
             if has_groups {
                 self.join(Slot::Element(list), Ty::UNDEFINED);
             }
@@ -8041,6 +8203,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         } else if let Some((record, from)) = self.record_from(it) {
             self.walk_record_from(record, from);
+        } else if let Some((from, value)) = self.loose_entries(it) {
+            self.walk_keeper(from);
+            if self.is_checking {
+                self.hand_out(value);
+            }
         } else if self.walk_iterating_call(it) || self.walk_text_call(it) {
             // Those go through their arguments.
         } else {

@@ -229,6 +229,7 @@ pub fn object_function(name: &str) -> Option<(&'static str, usize, Type)> {
         "create" => ("object_create", 1, Type::Any),
         "getPrototypeOf" => ("object_prototype_of", 1, Type::Any),
         "hasOwn" => ("object_has_own", 2, Type::Boolean),
+        "is" => ("object_is", 2, Type::Boolean),
         _ => return None,
     })
 }

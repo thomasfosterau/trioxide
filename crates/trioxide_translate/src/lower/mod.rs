@@ -87,6 +87,8 @@ struct Ex {
     text: Option<String>,
     /// The integer that a Number is made of, which needs no parentheses.
     integer: Option<Integer>,
+    /// `ToInt32` of a Number or `undefined`, if that takes less than making the Number.
+    word: Option<String>,
     /// The code for the `js::Part`s that a String is the concatenation of.
     parts: Option<Vec<TextPart>>,
     /// See [`TextPart::written`].
@@ -238,6 +240,7 @@ impl Ex {
             boxed: None,
             text: None,
             integer: None,
+            word: None,
             parts: None,
             written: None,
             cut: None,
@@ -315,6 +318,7 @@ impl Ex {
                 format!("({}_i32)", literal_to_uint32(*value).cast_signed())
             }
             Some(Integer::Optional(code)) => format!("{code}.to_int32()"),
+            None if let Some(code) = &self.word => code.clone(),
             None => format!("js::number_to_int32({})", self.code),
         }
     }
@@ -330,6 +334,7 @@ impl Ex {
                 format!("{}_u32", literal_to_uint32(*value))
             }
             Some(Integer::Optional(code)) => format!("{code}.to_int32().cast_unsigned()"),
+            None if let Some(code) = &self.word => format!("{code}.cast_unsigned()"),
             None => format!("js::number_to_uint32({})", self.code),
         }
     }
@@ -358,7 +363,10 @@ impl Ex {
         }
         let number = match &self.integer {
             Some(Integer::Optional(code)) => Self::integer(Integer::Optional(code.clone())),
-            _ => Self::number(self.to_number()).simple(),
+            _ => Self {
+                word: self.word.clone(),
+                ..Self::number(self.to_number()).simple()
+            },
         };
         if self.is_pure { number.pure() } else { number }
     }
@@ -531,12 +539,14 @@ impl Ex {
         if are_bigints && index.ty != Type::Number {
             return value.known(ty);
         }
-        if !are_bigints && (index.ty, ty.defined()) != (Type::Number, Type::Number) {
+        let is_index =
+            index.ty == Type::Number || items.is_some() && index.ty == Type::OptionalNumber;
+        if !are_bigints && (!is_index || ty.defined() != Type::Number) {
             return value.known(ty);
         }
         let elements = items.map(|it| it.elements);
         let element = if let Some(element) = elements.and_then(Elements::representation) {
-            let (holder, index) = (holder_of(&object.by_ref()), index.index());
+            let (holder, index) = (holder_of(&object.by_ref()), index.any_index());
             let code = match items.and_then(|it| it.view.as_ref()) {
                 Some(view) => format!("{view}.get({holder}, {index})?"),
                 None => format!("js::get_typed_element::<{element}>({holder}, {index})?"),
@@ -546,7 +556,14 @@ impl Ex {
             } else if elements.and_then(Elements::small_range).is_some() {
                 Self::optional_integer(code)
             } else {
-                Self::optional(Type::OptionalNumber, code)
+                let word = || match items.and_then(|it| it.view.as_ref()) {
+                    Some(view) => format!("{view}.word({holder}, {index})?"),
+                    None => format!("js::get_typed_word::<{element}>({holder}, {index})?"),
+                };
+                Self {
+                    word: matches!(element, "i32" | "u32").then(word),
+                    ..Self::optional(Type::OptionalNumber, code)
+                }
             }
         } else if is_quiet && object.stored_path().is_some() {
             // The object stays where it is.
@@ -556,7 +573,7 @@ impl Ex {
             let code = format!(
                 "js::get_number_element({}, {})?",
                 object.by_ref(),
-                index.code
+                index.to_number()
             );
             Self::optional(Type::OptionalNumber, code)
         };
@@ -765,6 +782,10 @@ impl Ex {
                 _ => format!("{}.known_text().clone()", self.operand()),
             },
             (Type::Instance(ty), _) => self.as_instance(ty),
+            // One of them has no instances.
+            (Type::Mixed(to), Type::Mixed(from)) if to != from => {
+                format!("{}.recast()", self.as_mixed())
+            }
             (Type::Mixed(_), _) => self.as_mixed(),
             (Type::BuiltIn(from), Type::BuiltIn(to)) if from == to => match self.kind {
                 Kind::Owned => self.code.clone(),
@@ -803,6 +824,7 @@ impl Ex {
             (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                 self.string_owned()
             }
+            (Type::String, Type::Mixed(_)) => format!("{}.known_text().clone()", self.operand()),
             (Type::String, _) => format!("js::into_string({})", self.owned()),
             (Type::OptionalString, Type::Mixed(_)) => {
                 format!("{}.declared_text()?", self.operand())
@@ -906,6 +928,8 @@ struct Body {
     is_started: bool,
     /// Whether it returns what a call gives that its own caller can [await](awaits::async_kinds).
     passes_on: bool,
+    /// The kind that it is of, if all of those return promises and it isn't async.
+    settles: Option<crate::structs::StructId>,
     /// What the caller does with it.
     results: crate::structs::Results,
     /// Whether it returns a promise as a `js::Task`.
@@ -942,6 +966,7 @@ impl Body {
         is_passed: false,
         is_started: false,
         passes_on: false,
+        settles: None,
         results: crate::structs::Results::Value,
         gives_task: false,
         is_joined: false,
@@ -1287,7 +1312,10 @@ pub fn program(
     }
     if let Some(module) = graph.0.first() {
         for it in module.analysis.structs.all.iter() {
-            let items = &mut own_names[it.module].0;
+            // What the runtime declares needs no names here.
+            let mut none = crate::names::Names::default();
+            let items = own_names.get_mut(it.module);
+            let items = items.map_or(&mut none, |(items, _)| items);
             let mut found = structs::StructNames::new(it, items);
             if it.is_family() {
                 for class in &it.classes {
@@ -1630,6 +1658,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 boxed: None,
                 text: None,
                 integer: None,
+                word: None,
                 parts: None,
                 written: None,
                 cut: None,

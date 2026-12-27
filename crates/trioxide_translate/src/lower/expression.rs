@@ -226,8 +226,15 @@ impl<'a> Lowerer<'_, 'a> {
                     }
                     _ => None,
                 };
-                let consequent = consequent.represented_as(ty);
+                let mut consequent = consequent.represented_as(ty);
                 let alternate = alternate.represented_as(ty);
+                // Nothing else says of what a union is that has no instances.
+                if let Type::Mixed(id) = ty
+                    && self.structure(id).0.is_primitives()
+                    && let Some(value) = consequent.strip_prefix("js::Mixed::")
+                {
+                    consequent = format!("js::Mixed::<js::Primitives>::{value}");
+                }
                 Ex {
                     ty,
                     parts,
@@ -1974,6 +1981,13 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.list_literal(it) {
             return list;
         }
+        if let Some(list) = self.copied_list(it) {
+            let value = self.expression(list);
+            if value.ty != Type::Any {
+                return value;
+            }
+            return Ex::value(format!("js::declared_list({})?", value.owned()));
+        }
         if let Some(values) = self.constants(it) {
             return Ex::value(format!(
                 "js::Value::Object(js::create_array_from_list({values}))"
@@ -2894,6 +2908,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_pure: true,
             boxed: None,
             integer: None,
+            word: None,
             tag: None,
             path: None,
             is_spread: false,

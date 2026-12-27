@@ -14,7 +14,7 @@ fn shown(value: &Value, most: usize, kept: usize) -> String {
 }
 
 /// `ERR_INVALID_RETURN_VALUE`, for what a function of the program returned.
-#[cfg(any(feature = "assert", feature = "fs"))]
+#[cfg(any(feature = "assert", feature = "duplexify", feature = "fs"))]
 #[cold]
 pub(crate) fn invalid_return(expected: &str, name: &str, value: &Value) -> Completion<Throw> {
     let received = describe_received(value)?;
@@ -260,6 +260,13 @@ pub(crate) fn abort_error(cause: Option<&Value>) -> Completion {
     }
     let class = js::get_v_at(&exports_object()?.into(), js::site!("AbortError"))?;
     js::evaluate_new(&class, &given, "AbortError")
+}
+
+/// A new `AbortError` with a message.
+#[cfg(feature = "readline")]
+pub(crate) fn abort_error_saying(message: &str) -> Completion {
+    let class = js::get_v_at(&exports_object()?.into(), js::site!("AbortError"))?;
+    js::evaluate_new(&class, &[message.into()], "AbortError")
 }
 
 /// `codedError(Base, code, message)`: a new error of the class with a code, which its stack shows

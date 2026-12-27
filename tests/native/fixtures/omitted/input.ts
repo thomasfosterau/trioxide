@@ -12,6 +12,12 @@ function dropped(from: Record<string, number>, name: string) {
   return others;
 }
 
+function made(from: Record<string, number>, id: number, on: { id: number }) {
+  const { [String(id)]: _, ...others } = from;
+  const { [`${on.id}`]: value, [`x-${id}`]: _x, ...rest } = others;
+  return [others, value, rest];
+}
+
 type Kind = "a" | "b";
 type Nothing = void;
 
@@ -52,5 +58,6 @@ export function main() {
     get: (target, name) => (log.push(String(name)), Reflect.get(target, name)),
   });
   console.log(without(seen, "c"), log.join());
+  console.log(made({ 1: 1, 2: 2, "x-1": 3, y: 4 }, 1, { id: 2 }), made({ y: 5 }, 1, { id: 2 }));
   console.log(maybe("a"), maybe("b"), nothing("a"), nothing("b"), every("a"), every("b"));
 }

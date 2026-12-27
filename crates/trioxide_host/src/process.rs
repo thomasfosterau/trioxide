@@ -1,207 +1,324 @@
-//! `native:process`: signals, and what else `node:process` asks the system.
+//! `node:process`: what programs can ask of their process besides what the runtime's own object
+//! has from the start.
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
+#[cfg(feature = "env_file")]
+pub mod env_file;
+mod events;
+#[cfg(feature = "finalization")]
+pub mod finalization;
+#[cfg(feature = "process_input")]
+pub mod input;
+#[cfg(not(feature = "process_system"))]
+mod no_system;
+#[cfg(feature = "process_output")]
+pub mod output;
+#[cfg(feature = "process_system")]
+pub mod system;
+
+use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Object, Value};
+
+#[cfg(not(feature = "process_system"))]
+use self::no_system as system;
+use crate::{
+    access::{call, get, put},
+    common::{get, is_function, object, process},
+    errors::{check_boolean, check_string, invalid_type},
+    events as emitters, optional, warning,
 };
 
-use tokio::task::AbortHandle;
-use trioxide_ecma::{self as js, Call, Completion, Value};
+/// The version of Node that the modules follow.
+const NODE: &str = "22.24.0";
 
-use crate::reactor::reactor;
+/// The signals that have the same number on every system that has them, and the others.
+const SIGNALS: [(&str, i32); 14] = {
+    let is_linux = cfg!(any(target_os = "linux", target_family = "wasm"));
+    [
+        ("SIGHUP", 1),
+        ("SIGINT", 2),
+        ("SIGQUIT", 3),
+        ("SIGABRT", 6),
+        ("SIGKILL", 9),
+        ("SIGPIPE", 13),
+        ("SIGALRM", 14),
+        ("SIGTERM", 15),
+        ("SIGUSR1", if is_linux { 10 } else { 30 }),
+        ("SIGUSR2", if is_linux { 12 } else { 31 }),
+        ("SIGCHLD", if is_linux { 17 } else { 20 }),
+        ("SIGCONT", if is_linux { 18 } else { 19 }),
+        ("SIGSTOP", if is_linux { 19 } else { 17 }),
+        ("SIGWINCH", 28),
+    ]
+};
 
-/// The signals that are watched, by name: whether something still listens, and the task.
-type Watched = HashMap<String, (std::rc::Rc<Cell<bool>>, AbortHandle)>;
-
-thread_local!(static WATCHED: RefCell<Watched> = RefCell::default());
-
-/// `watch(signal, received)`: calls `received` whenever the process gets the signal. Returns
-/// whether that signal can be watched.
-#[cfg(unix)]
-pub fn watch(call: &Call<'_>) -> Completion {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    let name = crate::text(call, 0)?.to_string();
-    let kind = match &*name {
-        "SIGALRM" => SignalKind::alarm(),
-        "SIGCHLD" => SignalKind::child(),
-        "SIGHUP" => SignalKind::hangup(),
-        "SIGINT" => SignalKind::interrupt(),
-        "SIGIO" => SignalKind::io(),
-        "SIGPIPE" => SignalKind::pipe(),
-        "SIGQUIT" => SignalKind::quit(),
-        "SIGTERM" => SignalKind::terminate(),
-        "SIGUSR1" => SignalKind::user_defined1(),
-        "SIGUSR2" => SignalKind::user_defined2(),
-        "SIGWINCH" => SignalKind::window_change(),
-        _ => return Ok(false.into()),
-    };
-    if let Some((is_heard, _)) = WATCHED.with_borrow(|watched| watched.get(&name).cloned()) {
-        is_heard.set(true);
-        return Ok(true.into());
-    }
-    let received = call.argument(1);
-    let reactor = reactor();
-    let _guard = reactor.runtime.enter();
-    let Ok(mut signals) = signal(kind) else {
-        return Ok(false.into());
-    };
-    let is_heard = std::rc::Rc::new(Cell::new(true));
-    let own = is_heard.clone();
-    let task = reactor.tasks.spawn_local(async move {
-        while signals.recv().await.is_some() {
-            if !own.get() {
-                // The system's own reaction, which can't be restored.
-                js::flush_output();
-                std::process::exit(128 + kind.as_raw_value());
-            }
-            if [
-                SignalKind::interrupt(),
-                SignalKind::quit(),
-                SignalKind::terminate(),
-            ]
-            .contains(&kind)
-            {
-                js::end_replicas();
-            }
-            self::reactor().emit(&received, Vec::new);
-        }
-    });
-    WATCHED.with_borrow_mut(|watched| watched.insert(name, (is_heard, task.abort_handle())));
-    Ok(true.into())
+fn number_of(signal: &str) -> Option<i32> {
+    let found = SIGNALS.iter().find(|(name, _)| *name == signal);
+    found.map(|(_, number)| *number)
 }
 
-/// `watch(signal, received)`: calls `received` whenever the process gets the signal, which is
-/// only Ctrl+C here. Returns whether that signal can be watched.
-#[cfg(not(unix))]
-pub fn watch(call: &Call<'_>) -> Completion {
-    let name = crate::text(call, 0)?.to_string();
-    if name != "SIGINT" {
-        return Ok(false.into());
-    }
-    if let Some((is_heard, _)) = WATCHED.with_borrow(|watched| watched.get(&name).cloned()) {
-        is_heard.set(true);
-        return Ok(true.into());
-    }
-    let received = call.argument(1);
-    let is_heard = std::rc::Rc::new(Cell::new(true));
-    let own = is_heard.clone();
-    let task = reactor().tasks.spawn_local(async move {
-        while tokio::signal::ctrl_c().await.is_ok() {
-            if !own.get() {
-                js::flush_output();
-                std::process::exit(130);
-            }
-            js::end_replicas();
-            self::reactor().emit(&received, Vec::new);
-        }
-    });
-    WATCHED.with_borrow_mut(|watched| watched.insert(name, (is_heard, task.abort_handle())));
-    Ok(true.into())
+fn error(code: &str, message: &str) -> js::Throw {
+    js::coded_error(ErrorKind::Error, code, message)
 }
 
-/// `unwatch(signal)`: leaves the signal to the system again.
-pub fn unwatch(call: &Call<'_>) -> Completion {
-    let name = crate::text(call, 0)?.to_string();
-    WATCHED.with_borrow(|watched| {
-        if let Some((is_heard, _)) = watched.get(&name) {
-            is_heard.set(false);
-        }
-    });
+/// `chdir(directory)`.
+fn change_directory(call: &Call<'_>) -> Completion {
+    let directory = check_string(call.borrowed(0), "directory")?.to_string();
+    if system::change_directory(&directory) {
+        return Ok(Value::Undefined);
+    }
+    let from = js::to_string(&call!(&process()?, "cwd"))?;
+    let message = format!("ENOENT: no such file or directory, chdir {from} -> '{directory}'");
+    Err(error("ENOENT", &message))
+}
+
+/// `kill(pid, signal)`.
+fn kill(call: &Call<'_>) -> Completion {
+    let (pid, signal) = (call.borrowed(0), call.borrowed(1));
+    // As Node has it, so that '12' is a number, too.
+    let number = js::to_int32(pid)?;
+    if !js::is_loosely_equal(pid, f64::from(number))? {
+        return Err(invalid_type("pid", "of type number", pid));
+    }
+    let given = js::to_int32(signal)?;
+    let own = if js::is_strictly_equal(signal, f64::from(given)) {
+        Some(given)
+    } else if js::to_boolean(signal) {
+        number_of(&js::to_string(signal)?.to_string())
+    } else {
+        Some(15)
+    };
+    let Some(own) = own else {
+        let message = format!("Unknown signal: {}", js::to_string(signal)?);
+        let kind = ErrorKind::Type;
+        return Err(js::coded_error(kind, "ERR_UNKNOWN_SIGNAL", &message));
+    };
+    let code = match system::kill(number, own) {
+        0 => return Ok(true.into()),
+        failed @ 1 => ("EPERM", failed),
+        failed @ 3 => ("ESRCH", failed),
+        failed => ("EINVAL", failed),
+    };
+    let error = js::error_object(ErrorKind::Error, &format!("kill {}", code.0));
+    error.define_value("errno", -code.1, Attributes::ALL);
+    error.define_value("code", code.0, Attributes::ALL);
+    error.define_value("syscall", "kill", Attributes::ALL);
+    Err(js::Throw::new(error.into()))
+}
+
+/// Calls a method of what has one, by its own name or that of the symbol that Node has for it.
+fn call_if_there(it: &Value, name: &str) -> Completion {
+    if it.is_nullish() {
+        return Ok(Value::Undefined);
+    }
+    let symbol = js::shared_symbol(&format!("nodejs.{name}"));
+    let mut own = js::get_v(it, &symbol.into())?;
+    if !js::to_boolean(&own) {
+        own = get(it, name)?;
+    }
+    if is_function(&own) {
+        js::call(&own, it, &[])?;
+    }
     Ok(Value::Undefined)
 }
 
-/// `kill(process, signal)`: sends the signal of that number, or with 0 only looks whether the
-/// process is there. Returns 0 or the number of the error.
-#[cfg(unix)]
-pub fn kill(call: &Call<'_>) -> Completion {
-    use rustix::process::{Pid, Signal, kill_process, test_kill_process};
-
-    let process = js::to_int32(&call.argument(0))?;
-    let signal = js::to_int32(&call.argument(1))?;
-    let Some(process) = Pid::from_raw(process) else {
-        return Ok(rustix::io::Errno::SRCH.raw_os_error().into());
+/// `assert(condition, message)`.
+fn assert(call: &Call<'_>) -> Completion {
+    if js::to_boolean(call.borrowed(0)) {
+        return Ok(Value::Undefined);
+    }
+    let message = match call.argument(1) {
+        message if js::to_boolean(&message) => js::to_string(&message)?.to_string(),
+        _ => "assertion error".to_owned(),
     };
-    let result = match Signal::from_named_raw(signal) {
-        Some(signal) => kill_process(process, signal),
-        None if signal == 0 => test_kill_process(process),
-        None => Err(rustix::io::Errno::INVAL),
-    };
-    Ok(result
-        .map_or_else(rustix::io::Errno::raw_os_error, |()| 0)
-        .into())
+    Err(error("ERR_ASSERTION", &message))
 }
 
-/// `kill(process, signal)`, which nothing here does.
-#[cfg(not(unix))]
-pub fn kill(_: &Call<'_>) -> Completion {
-    Ok(22.into())
+/// `getBuiltinModule(id)`.
+fn built_in_module(call: &Call<'_>) -> Completion {
+    let id = check_string(call.borrowed(0), "id")?.to_string();
+    let id = id.strip_prefix("node:").unwrap_or(&id);
+    Ok(call!(&optional::built_in_modules()?, "get", id))
 }
 
-/// `listen(emit)`: `emit(name, arguments)` is called with the events of `process` that the
-/// runtime causes, and says whether something listened.
-pub fn listen(call: &Call<'_>) -> Completion {
-    js::set_process_events(call.argument(0));
+/// `emitWarning` of the module, which others may replace.
+fn emit_warning() -> Completion {
+    Ok(get!(&warning::exports_object().into(), "emitWarning"))
+}
+
+fn frozen<const N: usize>(properties: [(&str, Value); N]) -> Completion<Object> {
+    let own = Object::new();
+    for (name, value) in properties {
+        own.define_value(name, value, Attributes::ENUMERABLE);
+    }
+    own.prevent_extensions()?;
+    Ok(own)
+}
+
+fn features() -> Object {
+    let own = Object::new();
+    for (name, is_there) in [
+        ("inspector", false),
+        ("debug", false),
+        ("uv", false),
+        ("ipv6", true),
+        ("tls_alpn", true),
+        ("tls_sni", true),
+        ("tls_ocsp", true),
+        ("tls", true),
+        ("openssl_is_boringssl", false),
+        ("cached_builtins", true),
+        ("require_module", true),
+        ("typescript", false),
+    ] {
+        own.define_value(name, is_there, Attributes::ALL);
+    }
+    own
+}
+
+/// What `Object.assign` would put there: the properties that the module adds.
+fn add_members(own: &Value) -> Completion<()> {
+    let first = js::get_element_at(&get!(own, "argv"), 0)?;
+    put!(own, "arch", system::architecture());
+    put!(own, "argv0", first.clone());
+    put!(own, "debugPort", 9229);
+    put!(own, "domain", Value::Null);
+    let config = [
+        ("target_defaults", frozen([])?.into()),
+        ("variables", frozen([])?.into()),
+    ];
+    put!(own, "config", frozen(config)?);
+    put!(own, "execArgv", js::create_array_from_list([]));
+    put!(own, "execPath", system::executable());
+    put!(own, "features", features());
+    put!(own, "ppid", system::parent());
+    put!(own, "release", object([("name", "node".into())]));
+    put!(own, "title", first);
+    put!(own, "version", format!("v{NODE}"));
+    let functions: [(&str, u32, js::Code); 3] = [
+        ("chdir", 1, change_directory),
+        ("kill", 2, kill),
+        ("abort", 0, |_| system::abort()),
+    ];
+    for (name, length, code) in functions {
+        js::put_value(own, &name.into(), js::native_method(name, length, code))?;
+    }
+    put!(own, "emitWarning", emit_warning()?);
+    let flags = js::evaluate_new(&js::host_global_at(js::site!("Set"))?, &[], "Set")?;
+    if let Value::Object(flags) = &flags {
+        // Which flags `NODE_OPTIONS` may have: none, as nothing reads it.
+        flags.prevent_extensions()?;
+    }
+    put!(own, "allowedNodeEnvironmentFlags", flags);
+    let functions: [(&str, u32, js::Code); 8] = [
+        ("assert", 2, assert),
+        ("getBuiltinModule", 1, built_in_module),
+        (
+            "hasUncaughtExceptionCaptureCallback",
+            0,
+            events::has_capture,
+        ),
+        (
+            "setUncaughtExceptionCaptureCallback",
+            1,
+            events::set_capture,
+        ),
+        ("openStdin", 0, |_| {
+            let input = get!(&process()?, "stdin");
+            call!(&input, "resume");
+            Ok(input)
+        }),
+        ("ref", 1, |call| call_if_there(call.borrowed(0), "ref")),
+        ("unref", 1, |call| call_if_there(call.borrowed(0), "unref")),
+        ("setSourceMapsEnabled", 1, |call| {
+            check_boolean(call.borrowed(0), "enabled")?;
+            Ok(Value::Undefined)
+        }),
+    ];
+    for (name, length, code) in functions {
+        js::put_value(own, &name.into(), js::native_method(name, length, code))?;
+    }
+    put!(own, "sourceMapsEnabled", false);
+    Ok(())
+}
+
+/// The streams, which are made when the program first asks for them. What isn't there as a stream
+/// can only be written to.
+const STREAMS: [(&str, &str, js::Code, js::Code); 3] = [
+    (
+        "stdin",
+        "process/input",
+        |_| stream(0),
+        |call| replace_stream(0, call),
+    ),
+    (
+        "stdout",
+        "process/output",
+        |_| stream(1),
+        |call| replace_stream(1, call),
+    ),
+    (
+        "stderr",
+        "process/output",
+        |_| stream(2),
+        |call| replace_stream(2, call),
+    ),
+];
+
+fn stream(index: usize) -> Completion {
+    let (name, part, ..) = STREAMS[index];
+    js::call(
+        &optional::part(&part.into()),
+        &Value::Undefined,
+        &[name.into()],
+    )
+}
+
+fn replace_stream(index: usize, call: &Call<'_>) -> Completion {
+    if let Value::Object(own) = &process()? {
+        own.define_value(STREAMS[index].0, call.argument(0), Attributes::ALL);
+    }
     Ok(Value::Undefined)
 }
 
-/// `architecture()`: what Node calls the processor.
-pub fn architecture(_: &Call<'_>) -> Completion {
-    Ok(match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        "x86" => "ia32",
-        "powerpc64" => "ppc64",
-        "loongarch64" => "loong64",
-        arch => arch,
+fn start() -> Completion<Object> {
+    let own = process()?;
+    let Value::Object(object) = &own else {
+        return Err(js::type_error("There is no process"));
+    };
+    let class = emitters::class()?;
+    let emitter = get!(&(&class).into(), "prototype");
+    let (_, prototype) = js::native_class("process", 0, None, |_| Ok(Value::Undefined))?;
+    prototype.set_prototype_of(emitter.as_object().cloned())?;
+    object.set_prototype_of(Some(prototype))?;
+    emitters::start(&own, &Value::Undefined)?;
+    add_members(&own)?;
+    let versions = frozen([("node", NODE.into())])?;
+    object.define_value("versions", versions, Attributes::ENUMERABLE);
+    for (name, part, get, set) in STREAMS {
+        if !optional::part(&part.into()).is_undefined() {
+            object.define_accessor(name, get, Some(set), Attributes::ALL);
+        }
     }
-    .into())
-}
-
-/// `executable()`: the path of the program.
-pub fn executable(_: &Call<'_>) -> Completion {
-    let path = std::env::current_exe().unwrap_or_default();
-    Ok(path.to_string_lossy().into_owned().into())
-}
-
-/// `change_directory(path)`: whether it could.
-pub fn change_directory(call: &Call<'_>) -> Completion {
-    let path = crate::text(call, 0)?.to_string();
-    Ok(std::env::set_current_dir(path).is_ok().into())
-}
-
-/// `parent()`: the number of the process that started this one.
-pub fn parent(_: &Call<'_>) -> Completion {
-    #[cfg(unix)]
-    let parent = std::os::unix::process::parent_id();
-    #[cfg(not(unix))]
-    let parent = 0;
-    Ok(parent.into())
-}
-
-/// `abort()`: ends the process as a crash.
-pub fn abort(_: &Call<'_>) -> Completion {
-    js::flush_output();
-    std::process::abort()
-}
-
-/// `mask(mode)`: sets the permissions that new files don't get, or leaves them if there is no
-/// mode, and returns what they were.
-pub fn mask(call: &Call<'_>) -> Completion {
-    #[cfg(unix)]
-    {
-        use rustix::{fs::Mode, process::umask};
-
-        let own = match call.argument(0) {
-            Value::Undefined => {
-                let old = umask(Mode::empty());
-                umask(old);
-                old
-            }
-            mode => umask(Mode::from_bits_truncate(js::to_uint32(&mode)?)),
-        };
-        Ok(f64::from(own.bits()).into())
+    events::define_exit_code(object, get!(&own, "exitCode"));
+    let channel = optional::part(&js::text!("process/channel"));
+    if !channel.is_undefined() {
+        js::call(&channel, &Value::Undefined, &[])?;
     }
-    #[cfg(not(unix))]
-    Ok(js::to_uint32(&call.argument(0))?.into())
+    for part in [
+        "process/usage",
+        "process/credentials",
+        "process/environment",
+        "process/finalization",
+    ] {
+        let part = optional::part(&part.into());
+        if !part.is_undefined() {
+            js::call(&part, &Value::Undefined, std::slice::from_ref(&own))?;
+        }
+    }
+    events::listen(&own)?;
+    Ok(object.clone())
+}
+
+/// `node:process`.
+pub fn exports(_: &Call<'_>) -> Completion {
+    Ok(crate::exports!(start()?).into())
 }

@@ -14,8 +14,9 @@ fn main() -> ::std::process::ExitCode {
         Ok(js::Value::Undefined)
     })
 }
-static TAGS: [js::StaticText; 8] = [
+static TAGS: [js::StaticText; 9] = [
     js::StaticText::new("This value isn't one of its type"),
+    js::StaticText::new("a"),
     js::StaticText::new("add"),
     js::StaticText::new("east"),
     js::StaticText::new("lit"),
@@ -147,6 +148,19 @@ impl js::ToJsonStruct for Object {
         Ok(())
     }
 }
+struct Object_2 {
+    label: js::Mixed<js::Primitives>,
+    score: js::Mixed<js::Primitives>,
+}
+fn object_new_2(
+    argument_0: js::Mixed<js::Primitives>,
+    argument_1: js::Mixed<js::Primitives>,
+) -> js::Instance<Object_2> {
+    js::Instance::new(Object_2 {
+        label: argument_0,
+        score: argument_1,
+    })
+}
 struct List {
     elements: js::Elements<js::Tag>,
 }
@@ -174,6 +188,37 @@ impl js::Collection for Record {
     fn table(&self) -> &js::Table<js::Tag, js::OptionalNumber> {
         &self.table
     }
+    #[inline]
+    fn place(name: js::Tag) -> usize {
+        const NAME_0: u32 = js::Tag::of(&crate::TAGS, "north").number();
+        const NAME_1: u32 = js::Tag::of(&crate::TAGS, "east").number();
+        const NAME_2: u32 = js::Tag::of(&crate::TAGS, "south").number();
+        const NAME_3: u32 = js::Tag::of(&crate::TAGS, "west").number();
+        match name.number() {
+            NAME_0 => 0,
+            NAME_1 => 1,
+            NAME_2 => 2,
+            NAME_3 => 3,
+            _ => usize::MAX,
+        }
+    }
+}
+struct List_2 {
+    elements: js::Elements<js::Nullable<Object_2>>,
+}
+impl js::List for List_2 {
+    type Element = js::Nullable<Object_2>;
+    fn holding(elements: js::Elements<js::Nullable<Object_2>>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Object_2>> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::Nullable<Object_2>; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn evaluate_direct(it: &js::Nullable<Object>) -> js::Completion<js::OptionalNumber> {
     let _depth = js::Depth::enter()?;
@@ -216,6 +261,37 @@ fn turned_direct(from: js::Tag, is_left: bool) -> js::Completion<js::Tag> {
             .with(|it| it.lasting("DIRECTIONS"))?
             .at(js::number_remainder(index, 4.0)),
     );
+}
+fn scored_direct(
+    entries: &js::Instance<List_2>,
+) -> js::Completion<js::Mixed<js::Primitives>> {
+    let _depth = js::Depth::enter()?;
+    let mut best: js::Mixed<js::Primitives> = js::Mixed::Null;
+    {
+        let list = entries;
+        let mut iterator = list.lend();
+        while let Some(value) = iterator.next() {
+            let for_ = value;
+            let source = for_.clone();
+            if source.is_nullish() {
+                js::require_object_coercible(&source.nullish(), ".for", "label")?;
+            }
+            let source = source.known();
+            let label = (&source.label);
+            let score = (&source.score);
+            {
+                if ((!label.is_null()) && (!score.is_null()))
+                    && ((best.is_null()) || (score.known_number() > best.known_number()))
+                {
+                    best = js::Mixed::from(
+                        ((js::known_integer(score.known_number())
+                            + i64::from(label.known_text().length())) as f64),
+                    );
+                }
+            }
+        }
+    }
+    return Ok(best.clone());
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -297,5 +373,27 @@ pub fn evaluate() -> js::Completion<()> {
         ],
         &"console.log",
     )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::number({
+                    let left: js::Mixed<js::Primitives> = self::scored_direct(
+                        &self::list_new_2([
+                            js::Nullable::of(
+                                self::object_new_2(
+                                    js::Mixed::Text(js::text!("a")),
+                                    js::Mixed::from(2.0),
+                                ),
+                            ),
+                            js::Nullable::of(
+                                self::object_new_2(js::Mixed::Null, js::Mixed::Null),
+                            ),
+                        ]),
+                    )?;
+                    if left.is_nullish() { -1.0 } else { left.known_number() }
+                }),
+            ],
+            "console.log",
+        )?;
     Ok(())
 }

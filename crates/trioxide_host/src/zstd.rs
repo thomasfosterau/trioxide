@@ -1,4 +1,4 @@
-//! `native:zstd`: Zstandard, for `node:zlib`.
+//! The part of `node:zlib` with Zstandard.
 
 use std::collections::VecDeque;
 
@@ -12,25 +12,91 @@ use structured_zstd::{
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
-use crate::codec::{Codec, Problem, Progress, handle, handle_here};
+use crate::{
+    codec::{AnyCodec, Codec, Problem, Progress},
+    compression::{Flushes, Format, Made, provide_formats, read_parameters},
+};
 
 const END: u8 = 2;
+const WINDOW_LOG_MAX: u32 = 100;
 
 /// How much is compressed before the output is looked at.
 const STEP: usize = 1 << 17;
 
+const FLUSHES: Flushes = Flushes {
+    most: END,
+    usual: 0,
+    finish: END,
+    full: 1,
+};
+
 /// The options, as pairs of a parameter's number and its value.
-fn parameters(call: &Call<'_>) -> Completion<Vec<(u32, i32)>> {
-    let numbers = js::create_list_from_array_like(&call.argument(0))?;
-    let mut parameters = Vec::new();
-    for [number, value] in numbers.as_chunks().0 {
-        parameters.push((js::to_uint32(number)?, js::to_int32(value)?));
-    }
-    Ok(parameters)
+type Parameters = Vec<(u32, i32)>;
+
+fn parameters(options: &Value, most: u32) -> Completion<Parameters> {
+    read_parameters(options, most, "ERR_ZSTD_INVALID_PARAM", "zstd")
 }
 
-fn dictionary(call: &Call<'_>, index: usize) -> Vec<u8> {
-    js::with_bytes(&call.argument(index), <[u8]>::to_vec).unwrap_or_default()
+fn dictionary(options: &Value) -> Completion<Vec<u8>> {
+    if options.is_nullish() {
+        return Ok(Vec::new());
+    }
+    let dictionary = js::get_v_at(options, js::site!("dictionary"))?;
+    Ok(js::with_bytes(&dictionary, <[u8]>::to_vec).unwrap_or_default())
+}
+
+/// How much data there is, if the program knows it.
+fn size(options: &Value) -> Completion<Option<u64>> {
+    if options.is_nullish() {
+        return Ok(None);
+    }
+    let size = js::get_v_at(options, js::site!("pledgedSrcSize"))?;
+    if size.is_nullish() {
+        return Ok(None);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "it stays in range"
+    )]
+    Ok(Some(js::to_number(&size)? as u64))
+}
+
+struct Compression;
+
+impl Format for Compression {
+    const NAME: &'static str = "ZstdCompress";
+    const INDEX: usize = 9;
+    const FLUSHES: Flushes = FLUSHES;
+    const IS_CLASS: bool = true;
+
+    fn create(options: &Value) -> Completion<Made> {
+        let parameters = parameters(options, 402)?;
+        Made::new(compressor(parameters, dictionary(options)?, size(options)?))
+    }
+}
+
+struct Decompression;
+
+impl Format for Decompression {
+    const NAME: &'static str = "ZstdDecompress";
+    const INDEX: usize = 10;
+    const FLUSHES: Flushes = FLUSHES;
+    const IS_CLASS: bool = true;
+
+    fn create(options: &Value) -> Completion<Made> {
+        let parameters = parameters(options, WINDOW_LOG_MAX)?;
+        Made::new(decompressor(parameters, &dictionary(options)?))
+    }
+}
+
+/// Adds the part.
+pub fn exports(_: &Call<'_>) -> Completion {
+    provide_formats::<Compression, Decompression>(
+        "zstd",
+        ["zstdCompress", "zstdCompressSync"],
+        ["zstdDecompress", "zstdDecompressSync"],
+    )
 }
 
 struct Compressor {
@@ -44,25 +110,22 @@ struct Compressor {
     has_ended: bool,
 }
 
-/// `compressor(parameters, dictionary, size)`, whose size is that of all the data if it's known.
-pub fn compressor(call: &Call<'_>) -> Completion {
-    let size = match call.argument(2) {
-        Value::Undefined => None,
-        _ => Some(crate::size(call, 2, 0)? as u64),
-    };
+fn compressor(
+    parameters: Parameters,
+    dictionary: Vec<u8>,
+    size: Option<u64>,
+) -> Result<AnyCodec, Problem> {
     let mut codec = Compressor {
         inner: CompressionContext::new(CompressionLevel::Default),
-        parameters: parameters(call)?,
-        dictionary: dictionary(call, 1),
+        parameters,
+        dictionary,
         size,
         output: VecDeque::new(),
         has_started: false,
         has_ended: false,
     };
-    let result = codec.reset();
-    Ok(handle_here(
-        result.map(|()| Box::new(codec) as Box<dyn Codec>),
-    ))
+    codec.reset()?;
+    Ok(AnyCodec::Here(Box::new(codec)))
 }
 
 fn strategy(number: u32) -> Option<Strategy> {
@@ -204,44 +267,31 @@ struct Decompressor {
     stage: Stage,
 }
 
-/// `decompressor(parameters, dictionary)`.
-pub fn decompressor(call: &Call<'_>) -> Completion {
-    const WINDOW_LOG_MAX: u32 = 100;
+fn decompressor(parameters: Parameters, dictionary: &[u8]) -> Result<AnyCodec, Problem> {
+    let wrong = |message| Problem::new(message, -1, "ERR_ZLIB_INITIALIZATION_FAILED");
     let mut inner = FrameDecoder::new();
     inner.set_content_checksum(ContentChecksum::Verify);
-    for (number, value) in parameters(call)? {
+    for (number, value) in parameters {
         let is_set = value == 0
             || number == WINDOW_LOG_MAX
                 && (10..=31).contains(&value)
                 && inner.set_max_window_size(1 << value).is_ok();
         if !is_set {
-            let code = "ERR_ZLIB_INITIALIZATION_FAILED";
-            return Ok(handle(Err(Problem::new(
-                "Setting parameter failed",
-                -1,
-                code,
-            ))));
+            return Err(wrong("Setting parameter failed"));
         }
     }
-    let bytes = dictionary(call, 1);
-    let dictionary = if bytes.is_empty() {
+    let dictionary = if dictionary.is_empty() {
         None
-    } else if let Ok(dictionary) = DictionaryHandle::from_serialized_or_raw_content(&bytes) {
-        Some(dictionary)
     } else {
-        let code = "ERR_ZLIB_INITIALIZATION_FAILED";
-        return Ok(handle(Err(Problem::new(
-            "Failed to load zstd dictionary",
-            -1,
-            code,
-        ))));
+        let own = DictionaryHandle::from_serialized_or_raw_content(dictionary);
+        Some(own.map_err(|_| wrong("Failed to load zstd dictionary"))?)
     };
-    Ok(handle(Ok(Box::new(Decompressor {
+    Ok(AnyCodec::Anywhere(Box::new(Decompressor {
         inner,
         dictionary,
         input: Vec::new(),
         stage: Stage::Header,
-    }))))
+    })))
 }
 
 fn problem(error: &FrameDecoderError) -> Problem {

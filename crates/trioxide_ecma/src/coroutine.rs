@@ -28,7 +28,7 @@ use crate::{
     realm::{Entered, Intrinsics, intrinsics},
     site,
     site::symbol_site,
-    task::Settles,
+    task::{Settles, Task},
     to_boolean,
     trace::{Reference, Trace, Tracer},
 };
@@ -388,15 +388,21 @@ impl Coroutine {
                 self.turn().await;
                 result
             }
-            Outcome::Suspends { body, .. } => {
-                // Whatever resumes this one runs that one first.
-                let call = |coroutine: &Self| {
-                    coroutine.0.called.set(Some(body));
-                    None
-                };
-                self.await_unless(call).await
+            // Whatever resumes this one runs that one first.
+            Outcome::Suspends { body, .. } => self.await_body(body).await,
+            Outcome::Task(task) => {
+                let awaited = self.task_any(&task);
+                keeping(self, awaited, |links| Variable(&task).report(links)).await
             }
         }
+    }
+
+    /// Runs `body` in place of this one until that has ended.
+    pub(crate) fn await_body(&self, body: Body) -> impl Future<Output = Completion> + Unpin {
+        self.await_unless(|coroutine| {
+            coroutine.0.called.set(Some(body));
+            None
+        })
     }
 
     /// `Yield` in a generator. A `return` completion is what `generator.return()` resumes with.
@@ -1289,6 +1295,21 @@ impl<T, F> Ending<T, F> {
             leave,
         }
     }
+
+    /// One whose caller [sets](Self::set_result) where that is before it starts.
+    pub(crate) fn later(body: F, leave: fn(&Cell<Option<T>>, T) -> Value) -> Self {
+        Self {
+            body,
+            result: None,
+            leave,
+        }
+    }
+
+    /// The result has to be there whenever this is polled.
+    pub(crate) fn set_result(self: Pin<&mut Self>, result: NonNull<Cell<Option<T>>>) {
+        // SAFETY: this doesn't move the body.
+        unsafe { self.get_unchecked_mut() }.result = Some(result);
+    }
 }
 
 impl<'c, T: 'c, F: Future<Output = Completion<T>> + 'c> Apart<'c, T, F> {
@@ -1300,11 +1321,7 @@ impl<'c, T: 'c, F: Future<Output = Completion<T>> + 'c> Apart<'c, T, F> {
     ) -> Self {
         Self {
             caller,
-            body: Some(Box::pin(Ending {
-                body,
-                result: None,
-                leave,
-            })),
+            body: Some(Box::pin(Ending::later(body, leave))),
             result: Cell::new(None),
             returned,
         }
@@ -1325,8 +1342,7 @@ impl<'c, T: 'c, F: Future<Output = Completion<T>> + 'c> Future for Apart<'c, T, 
             let resumed = function_result(this.caller.resumed());
             return Poll::Ready(resumed.map(|value| (this.returned)(&this.result, value)));
         };
-        // SAFETY: this doesn't move the body.
-        unsafe { body.as_mut().get_unchecked_mut() }.result = Some(NonNull::from(&this.result));
+        body.as_mut().set_result(NonNull::from(&this.result));
         let body: Pin<Box<dyn Future<Output = StatementCompletion<Value>> + 'c>> = body;
         // SAFETY: the body borrows from its caller, which stays where it is until the body is
         // dropped: it goes on only when the body has ended, and [`Calls`] and what has them drop
@@ -1368,6 +1384,8 @@ enum Outcome {
     /// The body of an async function, which hasn't started. `own` is its coroutine if that isn't
     /// the caller's.
     Suspends { own: Option<Coroutine>, body: Body },
+    /// The promise that a function returned which isn't async.
+    Task(Task<Value>),
 }
 
 impl Called {
@@ -1405,7 +1423,27 @@ impl Called {
                 let _depth = Depth::enter()?;
                 Ok(start(Suspended::of(own.unwrap_or_default(), body)))
             }
+            Outcome::Task(task) => Ok(task.object_any()),
         }
+    }
+
+    /// What a function returned that isn't async.
+    #[must_use]
+    pub fn task(task: Task<Value>) -> Self {
+        Self(Outcome::Task(task))
+    }
+
+    /// The promise, for a `Promise.all` or something else that awaits it later.
+    pub fn into_task(self) -> Completion<Task<Value>> {
+        Ok(match self.0 {
+            Outcome::Value(value) => Task::given(value),
+            Outcome::Ended(result) => Task::run_any(ready(result)),
+            Outcome::Suspends { own, body } => {
+                let _depth = Depth::enter()?;
+                Task::start_body(own.unwrap_or_default(), |_| body)
+            }
+            Outcome::Task(task) => task,
+        })
     }
 }
 
@@ -1495,7 +1533,7 @@ fn in_realm(
 }
 
 /// A body that goes on in the realm that it starts in.
-fn here(body: Body) -> Body {
+pub(crate) fn here(body: Body) -> Body {
     let realm = intrinsics();
     if realm.is_first() {
         body
@@ -1504,7 +1542,7 @@ fn here(body: Body) -> Body {
     }
 }
 
-type Body = Pin<Box<dyn Future<Output = StatementCompletion<Value>>>>;
+pub(crate) type Body = Pin<Box<dyn Future<Output = StatementCompletion<Value>>>>;
 
 /// Puts a body on the heap.
 fn boxed<F>(body: impl FnOnce() -> F) -> Body
@@ -1644,7 +1682,7 @@ impl Suspended {
         Self::of(channel, body)
     }
 
-    fn of(channel: Coroutine, body: Body) -> Self {
+    pub(crate) fn of(channel: Coroutine, body: Body) -> Self {
         channel.0.body.replace(Some(body));
         Self(channel)
     }

@@ -9,13 +9,16 @@
 //! `this` is the object in calls such as `object.method()`. A kind with a function that uses it is
 //! only one if that is always the same kind of object literal.
 
-use oxc_ast::ast::{Argument, CallExpression, Expression};
+use oxc_ast::{
+    AstKind,
+    ast::{Argument, CallExpression, Expression},
+};
 
 use oxc_ast_visit::Visit as _;
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
 
-use super::{Assigned, Callback, Form, ListMethod, Literals, Results, Slot, Ty, Walker};
+use super::{Assigned, Callback, Form, Kinds, ListMethod, Literals, Results, Slot, Ty, Walker};
 use crate::analysis::{Direct, Type};
 
 /// Which field stands for what the functions return.
@@ -59,6 +62,20 @@ impl Literals<'_> {
             }
         }
     }
+
+    /// Finds out which functions of the module return promises, which can be fewer than before.
+    pub(super) fn set_passing(&mut self, direct: &FxHashMap<NodeId, Direct>) {
+        let module = self.module;
+        self.forwards.retain(|(home, _), _| *home != module);
+        for (function, it) in direct.iter().filter(|(_, it)| it.is_value()) {
+            if let Some(literal) = self.by_node.get(&(module, *function)) {
+                self.plain[*literal] = !it.gives_promise() && it.forwards().is_none();
+            }
+            if let Some(call) = it.forwards() {
+                self.forwards.insert((module, call), *function);
+            }
+        }
+    }
 }
 
 impl<'a> Walker<'_, '_, 'a> {
@@ -75,6 +92,47 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Whether a function of a kind uses `this`.
     pub(super) fn uses_this(&self, kind: usize) -> bool {
         self.uses_this.borrow()[self.kind(kind) - self.context.candidates.len()]
+    }
+
+    /// Whether each function of a kind returns a promise that needs no object, as far as is known.
+    pub(super) fn settles(&self, kind: usize) -> bool {
+        !self.plain.borrow()[self.kind(kind) - self.context.candidates.len()]
+    }
+
+    /// What the functions of a kind return, or what the promises are for.
+    pub(super) fn returned_by(&self, kind: usize) -> Ty {
+        self.slot(Slot::Field(self.kind(kind), RETURNS))
+    }
+
+    /// The same for code that sees the promises.
+    fn seen_from(&mut self, kind: usize) -> Ty {
+        let returned = self.returned_by(kind);
+        if !self.settles(kind) {
+            return returned;
+        }
+        if self.is_checking {
+            self.hand_out(returned);
+        }
+        Ty::OTHER
+    }
+
+    /// Whether what a function returns is a promise that needs no object. All functions of its
+    /// `kind` have to be alike.
+    fn does_settle(&mut self, function: &Direct, kind: usize) -> bool {
+        if let Some(call) = function.forwards()
+            && let AstKind::CallExpression(call) = self.here().nodes.kind(call)
+        {
+            let is_known = match self.called_kind(call) {
+                Some(called) => self.settles(called),
+                None => self.ty(&call.callee) == Ty::default(),
+            };
+            let index = self.kind(kind) - self.context.candidates.len();
+            if !is_known && !std::mem::replace(&mut self.plain.get_mut()[index], true) {
+                self.has_changed = true;
+                self.known.get_mut().clear();
+            }
+        }
+        self.settles(kind)
     }
 
     /// The kind of object literal that a kind of function is always called on.
@@ -107,8 +165,8 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn ty_of_called(&self, it: &CallExpression<'a>) -> Ty {
         match self.called_kind(it) {
             Some(kind) => self.slot(Slot::Field(kind, RETURNS)),
-            None if self.ty(&it.callee) == Ty::default() => Ty::default(),
-            None => Ty::OTHER,
+            // Nothing yet, or only `undefined`, as in an array whose elements come later.
+            None => self.ty_of_unknown(&it.callee),
         }
     }
 
@@ -122,6 +180,10 @@ impl<'a> Walker<'_, '_, 'a> {
             self.callees.insert((self.module, it.callee.node_id()));
         }
         self.note_known_kind(kind);
+        self.note_kind_called(kind);
+        if self.is_checking && self.settles(kind) {
+            self.settling.push(((self.module, it.node_id.get()), kind));
+        }
         self.give_this(&it.callee, kind);
         self.count_arguments(it, kind);
         for (index, argument) in it.arguments.iter().enumerate() {
@@ -191,6 +253,7 @@ impl<'a> Walker<'_, '_, 'a> {
             return;
         };
         self.note_known_kind(kind);
+        self.note_kind_called(kind);
         if self.uses_this(kind) {
             self.join(Slot::Field(self.kind(kind), THIS), Ty::OTHER);
         }
@@ -200,7 +263,7 @@ impl<'a> Walker<'_, '_, 'a> {
                 Some(initial) => self.flow(initial, last),
                 None => self.pass_known(kind, 0, self.slot(Slot::Element(list))),
             }
-            let result = self.slot(Slot::Field(self.kind(kind), RETURNS));
+            let result = self.seen_from(kind);
             self.pass_known(kind, 0, result);
         }
         let given = self.given_by(method, list, Ty::default());
@@ -214,7 +277,7 @@ impl<'a> Walker<'_, '_, 'a> {
         if method != ListMethod::Map {
             return;
         }
-        let value = self.slot(Slot::Field(self.kind(kind), RETURNS));
+        let value = self.seen_from(kind);
         if let Some(mapped) = self.made(call) {
             self.widen(Slot::Element(mapped), value);
             self.element_value(mapped, Assigned::Known(value.item_type()));
@@ -242,9 +305,22 @@ impl<'a> Walker<'_, '_, 'a> {
         self.value(self.kind(kind), field, value);
     }
 
-    /// Goes through a function that is of a kind.
+    fn note_kind_called(&mut self, kind: usize) {
+        self.join(Slot::Called(self.kind(kind)), Ty::UNDEFINED);
+    }
+
+    /// Goes through a function that is of a kind. What one does that nothing calls says nothing
+    /// about the values it uses.
     pub(super) fn walk_function(&mut self, it: &Expression<'a>, kind: usize) {
         let place = (self.module, it.node_id());
+        if self.slot(Slot::Called(self.kind(kind))) == Ty::default() {
+            if self.is_checking {
+                self.evaluated.push(self.kind(kind));
+                self.functions.push(place);
+                self.uncalled.push(place);
+            }
+            return;
+        }
         let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             let variable = (self.module, *parameter);
@@ -267,7 +343,9 @@ impl<'a> Walker<'_, '_, 'a> {
         } else {
             None
         };
-        let is_async = self.direct(place).is_some_and(Direct::is_async);
+        let direct = self.direct(place);
+        let settles = direct.is_some_and(|it| self.does_settle(it, kind));
+        let is_async = !settles && direct.is_some_and(Direct::is_async);
         if is_async {
             // The promise that it returns can be for any value.
             self.join(Slot::Result(place), Ty::OTHER);
@@ -276,13 +354,27 @@ impl<'a> Walker<'_, '_, 'a> {
         if let Some(this) = this {
             self.receiver = this;
         }
-        let result = if is_async {
+        let mut result = if is_async {
             Ty::MADE
         } else {
             self.slot(Slot::Result(place))
         };
+        if settles {
+            if result.others.has(Kinds::UNKNOWN) {
+                // Awaiting it can give something else.
+                result.others = Kinds::ANY;
+            }
+            if self.is_checking && result.class.is_some_and(|it| self.has_then(it)) {
+                self.drop_class(result.class);
+            }
+        }
         self.join(Slot::Field(self.kind(kind), RETURNS), result);
         let kind = self.kind(kind);
+        if settles && !self.fits(result, self.returned_by(kind)) {
+            // It hands out what it returns, as that is any value for its callers.
+            self.join(Slot::Result(place), Ty::OTHER);
+            result = Ty::OTHER;
+        }
         self.check_fits(result, Slot::Field(kind, RETURNS), true);
         let returned = if is_async {
             Assigned::Known(Type::Any)
@@ -304,6 +396,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through what code that doesn't know a kind of function can do with its functions, which
     /// is to call them.
     pub(super) fn expose_function(&mut self, kind: usize) {
+        self.note_kind_called(kind);
         for index in 0..self.parameter_count(kind) {
             let field = parameter_field(index);
             self.join(Slot::Field(kind, field), Ty::OTHER);

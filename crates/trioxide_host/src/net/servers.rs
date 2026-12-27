@@ -387,7 +387,7 @@ fn listen_to_own(server: &Value, options: &Value, backlog: u32) -> Completion<bo
     if is_native_handle(options)? {
         own = Some(options.clone());
     } else if js::ordinary_has_instance(&(&classes()?.server.constructor).into(), options)? {
-        let held = hold_any(options)?;
+        let held = hold(options)?;
         own = (!held.is_undefined()).then_some(held);
     } else if !matches!(&fd, Value::Number(fd) if fd.get() >= 0.0) {
         return Ok(false);
@@ -418,7 +418,7 @@ fn listen_to_own(server: &Value, options: &Value, backlog: u32) -> Completion<bo
     Ok(true)
 }
 
-fn hold_descriptor(fd: &Value, is_packet: bool) -> Completion<Listening> {
+pub(crate) fn hold_descriptor(fd: &Value, is_packet: bool) -> Completion<Listening> {
     let own = if fd.is_undefined() {
         Value::Undefined
     } else {
@@ -431,19 +431,8 @@ fn hold_descriptor(fd: &Value, is_packet: bool) -> Completion<Listening> {
     handles::native_handle(own, is_packet).map(Ok)
 }
 
-/// `_holdDescriptor(fd, isPacket)`: takes a descriptor of the program's. Returns an error if there's
-/// none.
-pub(super) fn hold_descriptor_of(call: &Call<'_>) -> Completion {
-    let own = hold_descriptor(call.borrowed(0), js::to_boolean(call.borrowed(1)))?;
-    Ok(own.unwrap_or_else(|failure| failure))
-}
-
-/// `_hold(it)`: a descriptor of a socket or a server, for another process, or `undefined`.
-pub(super) fn hold(call: &Call<'_>) -> Completion {
-    hold_any(call.borrowed(0))
-}
-
-fn hold_any(it: &Value) -> Completion {
+/// A descriptor of a socket or a server, for another process, or `undefined`.
+pub(crate) fn hold(it: &Value) -> Completion {
     let handle = match state_of!(it) {
         Some(state) => state.handle.get(),
         None => tcp::number(&server_state!(it).handle.get()),
@@ -458,55 +447,44 @@ fn hold_any(it: &Value) -> Completion {
     Ok(Value::Undefined)
 }
 
-/// `_passOn(handle)`: a connection that this process only passes on.
-pub(super) fn pass_on(call: &Call<'_>) -> Completion {
-    let handle = tcp::number(call.borrowed(0));
+/// A connection that this process only passes on.
+#[cfg(feature = "cluster")]
+pub(crate) fn pass_on(stream: &Value) -> Completion {
+    let handle = tcp::number(stream);
     let own = tcp::hold(handle);
     tcp::close_handle(handle, Value::Undefined);
     handles::native_handle(own, false)
 }
 
-/// `_bind(address, port, isOnlyV6, { readableAll, writableAll })`: a socket with an address that
-/// another process is to listen on, or an error.
-pub(super) fn bind(call: &Call<'_>) -> Completion {
-    let (address, port) = (call.borrowed(0), js::to_number(call.borrowed(1))?);
-    let own = if port < 0.0 {
-        let options = call.borrowed(3);
-        let all = if options.is_nullish() {
-            Default::default()
-        } else {
-            [
-                js::get_v_at(options, js::site!("readableAll"))?,
-                js::get_v_at(options, js::site!("writableAll"))?,
-            ]
-        };
-        tcp::hold_path(&js::to_string(address)?.to_string(), mode_of(&all))
-    } else {
-        let is_only_v6 = js::to_boolean(call.borrowed(2));
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "it's a port"
-        )]
-        let port = port as u16;
-        if address.is_nullish() {
-            tcp::hold_bound("::", port, is_only_v6)
-                .or_else(|_| tcp::hold_bound("0.0.0.0", port, false))
-        } else {
-            tcp::hold_bound(&js::to_string(address)?.to_string(), port, is_only_v6)
-        }
+/// Where a server of another process is to listen.
+#[cfg(feature = "cluster")]
+pub(crate) enum At<'t> {
+    /// An address, or none for all, and a port.
+    Port(Option<&'t str>, u16),
+    /// The path of a Unix socket, and whether all can read it and write to it.
+    Path(&'t str, [Value; 2]),
+}
+
+/// A socket with an address that another process is to listen on, or an error.
+#[cfg(feature = "cluster")]
+pub(crate) fn bind(at: At<'_>, is_only_v6: bool) -> Completion<Listening> {
+    let own = match at {
+        At::Path(path, all) => tcp::hold_path(path, mode_of(&all)),
+        At::Port(Some(ip), port) => tcp::hold_bound(ip, port, is_only_v6),
+        At::Port(None, port) => tcp::hold_bound("::", port, is_only_v6)
+            .or_else(|_| tcp::hold_bound("0.0.0.0", port, false)),
     };
     match own {
-        Ok(own) => handles::native_handle(own, false),
-        Err(failure) => Ok(failure),
+        Ok(own) => handles::native_handle(own, false).map(Ok),
+        Err(failure) => Ok(Err(failure)),
     }
 }
 
-/// `_acceptWith(server, accept)`: gives the connections of a server to a function.
-pub(super) fn accept_with(call: &Call<'_>) -> Completion {
-    let state = server_state!(call.borrowed(0));
-    state.link_value(|it| &it.accept, call.argument(1));
-    Ok(Value::Undefined)
+/// Gives the connections of a server to a function.
+#[cfg(feature = "cluster")]
+pub(crate) fn accept_by(server: &Value, accept: Value) -> Completion<()> {
+    server_state!(server).link_value(|it| &it.accept, accept);
+    Ok(())
 }
 
 fn create_socket(call: &Call<'_>) -> Completion {

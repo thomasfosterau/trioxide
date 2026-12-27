@@ -23,6 +23,7 @@ mod array;
 mod bigint;
 mod boxed;
 mod builtins;
+mod called;
 #[cfg(feature = "callers")]
 mod callers;
 mod class;
@@ -110,11 +111,11 @@ pub use self::{
         common::CommonMethod,
         direct::{
             call_has_own_property, count_object_names, has_own_property, is_object_of,
-            object_create, object_entries, object_has_own, object_keys, object_names,
-            object_own_names, object_own_symbols, object_prototype, object_prototype_of,
-            object_tag, object_to_string, object_values,
+            object_create, object_entries, object_from_pairs, object_has_own, object_is,
+            object_keys, object_names, object_own_names, object_own_symbols, object_pairs,
+            object_prototype, object_prototype_of, object_tag, object_to_string, object_values,
         },
-        events,
+        events::{self, abort_signal, is_abort_signal, new_abort_signal},
         global::{decode_uri_component, encode_uri_component, parse_float, parse_int},
         iterator::PairIterators,
         json::constants,
@@ -130,14 +131,17 @@ pub use self::{
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
-            ViewBytes, ViewMethod, from_bytes as create_uint8_array, is_uint8_array, uint8_array,
-            uint8_array_constructor, uint8_view, view_bytes, view_number, viewed_part, with_bytes,
-            with_bytes_mut,
+            ViewBytes, ViewMethod, array_buffer, buffer_length, from_bytes as create_uint8_array,
+            is_uint8_array, transfer_buffer, uint8_array, uint8_array_constructor, uint8_part,
+            uint8_view, view_bytes, view_number, viewed_part, with_bytes, with_bytes_mut,
         },
-        typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
+        typed_element::{
+            Clamped, Holder, TypedView, get_typed_element, get_typed_word, put_typed_element,
+        },
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
         wire::{WireHooks, WireReader, WireSource, WireWriter},
     },
+    called::CalledAs,
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
         default_constructor, default_derived_constructor, define_field_accessor, define_getter,
@@ -218,7 +222,7 @@ pub use self::{
         limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
-    mixed::{Mixed, is_newer_mixed},
+    mixed::{Mixed, Primitives, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,
         has_process_module, import_call, import_deferred_module, import_meta, import_module,
@@ -233,7 +237,10 @@ pub use self::{
     parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     passed::{Callable, Passed, PassedCall, passed},
     path::Path,
-    promise::{promise_resolved_by, promise_with, set_handled},
+    promise::{
+        StepCode, promise_of, promise_resolved_by, promise_with, set_handled, when_done,
+        when_settled,
+    },
     realm::{Realm, define_library_global, hide_globals, host_global},
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
@@ -246,7 +253,7 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    task::{Element, Group, Results, Task, Tasks},
+    task::{Element, Group, Reports, Results, Task, Tasks},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
         concatenation_is, concatenation_length, grow, grow_value, into_string, is_concatenation,

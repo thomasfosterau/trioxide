@@ -21,6 +21,7 @@ use std::{
     collections::hash_map::Entry,
     path::Path,
     rc::Rc,
+    sync::Arc,
 };
 
 use oxc_ast::{
@@ -400,6 +401,15 @@ impl Type {
         }
     }
 
+    /// The type of what isn't among the instances and unions that finding the structs found, so
+    /// that it can be anything, though one of the values that go there is of such a type.
+    fn unless_found(self) -> Self {
+        match self {
+            Self::Mixed(_) => Self::Any,
+            ty => ty,
+        }
+    }
+
     /// The struct of the instances that it has.
     pub fn structure(self) -> Option<StructId> {
         match self {
@@ -578,6 +588,8 @@ pub struct Direct {
     /// The call whose promise it returns, if it isn't async and all that call it await that promise.
     /// It then returns a `js::Task`.
     passes: Option<NodeId>,
+    /// The call of an unknown function whose value is all that it returns, if it is a value itself.
+    forwards: Option<NodeId>,
     /// What it returns is always the generator, whose code comes later.
     is_generator: bool,
     /// What it yields, if that is an instance.
@@ -671,8 +683,10 @@ pub struct Analysis {
     /// it, and the `for`-`of` loops that don't change the list they go through.
     pub unchanged: FxHashSet<NodeId>,
     /// The calls of functions of the program that run nothing but the program's own code, which
-    /// can be seen as a whole, and don't wait for anything.
-    pub quiet: FxHashSet<NodeId>,
+    /// can be seen as a whole, and don't wait for anything, with the numbers of the functions.
+    pub quiet: FxHashMap<NodeId, Vec<usize>>,
+    /// What functions change, by those numbers.
+    pub function_changes: Arc<borrows::Changes>,
     /// The parameters that are only called, and the functions without an object that they get.
     pub on_stack: passed::Passed,
     /// Where functions have the value of a variable whose binding others share, which are the
@@ -2186,6 +2200,7 @@ impl<'a> Collector<'_, 'a> {
             uses_this: false,
             is_async: it.r#async,
             passes: None,
+            forwards: None,
             is_generator: it.generator,
             yields: None,
             is_constant: false,
@@ -2280,6 +2295,7 @@ impl<'a> Collector<'_, 'a> {
             uses_this: false,
             is_async: false,
             passes: None,
+            forwards: None,
             is_generator: false,
             yields: None,
             is_constant: false,
@@ -2405,8 +2421,6 @@ impl<'a> Collector<'_, 'a> {
                 name: "function".to_owned(),
                 is_value: true,
                 is_async,
-                // A promise can be for any value.
-                returns: if is_async { Type::Any } else { direct.returns },
                 uses_this: matches!(function, Expression::FunctionExpression(_))
                     && self.frames[frame.0].uses_this,
                 ..direct
@@ -2598,13 +2612,17 @@ pub fn analyse(
                 drafts[place].find_variables();
             }
         }
-        find_passing(&mut drafts);
         drafts.iter_mut().for_each(Draft::add_values);
+        find_passing(&mut drafts);
         match find_structs(graph, &drafts, changes, &mut before) {
             Ok(found) => break found,
-            Err(inlined) => {
-                for (place, node) in inlined {
+            // Those need objects after all.
+            Err(undone) => {
+                for (place, node) in undone.inlined {
                     drafts[place].drop_inlined(node);
+                }
+                for (draft, functions) in drafts.iter_mut().zip(&undone.passed) {
+                    draft.drop_passed(functions);
                 }
             }
         }
@@ -2895,6 +2913,18 @@ impl<'s, 'a> Draft<'s, 'a> {
             direct.remove(&nodes[2]);
         } else if direct.remove(&node).is_some() {
             frames[frame_of[&node].0].is_inlined = false;
+        }
+    }
+
+    /// Has these functions make objects for the promises that they return.
+    fn drop_passed(&mut self, functions: &FxHashSet<NodeId>) {
+        let passing = std::mem::take(&mut self.collector.passing);
+        let (dropped, kept): (Vec<_>, _) = passing
+            .into_iter()
+            .partition(|it| functions.contains(&it.function));
+        self.collector.passing = kept;
+        for it in &dropped {
+            it.forget(self);
         }
     }
 
@@ -3392,7 +3422,8 @@ impl<'s, 'a> Draft<'s, 'a> {
                 collector.nodes,
             ),
             unchanged: FxHashSet::default(),
-            quiet: FxHashSet::default(),
+            quiet: FxHashMap::default(),
+            function_changes: Arc::default(),
             on_stack: passed::Passed::default(),
             values: FxHashSet::default(),
             known: self.known,
@@ -3764,7 +3795,7 @@ fn find_structs<'a>(
     drafts: &[Draft<'_, 'a>],
     changes: Changes,
     before: &mut Option<structs::Earlier<'a>>,
-) -> Result<structs::Found<'a>, Vec<FunctionPlace>> {
+) -> Result<structs::Found<'a>, structs::Undone> {
     let mut candidates = Vec::new();
     let mut modules = Vec::new();
     let mut private_names = 0;
@@ -3826,6 +3857,7 @@ fn find_structs<'a>(
         modules.push(structs::ModuleContext {
             program: module.program,
             written: &module.said.written,
+            lists: &module.said.lists,
             is_library: module.is_library,
             vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
@@ -3996,6 +4028,28 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
     }
 }
 
+impl Draft<'_, '_> {
+    /// Forgets what functions that nothing calls assign and pass: `structs` hasn't seen it either.
+    fn forget_uncalled(&mut self, uncalled: &FxHashSet<NodeId>) {
+        if uncalled.is_empty() {
+            return;
+        }
+        let nodes = self.collector.nodes;
+        let can_run = |node: &NodeId| nodes.ancestor_ids(*node).all(|it| !uncalled.contains(&it));
+        for assigned in self.collector.assigned.values_mut() {
+            assigned.retain_mut(|how| match how {
+                Assigned::Arguments(_, calls) => {
+                    calls.retain(can_run);
+                    true
+                }
+                Assigned::Assignment(node) | Assigned::Update(node) => can_run(node),
+                _ => true,
+            });
+        }
+        self.imported_calls.retain(|call, _| can_run(call));
+    }
+}
+
 /// Gives the structs' variables and functions their types, and has their methods called directly.
 fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)]) {
     // The functions of each module, with the calls in the same module.
@@ -4052,6 +4106,7 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
                 direct.note_first(assigned, |index| Assigned::Passed(index, *function));
             }
         }
+        draft.forget_uncalled(&structs.uncalled);
         for (symbol, ty) in &structs.variables {
             if let Some(variable) = draft.variables.get_mut(symbol) {
                 variable.ty = *ty;
@@ -4168,6 +4223,11 @@ fn find_passing(drafts: &mut [Draft<'_, '_>]) {
         let draft = &mut drafts[place.0];
         if !found.contains(&place) {
             it.forget(draft);
+            if it.parts.is_none()
+                && let Some(direct) = draft.direct.get_mut(&place.1)
+            {
+                direct.forwards = direct.is_value.then_some(it.call);
+            }
             continue;
         }
         draft.collector.late.insert(it.call);
@@ -4222,6 +4282,7 @@ impl Awaited {
                 collector.passing.iter().map(|it| it.function).collect();
             for (function, direct) in &draft.direct {
                 if !direct.is_async
+                    && !direct.is_value
                     && !could_pass.contains(function)
                     && let Some(name) = method_name(collector.nodes, *function)
                 {
@@ -4236,9 +4297,13 @@ impl Awaited {
         let Some(direct) = draft.direct.get(&function) else {
             return false;
         };
-        let is_plain = !direct.is_async && !direct.is_callback() && !direct.is_value;
+        let is_plain = !direct.is_async && !direct.is_callback();
         if !is_plain || direct.can_complete || direct.return_statements.len() != 1 {
             return false;
+        }
+        if direct.is_value {
+            // That depends on the others of its kind.
+            return true;
         }
         if direct.symbol.is_some() {
             return self.functions.contains(&(place, function));
@@ -4567,6 +4632,11 @@ impl Direct {
     /// The call whose promise it returns as a `js::Task`, without being async.
     pub fn passes(&self) -> Option<NodeId> {
         self.passes
+    }
+
+    /// The call of a function that isn't known whose value it returns, if it is a value itself.
+    pub fn forwards(&self) -> Option<NodeId> {
+        self.forwards
     }
 
     /// Whether what a call gives is a promise for what it returns.
@@ -5138,7 +5208,7 @@ impl Analysis {
                         Some(DeclaredResult::Primitive(declared)) if ty == Type::Any => {
                             optional(declared)
                         }
-                        _ => ty,
+                        _ => ty.unless_found(),
                     };
                     (*id, ty)
                 })
@@ -5185,6 +5255,7 @@ impl Analysis {
                         .map_or(Type::Any, |it| it.returns),
                     structs::Assigned::Undefined => Type::Undefined,
                 });
+                let ty = ty.unless_found();
                 let declared = self.structs.all[of.0].fields[field].declared;
                 let ty = match declared {
                     Some(declared) if ty == Type::Any => optional(declared),
@@ -5498,9 +5569,8 @@ impl Analysis {
 
     /// Whether this is a call of an async function whose promise only such an `await` sees.
     pub fn is_joined(&self, call: NodeId) -> bool {
-        self.together.contains(&call)
-            && !self.dispatches.contains_key(&call)
-            && self.is_async_call(call)
+        let is_kept = self.together.contains(&call) && !self.dispatches.contains_key(&call);
+        (is_kept || self.structs.forwarded.contains(&call)) && self.is_async_call(call)
     }
 
     /// Whether a call calls an async function directly.
@@ -5511,6 +5581,9 @@ impl Analysis {
 
     /// What the functions return that a call or getter calls directly, and whether they are async.
     fn called_function(&self, call: NodeId) -> Option<(Type, bool)> {
+        if let Some(kind) = self.structs.settling.get(&call) {
+            return Some((self.structs.all[kind.0].fields[0].ty, true));
+        }
         if let Some(targets) = self.dispatches.get(&call) {
             let is_async = targets.iter().any(|(_, it)| it.is_async);
             return Some((self.type_of_dispatch(call)?, is_async));
@@ -5877,7 +5950,7 @@ impl Analysis {
         scoping: &Scoping,
         it: &ComputedMemberExpression<'_>,
     ) -> Option<Range> {
-        if it.optional || self.type_of(scoping, &it.expression) != Type::Number {
+        if it.optional || self.type_of(scoping, &it.expression).defined() != Type::Number {
             return None;
         }
         self.elements(scoping, &it.object)?.small_range()
@@ -5905,7 +5978,11 @@ impl Analysis {
             [Type::Numbers(elements), Type::Number] if elements.are_bigints() => {
                 Type::OptionalBigInt(Width::Unknown)
             }
-            [Type::Numbers(_), Type::Number] => Type::OptionalNumber,
+            // The program says that the index is there, so `undefined` isn't a name here.
+            [Type::Numbers(elements), Type::OptionalNumber] if elements.are_bigints() => {
+                self.type_of_element(it)
+            }
+            [Type::Numbers(_), Type::Number | Type::OptionalNumber] => Type::OptionalNumber,
             _ => self.type_of_element(it),
         }
     }
