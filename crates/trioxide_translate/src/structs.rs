@@ -42,6 +42,7 @@ mod kept;
 mod named_writes;
 mod narrowing;
 mod opened;
+pub mod replacing;
 mod small;
 mod split;
 mod units;
@@ -745,6 +746,8 @@ pub enum ListMethod {
     Sort,
     /// Not a method, but `new Promise(…)`, which calls its function right away too.
     Settle,
+    /// Not of lists, but the method of Strings.
+    Replace,
 }
 
 /// What a method does with what its callback returns.
@@ -825,6 +828,8 @@ impl ListMethod {
             Self::Some | Self::Every | Self::Filter => (2, Results::Condition),
             _ if self.visits_holes() => (2, Results::Condition),
             Self::Map | Self::FlatMap => (2, Results::Value),
+            // It depends on the pattern.
+            Self::Replace => (0, Results::Value),
             _ if self.is_reduction() => (3, Results::Value),
             _ if self.is_sort() => (2, Results::Number),
             _ => return None,
@@ -882,7 +887,9 @@ pub struct Callback<'e, 'a> {
 
 impl<'e, 'a> Callback<'e, 'a> {
     pub fn of(call: &'e CallExpression<'a>) -> Option<Self> {
-        Self::any(call).filter(Self::is_written)
+        Self::any(call)
+            .filter(Self::is_written)
+            .or_else(|| Some(replacing::replacement(call)?.0))
     }
 
     /// The same for a function that isn't written there, which any expression can give.
@@ -7991,6 +7998,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             self.walk(object);
             self.visit_expression(name);
+        } else if self.walk_replacement(it) {
+            // That goes through all of it.
         } else if let Some((list, method)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
                 match member.object.get_inner_expression() {

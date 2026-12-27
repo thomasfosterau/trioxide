@@ -5,20 +5,21 @@
 //! the original. Where nothing else has a reference to that, which the runtime checks, the literal
 //! takes it over instead (`js::Renewed`).
 
+use std::fmt::Write as _;
+
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, AssignmentExpression, AssignmentTarget,
     CallExpression, Expression, IdentifierReference, ObjectExpression, ObjectPropertyKind,
-    PropertyKey, UnaryExpression,
+    UnaryExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
-use oxc_span::GetSpan as _;
 use oxc_syntax::{node::NodeId, operator::UnaryOperator, symbol::SymbolId};
 
 use super::{Ex, Kind, Lowerer, structs::stored_element};
 use crate::{
     analysis::{Storage, Type},
-    structs::{InstanceType, Part, parts, plain_name},
+    structs::{InstanceType, Part, parts},
 };
 
 /// What a literal spreads first, if it is an array or object.
@@ -56,7 +57,7 @@ fn others<'e, 'a>(literal: &'e Expression<'a>) -> Option<Vec<&'e Expression<'a>>
                         all.extend(it.key.as_expression());
                         all.push(&it.value);
                     }
-                    _ => return None,
+                    ObjectPropertyKind::MethodProperty(_) => return None,
                 }
             }
         }
@@ -324,7 +325,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let value = self.expression(value).represented_as(stored);
         let set = around.wrap(&format!("{start}.with_property(&{place}, {key}, {name})?"));
-        code.push_str(&format!("let {name} = {value}; {set} }}"));
+        let _ = write!(code, "let {name} = {value}; {set} }}}}");
         Some(Ex::instance(code, ty))
     }
 }

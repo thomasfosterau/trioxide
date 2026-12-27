@@ -119,6 +119,41 @@ enum Found {
     Grouped(Match),
 }
 
+/// A match that a function replaces.
+#[expect(missing_debug_implementations, reason = "programs only get its parts")]
+pub struct Replaced<'t> {
+    found: Found,
+    text: &'t JsString,
+}
+
+impl Replaced<'_> {
+    /// The whole match for 0, or what a group matched that every match has.
+    pub fn text(&self, index: usize) -> JsString {
+        self.found
+            .group(index)
+            .map_or_else(JsString::empty, |it| self.text.substring(it.start, it.end))
+    }
+
+    /// What a group matched, if anything.
+    pub fn part(&self, index: usize) -> OptionalString {
+        match self.found.group(index) {
+            Some(range) => self.text.substring(range.start, range.end).into(),
+            None => OptionalString::UNDEFINED,
+        }
+    }
+
+    /// Where the match starts.
+    #[expect(clippy::cast_precision_loss, reason = "texts are shorter than 2 ** 53")]
+    pub fn position(&self) -> f64 {
+        self.found.start() as f64
+    }
+
+    /// The text that is searched.
+    pub fn whole(&self) -> JsString {
+        self.text.clone()
+    }
+}
+
 impl Found {
     fn start(&self) -> usize {
         match self {
@@ -411,6 +446,38 @@ impl RegExp {
             remember(text, last);
         }
         substitute(matches, text, replacement, &template)
+    }
+
+    /// The same with a function that replaces matches.
+    pub fn replace_with(
+        &self,
+        text: &JsString,
+        is_remembered: bool,
+        mut replacement: impl FnMut(&Replaced<'_>) -> Completion<JsString>,
+    ) -> Completion<JsString> {
+        // All are found before the first is replaced.
+        let matches = if self.is_global {
+            self.find_all(text)
+        } else {
+            self.find(text, 0).into_iter().collect()
+        };
+        if is_remembered && let Some(last) = matches.last() {
+            remember(text, last);
+        }
+        if matches.is_empty() {
+            return Ok(text.clone());
+        }
+        let mut out = StringBuilder::default();
+        let mut next = 0;
+        for found in matches {
+            check_length(out.len())?;
+            out.push_range(text, next, found.start());
+            next = found.end();
+            out.push(&replacement(&Replaced { found, text })?);
+        }
+        out.push_range(text, next, text.len());
+        check_length(out.len())?;
+        Ok(out.finish())
     }
 
     /// The same with a replacement that is only text. `only` is the match if there can't be more.
@@ -1010,6 +1077,29 @@ macro_rules! regexp_replace {
         // The function that replaces may run this again.
         match PATTERN.with(::std::clone::Clone::clone) {
             Ok(pattern) => pattern.replace($text, $replacement, $is_remembered),
+            Err(error) => Err(error),
+        }
+    }};
+}
+
+/// `text.replace(/pattern/, replacement)` with a function that needs no object. It gets a
+/// [`Replaced`].
+#[macro_export]
+macro_rules! regexp_replace_with {
+    ($source:literal, $flags:literal, $matcher:expr, $text:expr, $is_remembered:literal, |$found:ident| $replacement:expr) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags, $matcher)
+        );
+        // The function that replaces may run this again.
+        match PATTERN.with(::std::clone::Clone::clone) {
+            Ok(pattern) => pattern.replace_with(
+                $text,
+                $is_remembered,
+                |$found: &$crate::Replaced<'_>| -> $crate::Completion<$crate::JsString> {
+                    $replacement
+                },
+            ),
             Err(error) => Err(error),
         }
     }};
