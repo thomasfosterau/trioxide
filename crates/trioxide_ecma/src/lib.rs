@@ -213,6 +213,7 @@ pub use self::{
     parallel::{Rounds, Span, count_rounds, share_rounds, use_one_thread},
     passed::{Callable, Passed, PassedCall, passed},
     path::Path,
+    promise::{Deferred, set_handled},
     realm::{Realm, define_library_global, hide_globals, host_global},
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,

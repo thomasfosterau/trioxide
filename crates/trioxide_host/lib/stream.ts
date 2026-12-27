@@ -2,48 +2,68 @@
 
 import { EventEmitter } from 'events';
 import { Buffer } from 'buffer';
-import { AbortError, checkFunction, checkInteger, codedError, invalidArgumentType, invalidArgumentValue, outOfRange } from 'internal/errors';
+import { AbortError, checkInteger, codedError, invalidArgumentType, invalidArgumentValue, outOfRange } from 'internal/errors';
 import { provided, required } from 'internal/optional';
 import { StringDecoder } from 'string_decoder';
 import {
+  add_abort_signal,
+  async_iterator,
   continue_writing,
   cork,
   default_high_water_mark,
   destroy,
+  destroy_any,
+  drop_chunks as drop,
   emitted_end,
   end,
+  every,
   fail_stream as fail,
+  filter,
+  find,
+  finished_promise,
+  flat_map as flatMap,
+  for_each as forEach,
   get_need_drain,
   get_readable,
   get_readable_aborted,
   get_writable,
   get_writable_aborted,
+  is_destroyed,
   is_paused as isPaused,
+  is_writable,
+  iterator,
+  map,
   on,
   pause,
+  pipe,
+  pipeline as run_pipeline,
+  pipeline_promise,
   push,
   read,
   read_more,
   readable_class,
+  readable_from,
   readable_state,
+  reduce,
   resume,
   set_default_high_water_mark,
   set_encoding as setEncoding,
   set_up,
+  some,
+  take,
+  to_array as toArray,
   transform_read,
   transform_write,
   uncork,
+  unpipe,
   unshift,
   update_listening as updateListening,
+  when_finished,
   writable_class,
   writable_state,
   write,
 } from 'native:streams';
 
-const nop = () => {};
-
-const prematureClose = () =>
-  codedError(Error, 'ERR_STREAM_PREMATURE_CLOSE', 'Premature close');
 function notImplemented(method) {
   return codedError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', `The ${method} method is not implemented`);
 }
@@ -121,14 +141,31 @@ Stream.prototype.pipe = function pipe(target, options) {
 
 // What streams do for each chunk, and how they end, is in Rust (`streams.rs`).
 
+export const addAbortSignal = add_abort_signal;
+export const finished = when_finished;
+export const isDestroyed = is_destroyed;
+export const isWritable = is_writable;
+export const pipeline = run_pipeline;
+const destroyAny = destroy_any;
+export { destroyAny as destroy };
+
 const failures = {
   __proto__: null,
+  aborted: (signal) => new AbortError(undefined, signal && { cause: signal.reason }),
   alreadyFinished: () =>
     codedError(Error, 'ERR_STREAM_ALREADY_FINISHED', 'Cannot call end after a stream was finished'),
   calledTwice: () => codedError(Error, 'ERR_MULTIPLE_CALLBACK', 'Callback called multiple times'),
   destroyed: (name) =>
     codedError(Error, 'ERR_STREAM_DESTROYED', `Cannot call ${name} after a stream was destroyed`),
+  notAStream: (value) =>
+    invalidArgumentType('stream', 'an instance of ReadableStream, WritableStream, or Stream', value),
+  missingStreams: () =>
+    codedError(TypeError, 'ERR_MISSING_ARGS', 'The "streams" argument must be specified'),
+  nothingToReduce: () =>
+    codedError(TypeError, 'ERR_MISSING_ARGS', 'Reduce of an empty stream requires an initial value'),
+  notIterable: (value) => invalidArgumentType('iterable', 'an instance of Iterable', value),
   nullChunk: () => codedError(TypeError, 'ERR_STREAM_NULL_VALUES', 'May not write null values to stream'),
+  prematureClose: () => codedError(Error, 'ERR_STREAM_PREMATURE_CLOSE', 'Premature close'),
   pushAfterEnd: () => codedError(Error, 'ERR_STREAM_PUSH_AFTER_EOF', 'stream.push() after EOF'),
   unknownEncoding: (name) => codedError(TypeError, 'ERR_UNKNOWN_ENCODING', `Unknown encoding: ${name}`),
   unshiftAfterEnd: () =>
@@ -139,6 +176,18 @@ const failures = {
       'chunk',
       'of type string or an instance of Buffer, TypedArray, or DataView',
       chunk,
+    ),
+  wrongConcurrency: (value) =>
+    outOfRange('options.concurrency', '>= 1 && <= 9007199254740991', value),
+  wrongCount: (value) => outOfRange('number', '>= 0', value),
+  wrongFunction: (name, value) => invalidArgumentType(name, 'of type function', value),
+  wrongOptions: (value) => invalidArgumentType('options', 'of type object', value),
+  wrongPart: (value) =>
+    invalidArgumentType(
+      'body',
+      'of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, ' +
+        'AsyncIterable, or Promise or { readable, writable } pair',
+      value,
     ),
   wrongMark: (name, value) =>
     codedError(
@@ -181,6 +230,13 @@ set_up({
   StringDecoder,
   toBuffer,
   fail: failOther,
+  web: () => provided('streams/web'),
+  controller: () => (typeof AbortController === 'function' ? new AbortController() : undefined),
+  process,
+  Set,
+  Buffer,
+  Readable,
+  PassThrough,
 });
 
 /** Runs `_construct`, if the stream has one, before anything else. */
@@ -251,81 +307,8 @@ defineAll(Readable.prototype, {
   isPaused,
   setEncoding,
   read,
-  pipe(target, options) {
-    const source = this;
-    const state = this._readableState;
-    state.pipes.push(target);
-    const doesEnd =
-      options?.end !== false && target !== process.stdout && target !== process.stderr;
-    const onSourceEnd = () => target.end();
-    const unpipe = () => source.unpipe(target);
-    const last = doesEnd ? onSourceEnd : unpipe;
-    if (state.endEmitted) process.nextTick(last);
-    else source.once('end', last);
-    let onDrain;
-    const waitForDrain = () => {
-      (state.awaitDrainWriters ??= new Set()).add(target);
-      source.pause();
-      if (onDrain) return;
-      onDrain = () => {
-        const { awaitDrainWriters: full } = state;
-        full?.delete(target);
-        if (!full?.size && source.listenerCount('data') > 0) source.resume();
-      };
-      target.on('drain', onDrain);
-    };
-    const onData = (chunk) => {
-      if (target.write(chunk) === false && state.pipes.includes(target)) waitForDrain();
-    };
-    source.on('data', onData);
-    const onError = (error) => {
-      unpipe();
-      target.removeListener('error', onError);
-      if (target.listenerCount('error') > 0) return;
-      const own = target._writableState || target._readableState;
-      if (own && !own.errorEmitted) fail(target, error);
-      else target.emit('error', error);
-    };
-    target.prependListener('error', onError);
-    const onClose = () => {
-      target.removeListener('finish', onFinish);
-      unpipe();
-    };
-    const onFinish = () => {
-      target.removeListener('close', onClose);
-      unpipe();
-    };
-    target.once('close', onClose);
-    target.once('finish', onFinish);
-    const onUnpipe = (from, info) => {
-      if (from !== source || info?.hasUnpiped) return;
-      if (info) info.hasUnpiped = true;
-      target.removeListener('close', onClose);
-      target.removeListener('finish', onFinish);
-      target.removeListener('error', onError);
-      target.removeListener('unpipe', onUnpipe);
-      if (onDrain) target.removeListener('drain', onDrain);
-      source.removeListener('end', last);
-      source.removeListener('data', onData);
-      if (onDrain && state.awaitDrainWriters?.has(target)) onDrain();
-    };
-    target.on('unpipe', onUnpipe);
-    target.emit('pipe', source);
-    if (target.writableNeedDrain === true) waitForDrain();
-    else if (!state.flowing) source.resume();
-    return target;
-  },
-  unpipe(target) {
-    const state = this._readableState;
-    const removed =
-      target === undefined ? state.pipes : state.pipes.filter((own) => own === target).slice(0, 1);
-    if (removed.length === 0) return this;
-    if (target === undefined) state.pipes = [];
-    else state.pipes.splice(state.pipes.indexOf(target), 1);
-    if (state.pipes.length === 0) this.pause();
-    for (const own of removed) own.emit('unpipe', this, { hasUnpiped: false });
-    return this;
-  },
+  pipe,
+  unpipe,
   on,
   removeListener(event, listener) {
     Stream.prototype.removeListener.call(this, event, listener);
@@ -359,12 +342,8 @@ defineAll(Readable.prototype, {
     };
     return this;
   },
-  iterator(options) {
-    return iterate(this, options);
-  },
-  [Symbol.asyncIterator]() {
-    return iterate(this);
-  },
+  iterator,
+  [Symbol.asyncIterator]: async_iterator,
   async [Symbol.asyncDispose]() {
     const error = this.readableEnded ? null : new AbortError();
     this.destroy(error);
@@ -418,238 +397,23 @@ defineGetter(Readable.prototype, 'readableEnded', emitted_end);
 Readable.prototype.addListener = Readable.prototype.on;
 Readable.prototype.off = Readable.prototype.removeListener;
 
-async function* iterate(stream, options) {
-  let wake = nop;
-  let error;
-  const onReadable = () => {
-    wake();
-    wake = nop;
-  };
-  stream.on('readable', onReadable);
-  const forget = finished(stream, { writable: false }, (reason) => {
-    error = reason ?? null;
-    onReadable();
-  });
-  try {
-    while (true) {
-      const chunk = stream.destroyed ? null : stream.read();
-      if (chunk !== null) yield chunk;
-      else if (error) throw error;
-      else if (error === null) return;
-      else await new Promise((resolve) => (wake = resolve));
-    }
-  } catch (reason) {
-    error = reason;
-    throw reason;
-  } finally {
-    const isLeft = error || options?.destroyOnReturn !== false;
-    if (isLeft && (error === undefined || stream._readableState.autoDestroy)) {
-      stream.destroy(null);
-    } else {
-      stream.off('readable', onReadable);
-      forget();
-    }
-  }
-}
-
-function from(iterable, options) {
-  if (typeof iterable === 'string' || iterable instanceof Buffer) {
-    return new Readable({
-      objectMode: true,
-      ...options,
-      read() {
-        this.push(iterable);
-        this.push(null);
-      },
-    });
-  }
-  const isAsync = Boolean(iterable?.[Symbol.asyncIterator]);
-  if (!isAsync && !iterable?.[Symbol.iterator]) {
-    throw invalidArgumentType('iterable', 'an instance of Iterable', iterable);
-  }
-  const iterator = isAsync ? iterable[Symbol.asyncIterator]() : iterable[Symbol.iterator]();
-  const readable = new Readable({ objectMode: true, highWaterMark: 1, ...options });
-  let isReading = false;
-  const next = async () => {
-    try {
-      while (true) {
-        const { value, done } = isAsync ? await iterator.next() : iterator.next();
-        if (done) {
-          readable.push(null);
-          return;
-        }
-        const chunk = typeof value?.then === 'function' ? await value : value;
-        if (chunk === null) {
-          isReading = false;
-          throw failures.nullChunk();
-        }
-        if (!readable.push(chunk)) {
-          isReading = false;
-          return;
-        }
-      }
-    } catch (error) {
-      readable.destroy(error);
-    }
-  };
-  readable._read = () => {
-    if (isReading) return;
-    isReading = true;
-    next();
-  };
-  readable._destroy = (error, callback) => {
-    const close = async () => {
-      if (error && typeof iterator.throw === 'function') {
-        const { value, done } = await iterator.throw(error);
-        await value;
-        if (done) return;
-      }
-      if (typeof iterator.return === 'function') await (await iterator.return()).value;
-    };
-    close().then(
-      () => process.nextTick(callback, error),
-      (reason) => process.nextTick(callback, reason || error),
-    );
-  };
-  return readable;
-}
-Readable.from = from;
+Readable.from = readable_from;
 Readable.ReadableState = ReadableState;
 
 // The operators of readable streams
 
-function checkOptions(options) {
-  if (options != null && typeof options !== 'object') {
-    throw invalidArgumentType('options', 'of type object', options);
-  }
-  const { signal, concurrency = 1 } = options ?? {};
-  const count = Math.floor(concurrency);
-  if (!(count >= 1)) {
-    throw outOfRange('options.concurrency', '>= 1 && <= 9007199254740991', concurrency);
-  }
-  return { signal, concurrency: count };
-}
-
-function checkCount(value) {
-  const number = Number(value);
-  if (Number.isNaN(number)) return 0;
-  if (number < 0) throw outOfRange('number', '>= 0', number);
-  return Math.floor(number);
-}
-
-const aborted = (signal) => new AbortError(undefined, { cause: signal.reason });
-
-async function* chunksOf(stream, signal) {
-  if (signal?.aborted) throw aborted(signal);
-  for await (const chunk of stream) {
-    if (signal?.aborted) throw aborted(signal);
-    yield chunk;
-  }
-}
-
-/** The results of `callback` in the order of the chunks, at most `concurrency` calls at once. */
-async function* mapped(stream, callback, { signal, concurrency }) {
-  const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
-  const own = { signal: controller?.signal ?? signal };
-  const running = [];
-  try {
-    for await (const chunk of chunksOf(stream, signal)) {
-      const result = (async () => callback(chunk, own))();
-      result.catch(() => {});
-      running.push(result);
-      if (running.length >= concurrency) yield await running.shift();
-    }
-    while (running.length > 0) yield await running.shift();
-  } finally {
-    controller?.abort();
-  }
-}
-
-/** The chunks for which `callback` returns something true. */
-async function* matching(stream, callback, options) {
-  const test = async (chunk, own) => [chunk, await callback(chunk, own)];
-  for await (const [chunk, isMatch] of mapped(stream, test, options)) if (isMatch) yield chunk;
-}
-
-async function* flattened(stream, callback, options) {
-  for await (const values of mapped(stream, callback, options)) yield* values;
-}
-
-async function* dropped(stream, count, signal) {
-  let left = count;
-  for await (const chunk of chunksOf(stream, signal)) if (left-- <= 0) yield chunk;
-}
-
-async function* taken(stream, count, signal) {
-  let left = count;
-  if (left <= 0) return;
-  for await (const chunk of chunksOf(stream, signal)) {
-    yield chunk;
-    if (--left <= 0) return;
-  }
-}
-
 defineAll(Readable.prototype, {
-  map(callback, options) {
-    checkFunction(callback, 'fn');
-    return from(mapped(this, callback, checkOptions(options)));
-  },
-  filter(callback, options) {
-    checkFunction(callback, 'fn');
-    return from(matching(this, callback, checkOptions(options)));
-  },
-  flatMap(callback, options) {
-    checkFunction(callback, 'fn');
-    return from(flattened(this, callback, checkOptions(options)));
-  },
-  drop(count, options) {
-    const { signal } = checkOptions(options);
-    return from(dropped(this, checkCount(count), signal));
-  },
-  take(count, options) {
-    const { signal } = checkOptions(options);
-    return from(taken(this, checkCount(count), signal));
-  },
-  async forEach(callback, options) {
-    checkFunction(callback, 'fn');
-    for await (const _ of mapped(this, callback, checkOptions(options)));
-  },
-  async toArray(options) {
-    const { signal } = checkOptions(options);
-    const all = [];
-    for await (const chunk of chunksOf(this, signal)) all.push(chunk);
-    return all;
-  },
-  async some(callback, options) {
-    checkFunction(callback, 'fn');
-    for await (const _ of matching(this, callback, checkOptions(options))) return true;
-    return false;
-  },
-  async every(callback, options) {
-    checkFunction(callback, 'fn');
-    const fails = async (chunk, own) => !(await callback(chunk, own));
-    for await (const _ of matching(this, fails, checkOptions(options))) return false;
-    return true;
-  },
-  async find(callback, options) {
-    checkFunction(callback, 'fn');
-    for await (const chunk of matching(this, callback, checkOptions(options))) return chunk;
-    return undefined;
-  },
-  async reduce(callback, ...rest) {
-    checkFunction(callback, 'reducer');
-    let isEmpty = rest.length === 0;
-    let [value] = rest;
-    const { signal } = checkOptions(rest[1]);
-    for await (const chunk of chunksOf(this, signal)) {
-      value = isEmpty ? chunk : await callback(value, chunk, { signal });
-      isEmpty = false;
-    }
-    if (isEmpty) {
-      throw codedError(TypeError, 'ERR_MISSING_ARGS', 'Reduce of an empty stream requires an initial value');
-    }
-    return value;
-  },
+  map,
+  filter,
+  flatMap,
+  drop,
+  take,
+  forEach,
+  toArray,
+  some,
+  every,
+  find,
+  reduce,
 });
 
 // Writable
@@ -873,247 +637,6 @@ const isStream = (value) =>
   typeof value.on === 'function' &&
   Boolean(value._readableState || value._writableState || typeof value.write === 'function' || typeof value.pipe === 'function');
 
-/** Whether nothing is left in one side of a stream, also when it didn't say so yet. */
-const isDone = (state, isTold) => isTold || (state.ended && state.length === 0);
-
-/** Calls back once a stream has ended, finished or failed. Returns what undoes it. */
-export function finished(stream, options, callback) {
-  let own = options ?? {};
-  let done = callback;
-  if (typeof options === 'function') [own, done] = [{}, options];
-  checkFunction(done, 'callback');
-  const web = provided('streams/web');
-  if (web?.isReadableStream(stream) || web?.isWritableStream(stream)) return web.finished(stream, own, done);
-  if (!isStream(stream)) {
-    throw invalidArgumentType('stream', 'an instance of ReadableStream, WritableStream, or Stream', stream);
-  }
-  // The stream may be of another library.
-  const { _readableState: r, _writableState: w } = stream;
-  const isReadable = own.readable ?? Boolean(r && r.readable !== false && stream.readable !== undefined && typeof stream.read === 'function');
-  const isWritable = own.writable ?? Boolean((w && w.writable !== false) || (!w && typeof stream.write === 'function'));
-  let isCalled = false;
-  const call = (error) => {
-    if (isCalled) return;
-    isCalled = true;
-    done.call(stream, error);
-  };
-  let isEnded = r ? r.endEmitted : !isReadable;
-  let isFinished = stream.writableFinished ?? !isWritable;
-  const willClose =
-    (r?.autoDestroy && r.emitClose && !r.closed) ||
-    (w?.autoDestroy && w.emitClose && !w.closed);
-  let closesAfter = Boolean(willClose) && isReadable === Boolean(r && r.readable !== false) &&
-    isWritable === Boolean(w && w.writable !== false);
-  const onFinish = () => {
-    isFinished = true;
-    if (stream.destroyed) closesAfter = false;
-    if (closesAfter && (!stream.writable || isReadable)) return;
-    if (!isReadable || isEnded) call();
-  };
-  const onEnd = () => {
-    isEnded = true;
-    if (stream.destroyed) closesAfter = false;
-    if (closesAfter && (!stream.readable || isWritable)) return;
-    if (!isWritable || isFinished) call();
-  };
-  const onError = (error) => call(error);
-  const onClose = () => {
-    const errored = w?.errored || r?.errored;
-    if (errored && typeof errored !== 'boolean') return call(errored);
-    if (isReadable && !isEnded && !(r && isDone(r, r.endEmitted))) return call(prematureClose());
-    if (isWritable && !isFinished && !(w ? isDone(w, w.finished) : stream.writableFinished)) {
-      return call(prematureClose());
-    }
-    return call();
-  };
-  stream.on('end', onEnd);
-  stream.on('finish', onFinish);
-  if (own.error !== false) stream.on('error', onError);
-  stream.on('close', onClose);
-  if (r?.closed || w?.closed || stream.closed === true) process.nextTick(onClose);
-  else if (w?.errorEmitted || r?.errorEmitted) {
-    if (!closesAfter) process.nextTick(onClose);
-  } else if ((!isReadable || isEnded) && (!isWritable || isFinished) && !closesAfter) {
-    process.nextTick(onClose);
-  }
-  const forget = () => {
-    isCalled = true;
-    stream.removeListener('end', onEnd);
-    stream.removeListener('finish', onFinish);
-    stream.removeListener('error', onError);
-    stream.removeListener('close', onClose);
-  };
-  if (own.signal) {
-    const { signal } = own;
-    const onAbort = () => call(new AbortError(undefined, { cause: signal.reason }));
-    if (signal.aborted) process.nextTick(onAbort);
-    else signal.addEventListener('abort', onAbort, { once: true });
-  }
-  return forget;
-}
-
-/** Writes what an iterable has to a stream. */
-async function pump(iterable, target, isLast, options, callback) {
-  let error;
-  let wake = nop;
-  const onDrain = () => wake();
-  target.on('drain', onDrain);
-  const forget = finished(target, { readable: false }, (reason) => {
-    error = reason;
-    wake();
-  });
-  const wait = () =>
-    new Promise((resolve, reject) => {
-      wake = () => (error ? reject(error) : resolve());
-      if (error) reject(error);
-    });
-  try {
-    if (target.writableNeedDrain) await wait();
-    for await (const chunk of iterable) if (!target.write(chunk)) await wait();
-    if (!isLast || options.end !== false) {
-      target.end();
-      if (!target.writableFinished) await new Promise((resolve, reject) => {
-        finished(target, { readable: false }, (reason) => (reason ? reject(reason) : resolve()));
-      });
-    }
-    callback();
-  } catch (reason) {
-    callback(error ?? reason);
-  } finally {
-    forget();
-    target.off('drain', onDrain);
-  }
-}
-
-/** Pipes streams, iterables and functions between them into each other. */
-export function pipeline(...args) {
-  const callback = args.pop();
-  checkFunction(callback, 'streams[stream.length - 1]');
-  return connect(args.length === 1 && Array.isArray(args[0]) ? args[0] : args, {}, callback);
-}
-
-function connect(streams, options, callback) {
-  if (streams.length < 2) {
-    throw codedError(TypeError, 'ERR_MISSING_ARGS', 'The "streams" argument must be specified');
-  }
-  const { signal } = options;
-  const all = [];
-  let error;
-  let value;
-  let count = 0;
-  let isDone = false;
-  const finishOne = (reason) => {
-    count--;
-    if (reason && (!error || error.code === 'ERR_STREAM_PREMATURE_CLOSE')) error = reason;
-    if (reason) {
-      for (const stream of all) {
-        if (!(stream.writableFinished && !stream.readable) && !stream.destroyed) stream.destroy(reason);
-      }
-    }
-    if (count > 0 || isDone) return;
-    isDone = true;
-    signal?.removeEventListener('abort', abort);
-    process.nextTick(callback, error, value);
-  };
-  const abort = () => {
-    count++;
-    finishOne(new AbortError(undefined, { cause: signal.reason }));
-  };
-  const watch = (stream, isReading, isWriting) => {
-    all.push(stream);
-    count++;
-    finished(stream, { readable: isReading, writable: isWriting }, (reason) => {
-      if (reason?.code === 'ERR_STREAM_PREMATURE_CLOSE' && isReading && stream._readableState?.ended && !stream._readableState.errored) {
-        stream.once('end', () => finishOne()).once('error', finishOne);
-        return;
-      }
-      finishOne(reason);
-    });
-  };
-  // Held until everything is connected.
-  count++;
-  let source;
-  const web = provided('streams/web');
-  const sourceToRead = () => (web?.isTransformStream(source) ? source.readable : source);
-  streams.forEach((stream, i) => {
-    const isLast = i === streams.length - 1;
-    if (isStream(stream)) {
-      const doesEnd = !isLast || options.end !== false;
-      if (doesEnd) watch(stream, !isLast, i > 0);
-      if (i === 0) source = stream;
-      else {
-        if (isStream(source) && typeof source.pipe === 'function') {
-          source.pipe(stream, { end: false });
-          if (doesEnd) {
-            const endTarget = () => stream.end();
-            if (source.readableEnded) process.nextTick(endTarget);
-            else source.once('end', endTarget);
-          }
-        } else {
-          count++;
-          pump(sourceToRead(), stream, isLast, options, finishOne);
-        }
-        source = stream;
-      }
-      return;
-    }
-    if (web?.isWebStream(stream) && (i > 0 || web.isTransformStream(stream))) {
-      if (i > 0) {
-        count++;
-        web.pumpToWeb(isStream(source) ? iterate(source) : sourceToRead(), stream, !isLast || options.end !== false, finishOne);
-      }
-      source = stream;
-      return;
-    }
-    if (typeof stream !== 'function') {
-      if (i > 0 || (!stream?.[Symbol.iterator] && !stream?.[Symbol.asyncIterator])) {
-        throw invalidArgumentType(`streams[${i}]`, 'an instance of Stream, Iterable, or AsyncIterable or of type function', stream);
-      }
-      source = stream;
-      return;
-    }
-    const result = i === 0 ? stream({ signal }) : stream(isStream(source) ? iterate(source) : sourceToRead(), { signal });
-    if (!isLast) {
-      source = result;
-      return;
-    }
-    const output = new PassThrough({ objectMode: true });
-    if (typeof result?.then === 'function') {
-      count++;
-      result.then(
-        (own) => {
-          value = own;
-          if (own != null) output.write(own);
-          output.end();
-          process.nextTick(finishOne);
-        },
-        (reason) => {
-          output.destroy(reason);
-          process.nextTick(finishOne, reason);
-        },
-      );
-    } else if (result?.[Symbol.asyncIterator] || result?.[Symbol.iterator]) {
-      count++;
-      pump(result, output, true, {}, finishOne);
-    }
-    source = output;
-  });
-  if (signal?.aborted) process.nextTick(abort);
-  else signal?.addEventListener('abort', abort, { once: true });
-  process.nextTick(finishOne);
-  return source;
-}
-
-export function addAbortSignal(signal, stream) {
-  const abort = () => stream.destroy(new AbortError(undefined, { cause: signal.reason }));
-  if (signal.aborted) abort();
-  else {
-    signal.addEventListener('abort', abort, { once: true });
-    finished(stream, () => signal.removeEventListener('abort', abort));
-  }
-  return stream;
-}
-
 // One of two streams, where each reads what is written to the other.
 class DuplexSide extends Duplex {
   #other = null;
@@ -1164,7 +687,7 @@ Object.assign(Duplex, webAdapter(Duplex, 'fromWeb', 'duplexFromWeb'), webAdapter
 export const compose = (...streams) => required('streams/duplexify', '`stream.compose`').compose(...streams);
 defineAll(Readable.prototype, {
   compose(stream, options) {
-    checkOptions(options);
+    if (options != null && typeof options !== 'object') throw failures.wrongOptions(options);
     if (isStream(stream) && !stream.writable) throw invalidArgumentValue('stream', stream, 'must be writable');
     const composed = compose(this, stream);
     if (options?.signal) addAbortSignal(options.signal, composed);
@@ -1172,52 +695,7 @@ defineAll(Readable.prototype, {
   },
 });
 
-export const promises = {
-  finished(stream, options) {
-    return new Promise((resolve, reject) => {
-      const forget = finished(stream, options ?? {}, (error) => {
-        if (options?.cleanup) forget();
-        if (error) reject(error);
-        else resolve();
-      });
-    });
-  },
-  pipeline(...args) {
-    const last = args.at(-1);
-    const isOptions =
-      last && typeof last === 'object' && !isStream(last) && !last[Symbol.iterator] && !last[Symbol.asyncIterator] &&
-      !provided('streams/web')?.isWebStream(last);
-    const options = isOptions ? args.pop() : {};
-    return new Promise((resolve, reject) => {
-      connect(args, options, (error, value) => (error ? reject(error) : resolve(value)));
-    });
-  },
-};
-
-/** Destroys a stream of any kind, which gets an `AbortError` if it wasn't finished. */
-function destroyAny(stream, given) {
-  if (!stream || isDestroyed(stream)) return;
-  const isOver = stream.writableFinished !== false && stream.readableEnded !== false;
-  const error = given || (isOver ? given : new AbortError());
-  if (typeof stream.destroy === 'function') stream.destroy(error);
-  else if (typeof stream.close === 'function') stream.close();
-  else {
-    process.nextTick(() => {
-      if (error) stream.emit('error', error);
-      stream.emit('close');
-    });
-  }
-}
-
-export function isDestroyed(stream) {
-  if (!isStream(stream)) return null;
-  return Boolean(stream.destroyed || (stream._writableState ?? stream._readableState)?.destroyed);
-}
-
-export function isWritable(stream) {
-  if (typeof stream?.writable !== 'boolean') return null;
-  return !isDestroyed(stream) && stream.writable && !stream.writableEnded;
-}
+export const promises = { finished: finished_promise, pipeline: pipeline_promise };
 
 export const _isArrayBufferView = ArrayBuffer.isView;
 export const _isUint8Array = (value) => value?.[Symbol.toStringTag] === 'Uint8Array';
@@ -1234,7 +712,6 @@ Readable.wrap = (source, options) =>
     },
   }).wrap(source);
 
-export { destroyAny as destroy };
 
 export function isDisturbed(stream) {
   return Boolean(stream.readableDidRead || stream.readableAborted);

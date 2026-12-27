@@ -780,3 +780,43 @@ fn incompatible(value: &Value) -> Throw {
 pub(crate) fn species_key() -> crate::PropertyKey {
     Symbol::species().into()
 }
+
+/// A promise that the host's own code settles.
+#[derive(Debug, Clone)]
+pub struct Deferred(Object);
+
+impl Default for Deferred {
+    fn default() -> Self {
+        Self(new_promise())
+    }
+}
+
+impl Deferred {
+    /// The promise.
+    pub fn promise(&self) -> Value {
+        self.0.clone().into()
+    }
+
+    /// What the function that `new Promise` passes first does.
+    pub fn resolve(&self, resolution: Value) {
+        if use_turn(&self.0, 0) {
+            resolve_promise(&self.0, resolution);
+        }
+    }
+
+    /// What the function that `new Promise` passes second does.
+    pub fn reject(&self, reason: Value) {
+        if use_turn(&self.0, 0) {
+            reject_promise(&self.0, reason);
+        }
+    }
+}
+
+/// Stops a rejection of the promise that an async function returned from being reported.
+pub fn set_handled(promise: &Value) {
+    if let Value::Object(object) = promise
+        && is_promise(promise)
+    {
+        mark_handled(object);
+    }
+}

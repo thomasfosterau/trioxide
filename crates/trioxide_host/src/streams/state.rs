@@ -107,6 +107,10 @@ impl Part for Cell<Flow> {
 pub(super) struct RareList(ValueLink);
 
 impl RareList {
+    pub(super) fn link(&self) -> &ValueLink {
+        &self.0
+    }
+
     pub(super) fn array<S: Cyclic>(state: &Instance<S>, part: impl Fn(&S) -> &Self) -> Value {
         if part(state).0.peek().is_undefined() {
             let array = js::create_array_from_list([]);

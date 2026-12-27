@@ -4,16 +4,34 @@
 //! structs, which `_readableState` and `_writableState` show. As in Node, streams call their
 //! own methods (`_read`, `emit`, `destroy`) by name, so that a program can replace any.
 //!
-//! What is rare is in `stream.ts`: `pipe`, `pipeline`, operators and async iterators.
+//! The constructors are in `stream.ts`.
 
+mod finished;
+mod iterate;
+mod operators;
+mod pipe;
+mod pipeline;
 mod readable;
 mod state;
 mod writable;
 
-use trioxide_ecma::{self as js, Binding, Call, Completion, FunctionKind, Instance, Value};
+use trioxide_ecma::{
+    self as js, Binding, Call, Completion, Cyclic, FunctionKind, Instance, Kept, Nullable,
+    PropertyKey, Value,
+};
 
 use self::state::{READABLE_STATES, ReadableState, WRITABLE_STATES, WritableState};
 pub use self::{
+    finished::when_finished,
+    iterate::{async_iterator, iterator, readable_from},
+    operators::{
+        drop_chunks, every, filter, find, flat_map, for_each, map, reduce, some, take, to_array,
+    },
+    pipe::{pipe, unpipe},
+    pipeline::{
+        add_abort_signal, destroy_any, finished_promise, is_destroyed, is_writable, pipeline,
+        pipeline_promise,
+    },
     readable::{
         emitted_end, get_readable, get_readable_aborted, is_paused, on, pause, push, read,
         read_more, readable_state, resume, set_encoding, transform_read, transform_write, unshift,
@@ -39,6 +57,15 @@ struct Shared {
     to_buffer: Value,
     /// `fail(stream, error, isSync)` for streams of other libraries.
     fail: Value,
+    /// Returns `streams/web`, if the program has web streams.
+    web: Value,
+    /// `new AbortController()`, or `undefined` in programs without such controllers.
+    controller: Value,
+    process: Value,
+    set: Value,
+    buffer: Value,
+    readable: Value,
+    pass_through: Value,
 }
 
 thread_local! {
@@ -51,7 +78,7 @@ fn shared() -> std::rc::Rc<Shared> {
     shared.expect("`stream.ts` calls `set_up` first")
 }
 
-/// `set_up({ failures, listenerCount, parent, StringDecoder, toBuffer, fail })`.
+/// `set_up({ … })`, with what [`Shared`] has.
 pub fn set_up(call: &Call<'_>) -> Completion {
     let given = call.borrowed(0);
     let shared = Shared {
@@ -61,6 +88,13 @@ pub fn set_up(call: &Call<'_>) -> Completion {
         decoder: js::get_v_at(given, js::site!("StringDecoder"))?,
         to_buffer: js::get_v_at(given, js::site!("toBuffer"))?,
         fail: js::get_v_at(given, js::site!("fail"))?,
+        web: js::get_v_at(given, js::site!("web"))?,
+        process: js::get_v_at(given, js::site!("process"))?,
+        controller: js::get_v_at(given, js::site!("controller"))?,
+        set: js::get_v_at(given, js::site!("Set"))?,
+        buffer: js::get_v_at(given, js::site!("Buffer"))?,
+        readable: js::get_v_at(given, js::site!("Readable"))?,
+        pass_through: js::get_v_at(given, js::site!("PassThrough"))?,
     };
     SHARED.set(Some(std::rc::Rc::new(shared)));
     Ok(Value::Undefined)
@@ -145,7 +179,38 @@ macro_rules! failure {
     }};
 }
 
-use {emit, failure, has_listeners, readable_of, writable_of};
+/// `stream.on(event, listener)`, or another method that adds one.
+macro_rules! listen {
+    ($stream:expr, $method:literal, $event:literal, $listener:expr) => {
+        js::Method::member($stream, js::site!($method))?
+            .call(&[js::string!($event), $listener.clone()], $method)?
+    };
+}
+
+/// `stream.removeListener(event, listener)`.
+macro_rules! unlisten {
+    ($stream:expr, $event:literal, $listener:expr) => {
+        listen!($stream, "removeListener", $event, $listener)
+    };
+}
+
+use {emit, failure, has_listeners, listen, readable_of, unlisten, writable_of};
+
+/// A function that keeps `instance` and runs `code`.
+fn function_of<T: Cyclic>(
+    name: &PropertyKey,
+    length: u32,
+    instance: &Instance<T>,
+    code: fn(&Call<'_>) -> Completion,
+) -> Value {
+    let kept = Kept::of_cyclic(&Nullable::of(instance.clone()));
+    let captured = js::captured([], [], [kept]);
+    js::function_create(FunctionKind::Method, name, length, captured, code).into()
+}
+
+fn is_function(value: &Value) -> bool {
+    value.as_object().is_some_and(js::Object::is_callable)
+}
 
 /// The error for a method of a stream that is called on something else.
 #[cold]
