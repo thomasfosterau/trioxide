@@ -119,6 +119,12 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn note_read(&mut self, it: &StaticMemberExpression<'a>) {
         if self.is_checking && self.can_be_boxed(self.ty(&it.object)) {
             self.boxes.read.insert(it.property.name.as_str());
+            if self.is_unknown_object(&it.object) {
+                *self
+                    .unknown_uses
+                    .entry(it.property.name.as_str())
+                    .or_default() += 1;
+            }
         }
     }
 

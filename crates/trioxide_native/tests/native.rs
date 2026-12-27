@@ -352,6 +352,28 @@ fn classes_that_extend_collections() {
     assert!(text.contains("struct List"), "no list is one: {text}");
 }
 
+/// Globals of the program's own leave classes structs, except for those that code mostly uses
+/// without knowing them, which no output shows.
+#[test]
+fn classes_beside_untyped_code() {
+    let dir = repo().join("tests/native/fixtures");
+    for (name, class, is_struct) in [
+        ("structs-own-globals", "Wide", true),
+        ("structs-own-globals", "Point", true),
+        ("structs-patched-globals", "Item", false),
+        ("structs-destructured-getters", "Store", true),
+        ("structs-mostly-foreign", "Known", true),
+        ("structs-mostly-foreign", "Loose", false),
+    ] {
+        let text = program_text(&compile(&dir.join(name).join("input.ts")).unwrap());
+        assert_eq!(
+            text.contains(&format!("struct {class} {{")),
+            is_struct,
+            "{class} in {name}: {text}"
+        );
+    }
+}
+
 #[test]
 fn methods_of_lists_keep_instances_typed() {
     let dir = repo().join("tests/native/fixtures");

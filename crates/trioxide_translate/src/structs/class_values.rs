@@ -15,7 +15,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashSet;
 
-use super::{Direct, ModuleContext, Slot, Ty, Walker};
+use super::{Direct, ModuleContext, Slot, Ty, Walker, is_json_call};
 
 impl Walker<'_, '_, '_> {
     /// Goes through a name of a class that is used as a value.
@@ -148,6 +148,19 @@ fn given_prototype<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e IdentifierR
     }
 }
 
+/// Whether a call is `Object.setPrototypeOf({}, …)` or that of what `JSON.parse` returns, which changes no class.
+fn is_of_new_object(it: &CallExpression<'_>) -> bool {
+    matches!(&it.callee, Expression::StaticMemberExpression(callee)
+        if callee.property.name == "setPrototypeOf"
+            && matches!(&callee.object, Expression::Identifier(id)
+                if matches!(id.name.as_str(), "Object" | "Reflect")))
+        && match it.arguments.first() {
+            Some(Argument::ObjectExpression(_) | Argument::ArrayExpression(_)) => true,
+            Some(Argument::CallExpression(call)) => is_json_call(call, "parse"),
+            _ => false,
+        }
+}
+
 /// Whether a call is `Object.setPrototypeOf(this, new.target.prototype)`.
 fn gives_own_prototype(it: &CallExpression<'_>) -> bool {
     matches!(&it.callee, Expression::StaticMemberExpression(callee)
@@ -186,6 +199,10 @@ impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         // `super(…)` constructs what that of a class is.
         self.found |= given_prototype(it).is_some_and(|it| self.can_be_class(it));
+        if is_of_new_object(it) {
+            self.visit_arguments(&it.arguments);
+            return;
+        }
         // This is the prototype that the instance has.
         if !gives_own_prototype(it) {
             walk::walk_call_expression(self, it);

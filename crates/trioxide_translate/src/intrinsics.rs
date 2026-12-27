@@ -17,7 +17,7 @@ use oxc_syntax::{
 };
 use rustc_hash::FxHashSet;
 
-use crate::{named_callbacks, reads::Reads};
+use crate::{environment::is_given_global, named_callbacks, reads::Reads};
 
 /// Which prototypes a program can change.
 #[derive(Debug, Clone, Copy, Default)]
@@ -293,6 +293,12 @@ impl<'a> Finder<'_, '_> {
         matches!(self.global(it), Some("globalThis" | "global"))
     }
 
+    /// Whether this property of `object` is a global that only the program defines, as in
+    /// `globalThis.__CACHE__ = …`. No built-in function depends on one.
+    fn is_own_global(&self, object: &Expression<'a>, name: &str) -> bool {
+        self.is_global_object(object) && !is_way(name) && !is_given_global(name)
+    }
+
     fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
         self.scoping
             .get_reference(id.reference_id.get()?)
@@ -411,7 +417,9 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
-        if !self.is_keyed(it) {
+        let is_own = matches!(&it.expression, Expression::StringLiteral(name)
+            if name.value.as_str().is_some_and(|name| self.is_own_global(&it.object, name)));
+        if !self.is_keyed(it) && !is_own {
             walk::walk_computed_member_expression(self, it);
         }
     }
@@ -584,7 +592,7 @@ impl<'a> Visit<'a> for Finder<'_, '_> {
             if self.is_named(&it.object, "BigInt"));
         // `Array.from = …`.
         self.found |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
-            if self.global(&it.object).is_some());
+            if self.global(&it.object).is_some() && !self.is_own_global(&it.object, &it.property.name));
         walk::walk_simple_assignment_target(self, it);
     }
 

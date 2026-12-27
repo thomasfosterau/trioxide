@@ -5474,7 +5474,7 @@ impl Analysis {
             (_, Some((_, element))) if matches!(it.id, BindingPattern::ArrayPattern(_)) => {
                 element.or_undefined()
             }
-            _ => return Type::Any,
+            _ => return self.type_of_getter(taken.node).unwrap_or(Type::Any),
         };
         match taken.default {
             Some(default) => ty.join(self.type_of(scoping, default)),

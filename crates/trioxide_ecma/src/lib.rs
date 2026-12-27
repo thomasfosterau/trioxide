@@ -153,8 +153,9 @@ pub use self::{
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
         Adopting, Extends, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late,
-        Standing, check_constructed, face, fitting, function_face, function_known, get_named,
-        handed, instance_behind, known_instance, method_receiver, start_emitter, unwritable,
+        Standing, Steps, check_constructed, face, fitting, function_face, function_known,
+        get_named, handed, instance_behind, known_instance, method_receiver, start_emitter,
+        unwritable,
     },
     function::{
         AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,

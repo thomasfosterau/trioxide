@@ -2097,11 +2097,7 @@ impl Object {
             Some(_) => return None,
             None => Self::find_field(site, properties)?,
         };
-        Some((
-            instance,
-            instance.field_at(position, &site.key)?,
-            is_writable,
-        ))
+        Some((instance, instance.field_at(position, site)?, is_writable))
     }
 
     /// What `site` finds in the face of `instance`, looking only once.
@@ -2120,7 +2116,7 @@ impl Object {
         };
         let slot = match place {
             Place::Own { position, .. } => {
-                if let Some(field) = instance.field_at(position, &site.key) {
+                if let Some(field) = instance.field_at(position, site) {
                     return Some(FaceFound::Field(field));
                 }
                 properties.slot_at(position)?
@@ -2134,7 +2130,8 @@ impl Object {
                 let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
                 properties.slot_at(position)?
             }
-            Place::Missing(_) | Place::Added { .. } => return None,
+            Place::Missing(_) => return Some(FaceFound::Other(Found::Value(&Value::Undefined))),
+            Place::Added { .. } => return None,
         };
         Some(FaceFound::Other(Found::of(slot)))
     }
@@ -2245,9 +2242,7 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
-        let found = if let Some(found) = self.known_value(site) {
-            found
-        } else if self.0.header.special.get().0 & site.special.0 != 0
+        let found = if self.0.header.special.get().0 & site.special.0 != 0
             // Faces of instances always have something special.
             && let Slots::Instance(instance) = self.slots()
         {
@@ -2256,6 +2251,8 @@ impl Object {
                 Some(FaceFound::Other(found)) => found,
                 None => self.find_value(site)?,
             }
+        } else if let Some(found) = self.known_value(site) {
+            found
         } else {
             self.find_value(site)?
         };
@@ -2337,6 +2334,15 @@ impl Object {
 
     #[inline(never)]
     fn peek_further(&self, site: &Site) -> Option<&Value> {
+        if self.0.header.special.get().0 & site.special.0 != 0
+            && let Slots::Instance(instance) = self.slots()
+            && let Some(found) = self.face_at(instance, site)
+        {
+            return match found {
+                FaceFound::Other(Found::Value(value)) => Some(value),
+                _ => None,
+            };
+        }
         match self.known_value(site).or_else(|| self.find_value(site))? {
             Found::Value(value) => Some(value),
             Found::Getter(_) | Found::Size(_) => None,
