@@ -44,7 +44,7 @@ impl Doubts {
 }
 
 /// The name of the property that this reads, with the `#` of a private one.
-fn property(it: &Expression<'_>) -> Option<String> {
+pub(crate) fn property(it: &Expression<'_>) -> Option<String> {
     let member = match it.get_inner_expression() {
         Expression::ChainExpression(it) => it.expression.as_member_expression(),
         it => it.as_member_expression(),

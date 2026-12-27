@@ -3690,7 +3690,7 @@ fn find_structs<'a>(
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
             program: module.program,
-            written: &module.written,
+            written: &module.said.written,
             is_library: module.is_library,
             vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
@@ -3746,15 +3746,15 @@ fn find_structs<'a>(
                 if matches!(expression, Expression::CallExpression(it)
                     if math_call(is_intrinsic, &names, collector.scoping, it).is_some())
                 {
-                    return Some(Primitive::Number);
+                    return Some((Primitive::Number, false));
                 }
                 if let Expression::CallExpression(it) = expression
                     && let Some(function) = globals::global_call(&changes, collector.scoping, it)
                 {
                     return match function.returns() {
-                        Type::Number => Some(Primitive::Number),
-                        Type::Boolean => Some(Primitive::Boolean),
-                        Type::String => Some(Primitive::String),
+                        Type::Number => Some((Primitive::Number, false)),
+                        Type::Boolean => Some((Primitive::Boolean, false)),
+                        Type::String => Some((Primitive::String, false)),
                         _ => None,
                     };
                 }
@@ -4530,7 +4530,7 @@ fn declared_type(scoping: &Scoping, symbol: SymbolId) -> Option<Type> {
 }
 
 /// The type of a primitive value or `undefined`.
-fn optional(it: Primitive) -> Type {
+pub fn optional(it: Primitive) -> Type {
     match it {
         Primitive::Number => Type::OptionalNumber,
         Primitive::Boolean => Type::OptionalBoolean,

@@ -19,8 +19,9 @@ use trioxide_types::Type as ValueType;
 
 use crate::{
     SourceModule,
-    analysis::{Elements, Type},
+    analysis::{Elements, Type, optional},
     copies::is_copy,
+    declared::Said,
     integers::Range,
     structs::Primitive,
 };
@@ -41,7 +42,35 @@ pub struct Known {
 impl Known {
     /// What `facts` prove about `module`, whose nodes after parsing and transforming are
     /// `nodes`. `facts` must come from an analysis of exactly this source.
-    pub fn new(facts: &Facts, module: &SourceModule<'_>, nodes: &AstNodes<'_>) -> Self {
+    /// What the program's types say is only taken where nothing is proven.
+    pub fn new(
+        facts: &Facts,
+        module: &SourceModule<'_>,
+        nodes: &AstNodes<'_>,
+        said: &Said,
+    ) -> Self {
+        let mut known = Self::proven(facts, module, nodes);
+        if !said.values.is_empty() {
+            for node in nodes.iter() {
+                let is_value = matches!(
+                    node.kind(),
+                    AstKind::IdentifierReference(_)
+                        | AstKind::StaticMemberExpression(_)
+                        | AstKind::ComputedMemberExpression(_)
+                        | AstKind::CallExpression(_)
+                        | AstKind::ChainExpression(_)
+                        | AstKind::AwaitExpression(_)
+                        | AstKind::LogicalExpression(_)
+                );
+                if is_value && let Some(ty) = said.values.get(&node.kind().span()) {
+                    known.nodes.entry(node.id()).or_insert(optional(*ty));
+                }
+            }
+        }
+        known
+    }
+
+    fn proven(facts: &Facts, module: &SourceModule<'_>, nodes: &AstNodes<'_>) -> Self {
         let mut known = Self::default();
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, module.source, module.source_type).parse();
@@ -146,14 +175,16 @@ impl Known {
         self.ranges.get(&node).copied()
     }
 
-    /// The type of primitive that a node evaluates to.
-    pub fn primitive(&self, node: NodeId) -> Option<Primitive> {
-        match self.node(node) {
-            Type::Number => Some(Primitive::Number),
-            Type::Boolean => Some(Primitive::Boolean),
-            Type::String => Some(Primitive::String),
-            _ => None,
-        }
+    /// The type of primitive that a node evaluates to, and whether it can be `undefined` too.
+    pub fn primitive(&self, node: NodeId) -> Option<(Primitive, bool)> {
+        let ty = self.node(node);
+        let primitive = match ty.defined() {
+            Type::Number => Primitive::Number,
+            Type::Boolean => Primitive::Boolean,
+            Type::String => Primitive::String,
+            _ => return None,
+        };
+        Some((primitive, ty.is_optional()))
     }
 
     /// The function of the module that a node evaluates to.
