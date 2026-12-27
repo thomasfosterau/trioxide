@@ -178,6 +178,22 @@ async function resolvingWithPromises(): Promise<void> {
   log.push(order.join(", "));
 }
 
+// Functions that only have a name for one of the parameters, or for none.
+async function rejecting(): Promise<void> {
+  const failing = (message: string): Promise<number> =>
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error(message)), 1);
+    });
+  for (const message of ["late", "later"]) {
+    const promise = failing(message);
+    try {
+      log.push(`${await promise}`);
+    } catch (error) {
+      log.push(`${error}`);
+    }
+  }
+}
+
 async function sleeping(): Promise<void> {
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const later = <T>(value: T, ms: number) =>
@@ -196,6 +212,7 @@ export async function main(): Promise<void> {
   await settlingTwice();
   await deferring();
   await resolvingWithPromises();
+  await rejecting();
   await sleeping();
   console.log(log.join("\n"));
 }
