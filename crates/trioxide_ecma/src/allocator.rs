@@ -732,9 +732,12 @@ unsafe impl GlobalAlloc for Allocator {
         unsafe {
             let block = block.cast();
             let page = Page::of(block);
-            match HEAP.get().as_ref() {
-                Some(heap) if ptr::eq(heap, page.heap.get()) => heap.free(page, block),
-                _ => page.free_elsewhere(block),
+            let heap = page.heap.get();
+            // A page with a block has a heap, so this is false for a thread without one.
+            if ptr::eq(HEAP.get(), heap) {
+                (*heap).free(page, block);
+            } else {
+                page.free_elsewhere(block);
             }
         }
     }

@@ -1273,11 +1273,9 @@ impl<'a> Lowerer<'_, 'a> {
                 .map(|(_, call)| call);
             let own = common.or_else(|| view_method(it));
             let call = own.unwrap_or(if is_call { "call_as" } else { "call" });
-            // Whatever runs code of the program can throw. Making a function does neither.
             let is_quiet = it.arguments.iter().all(|it| {
-                it.as_expression().is_some_and(|it| {
-                    self.is_out_of_reach(it) && (it.is_function() || !arguments.contains('?'))
-                })
+                it.as_expression()
+                    .is_some_and(|it| self.can_come_first(it, &arguments))
             });
             if is_quiet
                 && call == "call"
@@ -1403,6 +1401,13 @@ impl<'a> Lowerer<'_, 'a> {
         Some(format!("{}.value()", self.item(home, binding)))
     }
 
+    /// Whether an argument, lowered to `code`, could as well be evaluated before the method it is
+    /// given to is looked up.
+    fn can_come_first(&self, argument: &Expression<'a>, code: &str) -> bool {
+        // Whatever runs code of the program can throw. Making a function does neither.
+        self.is_out_of_reach(argument) && (argument.is_function() || !code.contains('?'))
+    }
+
     /// `object.push(value)`, where the object is an array more often than not.
     fn push_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let Expression::StaticMemberExpression(member) = &it.callee else {
@@ -1422,6 +1427,11 @@ impl<'a> Lowerer<'_, 'a> {
         let object = object.by_ref();
         let value = self.iterable(argument, false).owned();
         let site = super::site("push");
+        if self.can_come_first(argument, &value) {
+            return Some(Ex::value(format!(
+                "js::push({object}, {site}, {value}, &{source})?"
+            )));
+        }
         Some(Ex::value(format!(
             "js::Push::of({object}, {site})?.call({value}, {source})?"
         )))
