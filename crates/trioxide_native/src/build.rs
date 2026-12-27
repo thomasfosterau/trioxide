@@ -1138,6 +1138,7 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "http1_client/client.rs",
         include_str!("../../trioxide_host/src/http1_client/client.rs"),
     ),
+    ("https.rs", include_str!("../../trioxide_host/src/https.rs")),
     ("http2.rs", include_str!("../../trioxide_host/src/http2.rs")),
     (
         "http2/frame.rs",
@@ -1269,6 +1270,26 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ),
     ("roots.rs", include_str!("../../trioxide_host/src/roots.rs")),
     ("tls.rs", include_str!("../../trioxide_host/src/tls.rs")),
+    (
+        "tls/connect.rs",
+        include_str!("../../trioxide_host/src/tls/connect.rs"),
+    ),
+    (
+        "tls/exports.rs",
+        include_str!("../../trioxide_host/src/tls/exports.rs"),
+    ),
+    (
+        "tls/listener.rs",
+        include_str!("../../trioxide_host/src/tls/listener.rs"),
+    ),
+    (
+        "tls/options.rs",
+        include_str!("../../trioxide_host/src/tls/options.rs"),
+    ),
+    (
+        "tls/socket.rs",
+        include_str!("../../trioxide_host/src/tls/socket.rs"),
+    ),
     (
         "tls/server.rs",
         include_str!("../../trioxide_host/src/tls/server.rs"),

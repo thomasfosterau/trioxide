@@ -18,10 +18,10 @@
     )
 )]
 
+#[cfg(any(feature = "http1", feature = "tls"))]
+mod access;
 #[cfg(feature = "assert")]
 pub mod assert;
-#[cfg(feature = "http1")]
-mod access;
 #[cfg(feature = "asymmetric")]
 pub mod asymmetric;
 #[cfg(feature = "async_context")]
@@ -82,6 +82,8 @@ pub mod http1;
 pub mod http1_client;
 #[cfg(feature = "http2")]
 pub mod http2;
+#[cfg(feature = "https")]
+pub mod https;
 #[cfg(feature = "mailbox")]
 pub mod mailbox;
 #[cfg(feature = "messaging")]

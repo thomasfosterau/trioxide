@@ -76,7 +76,7 @@ fn integer(options: &Value, name: &str, otherwise: f64) -> Completion<f64> {
 }
 
 /// Makes a server of `net` one of HTTP. `event` is that of a new connection.
-pub(super) fn serve(server: &Value, options: &Value, event: &Value) -> Completion<()> {
+pub(crate) fn serve(server: &Value, options: &Value, event: &Value) -> Completion<()> {
     let classes = classes()?;
     let or = |value: Value, class: &Class| {
         if js::to_boolean(&value) {
@@ -223,7 +223,7 @@ fn close_idle(call: &Call<'_>) -> Completion {
 }
 
 /// The methods that servers of `node:http` and `node:https` add to those of `node:net`.
-pub(super) fn define_methods(prototype: &Object) {
+pub(crate) fn define_methods(prototype: &Object) {
     prototype.define_functions(&[
         ("setTimeout", 2, set_timeout),
         ("close", 0, close),

@@ -5,14 +5,16 @@
 
 mod connect;
 mod servers;
-mod socket;
+pub(crate) mod socket;
 mod state;
 
+#[cfg(any(feature = "http1", feature = "tls"))]
+pub(crate) use self::servers::start as start_server;
 #[cfg(feature = "http1_client")]
 pub(crate) use self::socket::{can_consume, connect_by, has_pending};
 #[cfg(feature = "http1")]
 pub(crate) use self::{
-    servers::{close as close_server, start as start_server},
+    servers::close as close_server,
     socket::{consume_with, hold_reading as stop_reading, read_on},
 };
 use std::{cell::OnceCell, rc::Rc};
@@ -52,8 +54,14 @@ fn classes() -> Completion<Rc<Classes>> {
     Ok(CLASSES.with(|own| own.get_or_init(|| made).clone()))
 }
 
+/// `Socket`.
+#[cfg(feature = "tls")]
+pub(crate) fn socket() -> Completion<Object> {
+    Ok(classes()?.socket.constructor.clone())
+}
+
 /// `Server`.
-#[cfg(feature = "http1")]
+#[cfg(any(feature = "http1", feature = "tls"))]
 pub(crate) fn server() -> Completion<Object> {
     Ok(classes()?.server.constructor.clone())
 }
@@ -109,7 +117,7 @@ fn check_port(port: &Value, name: &str) -> Completion<u16> {
 }
 
 /// Sorts out the arguments of `listen` and `connect`: options and a callback.
-fn normalize(arguments: &[Value]) -> Completion<(Value, Option<Value>)> {
+pub(crate) fn normalize(arguments: &[Value]) -> Completion<(Value, Option<Value>)> {
     let inner;
     let list = match arguments {
         [only] if js::is_array(only)? => {

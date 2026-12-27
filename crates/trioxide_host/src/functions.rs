@@ -22,7 +22,7 @@ pub(crate) fn is_function(value: &Value) -> bool {
 }
 
 /// A function without a name that has `values`, which the collector can see.
-#[cfg(feature = "http1")]
+#[cfg(any(feature = "http1", feature = "tls"))]
 pub(crate) fn closure<const N: usize>(values: [&Value; N], code: js::Code) -> Value {
     let captured = js::captured([], values, []);
     js::function_create(FunctionKind::Method, &js::key!(""), 0, captured, code).into()

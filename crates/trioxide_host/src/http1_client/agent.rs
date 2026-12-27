@@ -71,7 +71,7 @@ fn or(value: Value, otherwise: impl Into<Value>) -> Value {
 }
 
 /// Does what the constructor does for a new agent.
-fn start(agent: &Value, given: &Value) -> Completion<()> {
+pub(crate) fn start(agent: &Value, given: &Value) -> Completion<()> {
     events::start(agent, &Value::Undefined)?;
     let own = Object::create(None);
     js::copy_data_properties(&own, given, &[])?;
@@ -352,12 +352,8 @@ fn forget(agent: &Value, socket: &Value, options: &Value) -> Completion {
     ))
 }
 
-/// `getName(options)`.
-fn get_name(call: &Call<'_>) -> Completion {
-    let options = call.borrowed(0);
-    if options.is_undefined() {
-        return Ok(js::string!("localhost::"));
-    }
+/// What tells the connections for these options from others.
+pub(crate) fn name_from(options: &Value) -> Completion<String> {
     let text = |value: Value, otherwise: &'static str| {
         let own = or(value, otherwise);
         Ok(js::to_string(&own)?.to_string())
@@ -379,7 +375,15 @@ fn get_name(call: &Call<'_>) -> Completion {
         name.push(':');
         name.push_str(&js::to_string(&path)?.to_string());
     }
-    Ok(name.into())
+    Ok(name)
+}
+
+/// `getName(options)`.
+fn get_name(call: &Call<'_>) -> Completion {
+    match call.borrowed(0) {
+        Value::Undefined => Ok(js::string!("localhost::")),
+        options => Ok(name_from(options)?.into()),
+    }
 }
 
 /// Takes a free connection, unless something is wrong with all of them.
@@ -410,7 +414,12 @@ fn add_request(call: &Call<'_>) -> Completion {
         let keys = js::literal![js::key!("host"), js::key!("port"), js::key!("localAddress")];
         given = js::object_literal(keys, [given, call.argument(2), call.argument(3)]).into();
     }
-    let own = &combine(agent, &given, request)?;
+    add_with(agent, request, &given)
+}
+
+/// Gives a request a connection with these options, now or once there may be one.
+pub(crate) fn add_with(agent: &Value, request: &Value, given: &Value) -> Completion {
+    let own = &combine(agent, given, request)?;
     let name = &name_of(agent, own)?;
     let all = get!(agent, "sockets");
     if list(&all, name)?.is_nullish() {
@@ -572,7 +581,7 @@ fn seconds_of(hint: &JsString) -> Option<f64> {
 }
 
 /// `keepSocketAlive(socket)`.
-fn keep_socket_alive(call: &Call<'_>) -> Completion {
+pub(crate) fn keep_socket_alive(call: &Call<'_>) -> Completion {
     let (agent, socket) = (call.this, call.borrowed(0));
     call!(socket, "setKeepAlive", true, get!(agent, "keepAliveMsecs"));
     call!(socket, "unref");

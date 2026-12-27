@@ -74,7 +74,7 @@ before(async () => {
   }
   mkdirSync(out, { recursive: true });
   writeFileSync(path.join(out, 'package.json'), '{ "type": "module" }');
-  await Promise.all(['client', 'request', 'server', 'module', 'options', 'http2'].map(async (name) => {
+  await Promise.all(['client', 'request', 'server', 'module', 'options', 'agents', 'http2'].map(async (name) => {
     const source = path.join(here, `${name}.ts`);
     writeFileSync(path.join(out, `${name}.js`), (await run(trioxide, ['strip', '--root', here, source])).stdout);
     await run(trioxide, ['native', source, '--root', here, '-o', path.join(out, name)]);
@@ -307,6 +307,13 @@ test('the rarer options of node:tls', async () => {
   });
   assert.match(lines[0], /Failed to parse CRL/);
   assert.ok(lines.includes('https undefined true'));
+});
+
+test('agents and options of node:https', async () => {
+  const read = (name) => readFileSync(path.join(out, name), 'utf8');
+  const env = { CA: read('ca.pem'), CERT: read('localhost.pem'), KEY: read('localhost.key') };
+  const lines = await compare('', 'agents', env);
+  assert.ok(lines.includes("[ 'checkServerIdentity' ] false"));
 });
 
 test('node:http2 over TLS', async () => {

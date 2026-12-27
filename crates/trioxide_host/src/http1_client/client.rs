@@ -130,7 +130,7 @@ fn check_timeout(delay: &Value, name: &str) -> Completion<f64> {
 }
 
 /// Sorts out the arguments: a URL, options and a callback, any of which can be missing.
-fn normalize(call: &Call<'_>) -> Completion<(Value, Value)> {
+pub(crate) fn normalize(call: &Call<'_>) -> Completion<(Value, Value)> {
     let input = call.borrowed(0);
     let exports = crate::url::exports(call)?;
     let class = get!(&exports, "URL");
@@ -1210,13 +1210,23 @@ fn make_class() -> Completion<Class> {
     })
 }
 
-fn request(call: &Call<'_>) -> Completion {
+/// `new ClientRequest(…)`
+pub(crate) fn new_request(arguments: &[Value]) -> Completion {
     let class = (&shared()?.request.constructor).into();
-    let arguments = [call.argument(0), call.argument(1), call.argument(2)];
-    js::evaluate_new(&class, &arguments, "ClientRequest")
+    js::evaluate_new(&class, arguments, "ClientRequest")
 }
 
-/// `node:http`'s client, and what `node:https` needs of it.
+/// The global agents by name.
+#[cfg(feature = "https")]
+pub(crate) fn agents() -> Completion {
+    Ok(shared()?.agents.clone())
+}
+
+fn request(call: &Call<'_>) -> Completion {
+    new_request(&[call.argument(0), call.argument(1), call.argument(2)])
+}
+
+/// `node:http`'s client.
 pub(super) fn make_exports(_: &Call<'_>) -> Completion<Object> {
     let shared = shared()?;
     let exports = Object::new();
@@ -1232,10 +1242,6 @@ pub(super) fn make_exports(_: &Call<'_>) -> Completion<Object> {
             let own = request(call)?;
             call!(&own, "end");
             Ok(own)
-        }),
-        ("normalize", 3, |call| {
-            let (options, callback) = normalize(call)?;
-            Ok(js::create_array_from_list([options, callback]).into())
         }),
         ("request", 3, request),
     ]);

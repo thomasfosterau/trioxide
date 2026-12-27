@@ -3,7 +3,20 @@
 mod agent;
 mod client;
 
+#[cfg(feature = "https")]
+pub(crate) use self::{
+    agent::{
+        add_with as add_request, keep_socket_alive, name_from as agent_name, start as start_agent,
+    },
+    client::{agents, new_request, normalize},
+};
 use trioxide_ecma::{self as js, Attributes, Call, Completion, Object};
+
+/// `Agent`, for the agent of `node:https`.
+#[cfg(feature = "https")]
+pub(crate) fn parent_agent() -> Completion<Object> {
+    Ok(agent::class()?.constructor.clone())
+}
 
 /// `internal/http/agent`.
 pub fn agent_exports(_: &Call<'_>) -> Completion {

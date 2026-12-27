@@ -18,6 +18,8 @@ use std::{cell::OnceCell, rc::Rc};
 use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, JsString, Object, Value};
 
 pub(crate) use self::response::{detail, timeline};
+#[cfg(feature = "https")]
+pub(crate) use self::server::{define_methods as define_server_methods, serve};
 use crate::{
     access::{get, put},
     errors::{MAX_SAFE_INTEGER, check_integer},
