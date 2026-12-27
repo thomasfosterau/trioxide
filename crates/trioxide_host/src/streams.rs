@@ -61,7 +61,8 @@ struct Shared {
     web: Value,
     /// `new AbortController()`, or `undefined` in programs without such controllers.
     controller: Value,
-    process: Value,
+    /// Whether a stream is one of the process's own, which others don't end.
+    is_standard: Value,
     set: Value,
     buffer: Value,
     readable: Value,
@@ -89,7 +90,7 @@ pub fn set_up(call: &Call<'_>) -> Completion {
         to_buffer: js::get_v_at(given, js::site!("toBuffer"))?,
         fail: js::get_v_at(given, js::site!("fail"))?,
         web: js::get_v_at(given, js::site!("web"))?,
-        process: js::get_v_at(given, js::site!("process"))?,
+        is_standard: js::get_v_at(given, js::site!("isStandard"))?,
         controller: js::get_v_at(given, js::site!("controller"))?,
         set: js::get_v_at(given, js::site!("Set"))?,
         buffer: js::get_v_at(given, js::site!("Buffer"))?,

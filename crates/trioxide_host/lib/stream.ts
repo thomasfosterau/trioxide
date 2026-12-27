@@ -232,7 +232,7 @@ set_up({
   fail: failOther,
   web: () => provided('streams/web'),
   controller: () => (typeof AbortController === 'function' ? new AbortController() : undefined),
-  process,
+  isStandard: (stream) => stream === process.stdout || stream === process.stderr,
   Set,
   Buffer,
   Readable,

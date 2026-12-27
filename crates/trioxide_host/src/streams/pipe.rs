@@ -188,15 +188,6 @@ macro_rules! listener {
     }};
 }
 
-/// Whether a stream is one of the process's own, which others don't end.
-fn is_standard(target: &Value) -> Completion<bool> {
-    let process = &shared().process;
-    Ok(
-        js::is_strictly_equal(target, &js::get_v_at(process, js::site!("stdout"))?)
-            || js::is_strictly_equal(target, &js::get_v_at(process, js::site!("stderr"))?),
-    )
-}
-
 /// `readable.pipe(target, options)`.
 pub fn pipe(call: &Call<'_>) -> Completion {
     let (source, target, options) = (call.this, call.borrowed(0), call.borrowed(1));
@@ -211,7 +202,11 @@ pub fn pipe(call: &Call<'_>) -> Completion {
         on_drain: ValueLink::default(),
         listeners: Default::default(),
     });
-    let on_end = if ends && !is_standard(target)? {
+    let is_standard = || {
+        let target = std::slice::from_ref(target);
+        js::call(&shared().is_standard, &Value::Undefined, target)
+    };
+    let on_end = if ends && !js::to_boolean(&is_standard()?) {
         listener!(pipe, End, "onend", 0, |pipe, _| {
             js::Method::member(&pipe.target.get(), js::site!("end"))?
                 .call(&[], "target.end")
