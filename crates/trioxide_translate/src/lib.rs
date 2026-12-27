@@ -43,6 +43,7 @@ mod module;
 mod named_callbacks;
 mod names;
 mod namespaces;
+mod natives;
 mod older_fields;
 mod parameter_scopes;
 mod patterns;
@@ -80,6 +81,7 @@ use crate::{
     library::Library,
     members::Members,
     module::{DEFER, ExportEntry, Graph, Module, Parsed},
+    natives::Natives,
     rests::Rests,
     statics::Statics,
 };
@@ -319,6 +321,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let forwards = Forwards::find(&graph, &links);
     let mut constants = Constants::find(&graph, &links);
     let members = Members::find(&graph, &links);
+    let mut natives = Natives::find(&graph, &links, changes.globals);
     let mut changed = Vec::new();
     let moved: BTreeSet<usize> = statics
         .modules()
@@ -326,6 +329,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         .chain(forwards.modules())
         .chain(constants.modules())
         .chain(members.modules())
+        .chain(natives.modules())
         .collect();
     for place in moved {
         let (program, mut imports) = statics.moved(&allocator, &graph, &links, place);
@@ -333,6 +337,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         forwards.lower(&allocator, program, place);
         constants.lower(&allocator, program, place);
         imports.extend(members.lower(&allocator, program, &graph, &links, place));
+        natives.lower(&allocator, program, place);
         let (source, syntax) = &sources[place];
         let syntax = module::Syntax {
             program,

@@ -892,6 +892,29 @@ pub fn regexp_match_all_in(
     Ok(matches)
 }
 
+/// `text.split(separator)`, likewise. The separator can also be a String.
+pub fn regexp_split_in(
+    separator: &Value,
+    text: &JsString,
+    is_remembered: bool,
+) -> Completion<Vec<OptionalString>> {
+    match separator {
+        Value::String(separator) => return Ok(text.split(separator)),
+        Value::Object(object) => {
+            if let Some(regexp) = unpatched(object)
+                && !regexp.is_sticky
+            {
+                return Ok(regexp.split(text, is_remembered));
+            }
+        }
+        _ => {}
+    }
+    let text = Value::from(text.clone());
+    let method = Method::member(&text, site!("split"))?;
+    let parts = elements_of(&method.call(std::slice::from_ref(separator), "split")?)?;
+    Ok(parts.unwrap_or_default())
+}
+
 /// What a match and its groups are.
 fn texts(found: &Found, text: &JsString) -> Vec<OptionalString> {
     let mut texts = Vec::with_capacity(1 + found.count());
