@@ -295,7 +295,10 @@ const MODULES: &[Source] = sources![
     "tls",
     "trace_events",
     "tty",
-    "url",
+    "url" = url::exports [
+        URL URLSearchParams Url domainToASCII domainToUnicode fileURLToPath fileURLToPathBuffer
+        format parse pathToFileURL resolve resolveObject urlToHttpOptions
+    ],
     "util",
     "util/types",
     "v8",

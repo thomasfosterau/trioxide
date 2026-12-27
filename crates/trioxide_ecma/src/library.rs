@@ -109,6 +109,11 @@ pub fn async_iterator_prototype() -> Object {
     intrinsics().async_iterator_prototype.clone()
 }
 
+/// `%IteratorPrototype%`, for the iterators of a library.
+pub fn iterator_prototype() -> Object {
+    intrinsics().iterator_prototype.clone()
+}
+
 /// `Symbol.for(name)`.
 pub fn shared_symbol(name: &str) -> Symbol {
     symbol_for(&name.into())
