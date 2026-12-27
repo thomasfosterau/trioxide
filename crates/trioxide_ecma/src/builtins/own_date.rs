@@ -7,7 +7,12 @@ use super::{
     known_date::Dated,
 };
 use crate::{
-    Completion, JsValue, Operand, PropertyKey, Value, evaluate_new, face::Fit, realm::intrinsics,
+    Completion, JsString, JsValue, Operand, PropertyKey, Value,
+    copy::{Copied, Copies},
+    evaluate_new,
+    face::Fit,
+    json::{JsonWriter, ToJson},
+    realm::intrinsics,
 };
 
 /// What the program's types say is a `Date`, `null` or `undefined`.
@@ -186,5 +191,22 @@ impl Operand for &OwnDate {
 
     fn to_key(self) -> Completion<PropertyKey> {
         self.with(|it| it.to_key())
+    }
+}
+
+/// What `console` prints.
+impl Copied for OwnDate {
+    fn copied(&self, _: &mut Copies) -> Value {
+        self.to_value()
+    }
+}
+
+impl ToJson for OwnDate {
+    fn is_omitted(&self) -> bool {
+        matches!(self, Self::Value(Value::Undefined))
+    }
+
+    fn write(&self, key: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
+        self.with(|it| it.write(key, out))
     }
 }
