@@ -1,0 +1,12 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/passes/fold/own-proto
+input_file: tests/fixtures/passes/fold/own-proto/input.ts
+---
+//- input.ts
+// `{ __proto__ }` makes a property, and `{ __proto__: value }` sets the prototype.
+export function main() {
+	const own = { ["__proto__"]: 2 };
+	const set = { __proto__: null };
+	return `${Object.keys(own)} ${Object.keys(set).length} ${Object.getPrototypeOf(set)}`;
+}

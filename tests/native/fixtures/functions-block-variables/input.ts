@@ -112,7 +112,14 @@ function entries(words: string): string[] {
 for (var i = 0; i < 2; i++) console.log("module", i);
 for (var i = 5; i < 6; i++) console.log("module", i);
 
+function twice(pairs: number[][]): number[] {
+  const seen = [];
+  for (var [it, it] of pairs) seen.push(it);
+  return seen;
+}
+
 export function main(): void {
+  console.log(twice([[1, 2], [3, 4]]));
   console.log(lastOf([]), lastOf([4, 5]));
   console.log(after([1, 2, 3]), left([1, 2, 3]), left([]));
   console.log(nested(true), nested(false), shared([1, 2]), early());
