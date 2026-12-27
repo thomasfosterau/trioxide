@@ -728,6 +728,15 @@ impl<'a> Walker<'_, '_, 'a> {
         self.here().written.get(&it.span)
     }
 
+    /// The dictionaries that `object[key]` can stand for a property of by the program's types, if
+    /// it is assigned or deleted.
+    pub(super) fn dictionary(&self, it: &ComputedMemberExpression<'a>) -> Option<Dictionaries> {
+        match self.reached(it)? {
+            Written::Dictionary(sorts) => Some(Dictionaries::of(*sorts)),
+            Written::Named(_) | Written::Numbered => None,
+        }
+    }
+
     /// Whether an assignment can't be one of a member of a class.
     fn is_named_write(&self, target: NodeId) -> bool {
         self.context

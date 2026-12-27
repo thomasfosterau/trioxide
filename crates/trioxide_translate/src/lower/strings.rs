@@ -179,6 +179,16 @@ impl Ex {
                 format!("{code}.{test}(|it| it {symbol} {literal})")
             }));
         }
+        if is_equality
+            && let Some(value) = self.code.strip_prefix("js::object_to_string(")
+            && let Some(value) = value.strip_suffix(")?")
+            && text.starts_with("\"[object ")
+            && text.ends_with("]\"")
+        {
+            return Some(Self::boolean(format!(
+                "{not}js::is_object_of({value}, {text})?"
+            )));
+        }
         let around = self.place();
         let place = &around.place;
         let code = if is_equality {
