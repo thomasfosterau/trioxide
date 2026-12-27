@@ -493,7 +493,13 @@ impl<'a> Lowerer<'_, 'a> {
                 .analysis
                 .collection(&member.object)
                 .is_some_and(|(_, _, value)| value.is_none());
-            let closure = self.closure(function, &[value, key], &|_| false, None, Type::Any);
+            let closure = self.closure(
+                function,
+                &[value, key],
+                &|_| false,
+                None,
+                (Type::Any, false),
+            );
             let visit = if is_set {
                 "visit_elements"
             } else {
