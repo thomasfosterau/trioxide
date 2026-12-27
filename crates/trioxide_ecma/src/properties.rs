@@ -61,6 +61,8 @@ pub(crate) struct Shape {
     latest: Cell<Option<&'static Self>>,
     /// How many of `next` came of keys that may be data.
     from_data: Cell<usize>,
+    /// The shape of such objects once they are frozen, if something froze one.
+    frozen: Cell<Option<&'static Self>>,
 }
 
 thread_local! {
@@ -184,6 +186,22 @@ impl Shape {
         Some(shape)
     }
 
+    /// The shape of such objects once they are frozen, or else sealed, unless it isn't worth
+    /// sharing.
+    fn restricted(&self, frozen: bool) -> Option<&'static Self> {
+        if frozen && let Some(shape) = self.frozen.get() {
+            return Some(shape);
+        }
+        let mut keys = self.keys.iter();
+        let shape = keys.try_fold(Self::empty(), |shape, (key, attributes)| {
+            shape.with(key, restricted(*attributes, frozen))
+        })?;
+        if frozen {
+            self.frozen.set(Some(shape));
+        }
+        Some(shape)
+    }
+
     /// The values of an object of this shape, with space for those it is likely to get.
     pub(crate) fn list_of(&self, values: impl Iterator<Item = Value>) -> Vec<Value> {
         let mut list = Vec::with_capacity(self.len() + self.likely_more());
@@ -196,6 +214,15 @@ impl Shape {
         std::iter::successors(self.latest.get(), |shape| shape.latest.get())
             .take(MAX_SEARCH)
             .count()
+    }
+}
+
+/// The attributes of a property once its object is frozen, or else sealed.
+fn restricted(attributes: Attributes, frozen: bool) -> Attributes {
+    Attributes {
+        writable: attributes.writable && !frozen,
+        configurable: false,
+        ..attributes
     }
 }
 
@@ -653,6 +680,29 @@ impl Properties {
         self.keys.set_flag();
         self.own_keys().remove(position);
         Some(self.slots.change(|slots| slots.remove(position)))
+    }
+
+    /// Whether all are as freezing, or else sealing, leaves them.
+    pub(crate) fn is_restricted(&self, frozen: bool) -> bool {
+        let mut entries = self.entries().iter();
+        entries.all(|(_, attributes)| *attributes == restricted(*attributes, frozen))
+    }
+
+    /// Freezes all, or else seals them.
+    pub(crate) fn restrict(&mut self, frozen: bool) {
+        if self.is_restricted(frozen) {
+            return;
+        }
+        self.keys.set_flag();
+        if let Either::Shared(shape) = self.keys.get()
+            && let Some(shape) = shape.restricted(frozen)
+        {
+            self.keys = Keys::shared(shape, true);
+            return;
+        }
+        for (_, attributes) in &mut self.own_keys().keys {
+            *attributes = restricted(*attributes, frozen);
+        }
     }
 
     /// `OrdinaryOwnPropertyKeys`: array indices ascending, then strings and then symbols in

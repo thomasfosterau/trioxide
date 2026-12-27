@@ -5,9 +5,8 @@
 //! `String.prototype`, these neither look for the method nor call a function object.
 
 use crate::{
-    Completion, JsString, Method, Object, Site, Value, array::Elements,
-    array::create_array_from_literal, is_strictly_equal, realm::intrinsics, relative_index,
-    same_value_zero,
+    Completion, JsString, Method, Object, Site, Value, array::create_array_from_literal,
+    is_strictly_equal, realm::intrinsics, relative_index, same_value_zero,
 };
 
 /// The function of such a call.
@@ -183,10 +182,8 @@ fn sliced(array: &Object, arguments: &[Value]) -> Completion<Option<Object>> {
 /// What `indexOf` returns, if the array's elements are side by side and there are no holes before
 /// the one that it finds.
 fn place_in(array: &Object, search: &Value) -> Option<Value> {
-    let Elements::Dense(elements) = &*array.as_array()?.elements.borrow() else {
-        return None;
-    };
-    for (index, element) in elements.iter().enumerate() {
+    let elements = array.as_array()?.elements.borrow();
+    for (index, element) in elements.here()?.iter().enumerate() {
         if is_strictly_equal(element.as_ref()?, search) {
             return Some(index.into());
         }
@@ -197,10 +194,8 @@ fn place_in(array: &Object, search: &Value) -> Option<Value> {
 /// Whether an array has an element that is `search`, if its elements are side by side and there
 /// are no holes before it.
 fn is_in(array: &Object, search: &Value) -> Option<bool> {
-    let Elements::Dense(elements) = &*array.as_array()?.elements.borrow() else {
-        return None;
-    };
-    for element in elements {
+    let elements = array.as_array()?.elements.borrow();
+    for element in elements.here()? {
         if same_value_zero(element.as_ref()?, search) {
             return Some(true);
         }
