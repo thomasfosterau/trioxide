@@ -29,7 +29,7 @@ fn construct(call: &Call<'_>) -> Completion {
 }
 
 /// Does what the constructor does for a new server.
-fn start(server: &Value, options: &Value, listener: &Value) -> Completion<()> {
+pub(crate) fn start(server: &Value, options: &Value, listener: &Value) -> Completion<()> {
     events::start(server, &Value::Undefined)?;
     let own = Object::new();
     let is_listener = options.as_callable().is_some();
@@ -642,7 +642,7 @@ fn close_with(server: &Value, signal: &Value) -> Completion<()> {
     Ok(())
 }
 
-fn close(call: &Call<'_>) -> Completion {
+pub(crate) fn close(call: &Call<'_>) -> Completion {
     let (server, callback) = (call.this, call.borrowed(0));
     let state = server_state!(server);
     let handle = state.handle.get();

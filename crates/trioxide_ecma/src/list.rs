@@ -9,6 +9,7 @@ mod callbacks;
 mod changes;
 mod copies;
 mod dense;
+mod held;
 mod integer;
 mod lent;
 mod local;
@@ -23,6 +24,7 @@ pub use self::{
     bigint::OptionalBigInt,
     callbacks::JoinedText,
     changes::ListPart,
+    held::{ListView, Viewed, limit_below, limit_up_to},
     integer::{OptionalInteger, is_at_least, is_at_most, is_greater, is_less},
     local::Local,
     view::Elements,
