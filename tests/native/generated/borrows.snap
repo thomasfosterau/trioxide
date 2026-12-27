@@ -138,7 +138,7 @@ struct Bag {
     heaviest: js::Field<js::NullableSmall<Item>>,
 }
 fn bag_add_direct(this: &js::Instance<Bag>, item: &js::Small<Item>) -> js::Completion {
-    this.items.get().known().push(js::NullableSmall::of(item.clone()))?;
+    this.items.peek().known_ref().push(js::NullableSmall::of(item.clone()))?;
     if (!this.heaviest.get().is_object())
         || self::heavier_direct(
             &js::NullableSmall::of(item.clone()),

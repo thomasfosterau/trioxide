@@ -361,7 +361,7 @@ pub fn renderer_push_direct(
     this: &js::Instance<Renderer>,
     text: &js::OptionalString,
 ) -> js::Completion {
-    this.out.get().known().push(js::Mixed::from(text.clone().value()))?;
+    this.out.peek().known_ref().push(js::Mixed::from(text.clone().value()))?;
     Ok(js::Value::Undefined)
 }
 pub fn renderer_child_direct(
@@ -369,7 +369,7 @@ pub fn renderer_child_direct(
     fill: &impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value>,
 ) -> js::Completion {
     let child = self::renderer_new_2(this.global.peek().known_ref(), this.as_nullable());
-    this.out.get().known().push(js::Mixed::Object(child.clone()))?;
+    this.out.peek().known_ref().push(js::Mixed::Object(child.clone()))?;
     let _ = { fill(&child)? };
     Ok(js::Value::Undefined)
 }
