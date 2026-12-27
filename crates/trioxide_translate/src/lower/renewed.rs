@@ -325,7 +325,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let value = self.expression(value).represented_as(stored);
         let set = around.wrap(&format!("{start}.with_property(&{place}, {key}, {name})?"));
-        let _ = write!(code, "let {name} = {value}; {set} }}}}");
+        let _ = write!(code, "let {name} = {value}; {set} }}");
         Some(Ex::instance(code, ty))
     }
 }

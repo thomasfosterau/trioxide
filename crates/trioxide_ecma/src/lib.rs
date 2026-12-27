@@ -131,11 +131,13 @@ pub use self::{
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
             ViewBytes, ViewMethod, array_buffer, buffer_length, from_bytes as create_uint8_array,
-            is_uint8_array, transfer_buffer, uint8_array, uint8_array_constructor, uint8_part,
-            uint8_view, view_bytes, view_number, viewed_part, with_bytes, with_bytes_mut,
+            is_uint8_array, put_view_bytes, transfer_buffer, uint8_array, uint8_array_constructor,
+            uint8_part, uint8_view, view_bytes, view_number, viewed_part, with_bytes,
+            with_bytes_mut,
         },
         typed_element::{
-            Clamped, Holder, TypedView, get_typed_element, get_typed_word, put_typed_element,
+            Clamped, Holder, TypedValue, TypedView, get_typed_element, get_typed_word,
+            put_typed_element,
         },
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
         wire::{WireHooks, WireReader, WireSource, WireWriter},

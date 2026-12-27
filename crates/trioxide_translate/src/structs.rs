@@ -3294,9 +3294,11 @@ struct Walker<'w, 'c, 'a> {
     objects: Vec<Made>,
     /// The kinds of objects that `next()` of an iterator makes.
     firsts: Vec<usize>,
-    /// The properties that something may add to objects without them, or of which the place among
-    /// the others isn't known, by the kind and the number of the name.
+    /// The properties of which the place among the others isn't known, by the kind and the number of the name.
     unordered: Vec<(usize, usize)>,
+    /// The properties that something may add to objects without them, which puts them after all
+    /// others.
+    added: FxHashSet<(usize, usize)>,
     /// The properties that something assigns after a literal made the object, by the kind and the
     /// number of the name, and the lists that something adds to, with [`ELEMENTS`].
     changed: FxHashSet<(usize, usize)>,
@@ -3547,6 +3549,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             objects: Vec::new(),
             firsts: Vec::new(),
             unordered: Vec::new(),
+            added: FxHashSet::default(),
             changed: FxHashSet::default(),
             compared: FxHashSet::default(),
             indexed: FxHashSet::default(),
@@ -4495,6 +4498,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             sequences.push(self.sequence(kind, given, path)?);
         }
         path.pop();
+        // Two could be added in any order.
+        let mut added = self.added.iter().filter(|(of, _)| self.kind(*of) == kind);
+        let last = added.next().map(|it| it.1);
+        let is_last = |name| {
+            let mut all = sequences.iter();
+            all.all(|it| !it.contains(&name) || it.last() == Some(&name))
+        };
+        if added.any(|it| Some(it.1) != last) || !last.is_none_or(is_last) {
+            return None;
+        }
+        open.retain(|name| Some(*name) != last);
         let mut order = Vec::new();
         while !open.is_empty() {
             // The first that no literal has after another one that is left.
@@ -4506,6 +4520,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             })?;
             order.push(open.remove(next));
         }
+        order.extend(last);
         Some(order)
     }
 
@@ -7817,7 +7832,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.note_assignment(None, kind, field);
             self.reassigned.insert((kind, field));
             if self.slot(Slot::Lacks(kind, field)) != Ty::default() {
-                self.unordered.push((kind, field));
+                self.added.insert((kind, field));
             }
             let value = self.slot(it.from);
             self.join(Slot::Field(kind, field), value);
@@ -8809,7 +8824,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.note_assignment(Some(member.object), class, field);
                 self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
-                    self.unordered.push((class, field));
+                    self.added.insert((class, field));
                 }
             }
             match self.field(member) {
@@ -9013,7 +9028,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.note_assignment(Some(member.object), class, field);
                 self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
-                    self.unordered.push((class, field));
+                    self.added.insert((class, field));
                 }
                 self.join(Slot::Field(class, field), ty);
                 let update = self.alloc(it);

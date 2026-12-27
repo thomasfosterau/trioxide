@@ -41,7 +41,9 @@ impl<'a> Lowerer<'_, 'a> {
                     | Type::OptionalString
             ),
             GlobalFunction::Boolean => true,
-            GlobalFunction::String => !matches!(ty, Type::Instance(_)),
+            GlobalFunction::String | GlobalFunction::FromCharCode => {
+                !matches!(ty, Type::Instance(_))
+            }
             GlobalFunction::ParseFloat | GlobalFunction::ParseInt => {
                 matches!(ty, Type::String | Type::OptionalString)
             }
