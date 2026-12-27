@@ -1,6 +1,11 @@
 //! Changes to the text of a module.
 
+use oxc_allocator::Allocator;
+use oxc_ast::ast::Statement;
+use oxc_parser::Parser;
+use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::Span;
+use trioxide_project::Module;
 
 /// Another text for a part of a source.
 #[derive(Debug, Clone)]
@@ -34,4 +39,18 @@ pub(crate) fn apply(source: &str, whole: Span, mut edits: Vec<Edit>) -> String {
     }
     out.push_str(Span::new(done, whole.end).source_text(source));
     out
+}
+
+/// Does something with a module as it is now.
+pub(crate) fn read<T>(
+    module: &Module,
+    with: impl FnOnce(&Semantic<'_>, &[Statement<'_>]) -> T,
+) -> T {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&parsed.program)
+        .semantic;
+    with(&semantic, &parsed.program.body)
 }

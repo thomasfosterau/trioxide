@@ -350,6 +350,32 @@ impl<K: TableKey, V> Entries<K, V> {
         entry
     }
 
+    /// The same entries without the deleted ones, with room for another.
+    fn copied(&self) -> Self
+    where
+        V: Clone,
+    {
+        let mut list = Vec::with_capacity(self.count + 1);
+        list.extend(self.list.iter().flatten().map(|it| {
+            Some(Entry {
+                hash: it.hash,
+                key: it.key.clone(),
+                value: it.value.clone(),
+            })
+        }));
+        let mut copy = Self {
+            count: self.count,
+            list,
+            ..Self::default()
+        };
+        if self.count == self.list.len() {
+            copy.index.clone_from(&self.index);
+        } else {
+            copy.build_index();
+        }
+        copy
+    }
+
     /// Drops the deleted entries. `is_iterated` is whether iterators have to know which.
     fn compact(&mut self, is_iterated: bool) {
         if is_iterated {
@@ -425,7 +451,9 @@ fn remove_from_index(index: &mut [Slot], slot: Slot) {
 pub struct Table<K: TableKey, V: TableValue> {
     pub(crate) entries: RefCell<Entries<K, V>>,
     /// Iterators in progress.
-    iterators: Cell<usize>,
+    iterators: Cell<u32>,
+    /// Whether this is an object that inherits nothing, see `record.rs`.
+    pub(crate) is_bare: bool,
 }
 
 impl<K: TableKey, V: TableValue> Default for Table<K, V> {
@@ -433,6 +461,7 @@ impl<K: TableKey, V: TableValue> Default for Table<K, V> {
         Self {
             entries: RefCell::default(),
             iterators: Cell::new(0),
+            is_bare: false,
         }
     }
 }
@@ -461,6 +490,13 @@ pub(crate) struct Position {
 }
 
 impl<K: TableKey, V: TableValue> Table<K, V> {
+    /// Another one with the same entries.
+    pub(crate) fn copied(&self) -> Self {
+        let mut copy = Self::default();
+        *copy.entries.get_mut() = self.entries.borrow().copied();
+        copy
+    }
+
     #[inline]
     pub(crate) fn len(&self) -> usize {
         self.entries.borrow().count

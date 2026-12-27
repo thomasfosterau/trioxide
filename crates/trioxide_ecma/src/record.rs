@@ -155,6 +155,16 @@ impl Name for Tag {
 }
 
 impl<K: Name, V: ListElement> Table<K, V> {
+    /// An object without the properties, for [`crate::CopyStruct`].
+    #[must_use]
+    pub fn empty_object(&self) -> Object {
+        if self.is_bare {
+            Object::create(None)
+        } else {
+            Object::new()
+        }
+    }
+
     /// The properties in the order of an object's: first those with an index for a name.
     fn properties<T>(&self, read: impl Fn(&K, &V) -> T) -> Vec<T> {
         let entries = self.entries.borrow();
@@ -211,6 +221,14 @@ where
     V: ListElement,
     C: Collection<Key = K, Value = V>,
 {
+    /// `Object.create(null)`: one that inherits nothing.
+    #[must_use]
+    pub fn bare() -> Self {
+        let mut table = Table::default();
+        table.is_bare = true;
+        Self::new(C::holding(table))
+    }
+
     /// One with these properties, of which the last with a name counts.
     pub fn with_properties(
         properties: impl IntoIterator<Item = (K::Given, V)>,
@@ -220,6 +238,13 @@ where
             record.set_property(&name, value)?;
         }
         Ok(record)
+    }
+
+    /// `{ ...record }`. The order in which names were added is all that a copy has to keep, as
+    /// going through it sorts those that are an index.
+    #[must_use]
+    pub fn spread(&self) -> Self {
+        Self::new(C::holding(self.table().copied()))
     }
 
     /// `record[name]`.
@@ -239,7 +264,9 @@ where
         if let Some(value) = entries.named(name) {
             return look(value);
         }
-        missing(&K::describe(name))?;
+        if !self.table().is_bare {
+            missing(&K::describe(name))?;
+        }
         look(&V::default())
     }
 
@@ -257,7 +284,7 @@ where
             return Ok(());
         }
         drop(entries);
-        if K::is(name, "__proto__") {
+        if !self.table().is_bare && K::is(name, "__proto__") {
             return missing(&K::describe(name));
         }
         self.store(K::of(name), value);
@@ -266,13 +293,22 @@ where
 
     /// `name in record`.
     pub fn has_property(&self, name: &K::Given) -> bool {
-        self.has_own(name) || is_inherited(&K::describe(name))
+        self.has_own(name) || !self.table().is_bare && is_inherited(&K::describe(name))
     }
 
     /// `Object.hasOwn(record, name)`.
     #[inline]
     pub fn has_own(&self, name: &K::Given) -> bool {
         self.table().entries.borrow().named(name).is_some()
+    }
+
+    /// `record.hasOwnProperty(name)`, whose callee errors call `callee`.
+    #[inline]
+    pub fn calls_has_own(&self, name: &K::Given, callee: &str) -> Completion<bool> {
+        if self.table().is_bare {
+            return Err(error::type_error(&format!("{callee} is not a function")));
+        }
+        Ok(self.has_own(name))
     }
 
     /// `delete record[name]`.

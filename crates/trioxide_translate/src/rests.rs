@@ -6,7 +6,7 @@
 //! holds can then be typed as those of any other parameter. Functions that pass the arguments on to
 //! code that isn't known take them as they are instead, see `slices`.
 
-use oxc_allocator::{Allocator, ArenaVec, TakeIn as _};
+use oxc_allocator::{Allocator, ArenaVec, CloneIn as _, TakeIn as _};
 use oxc_ast::{
     ast::{
         Argument, ArrayExpressionElement, ArrowFunctionExpression, BindingIdentifier,
@@ -21,6 +21,7 @@ use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    copies::{Changed, Parse, install},
     module::{Graph, Links, Module, Variable},
     slices,
     statics::resolve,
@@ -106,6 +107,35 @@ impl Rests {
         };
         lowering.visit_program(program);
     }
+}
+
+/// Does the same once more, for functions that were static methods. Returns which modules changed.
+pub fn lower_moved<'a>(
+    allocator: &'a Allocator,
+    graph: &mut Graph<'a>,
+    links: &[Links],
+    parse: &Parse<'_, 'a>,
+) -> Option<Vec<usize>> {
+    let rests = Rests::find(graph, links);
+    let mut places: Vec<usize> = rests.modules().collect();
+    if places.is_empty() {
+        return None;
+    }
+    places.sort_unstable();
+    let changed = places.iter().map(|&place| {
+        let module = &graph.0[place];
+        let program = allocator.alloc(module.program.clone_in_with_semantic_ids(allocator));
+        rests.lower(allocator, program, module, &links[place], place);
+        Changed {
+            place,
+            program,
+            requests: Vec::new(),
+            exports: Vec::new(),
+        }
+    });
+    let changed = changed.collect();
+    install(graph, changed, parse)?;
+    Some(places)
 }
 
 /// How many parameters are before the rest parameter, if that has a name of its own and nothing
