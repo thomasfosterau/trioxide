@@ -603,6 +603,14 @@ fn resolved_symbol(checker: &mut Checker, node: P<Node>) -> Option<P<tsrs_ast::S
     Some(symbol)
 }
 
+/// The type annotation that has the span of `node`. One without arguments shares it with its name,
+/// whose own type is unknown.
+fn annotation(node: P<Node>) -> P<Node> {
+    node.parent()
+        .filter(|parent| ast::is_type_reference_node(*parent) && parent.end() == node.end())
+        .unwrap_or(node)
+}
+
 fn convert_flags(ty: P<tsrs_checker::Type>) -> TsTypeFlags {
     use tsrs_checker::TypeFlags as F;
     let members: Vec<P<tsrs_checker::Type>> = if ty.flags().intersects(F::Union) {
@@ -802,12 +810,7 @@ impl TypeOracle for TsrsOracle {
 
     fn declaration_at(&mut self, module: ModuleId, span: Span) -> Option<Declaration> {
         self.with_checker(module, span, |checker, node, cx| {
-            // A type without arguments has the span of its name, whose own type is unknown.
-            let node = node
-                .parent()
-                .filter(|parent| ast::is_type_reference_node(*parent) && parent.end() == node.end())
-                .unwrap_or(node);
-            let ty = checker.get_type_at_location(node);
+            let ty = checker.get_type_at_location(annotation(node));
             let resolve = |declaration| cx.resolve(declaration);
             cx.converter(checker, &resolve).declaration(ty)
         })
@@ -824,7 +827,9 @@ impl TypeOracle for TsrsOracle {
 
     fn type_flags_at(&mut self, module: ModuleId, span: Span) -> Option<TsTypeFlags> {
         self.with_checker(module, span, |checker, node, _| {
-            Some(convert_flags(checker.get_type_at_location(node)))
+            Some(convert_flags(
+                checker.get_type_at_location(annotation(node)),
+            ))
         })
     }
 

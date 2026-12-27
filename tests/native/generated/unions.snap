@@ -14,7 +14,8 @@ fn main() -> ::std::process::ExitCode {
         Ok(js::Value::Undefined)
     })
 }
-static TAGS: [js::StaticText; 7] = [
+static TAGS: [js::StaticText; 8] = [
+    js::StaticText::new("This value isn't one of its type"),
     js::StaticText::new("add"),
     js::StaticText::new("east"),
     js::StaticText::new("lit"),
@@ -196,7 +197,16 @@ fn evaluate_direct(it: &js::Nullable<Object>) -> js::Completion<js::OptionalNumb
             );
         }
     }
-    Ok(js::OptionalNumber::UNDEFINED)
+    return Err(
+        js::Throw::new(
+                js::evaluate_new(
+                    &js::global_at(js::site!("TypeError"))?,
+                    &[js::string!("This value isn't one of its type")],
+                    "TypeError",
+                )?,
+            )
+            .into(),
+    );
 }
 fn turned_direct(from: js::Tag, is_left: bool) -> js::Completion<js::Tag> {
     let _depth = js::Depth::enter()?;
