@@ -221,6 +221,36 @@ function texts(rows: readonly number[][]): string {
   return rows.map((it) => it.join()).join(" ");
 }
 
+/** An index that starts again at 0, as in games on a torus. */
+function wrap(i: number, n: number): number {
+  let k = i % n;
+  while (k < 0) k += n;
+  return k;
+}
+
+function neighbours(cells: readonly number[], width: number): number[] {
+  const counts: number[] = [];
+  for (let y = 0; y < width; y++) {
+    for (let x = 0; x < width; x++) {
+      let count = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) count += cells[wrap(y + dy, width) * width + wrap(x + dx, width)]!;
+      }
+      counts.push(count);
+    }
+  }
+  return counts;
+}
+
+function remainders(from: number, to: number, by: number): string {
+  let all = "";
+  for (let i = from; i <= to; i++) {
+    const [some, other] = [i % by, i % 3];
+    all += `${Object.is(some, -0) ? "-0" : some}/${1 / other} `;
+  }
+  return all;
+}
+
 export function main(): string {
   const a = count(20, 0.5);
   axpy(a, count(20, 3), 2);
@@ -304,5 +334,7 @@ export function main(): string {
   print("down", best.join());
   const once: number[] = [];
   print("do", doWhile(once), once.join(), doWhile(count(3)));
+  print("around", neighbours([1, 0, 0, 1, 0, 1, 0, 0, 1], 3).join(), neighbours([1, 0, 1, 1], 2).join());
+  print("remainders", remainders(-4, 4, 2), remainders(-1, 1, 0), remainders(-3, 3, -2), remainders(-3, 3, 1.5));
   return lines.join("\n");
 }
