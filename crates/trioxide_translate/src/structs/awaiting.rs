@@ -22,7 +22,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::analysis::Direct;
 
-use super::{Callback, Form, FunctionPlace, INDEXES, Key, Kinds, ListMethod, Slot, Ty, Walker};
+use super::{
+    Callback, FieldValues, Form, FunctionPlace, INDEXES, Key, Kinds, ListMethod, Slot, StructId,
+    Structs, Ty, Walker,
+};
 
 /// The `Promise` and the literal of a `Promise.all([…])`. If that is a variable, then this is no
 /// such thing.
@@ -221,7 +224,12 @@ fn given_to_all<'e, 'a>(
 impl<'a> Walker<'_, '_, 'a> {
     /// What the promise is for that a call makes, if it calls async functions directly.
     pub(super) fn async_result(&self, it: &CallExpression<'a>) -> Option<Ty> {
-        let functions = self.async_functions(it)?;
+        let Some(functions) = self.async_functions(it) else {
+            let kind = self
+                .called_kind(it)
+                .filter(|_| self.function(it).is_none())?;
+            return self.settles(kind).then(|| self.returned_by(kind));
+        };
         let results = functions.iter().map(|it| self.slot(Slot::Result(*it)));
         Some(results.fold(Ty::default(), |all, ty| self.either(all, ty)))
     }
@@ -358,10 +366,60 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// What the promise is for that a call makes, if such an `await` is all that sees it.
     pub(super) fn joined_result(&self, it: &CallExpression<'a>) -> Option<Ty> {
-        if !self.is_together(it.node_id.get()) || self.is_dispatched(it) {
+        let is_joined = self.is_together(it.node_id.get()) && !self.is_dispatched(it);
+        if !is_joined && !self.is_forwarded(it.node_id.get()) {
             return None;
         }
         self.async_result(it)
+    }
+
+    /// Whether a function whose kind [settles](Self::settles) returns the promise of this call.
+    fn is_forwarded(&self, call: NodeId) -> bool {
+        let function = self.literals.forwards.get(&(self.module, call));
+        let kind = function.and_then(|it| self.made(*it));
+        kind.is_some_and(|it| self.settles(it))
+    }
+
+    /// Something sees the promise that a call makes, if it does. What that is for is then any
+    /// value.
+    pub(super) fn hand_out_result(&mut self, it: &CallExpression<'a>) {
+        if self.is_checking
+            && let Some(result) = self.async_result(it)
+        {
+            self.hand_out(result);
+        }
+    }
+
+    /// Adds to `found` what is known of kinds of functions that return promises.
+    pub(super) fn finish_settling(
+        &self,
+        ids: &FxHashMap<usize, StructId>,
+        found: &mut [(Structs, FieldValues<'a>)],
+    ) {
+        for ((module, call), kind) in &self.settling {
+            if let Some(id) = ids.get(&self.kind(*kind)) {
+                found[*module].0.settling.insert(*call, *id);
+            }
+        }
+        for (place, function) in &self.literals.forwards {
+            let structs = &mut found[place.0].0;
+            let kind = self.made_in(place.0, *function);
+            if structs.settling.contains_key(&place.1) && kind.is_some_and(|it| self.settles(it)) {
+                structs.forwarded.insert(place.1);
+            }
+        }
+        for (module, context) in self.context.modules.iter().enumerate() {
+            for (function, direct) in context.direct {
+                let is_known = || {
+                    let kind = self.made_in(module, *function);
+                    found[module].0.functions.contains(function)
+                        && kind.is_some_and(|it| self.settles(it))
+                };
+                if direct.is_value() && direct.passes().is_some() && !is_known() {
+                    found[module].0.plain.insert(*function);
+                }
+            }
+        }
     }
 
     /// Whether what a call of a method runs depends on the instance.

@@ -565,6 +565,8 @@ pub struct Direct {
     /// The call whose promise it returns, if it isn't async and all that call it await that promise.
     /// It then returns a `js::Task`.
     passes: Option<NodeId>,
+    /// The call of an unknown function whose value is all that it returns, if it is a value itself.
+    forwards: Option<NodeId>,
     /// What it returns is always the generator, whose code comes later.
     is_generator: bool,
     /// What it yields, if that is an instance.
@@ -2167,6 +2169,7 @@ impl<'a> Collector<'_, 'a> {
             uses_this: false,
             is_async: it.r#async,
             passes: None,
+            forwards: None,
             is_generator: it.generator,
             yields: None,
             is_constant: false,
@@ -2261,6 +2264,7 @@ impl<'a> Collector<'_, 'a> {
             uses_this: false,
             is_async: false,
             passes: None,
+            forwards: None,
             is_generator: false,
             yields: None,
             is_constant: false,
@@ -2386,8 +2390,6 @@ impl<'a> Collector<'_, 'a> {
                 name: "function".to_owned(),
                 is_value: true,
                 is_async,
-                // A promise can be for any value.
-                returns: if is_async { Type::Any } else { direct.returns },
                 uses_this: matches!(function, Expression::FunctionExpression(_))
                     && self.frames[frame.0].uses_this,
                 ..direct
@@ -2577,14 +2579,15 @@ pub fn analyse(
                 drafts[place].find_variables();
             }
         }
-        find_passing(&mut drafts);
         drafts.iter_mut().for_each(Draft::add_values);
+        find_passing(&mut drafts);
         let (structs, found) = find_structs(graph, &drafts, changes);
         // Those that something else than a list's method calls need objects after all.
         let mut is_done = true;
         for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
             is_done &= !draft.drop_callbacks(&structs.callbacks);
             is_done &= !draft.drop_mapped(&structs.mapped);
+            is_done &= !draft.drop_passed(&structs.plain);
         }
         if is_done {
             break (structs, found);
@@ -2893,6 +2896,20 @@ impl<'s, 'a> Draft<'s, 'a> {
             is_kept
         });
         mapped.len() != count
+    }
+
+    /// Has these functions make objects for the promises that they return. Returns whether there were
+    /// any.
+    fn drop_passed(&mut self, functions: &FxHashSet<NodeId>) -> bool {
+        let passing = std::mem::take(&mut self.collector.passing);
+        let (dropped, kept): (Vec<_>, _) = passing
+            .into_iter()
+            .partition(|it| functions.contains(&it.function));
+        self.collector.passing = kept;
+        for it in &dropped {
+            it.forget(self);
+        }
+        !dropped.is_empty()
     }
 
     /// Finds where each variable lives, and which need checks that they are initialised.
@@ -4044,6 +4061,11 @@ fn find_passing(drafts: &mut [Draft<'_, '_>]) {
         let draft = &mut drafts[place.0];
         if !found.contains(&place) {
             it.forget(draft);
+            if it.parts.is_none()
+                && let Some(direct) = draft.direct.get_mut(&place.1)
+            {
+                direct.forwards = direct.is_value.then_some(it.call);
+            }
             continue;
         }
         draft.collector.late.insert(it.call);
@@ -4098,6 +4120,7 @@ impl Awaited {
                 collector.passing.iter().map(|it| it.function).collect();
             for (function, direct) in &draft.direct {
                 if !direct.is_async
+                    && !direct.is_value
                     && !could_pass.contains(function)
                     && let Some(name) = method_name(collector.nodes, *function)
                 {
@@ -4112,9 +4135,13 @@ impl Awaited {
         let Some(direct) = draft.direct.get(&function) else {
             return false;
         };
-        let is_plain = !direct.is_async && !direct.is_callback() && !direct.is_value;
+        let is_plain = !direct.is_async && !direct.is_callback();
         if !is_plain || direct.can_complete || direct.return_statements.len() != 1 {
             return false;
+        }
+        if direct.is_value {
+            // That depends on the others of its kind.
+            return true;
         }
         if direct.symbol.is_some() {
             return self.functions.contains(&(place, function));
@@ -4443,6 +4470,11 @@ impl Direct {
     /// The call whose promise it returns as a `js::Task`, without being async.
     pub fn passes(&self) -> Option<NodeId> {
         self.passes
+    }
+
+    /// The call of a function that isn't known whose value it returns, if it is a value itself.
+    pub fn forwards(&self) -> Option<NodeId> {
+        self.forwards
     }
 
     /// Whether what a call gives is a promise for what it returns.
@@ -5374,9 +5406,8 @@ impl Analysis {
 
     /// Whether this is a call of an async function whose promise only such an `await` sees.
     pub fn is_joined(&self, call: NodeId) -> bool {
-        self.together.contains(&call)
-            && !self.dispatches.contains_key(&call)
-            && self.is_async_call(call)
+        let is_kept = self.together.contains(&call) && !self.dispatches.contains_key(&call);
+        (is_kept || self.structs.forwarded.contains(&call)) && self.is_async_call(call)
     }
 
     /// Whether a call calls an async function directly.
@@ -5387,6 +5418,9 @@ impl Analysis {
 
     /// What the functions return that a call or getter calls directly, and whether they are async.
     fn called_function(&self, call: NodeId) -> Option<(Type, bool)> {
+        if let Some(kind) = self.structs.settling.get(&call) {
+            return Some((self.structs.all[kind.0].fields[0].ty, true));
+        }
         if let Some(targets) = self.dispatches.get(&call) {
             let is_async = targets.iter().any(|(_, it)| it.is_async);
             return Some((self.type_of_dispatch(call)?, is_async));

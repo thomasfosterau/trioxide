@@ -892,6 +892,8 @@ struct Body {
     is_started: bool,
     /// Whether it returns what a call gives that its own caller can [await](awaits::async_kinds).
     passes_on: bool,
+    /// The kind that it is of, if all of those return promises and it isn't async.
+    settles: Option<crate::structs::StructId>,
     /// What the caller does with it.
     results: crate::structs::Results,
     /// Whether it returns a promise as a `js::Task`.
@@ -926,6 +928,7 @@ impl Body {
         is_passed: false,
         is_started: false,
         passes_on: false,
+        settles: None,
         results: crate::structs::Results::Value,
         gives_task: false,
         is_joined: false,
