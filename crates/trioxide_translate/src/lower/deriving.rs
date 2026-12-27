@@ -139,7 +139,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// The call of one of the functions, which has the kind `of`.
     fn outcome_call(&self, of: StructId, index: usize, given: &Ex) -> String {
         let fields = &self.structure(of).0.fields;
-        let mut passed = vec![format!("&functions.{index}.captures")];
+        let mut passed = vec![self.code_of(of, &format!("functions.{index}"))];
         let undefined = Ex::undefined();
         for (index, field) in fields[parameter_field(0)..].iter().enumerate() {
             let given = if index == 0 { given } else { &undefined };
@@ -148,7 +148,7 @@ impl<'a> Lowerer<'_, 'a> {
         if self.gives_called(of) {
             passed.push("None".to_owned());
         }
-        format!("(functions.{index}.code)({})?", passed.join(", "))
+        format!("{})?", passed.join(", "))
     }
 
     /// If such a call gives a promise that needs no object, that as a `js::Task`, and the type of

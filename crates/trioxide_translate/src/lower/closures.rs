@@ -141,7 +141,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The start of a call of the function of a kind that `function` holds: what is called, and
     /// what it captures.
-    fn code_of(&self, id: StructId, function: &str) -> String {
+    pub(super) fn code_of(&self, id: StructId, function: &str) -> String {
         if self.has_own_code(id) {
             let reference = if function == "self" { "" } else { "&" };
             format!("{}({reference}{function}", self.maker(id))

@@ -66,42 +66,32 @@ struct Function_3 {
 }
 struct Function_4 {
     header: js::Header,
-    captures: js::Captures,
-    code: fn(&js::Captures, f64) -> js::Completion<js::OptionalString>,
+    names: js::Instance<List_8>,
 }
 impl js::Cyclic for Function_4 {
     fn header(&self) -> &js::Header {
         &self.header
     }
-    fn trace(&self, links: &mut js::Links<'_, '_>) {
-        links.captures(&self.captures);
-    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {}
 }
 struct Function_5 {
     header: js::Header,
-    captures: js::Captures,
-    code: fn(&js::Captures) -> js::Completion<js::JsString>,
 }
 impl js::Cyclic for Function_5 {
     fn header(&self) -> &js::Header {
         &self.header
     }
-    fn trace(&self, links: &mut js::Links<'_, '_>) {
-        links.captures(&self.captures);
-    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {}
 }
 struct Function_6 {
     header: js::Header,
-    captures: js::Captures,
-    code: fn(&js::Captures) -> js::Completion<f64>,
+    names: js::Instance<List_8>,
 }
 impl js::Cyclic for Function_6 {
     fn header(&self) -> &js::Header {
         &self.header
     }
-    fn trace(&self, links: &mut js::Links<'_, '_>) {
-        links.captures(&self.captures);
-    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {}
 }
 type Promise = js::Promised<f64>;
 type Promise_2 = js::Promised<f64>;
@@ -750,6 +740,17 @@ fn waits_direct(delay: f64) -> js::Completion<js::Instance<Promise_2>> {
         ),
     );
 }
+fn function_code(call: &Function_4, it: f64) -> js::OptionalString {
+    let names = &call.names;
+    names.at(it).text(&crate::TAGS)
+}
+fn function_code_2(call: &Function_5) -> js::JsString {
+    js::text!("none")
+}
+fn function_code_3(call: &Function_6) -> js::Completion<f64> {
+    let names = &call.names;
+    Ok(names.push(const { js::Tag::of(&crate::TAGS, "done") })?)
+}
 fn named_direct(
     value: i64,
     names: &js::Instance<List_8>,
@@ -767,18 +768,8 @@ fn named_direct(
                                 (
                                     (
                                         js::Instance::new(Function_4 {
+                                            names: names.clone(),
                                             header: js::Header::new(),
-                                            captures: js::Captures::new(
-                                                [],
-                                                [],
-                                                [js::Kept::of::<List_8>(names.as_nullable())],
-                                            ),
-                                            code: |call, it: f64| {
-                                                let _depth = js::Depth::enter()?;
-                                                let [names] = call.instances();
-                                                let names = &*names.instance::<List_8>();
-                                                Ok(names.at(it).text(&crate::TAGS))
-                                            },
                                         }),
                                     ),
                                     |functions, links| {
@@ -790,9 +781,7 @@ fn named_direct(
                                 |functions, from, to, outcome| {
                                     let value = outcome?;
                                     to.resolve(
-                                        (functions
-                                            .0
-                                            .code)(&functions.0.captures, from.shared_result())?,
+                                        self::function_code(&functions.0, from.shared_result()),
                                     );
                                     Ok(())
                                 },
@@ -807,11 +796,6 @@ fn named_direct(
                             (
                                 js::Instance::new(Function_5 {
                                     header: js::Header::new(),
-                                    captures: js::Captures::new([], [], []),
-                                    code: |call| {
-                                        let _depth = js::Depth::enter()?;
-                                        Ok(js::text!("none"))
-                                    },
                                 }),
                             ),
                             |functions, links| {
@@ -830,7 +814,7 @@ fn named_direct(
                                 Err(throw) => {
                                     to.resolve(
                                         js::OptionalString::from(
-                                            (functions.0.code)(&functions.0.captures)?,
+                                            self::function_code_2(&functions.0),
                                         ),
                                     );
                                     Ok(())
@@ -847,18 +831,8 @@ fn named_direct(
                 (
                     (
                         js::Instance::new(Function_6 {
+                            names: names.clone(),
                             header: js::Header::new(),
-                            captures: js::Captures::new(
-                                [],
-                                [],
-                                [js::Kept::of::<List_8>(names.as_nullable())],
-                            ),
-                            code: |call| {
-                                let _depth = js::Depth::enter()?;
-                                let [names] = call.instances();
-                                let names = &*names.instance::<List_8>();
-                                Ok(names.push(const { js::Tag::of(&crate::TAGS, "done") })?)
-                            },
                         }),
                     ),
                     |functions, links| {
@@ -866,7 +840,7 @@ fn named_direct(
                     },
                 ),
                 |functions, from, to, outcome| {
-                    let _ = (functions.0.code)(&functions.0.captures)?;
+                    let _ = self::function_code_3(&functions.0)?;
                     js::Promised::adopt(
                         to,
                         from.share(),
