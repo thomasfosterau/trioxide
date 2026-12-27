@@ -1,9 +1,11 @@
 //! Built-in functions that Rust code calls itself, where the program can't have changed them.
 
-pub use super::object::object_names;
-use super::object::{own_enumerable, own_keys, prototype_argument, to_string_method};
+use super::object::{
+    Tag, own_enumerable, own_keys, prototype_argument, to_string_method, with_tag,
+};
+pub use super::object::{count_object_names, object_names};
 use crate::{
-    Completion, JsString, Object, Operand, Value, create_array_from_list, key, name,
+    Completion, JsString, Object, Operand, Site, Value, create_array_from_list, key, name,
     operations::{exact_index, object_for},
     realm::intrinsics,
     text, to_object, to_string,
@@ -101,6 +103,26 @@ pub fn has_own_property(value: &Value, key: impl Operand) -> Completion<bool> {
     key.with_key(|key| object_for(value)?.has_own(key))
 }
 
+/// `value.hasOwnProperty(key)`, where `site` is the access to the method.
+pub fn call_has_own_property(
+    value: &Value,
+    site: &'static Site,
+    key: impl Operand,
+    source: &&str,
+) -> Completion {
+    let realm = intrinsics();
+    let (prototype, arrays) = (&realm.object_prototype, &realm.array_prototype);
+    if let Value::Object(object) = value
+        && prototype.is_as_set_up()
+        && (*object == *prototype
+            || object.inherits_from(prototype) && object.has_own_at(site) == Some(false)
+            || object.has_only_inherited(arrays) && arrays.inherits_from(prototype))
+    {
+        return Ok(has_own(object, key)?.into());
+    }
+    crate::call_method(value, site, &[key.with(Value::clone)], source)
+}
+
 /// `Object.prototype.toString.call(value).slice(8, -1)`, which is how programs ask what kind of
 /// object they have.
 pub fn object_tag(value: &Value) -> Completion<JsString> {
@@ -112,6 +134,21 @@ pub fn object_tag(value: &Value) -> Completion<JsString> {
         });
     }
     Ok(object_to_string(value)?.slice(Some(8.0), Some(-1.0)))
+}
+
+/// `Object.prototype.toString.call(value) === text`, where `text` is one like `[object Date]`.
+pub fn is_object_of(value: &Value, text: &'static str) -> Completion<bool> {
+    let name = &text["[object ".len()..text.len() - 1];
+    if let Some(is_array) = is_plain(value) {
+        return Ok(name == if is_array { "Array" } else { "Object" });
+    }
+    if intrinsics().function_prototype.is_as_set_up() {
+        return with_tag(value, |tag| match tag {
+            Tag::Known(known) => known == name,
+            Tag::Own(tag) => tag.is(name),
+        });
+    }
+    Ok(object_to_string(value)?.is(text))
 }
 
 /// Whether `Object.prototype.toString` finds an array rather than an ordinary object, if it is
@@ -126,7 +163,7 @@ fn is_plain(value: &Value) -> Option<bool> {
             && realm.array_prototype.is_as_set_up()
             && realm.array_prototype.inherits_from(&realm.object_prototype)
     } else {
-        object.inherits_from(&realm.object_prototype)
+        object.inherits_from(&realm.object_prototype) || *object == realm.object_prototype
     };
     let is_plain = inherits
         && realm.object_prototype.is_as_set_up()

@@ -46,7 +46,7 @@ mod units;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
@@ -679,6 +679,8 @@ pub enum ListMethod {
     Reduce,
     ReduceRight,
     Sort,
+    /// Not a method, but `new Promise(…)`, which calls its function right away too.
+    Settle,
 }
 
 /// What a method does with what its callback returns.
@@ -755,7 +757,7 @@ impl ListMethod {
     /// it does with what that returns.
     pub fn callback(self) -> Option<(usize, Results)> {
         Some(match self {
-            Self::ForEach => (2, Results::Nothing),
+            Self::ForEach | Self::Settle => (2, Results::Nothing),
             Self::Some | Self::Every | Self::Filter => (2, Results::Condition),
             _ if self.visits_holes() => (2, Results::Condition),
             Self::Map | Self::FlatMap => (2, Results::Value),
@@ -2442,11 +2444,15 @@ fn find_in<'a>(
             walker.finish(all, found);
             return;
         }
+        let apart = walker.apart;
         let (turned, met, grown) = (walker.turned, walker.met.into_inner(), walker.grown);
         if turned.is_empty() && met.is_empty() && grown.is_empty() {
             if literals.turn_back(&dropped[context.candidates.len()..]) {
                 // What they hold may only have been dropped because of that, in any round since.
                 (dropped, doubted, opened) = unturned.clone().unwrap_or(before);
+                for literal in literals.no_dictionaries() {
+                    dropped[context.candidates.len() + literal] = true;
+                }
             }
             continue;
         }
@@ -2472,6 +2478,7 @@ fn find_in<'a>(
                 }
             }
         }
+        literals.apart.extend(apart);
         for literal in turned {
             literals.turn(literal);
         }
@@ -2521,6 +2528,8 @@ struct Literals<'a> {
     turns: Vec<Option<Turn>>,
     /// The literals that are taken for something else, with the form and names that each had.
     turned: Vec<(usize, Form, Option<Vec<usize>>)>,
+    /// Those that were of one kind with others that are no dictionaries by the program's types.
+    apart: BTreeSet<usize>,
     /// The literals that stand for the arrays with a key and a value in those that hold them.
     entries: FxHashMap<usize, usize>,
     /// What each call of `JSON.parse` is declared to return, and the number of the first literal
@@ -2615,6 +2624,25 @@ impl<'a> Literals<'a> {
 
 /// Whether this can be `new Array(length)`. If `Array` is a variable, then what it holds is no
 /// global, which [`Walker::made`] checks.
+/// The function written in a `new Promise((resolve, reject) => …)`, and the `Promise`. If that is a
+/// variable, then this is no such thing.
+pub fn executor<'e, 'a>(
+    it: &'e NewExpression<'a>,
+) -> Option<(&'e IdentifierReference<'a>, Callback<'e, 'a>)> {
+    let Expression::Identifier(promise) = &it.callee else {
+        return None;
+    };
+    let [function] = &it.arguments[..] else {
+        return None;
+    };
+    let callback = Callback {
+        method: ListMethod::Settle,
+        function: function.as_expression()?,
+        initial: None,
+    };
+    (promise.name == "Promise" && callback.is_written()).then_some((promise, callback))
+}
+
 fn is_new_array(it: &NewExpression<'_>) -> bool {
     matches!(&it.callee, Expression::Identifier(id) if id.name == "Array")
         && matches!(&it.arguments[..], [length] if length.as_expression().is_some())
@@ -3000,6 +3028,8 @@ struct Walker<'w, 'c, 'a> {
     given_target: Option<Ty>,
     /// The literals that are to be taken for something else, by their number among these.
     turned: Vec<usize>,
+    /// See [`Literals::apart`].
+    apart: Vec<usize>,
     /// Pairs of candidates that can be in one place, but extend nothing in common.
     met: RefCell<Vec<(usize, usize)>>,
     /// The names of properties that code gives instances of a candidate, which has none like them.
@@ -3113,6 +3143,11 @@ struct Walker<'w, 'c, 'a> {
     settled: FxHashSet<(usize, NodeId)>,
     /// Those for the property of a literal's object: the module, the `in`, the kind and the name.
     searched: Vec<(usize, NodeId, usize, &'a str)>,
+    /// The kinds of objects of which something calculates the name of a property, with what the
+    /// program's types say of that.
+    by_calculated_name: BTreeMap<usize, Dictionaries>,
+    /// What the properties of the objects that literals make start with.
+    held: FxHashMap<usize, Vec<Ty>>,
     /// The calls of `JSON.parse` in each module.
     parses: Vec<(usize, NodeId)>,
     /// What this finds out about instances that are used as values.
@@ -3189,6 +3224,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             frozen: BTreeSet::new(),
             given_target: None,
             turned: Vec::new(),
+            apart: Vec::new(),
             met: RefCell::default(),
             grown: Vec::new(),
             lacking: Vec::new(),
@@ -3246,6 +3282,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             valueless: FxHashSet::default(),
             settled: FxHashSet::default(),
             searched: Vec::new(),
+            by_calculated_name: BTreeMap::new(),
+            held: FxHashMap::default(),
             parses: Vec::new(),
             boxes: Boxes::default(),
             boxable: FxHashSet::default(),
@@ -3287,6 +3325,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
+        self.turn_named();
         self.check_kept();
         if !self.has_dropped {
             for class in std::mem::take(&mut self.lacking) {
@@ -6524,7 +6563,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if let Expression::StringLiteral(name) = &it.left {
                     self.boxes.read.extend(name.value.as_str());
                 }
-                self.note_name(&it.right, &it.left);
+                self.note_name(&it.right, &it.left, None);
                 walk::walk_expression(self, expression);
             }
             _ => walk::walk_expression(self, expression),
@@ -6667,7 +6706,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.boxes.assigned.insert(member.property.name.as_str());
                 }
                 if let Expression::ComputedMemberExpression(member) = &it.argument {
-                    self.note_name(&member.object, &member.expression);
+                    self.note_name(&member.object, &member.expression, self.dictionary(member));
                 }
                 self.note_deleted(&it.argument);
                 self.uses_receiver(&it.argument);
@@ -6877,7 +6916,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         if self.element(it).is_none() {
-            self.note_name(&it.object, &it.expression);
+            self.note_name(&it.object, &it.expression, self.dictionary(it));
             walk::walk_computed_member_expression(self, it);
             return;
         }
@@ -7146,6 +7185,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut given: Vec<(usize, bool)> = Vec::new();
         let mut order = Vec::new();
         let mut texts: Vec<(usize, String)> = Vec::new();
+        let mut held = Vec::new();
         // Whether something is spread whose type isn't known yet.
         let mut is_early = false;
         for part in parts {
@@ -7156,6 +7196,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     if let Expression::StringLiteral(it) = value.get_inner_expression() {
                         texts.extend(it.value.as_str().map(|text| (name, text.to_owned())));
                     }
+                    held.push(self.ty(value));
                     // What a value contains can make kinds the same.
                     self.flow(value, Slot::Field(self.kind(kind), name));
                     if given.contains(&(name, false)) {
@@ -7193,6 +7234,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             self.evaluated.push(kind);
+            if let Some(literal) = self.literals.by_node.get(&(self.module, it.node_id.get())) {
+                self.held.insert(*literal, held);
+            }
             self.orders.push((kind, order.clone()));
             self.objects.push(Made {
                 order,
@@ -7615,7 +7659,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Those go through their arguments.
         } else {
             if let Some((object, name)) = self.own_test(it) {
-                self.note_name(object, name);
+                self.note_name(object, name, None);
             }
             self.uses_receiver(&it.callee);
             if self.is_fresh_assign(it) {
@@ -8083,7 +8127,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     let from = it.arguments.first().and_then(|it| it.as_expression());
                     self.walk_new_collection(it.node_id.get(), from, kind, form);
                 }
-                None if self.walk_iterating_new(it) => {}
+                None if self.walk_iterating_new(it) || self.walk_executor(it) => {}
                 None => self.walk_new_list(it, false),
             }
             return;
@@ -8096,6 +8140,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.made.push((self.module, it.node_id.get(), class));
         }
         self.run_constructor(it.node_id.get(), class, &it.arguments);
+    }
+
+    /// Goes through a `new Promise(…)` whose function needs no object. Returns whether it is one.
+    fn walk_executor(&mut self, it: &NewExpression<'a>) -> bool {
+        let Some((_, callback)) = executor(it) else {
+            return false;
+        };
+        let id = callback.function.node_id();
+        if !self
+            .direct((self.module, id))
+            .is_some_and(Direct::is_callback)
+        {
+            return false;
+        }
+        self.give(id, &[Ty::OTHER, Ty::OTHER]);
+        self.enter_callback(callback.function, callback.method);
+        true
     }
 
     /// Something makes instances of a class.
@@ -8742,7 +8803,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
-        self.note_name(&it.object, &it.expression);
+        self.note_name(&it.object, &it.expression, self.dictionary(it));
         walk::walk_computed_member_expression(self, it);
     }
 

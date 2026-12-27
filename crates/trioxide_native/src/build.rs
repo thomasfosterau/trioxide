@@ -414,6 +414,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/host/embedded.rs"),
     ),
     (
+        "host/timers.rs",
+        include_str!("../../trioxide_ecma/src/host/timers.rs"),
+    ),
+    (
         "library.rs",
         include_str!("../../trioxide_ecma/src/library.rs"),
     ),

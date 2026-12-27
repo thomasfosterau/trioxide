@@ -9,9 +9,7 @@ use std::{
     rc::Rc,
 };
 
-use super::{
-    LOOP, START, call_of, elapsed, flush, has_events, run_microtasks, run_task, run_waiting_tasks,
-};
+use super::{LOOP, START, elapsed, flush, has_events, run_microtasks, run_waiting_tasks, timers};
 use crate::{Completion, Coroutine, StatementCompletion, Value};
 
 /// What runs a program and does what the operating system does for others.
@@ -74,9 +72,8 @@ pub fn enter<T>(action: impl FnOnce() -> T) -> T {
 /// Runs a timer that is due.
 pub fn run_timer(id: u64) {
     enter(|| {
-        let timer = LOOP.with(|own| own.timers.borrow_mut().take(id));
-        if let Some(timer) = timer {
-            run_task(call_of(timer));
+        if let Some(timer) = timers::take_by_id(id) {
+            timers::run(&timer);
         }
     });
 }

@@ -15,7 +15,7 @@ use crate::{
     site,
     site::symbol_site,
     species_constructor,
-    task::All,
+    task::{All, Combinator},
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -27,7 +27,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     constructor.getter(promise::species_key(), |call| Ok(call.this.clone()));
     constructor.methods(&[
         ("all", 1, |call| {
-            if let Some(promise) = all_unpatched(call) {
+            if let Some(promise) = combine_unpatched(call, Combinator::All) {
                 return Ok(promise);
             }
             combine(call, |results, capability| {
@@ -36,6 +36,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("allKeyed", 1, |call| combine_keyed(call, all)),
         ("allSettled", 1, |call| {
+            if let Some(promise) = combine_unpatched(call, Combinator::AllSettled) {
+                return Ok(promise);
+            }
             combine(call, |results, capability| {
                 all_settled(results, resolve_with_list(&capability))
             })
@@ -44,6 +47,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
             combine_keyed(call, all_settled)
         }),
         ("any", 1, |call| {
+            if let Some(promise) = combine_unpatched(call, Combinator::Any) {
+                return Ok(promise);
+            }
             combine(call, |results, capability| Combination {
                 fulfilled: None,
                 rejected: Some(results.element(|value| value, reject_with_errors(&capability))),
@@ -51,6 +57,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
             })
         }),
         ("race", 1, |call| {
+            if let Some(promise) = combine_unpatched(call, Combinator::Race) {
+                return Ok(promise);
+            }
             combine(call, |_, _| Combination {
                 fulfilled: None,
                 rejected: None,
@@ -92,6 +101,11 @@ pub(super) fn set_up(realm: &Intrinsics) {
             promise::then(call.this, call.argument(0), call.argument(1))
         }),
         ("catch", 1, |call| {
+            if let Value::Object(promise) = call.this
+                && promise::is_unpatched(promise)
+            {
+                return promise::then(call.this, Value::Undefined, call.argument(0));
+            }
             let arguments = [Value::Undefined, call.argument(0)];
             invoke(call.this, &key!("then"), &arguments)
         }),
@@ -102,6 +116,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     call.this,
                 ));
             };
+            if let Some(promise) = promise::finally_unpatched(promise, call.borrowed(0)) {
+                return Ok(promise);
+            }
             let constructor = species_constructor(promise, &intrinsics().promise())?;
             let handler = call.argument(0);
             if handler.as_callable().is_none() {
@@ -203,18 +220,10 @@ fn all(results: &Results, finish: Finish) -> Combination {
 }
 
 fn all_settled(results: &Results, finish: Finish) -> Combination {
-    let settled = |status: &'static str, name: &'static str| {
-        move |value: Value| {
-            let object = Object::new();
-            object.define("status", status.into(), Attributes::ALL);
-            object.define(name, value, Attributes::ALL);
-            object.into()
-        }
-    };
     // Only the first of a pair counts.
     let (fulfilled, rejected) = results.pair(
-        settled("fulfilled", "value"),
-        settled("rejected", "reason"),
+        |value| settled(Ok(value)),
+        |reason| settled(Err(Throw::new(reason))),
         Rc::clone(&finish),
     );
     Combination {
@@ -222,6 +231,30 @@ fn all_settled(results: &Results, finish: Finish) -> Combination {
         rejected: Some(rejected),
         at_end: finish,
     }
+}
+
+/// What `allSettled` says about a promise.
+pub(crate) fn settled(outcome: Completion) -> Value {
+    let (keys, status, value) = match outcome {
+        Ok(value) => {
+            let keys = literal!["status".into(), "value".into()];
+            (keys, crate::string!("fulfilled"), value)
+        }
+        Err(throw) => {
+            let keys = literal!["status".into(), "reason".into()];
+            (keys, crate::string!("rejected"), throw.into_value())
+        }
+    };
+    object_literal(keys, [status, value]).into()
+}
+
+/// What `any` rejects with.
+pub(crate) fn aggregate_error(errors: Vec<Value>) -> Value {
+    let prototype = &intrinsics().aggregate_error_prototype;
+    let error = error::create(prototype, "All promises were rejected");
+    let errors = create_array_from_list(errors).into();
+    error.define("errors", errors, Attributes::HIDDEN);
+    error.into()
 }
 
 fn resolve_with_list(capability: &Capability) -> Finish {
@@ -235,19 +268,15 @@ fn resolve_with_list(capability: &Capability) -> Finish {
 fn reject_with_errors(capability: &Capability) -> Finish {
     let capability = capability.clone();
     Rc::new(move |errors| {
-        let prototype = &intrinsics().aggregate_error_prototype;
-        let error = error::create(prototype, "All promises were rejected");
-        let errors = create_array_from_list(errors).into();
-        error.define("errors", errors, Attributes::HIDDEN);
-        capability.reject(error.into())?;
+        capability.reject(aggregate_error(errors))?;
         Ok(Value::Undefined)
     })
 }
 
-/// `Promise.all` of an array of promises of `%Promise%` and primitive values, if the program
-/// changed nothing that it uses. It does the same without the functions that only `then` gets
-/// to see.
-fn all_unpatched(call: &Call<'_>) -> Option<Value> {
+/// `Promise.all` or another of its kind, of an array of promises of `%Promise%` and values
+/// that surely have no `then`, if the program changed nothing that it uses. It does the same without the functions that
+/// only `then` gets to see.
+fn combine_unpatched(call: &Call<'_>, combinator: Combinator) -> Option<Value> {
     let constructor = intrinsics().promise();
     let is_own = matches!(call.this, Value::Object(this) if *this == constructor);
     if !is_own || hooks::hears_promises() || !constructor.is_as_set_up() {
@@ -257,7 +286,9 @@ fn all_unpatched(call: &Call<'_>) -> Option<Value> {
     let iterator = get_v_at(&list, symbol_site!(iterator)).ok()?;
     let values = plain_elements(&list, &iterator)?;
     let is_known = |value: &Value| match value {
-        Value::Object(object) => promise::is_unpatched(object),
+        Value::Object(object) => {
+            promise::is_unpatched(object) || object.plainly_lacks(&key!("then"))
+        }
         _ => true,
     };
     if !values.iter().all(is_known) {
@@ -268,10 +299,10 @@ fn all_unpatched(call: &Call<'_>) -> Option<Value> {
         .into_iter()
         .map(|value| match promise_resolve(&constructor, &value) {
             Ok(Value::Object(element)) => element,
-            _ => unreachable!("primitive values and unpatched promises resolve to promises"),
+            _ => unreachable!("values without a `then` and unpatched promises resolve to promises"),
         })
         .collect();
-    All::wait_for(&promises, promise.clone());
+    All::wait_for(&promises, promise.clone(), combinator);
     Some(promise.into())
 }
 
