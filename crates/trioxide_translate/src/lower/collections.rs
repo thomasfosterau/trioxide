@@ -324,6 +324,31 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn filled(&mut self, ty: InstanceType, from: Option<&Expression<'a>>) -> Option<Ex> {
         let (key, value) = self.structure(ty.of).0.entry()?;
         let (key, value) = (stored_element(key), value.map(stored_element));
+        if let Some(from) = from
+            && self
+                .module
+                .analysis
+                .structs
+                .any_entries
+                .contains(&from.node_id())
+        {
+            let from = self.expression(from).handed();
+            let name = self.type_name(ty.of);
+            let read = |ty, name: &str| returned(Type::Any, name.to_owned()).represented_as(ty);
+            let key = read(key, "key");
+            let code = match value {
+                Some(value) => format!(
+                    "js::map_from::<{name}>({}, |key, value| Ok(({key}, {})))?",
+                    from.by_ref(),
+                    read(value, "value")
+                ),
+                None => format!(
+                    "js::set_from::<{name}>({}, |key| Ok({key}))?",
+                    from.by_ref()
+                ),
+            };
+            return Some(Ex::instance(code, ty));
+        }
         let entries = match (from, value) {
             (None, _) => "[]".to_owned(),
             // `super(entries)` where nothing passes any.
