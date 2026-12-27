@@ -52,9 +52,15 @@ struct Subject {
 
 impl<'a> Lowerer<'_, 'a> {
     pub(super) fn statements(&mut self, statements: &[Statement<'a>], out: &mut String) {
+        let late = self.late_functions(statements);
         let mut rest = statements;
         while let [statement, others @ ..] = rest {
-            let count = self.assign_together(rest, out);
+            for (_, function) in late.iter().filter(|(it, _)| *it == statement.node_id()) {
+                self.hoisted_function(function, out, None);
+            }
+            let is_apart = |it: &Statement<'a>| late.iter().any(|(at, _)| *at == it.node_id());
+            let together = others.iter().take_while(|it| !is_apart(it)).count();
+            let count = self.assign_together(&rest[..=together], out);
             if count > 0 {
                 rest = &rest[count..];
             } else {
@@ -938,12 +944,14 @@ impl<'a> Lowerer<'_, 'a> {
         let numbered = self.module.analysis.numbered_loop(it);
         let numbered = numbered.map(|(.., object, variables)| (object, variables));
         let lent = if is_text { None } else { self.lent_list(it) };
-        let is_lent = lent.is_some();
+        let is_copied = matches!(&lent, Some((it, _)) if it.items[0].is_copied());
+        let is_lent = lent.is_some() && !is_copied;
         let items = if let Some((Iteration { code, items }, check)) = lent {
             let list = self.unique("list");
             let _ = write!(
                 out,
-                "{{ {head} let {list} = {code}; let mut {iterator} = {list}{check}.lend()"
+                "{{ {head} let {list} = {code}; let mut {iterator} = {list}{check}.lend(){}",
+                if is_copied { ".copied()" } else { "" }
             );
             if numbered.is_some() {
                 let _ = write!(

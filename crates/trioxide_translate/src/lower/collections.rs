@@ -213,7 +213,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let (_, element) = analysis.list(of)?;
         let element = stored_element(element);
-        if element.is_copied() || !analysis.unchanged.contains(&it.node_id.get()) {
+        if !analysis.unchanged.contains(&it.node_id.get()) {
             return None;
         }
         let list = self.expression(of);

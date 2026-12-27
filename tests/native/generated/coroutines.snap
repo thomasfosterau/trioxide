@@ -510,16 +510,13 @@ async fn boxed_direct(
     values: &js::Instance<List_5>,
 ) -> js::StatementCompletion<js::Value> {
     {
-        let mut iterator = values.clone().iterate();
+        let list = values;
+        let mut iterator = list.lend().copied();
         while let Some(value_2) = iterator.next() {
-            let value = value_2.number();
+            let value = value_2.integer();
             js::keeping(
                     &coroutine,
-                    coroutine
-                        .async_yield_into(
-                            &yields,
-                            self::box_new_2(js::known_integer(value)),
-                        ),
+                    coroutine.async_yield_into(&yields, self::box_new_2(value)),
                     js::variables![values],
                 )
                 .await?;
@@ -762,20 +759,18 @@ fn named_direct(
                         js::Task::of_promise(self::half_direct_task(value)?.promise())
                             .derive::<
                                 js::OptionalString,
-                                (js::Instance<Function_4>,),
+                                (Function_4,),
                             >(
                                 ::std::option::Option::None,
                                 (
                                     (
-                                        js::Instance::new(Function_4 {
+                                        Function_4 {
                                             names: names.clone(),
                                             header: js::Header::new(),
-                                        }),
+                                        },
                                     ),
                                     |functions, links| {
-                                        (js::reports!(
-                                            js::Instance < Function_4 >
-                                        ))(&functions.0, links);
+                                        js::Cyclic::trace(&functions.0, links);
                                     },
                                 ),
                                 |functions, from, to, outcome| {
@@ -789,19 +784,17 @@ fn named_direct(
                     )
                     .derive::<
                         js::OptionalString,
-                        (js::Instance<Function_5>,),
+                        (Function_5,),
                     >(
                         ::std::option::Option::None,
                         (
                             (
-                                js::Instance::new(Function_5 {
+                                Function_5 {
                                     header: js::Header::new(),
-                                }),
+                                },
                             ),
                             |functions, links| {
-                                (js::reports!(
-                                    js::Instance < Function_5 >
-                                ))(&functions.0, links);
+                                js::Cyclic::trace(&functions.0, links);
                             },
                         ),
                         |functions, from, to, outcome| {
@@ -825,18 +818,18 @@ fn named_direct(
             )
             .derive::<
                 js::OptionalString,
-                (js::Instance<Function_6>,),
+                (Function_6,),
             >(
                 ::std::option::Option::None,
                 (
                     (
-                        js::Instance::new(Function_6 {
+                        Function_6 {
                             names: names.clone(),
                             header: js::Header::new(),
-                        }),
+                        },
                     ),
                     |functions, links| {
-                        (js::reports!(js::Instance < Function_6 >))(&functions.0, links);
+                        js::Cyclic::trace(&functions.0, links);
                     },
                 ),
                 |functions, from, to, outcome| {
@@ -951,9 +944,8 @@ fn passed_direct_start() -> js::Completion {
 struct ClassBox {
     value: ::std::cell::Cell<i64>,
 }
-fn box_constructor_direct(this: &js::Small<ClassBox>, value: i64) -> js::Value {
+fn box_constructor_direct(this: &js::Small<ClassBox>, value: i64) {
     (this).value.set(value);
-    js::Value::Undefined
 }
 fn box_new_2(argument_0: i64) -> js::Small<ClassBox> {
     let this = js::Small::new(ClassBox {

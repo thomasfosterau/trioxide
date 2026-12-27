@@ -1,12 +1,16 @@
-//! Functions that have no name, as the variable they are assigned to is in parentheses.
+//! Functions that have no name, as the variable they are assigned to is in parentheses, and
+//! properties with the name `__proto__`.
 
 use oxc_allocator::{Allocator, TakeIn as _};
 use oxc_ast::{
-    ast::{AssignmentExpression, AssignmentTarget, Expression, Program},
+    ast::{
+        AssignmentExpression, AssignmentTarget, Expression, ObjectProperty, Program, PropertyKey,
+    },
     builder::AstBuilder,
 };
 use oxc_ast_visit::{VisitMut, walk_mut};
 use oxc_span::GetSpan as _;
+use oxc_str::Str;
 
 /// Turns `(name) = function () {}` into `name = (0, function () {})`, as the parser forgets the
 /// parentheses, without which the function's `name` would be that of the variable.
@@ -21,9 +25,37 @@ pub fn keep_anonymous<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
             && !rest.starts_with("==")
             && !rest.starts_with("=>")
     });
+    if source.contains("__proto__") {
+        let ast = AstBuilder::from_program(allocator, program);
+        Prototypes { ast }.visit_program(program);
+    }
     if has_any {
         let ast = AstBuilder::from_program(allocator, program);
         Names { ast, source }.visit_program(program);
+    }
+}
+
+/// Turns `{ __proto__ }` into `{ ["__proto__"]: __proto__ }`. It makes a property like any other, but with
+/// another value it would become `{ __proto__: value }`, which sets the prototype.
+struct Prototypes<'a> {
+    ast: AstBuilder<'a>,
+}
+
+impl<'a> VisitMut<'a> for Prototypes<'a> {
+    fn visit_object_property(&mut self, it: &mut ObjectProperty<'a>) {
+        walk_mut::walk_object_property(self, it);
+        // A pass may have given it another value already.
+        if let PropertyKey::StaticIdentifier(key) = &it.key
+            && key.name == "__proto__"
+            && key.span == it.span
+            && !it.span.is_unspanned()
+        {
+            let name = Str::from("__proto__");
+            it.key = PropertyKey::from(Expression::new_string_literal(
+                key.span, name, None, &self.ast,
+            ));
+            it.shorthand = false;
+        }
     }
 }
 

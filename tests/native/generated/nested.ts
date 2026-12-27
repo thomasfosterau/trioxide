@@ -20,3 +20,18 @@ export function kept(label: string) {
   const passed = () => label;
   return [early(), passed];
 }
+
+// What a declared function uses has its value where something first needs the function.
+export function counter(start: number) {
+  const list = [start];
+  const limit = start * 3;
+  function add(x: number) {
+    if (x < limit) list.push(x);
+    return list.length;
+  }
+  const label = "count";
+  function describe() {
+    return `${label}: ${list.length}`;
+  }
+  return { add, describe };
+}

@@ -51,23 +51,27 @@ impl<'a> Lowerer<'_, 'a> {
         self.keep(&mut promise, &expressions);
         let values = self.operands(&expressions);
         let values = values.iter().zip(&functions);
-        let values = values.map(|(it, (_, handler))| match handler {
-            Handler::Known(_) => it.owned(),
-            Handler::Any => it.clone().handed().owned(),
+        let mut types = Vec::new();
+        let mut reports = Vec::new();
+        let values = values.enumerate().map(|(index, (it, (_, handler)))| {
+            let (ty, value) = match handler {
+                Handler::Known(of) => {
+                    let ty = self.type_name(*of);
+                    if let Some(value) = made_struct(it) {
+                        // Nothing else gets this one, so it needs no place of its own.
+                        reports.push(format!("js::Cyclic::trace(&functions.{index}, links);"));
+                        types.push(ty);
+                        return value;
+                    }
+                    (format!("js::Instance<{ty}>"), it.owned())
+                }
+                Handler::Any => ("js::Value".to_owned(), it.clone().handed().owned()),
+            };
+            reports.push(format!("(js::reports!({ty}))(&functions.{index}, links);"));
+            types.push(ty);
+            value
         });
         let values: Vec<String> = values.collect();
-        let types: Vec<String> = functions
-            .iter()
-            .map(|(_, handler)| match handler {
-                Handler::Known(of) => format!("js::Instance<{}>", self.type_name(*of)),
-                Handler::Any => "js::Value".to_owned(),
-            })
-            .collect();
-        let reports: Vec<String> = types
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| format!("(js::reports!({ty}))(&functions.{index}, links);"))
-            .collect();
 
         let to = self.promised_type(derived.to);
         let from = self.promised_type(derived.from);
@@ -229,6 +233,13 @@ impl<'a> Lowerer<'_, 'a> {
         };
         format!("{start}{}; Ok(())", resolved(&value, to))
     }
+}
+
+/// The struct of a function without a pointer to its code, if `function` makes an instance of that.
+fn made_struct(function: &Ex) -> Option<String> {
+    let made = function.code.strip_prefix("js::Instance::new(")?;
+    let made = made.strip_suffix(')').filter(|it| it.ends_with('}'))?;
+    (!made.contains("js::Captures::new(")).then(|| made.to_owned())
 }
 
 fn resolved(value: &Ex, to: Type) -> String {

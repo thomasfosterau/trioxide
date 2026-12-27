@@ -49,12 +49,8 @@ struct Account {
     owner: ::std::cell::Cell<js::Tag>,
     count: ::std::cell::Cell<js::OptionalNumber>,
 }
-fn account_constructor_direct(
-    this: &js::Instance<Account>,
-    owner: js::Tag,
-) -> js::Value {
+fn account_constructor_direct(this: &js::Instance<Account>, owner: js::Tag) {
     (this).owner.set(owner);
-    js::Value::Undefined
 }
 fn account_deposit_direct(this: &js::Instance<Account>, amount: i64) -> f64 {
     (this).balance.set(js::rounded_integer((this).balance.get() + (amount * 2_i64)));
@@ -68,9 +64,8 @@ fn account_deposit_direct(this: &js::Instance<Account>, amount: i64) -> f64 {
         old
     }) as f64);
 }
-fn account_visit_direct(this: &js::Instance<Account>) -> js::Value {
+fn account_visit_direct(this: &js::Instance<Account>) {
     (this).count.set(js::OptionalNumber::from((this).count.get().number() + 1.0));
-    js::Value::Undefined
 }
 fn account_new_2(argument_0: js::Tag) -> js::Instance<Account> {
     let this = js::Instance::new(Account {

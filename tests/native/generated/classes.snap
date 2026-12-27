@@ -63,11 +63,10 @@ struct Shape {
     tags: js::Field<js::Value>,
     side: ::std::cell::Cell<i64>,
 }
-fn shape_constructor_direct(this: &js::Instance<Shape>, default0: js::Tag) -> js::Value {
+fn shape_constructor_direct(this: &js::Instance<Shape>, default0: js::Tag) {
     let name = default0;
     (this).name.set(name);
     SHAPE_MADE.set(js::rounded_integer(SHAPE_MADE.get() + 1));
-    js::Value::Undefined
 }
 fn shape_describe_direct(
     this: &js::Instance<Shape>,
@@ -103,14 +102,17 @@ fn shape_init(this: &js::Instance<Shape>, argument_0: js::Tag) {
     this.tags.set(js::Value::Object(js::create_array_from_list([])));
     self::shape_constructor_direct(this, argument_0);
 }
-fn square_constructor_direct(this: &js::Instance<Shape>, side: i64) -> js::Completion {
+fn square_constructor_direct(
+    this: &js::Instance<Shape>,
+    side: i64,
+) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     let _ = {
         self::shape_init(this, const { js::Tag::of(&crate::TAGS, "square") });
         js::Value::Undefined
     };
     (this).side.set(side);
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn square_area_direct(this: &js::Instance<Shape>) -> f64 {
     return js::number_exponentiate((this.side.get() as f64), 2.0);
@@ -142,7 +144,7 @@ fn square_new_2(argument_0: i64) -> js::Completion<js::Instance<Shape>> {
 struct Bits {
     words: js::Field<js::Value>,
 }
-fn bits_constructor_direct(this: &js::Instance<Bits>, size: i64) -> js::Completion {
+fn bits_constructor_direct(this: &js::Instance<Bits>, size: i64) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     (this)
         .words
@@ -153,7 +155,7 @@ fn bits_constructor_direct(this: &js::Instance<Bits>, size: i64) -> js::Completi
                 "Uint32Array",
             )?,
         );
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn bits_add_direct(this: &js::Instance<Bits>, index: i64) -> js::Completion<bool> {
     let word = i64::from((index as u32) >> 5);

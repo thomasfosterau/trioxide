@@ -141,7 +141,8 @@ fn sieve_direct(limit: i64) -> js::Completion<js::Instance<List_2>> {
 }
 fn find_direct(numbers: &js::Instance<List_2>, wanted: i64) -> js::OptionalNumber {
     {
-        let mut iterator = numbers.clone().iterate();
+        let list = numbers;
+        let mut iterator = list.lend().copied();
         while let Some(value) = iterator.next() {
             let number = value.number();
             if number >= (wanted as f64) {

@@ -45,7 +45,8 @@ fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<L
 fn sum_direct(values: &js::Instance<List>) -> f64 {
     let mut result = 0.0;
     {
-        let mut iterator = values.clone().iterate();
+        let list = values;
+        let mut iterator = list.lend().copied();
         while let Some(value_2) = iterator.next() {
             let value = value_2.number();
             result += value;

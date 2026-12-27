@@ -1,11 +1,20 @@
 // What `then`, `catch` and `finally` make is freed, also if their functions hold what holds the
 // promises.
 
+// Has the promise that it came from.
+class Chain {
+  constructor(
+    readonly from: Promise<Chain>,
+    readonly loader: Loader,
+  ) {}
+}
+
 class Loader {
   readonly mark: object = {};
   private readonly pending = new Map<number, Promise<number>>();
   private readonly wakers: ((value: number) => void)[] = [];
   private last: Promise<string> | null = null;
+  private itself: Promise<Loader> | null = null;
   private count = 0;
 
   private start(id: number): Promise<number> {
@@ -45,6 +54,18 @@ class Loader {
     this.last = this.load(-1).then(() => this.load(id)).then((it) => `${it} ${this.count}`);
   }
 
+  // What it is for leads back to the loader.
+  settleWithItself(id: number): void {
+    this.itself = this.load(id).then((): Loader => this);
+    this.last = this.itself.then((it) => `${it.count}`);
+  }
+
+  settleWithChain(id: number, refs: WeakRef<object>[]): void {
+    refs.push(new WeakRef(this.mark));
+    const made: Promise<Chain> = this.load(id).then((): Chain => new Chain(made, this));
+    made.then((it) => (this.count += it.from === made ? 1 : 0));
+  }
+
   get isWaiting(): boolean {
     return this.last !== null;
   }
@@ -57,8 +78,17 @@ async function local(refs: WeakRef<object>[]): Promise<void> {
   loader.describe(it);
 }
 
+class Pair {
+  other: Pair | null = null;
+}
+
+// Has the collector run.
 function garbage(): void {
-  for (let i = 0; i < 30_000; i++) new Loader().describe(-1);
+  for (let i = 0; i < 100_000; i++) {
+    const pair = new Pair();
+    pair.other = new Pair();
+    pair.other.other = pair;
+  }
 }
 
 function start(use: (loader: Loader) => void, refs: WeakRef<object>[]): void {
@@ -75,15 +105,20 @@ export async function main(): Promise<void> {
     ['catch of a settled one', (refs) => start((loader) => loader.recover(-1), refs)],
     ['another promise', (refs) => start((loader) => loader.chain(1), refs)],
     ['another settled one', (refs) => start((loader) => loader.chain(-1), refs)],
+    ['itself', (refs) => start((loader) => loader.settleWithItself(-1), refs)],
+    ['itself later', (refs) => start((loader) => loader.settleWithItself(1), refs)],
+    ['chain', (refs) => start((loader) => loader.settleWithChain(1, refs), [])],
     ['local', (refs) => void local(refs)],
   ];
   for (const [name, start] of starts) {
     const refs: WeakRef<object>[] = [];
     for (let i = 0; i < 500; i++) start(refs);
-    await new Promise<void>((resolve) => setTimeout(() => resolve(), 1));
+    // The collector looks at them while they wait, too.
     garbage();
     await new Promise<void>((resolve) => setTimeout(() => resolve(), 1));
     garbage();
+    await new Promise<void>((resolve) => setTimeout(() => resolve(), 1));
+    for (let i = 0; i < 8; i++) garbage();
     console.log(name, refs.length, refs.filter((ref) => ref.deref()).length);
   }
 }

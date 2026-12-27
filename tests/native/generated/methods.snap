@@ -37,19 +37,22 @@ fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 const VECTOR_ORIGIN: f64 = 0.0;
-fn vector_constructor_direct(this: &js::Value, x: f64, y: f64) -> js::Completion {
+fn vector_constructor_direct(this: &js::Value, x: f64, y: f64) -> js::Completion<()> {
     let _depth = js::Depth::enter()?;
     js::put_values_at(
         this,
         js::run!("x", "y"),
         [js::Value::number(x), js::Value::number(y)],
     )?;
-    Ok(js::Value::Undefined)
+    Ok(())
 }
 fn vector_new(class: &js::Value, argument_0: f64, argument_1: f64) -> js::Completion {
     js::construct_with(
         class,
-        |this| self::vector_constructor_direct(this, argument_0, argument_1),
+        |this| {
+            self::vector_constructor_direct(this, argument_0, argument_1)
+                .map(|()| js::Value::Undefined)
+        },
     )
 }
 fn vector_dot_direct(this: &js::Value, other: &js::Value) -> js::Completion<f64> {
@@ -105,11 +108,14 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| self::vector_constructor_direct(
-                call.this,
-                js::to_number(call.borrowed(0))?,
-                js::to_number(call.borrowed(1))?,
-            ),
+            |call| {
+                self::vector_constructor_direct(
+                        call.this,
+                        js::to_number(call.borrowed(0))?,
+                        js::to_number(call.borrowed(1))?,
+                    )
+                    .map(|()| js::Value::Undefined)
+            },
         )?;
         let mut fields = ::std::vec::Vec::new();
         fields.push(js::FieldDefinition::new(js::key!("x"), None));
