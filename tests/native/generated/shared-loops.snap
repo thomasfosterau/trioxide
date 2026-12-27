@@ -147,14 +147,8 @@ fn add_direct(counts: &js::Value, indexes: &js::Value) -> js::Completion<f64> {
             while elements.is_longer(indexes, i)? {
                 {
                     {
-                        let property = js::Value::number(
-                            (elements.get(indexes, i)?.present()? as f64),
-                        );
-                        js::put_element(
-                            counts,
-                            &property,
-                            js::Value::number((i as f64)),
-                        )?;
+                        let index = elements.get(indexes, i)?.present()?;
+                        elements_2.put(counts, index, i)?;
                     }
                 }
                 i += 1;

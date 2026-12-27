@@ -8,7 +8,7 @@ import { parseType, serializeType } from 'internal/fetch/mime';
 import { Request, RequestState, copyState, requestOf } from 'internal/fetch/request';
 import { REDIRECTS, ResponseState, createResponse, createState, emptyState } from 'internal/fetch/response';
 import { provided } from 'internal/optional';
-import { ReadableStream, readableOf } from 'internal/streams/readable';
+import { ReadableStream, isStillReadable } from 'internal/streams/readable';
 import { decoder } from 'native:decode';
 import { digest } from 'native:digest';
 import { define_global } from 'native:global';
@@ -77,7 +77,7 @@ function start(input, init) {
 
 /** Gives a body up that is still to be read. */
 function cancel(body, reason) {
-  if (body === null || readableOf(body.stream).state !== 'readable') return;
+  if (body === null || !isStillReadable(body.stream)) return;
   body.stream.cancel(reason).catch((error) => {
     // Something else reads it.
     if (error.code !== 'ERR_INVALID_STATE') throw error;
@@ -161,7 +161,7 @@ class Run {
   /** Ends the body that the program reads. */
   #fail(reason) {
     if (this.#controller === undefined) return;
-    if (readableOf(this.#controller.stream).state === 'readable') this.#controller.controller.error(reason);
+    if (isStillReadable(this.#controller.stream)) this.#controller.controller.error(reason);
   }
 
   async #verify(response) {
@@ -393,7 +393,7 @@ class Run {
             if (this.#reason === undefined) this.#fail(new TypeError('terminated', { cause: error }));
             return;
           }
-          if (this.#reason !== undefined || readableOf(stream).state !== 'readable') return;
+          if (this.#reason !== undefined || !isStillReadable(stream)) return;
           if (bytes === undefined) {
             controller.close();
             controller.byobRequest?.respond(0);

@@ -3,6 +3,7 @@
 // waits for the event loop. Only a port that moves to another thread needs more than that.
 
 import { checkString, codedError, outOfRange } from 'internal/errors';
+import { provide } from 'internal/optional';
 import { CLOSE, RemoteEnd, prepareToLeave } from 'internal/remote';
 import { Queue, custom, defineGlobals } from 'internal/streams/common';
 import { MessageEvent, setPortCheck } from 'internal/websocket/events';
@@ -415,3 +416,5 @@ export function MessageChannel() {
 }
 
 defineGlobals({ MessageChannel, MessagePort });
+
+provide('messaging/channel', { MessageChannel, setPortsWithin });

@@ -876,6 +876,46 @@ pub fn uint8_view(of: Object, offset: usize, length: usize, prototype: Object) -
     Object::with_slots(Some(prototype), TypedArray::slots(Element::Uint8, view))
 }
 
+/// `new Uint8Array(of, offset, length)`, which has to be in bounds.
+pub fn uint8_part(of: &Value, offset: usize, length: usize) -> Value {
+    let Value::Object(of) = of else {
+        unreachable!("only buffers have parts")
+    };
+    uint8_view(of.clone(), offset, length, kind(Element::Uint8).0).into()
+}
+
+/// A new `ArrayBuffer` with these bytes.
+pub fn array_buffer(bytes: Vec<u8>) -> Value {
+    new_buffer(bytes).into()
+}
+
+/// How many bytes an `ArrayBuffer` or `SharedArrayBuffer` has. `None` for one that is detached, and
+/// for other values.
+pub fn buffer_length(value: &Value) -> Option<usize> {
+    match value.as_object()?.slots() {
+        Slots::ArrayBuffer(buffer) => buffer.len(),
+        _ => None,
+    }
+}
+
+/// `value.transfer()` of an `ArrayBuffer`.
+///
+/// # Errors
+///
+/// If it is something else, detached or immutable.
+pub fn transfer_buffer(value: &Value) -> Completion {
+    let method = "ArrayBuffer.prototype.transfer";
+    let buffer = match value.as_object().map(Object::slots) {
+        Some(Slots::ArrayBuffer(buffer)) if !buffer.is_shared() => buffer,
+        _ => return Err(incompatible_receiver(method, value)),
+    };
+    if buffer.is_immutable {
+        return Err(immutable(method));
+    }
+    let bytes = buffer.take().ok_or_else(|| detached(method))?;
+    Ok(create_buffer(bytes, buffer.max_length).into())
+}
+
 /// The buffer behind an `ArrayBuffer` or a view, and the part of it that shows.
 fn byte_range(value: &Value) -> Option<(&Buffer, Range<usize>)> {
     Some(match value.as_object()?.slots() {

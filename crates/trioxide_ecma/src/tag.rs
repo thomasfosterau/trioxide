@@ -56,6 +56,13 @@ impl Tag {
         }
     }
 
+    /// Its number, for code that chooses by it.
+    #[inline]
+    #[must_use]
+    pub const fn number(self) -> u32 {
+        self.0
+    }
+
     /// The name of a property that this names, given the tag of `"undefined"`.
     #[inline]
     #[must_use]

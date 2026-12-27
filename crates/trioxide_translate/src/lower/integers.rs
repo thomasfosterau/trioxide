@@ -46,6 +46,14 @@ impl Ex {
         }
     }
 
+    /// A Number that may be `undefined` as an index.
+    pub(super) fn any_index(&self) -> String {
+        match self.ty {
+            Type::Number => self.index(),
+            _ => self.optional_index(),
+        }
+    }
+
     /// What may be `undefined` as an index.
     pub(super) fn optional_index(&self) -> String {
         match &self.integer {

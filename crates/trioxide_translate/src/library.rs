@@ -165,7 +165,7 @@ const MODULES: &[Source] = sources![
         checkObject checkString codedError describeSystemError describedError fileError
         invalidArgumentType invalidArgumentValue outOfRange received systemError
     ],
-    "internal/events/async_resource",
+    "internal/events/async_resource" = async_resource::exports [],
     "internal/fetch",
     "internal/fetch/body" ts,
     "internal/fetch/client",
@@ -219,15 +219,16 @@ const MODULES: &[Source] = sources![
     "internal/readline/keys",
     "internal/remote",
     "internal/source_map",
-    "internal/streams/adapters",
-    "internal/streams/bytes" ts,
+    "internal/streams/adapters" = web_adapters::exports [],
     "internal/streams/common" ts,
-    "internal/streams/compression",
-    "internal/streams/duplexify",
-    "internal/streams/readable" ts,
-    "internal/streams/transfer",
-    "internal/streams/transform",
-    "internal/streams/writable",
+    "internal/streams/duplexify" = duplexify::exports [],
+    "internal/streams/readable" = web_streams::readable_exports [
+        ReadableStream closeBytes createReadableBytes enqueue isDisturbed isLocked isReadableStream
+        isStillReadable
+    ],
+    "internal/streams/transfer" = web_transfer::exports [],
+    "internal/streams/transform" = web_streams::transform_exports [TransformStream],
+    "internal/streams/writable" = web_streams::writable_exports [WritableStream],
     "internal/test/assertions",
     "internal/test/context",
     "internal/test/failure",
@@ -320,9 +321,15 @@ const MODULES: &[Source] = sources![
         getDefaultHighWaterMark isDestroyed isDisturbed isErrored isReadable isWritable pipeline
         promises setDefaultHighWaterMark
     ],
-    "stream/consumers",
-    "stream/promises",
-    "stream/web",
+    "stream/consumers" = stream_consumers::exports [arrayBuffer blob buffer json text],
+    "stream/promises" = streams::promises_exports [finished pipeline],
+    "stream/web" = web_classes::exports [
+        ByteLengthQueuingStrategy CompressionStream CountQueuingStrategy DecompressionStream
+        ReadableByteStreamController ReadableStream ReadableStreamBYOBReader
+        ReadableStreamBYOBRequest ReadableStreamDefaultController ReadableStreamDefaultReader
+        TextDecoderStream TextEncoderStream TransformStream TransformStreamDefaultController
+        WritableStream WritableStreamDefaultController WritableStreamDefaultWriter
+    ],
     "string_decoder" = string_decoder::exports [StringDecoder],
     "sys",
     "test",
@@ -546,7 +553,18 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/streams/transfer",
         TRANSFERS,
     ),
+    ("stream/web", "internal/streams/transfer", TRANSFERS),
+    (
+        "internal/streams/transfer",
+        "global:internal/messaging",
+        MOVED_STREAMS,
+    ),
     ("stream", "internal/streams/adapters", WEB_PIPES),
+    (
+        "stream/consumers",
+        "global:internal/blob",
+        &["Blob", "blob"],
+    ),
     (
         "stream",
         "internal/streams/duplexify",
@@ -695,6 +713,15 @@ const ASYMMETRIC_NAMES: &[&str] = &[
 ];
 /// What transfers something.
 const TRANSFERS: &[&str] = &["postMessage", "transfer", "transferList"];
+/// All that brings `internal/streams/transfer`.
+const MOVED_STREAMS: &[&str] = &[
+    "ReadableStream",
+    "TransformStream",
+    "WritableStream",
+    "postMessage",
+    "transfer",
+    "transferList",
+];
 /// What programs name that have both Node's streams and web streams.
 const WEB_PIPES: &[&str] = &[
     "CompressionStream",
