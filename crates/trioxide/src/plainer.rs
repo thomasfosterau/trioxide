@@ -10,12 +10,19 @@
 //!
 //! `Object.is(a, b)` is `a === b` unless both can be numbers, which TypeScript knows. A call could
 //! do anything with the objects that it gets.
+//!
+//! `[...(sets.get(name) ?? [])]` goes through a `Set` or an array, which are two kinds of objects.
+//! Nothing sees which of them it is if it is empty, so that can be `new Set()`.
+//!
+//! `byId[String(id)]` is `byId[id]` for a number, and so are other places for the name of a
+//! property. A dictionary whose names are all numbers needs no texts for them.
 
 use oxc_ast::{
     AstKind,
     ast::{
-        CallExpression, Expression, MethodDefinitionKind, ObjectExpression, ObjectMethodKind,
-        ObjectPropertyKind, PropertyKey, TSType,
+        Argument, ArrowFunctionBody, CallExpression, Expression, IdentifierReference,
+        MethodDefinitionKind, ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PropertyKey,
+        TSType, VariableDeclarator,
     },
 };
 use oxc_semantic::Semantic;
@@ -112,6 +119,224 @@ pub(crate) fn declare_comparisons(
             .collect()
     };
     changed(modules, is_affected, edits)
+}
+
+/// The same where a `Set` or `Map` or else an empty array is spread.
+pub(crate) fn declare_empties(
+    oracle: &mut dyn TypeOracle,
+    modules: &[Module],
+) -> Vec<(usize, String)> {
+    let is_affected = |it: &Module| {
+        it.source_type.is_typescript()
+            && it.source.contains("...")
+            && (it.source.contains("?? []") || it.source.contains("|| []"))
+    };
+    let edits = |module: &Module| {
+        let empties: Vec<(Span, Span)> = read(module, |semantic, _| {
+            let is_hidden = |name: &str| {
+                let mut names = semantic.scoping().symbol_names();
+                names.any(|it| it == name)
+            };
+            if is_hidden("Set") || is_hidden("Map") {
+                return Vec::new();
+            }
+            let nodes = semantic.nodes().iter();
+            nodes
+                .filter_map(|node| match node.kind() {
+                    AstKind::SpreadElement(it) => spread_or_nothing(&it.argument),
+                    _ => None,
+                })
+                .collect()
+        });
+        empties
+            .into_iter()
+            .filter_map(|(from, empty)| {
+                let class = collection(&oracle.type_string_at(module.id, from)?)?;
+                let parameters = if class == "Map" {
+                    "never, never"
+                } else {
+                    "never"
+                };
+                Some(Edit {
+                    span: empty,
+                    text: format!("new {class}<{parameters}>()"),
+                })
+            })
+            .collect()
+    };
+    changed(modules, is_affected, edits)
+}
+
+/// The same where a number is made a text to name a property.
+pub(crate) fn declare_numbered(
+    oracle: &mut dyn TypeOracle,
+    modules: &[Module],
+) -> Vec<(usize, String)> {
+    let is_affected = |it: &Module| {
+        it.source_type.is_typescript()
+            && ["String(", "`${"]
+                .iter()
+                .any(|text| it.source.contains(text))
+    };
+    let edits = |module: &Module| {
+        let names: Vec<(Span, Span)> = read(module, |semantic, _| {
+            let nodes = semantic.nodes().iter();
+            nodes
+                .filter_map(|node| {
+                    let name = match node.kind() {
+                        AstKind::ComputedMemberExpression(it) => &it.expression,
+                        AstKind::ObjectProperty(it) => it.key.as_expression()?,
+                        AstKind::BindingProperty(it) => it.key.as_expression()?,
+                        AstKind::CallExpression(it) => entry_name(semantic, it)?,
+                        AstKind::VariableDeclarator(it) => constant_name(semantic, it)?,
+                        _ => return None,
+                    };
+                    Some((name.span(), text_of(semantic, name)?))
+                })
+                .collect()
+        });
+        let names = names
+            .into_iter()
+            .filter(|(_, it)| is_number(oracle, module.id, *it));
+        names
+            .map(|(span, number)| Edit {
+                span,
+                text: number.source_text(&module.source).to_owned(),
+            })
+            .collect()
+    };
+    changed(modules, is_affected, edits)
+}
+
+/// The value of a constant that is only used for names of properties.
+fn constant_name<'e, 'a>(
+    semantic: &Semantic<'_>,
+    it: &'e VariableDeclarator<'a>,
+) -> Option<&'e Expression<'a>> {
+    let (id, nodes) = (it.id.get_binding_identifier()?, semantic.nodes());
+    let is_constant = matches!(nodes.parent_kind(it.node_id.get()),
+        AstKind::VariableDeclaration(it) if it.kind.is_const());
+    let scoping = semantic.scoping();
+    let is_shared = scoping.symbol_scope_id(id.symbol_id()) == scoping.root_scope_id();
+    if !is_constant || is_shared || it.type_annotation.is_some() {
+        return None;
+    }
+    let mut uses = semantic.symbol_references(id.symbol_id());
+    let names_property = uses.all(|reference| {
+        let at = nodes.get_node(reference.node_id()).span();
+        let name = match nodes.parent_kind(reference.node_id()) {
+            AstKind::ComputedMemberExpression(it) => Some(&it.expression),
+            AstKind::ObjectProperty(it) => it.key.as_expression(),
+            AstKind::BindingProperty(it) => it.key.as_expression(),
+            _ => None,
+        };
+        name.is_some_and(|it| it.span() == at)
+    });
+    it.init.as_ref().filter(|_| names_property)
+}
+
+/// What `String(it)` or `${it}` alone makes a text of.
+fn text_of(semantic: &Semantic<'_>, it: &Expression<'_>) -> Option<Span> {
+    match it.get_inner_expression() {
+        Expression::CallExpression(it) => match (&it.callee, it.arguments.as_slice()) {
+            (Expression::Identifier(id), [argument])
+                if id.name == "String" && !it.optional && is_global(semantic, id) =>
+            {
+                Some(argument.as_expression()?.span())
+            }
+            _ => None,
+        },
+        Expression::TemplateLiteral(it) => {
+            let is_plain = it.quasis.iter().all(|it| it.value.raw.is_empty());
+            match it.expressions.as_slice() {
+                [only] if is_plain => Some(only.span()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The name in `Object.fromEntries(list.map((it) => [name, value]))`.
+fn entry_name<'e, 'a>(
+    semantic: &Semantic<'_>,
+    it: &'e CallExpression<'a>,
+) -> Option<&'e Expression<'a>> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    let is_plain = member.property.name == "fromEntries"
+        && matches!(&member.object, Expression::Identifier(id)
+            if id.name == "Object" && is_global(semantic, id));
+    let [Argument::CallExpression(entries)] = it.arguments.as_slice() else {
+        return None;
+    };
+    let is_map = matches!(&entries.callee, Expression::StaticMemberExpression(it)
+        if it.property.name == "map");
+    let [Argument::ArrowFunctionExpression(function)] = entries.arguments.as_slice() else {
+        return None;
+    };
+    let ArrowFunctionBody::ArrayExpression(entry) = &function.body else {
+        return None;
+    };
+    match entry.elements.as_slice() {
+        [name, _] if is_plain && is_map => name.as_expression(),
+        _ => None,
+    }
+}
+
+fn is_global(semantic: &Semantic<'_>, id: &IdentifierReference<'_>) -> bool {
+    let reference = semantic.scoping().get_reference(id.reference_id());
+    reference.symbol_id().is_none()
+}
+
+/// Whether TypeScript knows that an expression is a number.
+fn is_number(oracle: &mut dyn TypeOracle, module: ModuleId, at: Span) -> bool {
+    let flags = oracle.type_flags_at(module, at);
+    let is_known = flags.is_some_and(|it| !(it.any || it.unknown || it.generic));
+    is_known && matches!(oracle.type_at(module, at), Some(Type::Number(_)))
+}
+
+/// The two parts of `from ?? []`.
+fn spread_or_nothing(it: &Expression<'_>) -> Option<(Span, Span)> {
+    let Expression::LogicalExpression(either) = it.get_inner_expression() else {
+        return None;
+    };
+    let is_or = matches!(
+        either.operator,
+        LogicalOperator::Coalesce | LogicalOperator::Or
+    );
+    match &either.right {
+        Expression::ArrayExpression(empty) if is_or && empty.elements.is_empty() => {
+            Some((either.left.span(), empty.span))
+        }
+        _ => None,
+    }
+}
+
+/// `Set` or `Map`, if a type is only that, `null` and `undefined`.
+fn collection(ty: &str) -> Option<&'static str> {
+    let ends = [" | undefined", " | null"];
+    let mut ty = ty;
+    while let Some(rest) = ends.iter().find_map(|it| ty.strip_suffix(it)) {
+        ty = rest;
+    }
+    let classes = [
+        ("Set<", "Set"),
+        ("ReadonlySet<", "Set"),
+        ("Map<", "Map"),
+        ("ReadonlyMap<", "Map"),
+    ];
+    let mut classes = classes.into_iter();
+    let (rest, class) = classes.find_map(|(start, it)| Some((ty.strip_prefix(start)?, it)))?;
+    let mut depth = 1;
+    let end = rest.char_indices().find(|(at, it)| {
+        // `=>` closes nothing.
+        let is_arrow = *it == '>' && rest[..*at].ends_with('=');
+        depth += i32::from(*it == '<') - i32::from(*it == '>' && !is_arrow);
+        depth == 0
+    });
+    (end?.0 + 1 == rest.len()).then_some(class)
 }
 
 fn changed(

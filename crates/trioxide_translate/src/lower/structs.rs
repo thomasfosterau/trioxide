@@ -1112,6 +1112,9 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return Some(self.field_of(it.node_id.get(), &it.object, it.optional, field));
         }
+        if let Some(value) = self.property_by_name(it) {
+            return Some(value);
+        }
         if let Some(part) = self.part_at(it) {
             return Some(part);
         }

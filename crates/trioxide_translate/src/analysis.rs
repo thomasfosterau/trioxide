@@ -6113,6 +6113,9 @@ impl Analysis {
         {
             return field.ty;
         }
+        if let Some((_, ty)) = self.looked_up(it) {
+            return ty.or_undefined();
+        }
         match self.list(&it.object).or_else(|| self.record(&it.object)) {
             Some((_, element)) => element.or_undefined(),
             None => Type::Any,
@@ -6159,6 +6162,14 @@ impl Analysis {
         let structure = &self.structs.all[ty.of.0];
         let is_known = structure.form == Form::Object && !structure.is_opened && !ty.is_nullable;
         is_known.then_some(ty.of)
+    }
+
+    /// The type of the object of `object[name]` if that is a struct whose field the name chooses
+    /// when the program runs, and what all of them can be.
+    pub fn looked_up(&self, it: &ComputedMemberExpression<'_>) -> Option<(InstanceType, Type)> {
+        let ty = *self.structs.types.get(&it.object.node_id())?;
+        let structure = &self.structs.all[ty.of.0];
+        Some((ty, structure.by_name?))
     }
 
     /// The type of an expression that evaluates to a dictionary, and that of its properties.

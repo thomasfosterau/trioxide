@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     Argument, BinaryExpression, CallExpression, ComputedMemberExpression, Expression,
-    ForInStatement, ObjectExpression, StaticMemberExpression,
+    ForInStatement, IdentifierReference, ObjectExpression, StaticMemberExpression,
 };
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 
@@ -48,17 +48,206 @@ impl<'a> Lowerer<'_, 'a> {
             };
         }
         let is_numbered = self.is_numbered(record);
-        let text = match name.ty {
-            Type::Number if is_numbered => return format!("&js::IndexKey::from({})", name.code),
-            Type::String => name.looked_ref(),
-            Type::Number => Ex::number_text(&name.code).looked_ref(),
-            Type::OptionalString => format!("&{}.name()", name.operand()),
-            _ => format!("&{}", name.converted("to_string")),
-        };
-        if is_numbered {
-            return format!("&js::IndexKey::from({text})");
+        match name.ty {
+            Type::Number | Type::OptionalNumber if is_numbered => {
+                format!("&js::IndexKey::from({})", name.code)
+            }
+            _ if is_numbered => format!("&js::IndexKey::from({})", text_key(&name)),
+            _ => text_key(&name),
         }
-        text
+    }
+
+    /// `object[name]` for a struct whose fields have several types.
+    pub(super) fn property_by_name(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let (mut of, _) = self.module.analysis.looked_up(it)?;
+        let ty = self.type_by_name(of.of)?;
+        of.is_nullable &= !it.optional;
+        let mut object = self.object_of(&it.object, it.optional);
+        self.keep(&mut object, &[&it.expression]);
+        let (key, is_tag) = self.chosen_name(&it.expression);
+        let reader = self.reader_by_name(of.of, is_tag, ty);
+        let object = object.by_ref();
+        if !of.is_nullable {
+            return Some(returned(ty, format!("{reader}({object}, {key})?")));
+        }
+        let (place, chosen) = (self.temporary("object"), self.temporary("key"));
+        let text = if is_tag {
+            format!("{chosen}.text(&crate::TAGS).name()")
+        } else {
+            chosen.clone()
+        };
+        Some(returned(
+            ty,
+            format!(
+                "{{ let ({place}, {chosen}) = ({object}, {key}); \
+                 if {place}.is_nullish() {{ {place}.reading(&{text}.to_string())?; }} \
+                 {reader}({place}.reading(\"\")?, {chosen})? }}"
+            ),
+        ))
+    }
+
+    /// `a[name] < b[name]` and so on for two such structs, which compares the fields as what they
+    /// are.
+    pub(super) fn compare_by_name(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        let is_order = it.operator.is_compare();
+        let is_strict = matches!(
+            it.operator,
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+        );
+        let both = [&it.left, &it.right].map(|side| match side.get_inner_expression() {
+            Expression::ComputedMemberExpression(it) if !it.optional => Some(&**it),
+            _ => None,
+        });
+        let [Some(left), Some(right)] = both else {
+            return None;
+        };
+        let (Expression::Identifier(name), Expression::Identifier(other)) =
+            (&left.expression, &right.expression)
+        else {
+            return None;
+        };
+        let scoping = &self.module.scoping;
+        let symbol = |id: &IdentifierReference<'_>| {
+            let reference = scoping.get_reference(id.reference_id.get()?);
+            reference.symbol_id()
+        };
+        let is_same = symbol(name).is_some() && symbol(name) == symbol(other);
+        let analysis = &self.module.analysis;
+        let (of, _) = analysis.looked_up(left)?;
+        let is_known = is_same && analysis.looked_up(right)?.0 == of && !of.is_nullable;
+        let is_plain = matches!(
+            (&left.object, &right.object),
+            (Expression::Identifier(_), Expression::Identifier(_))
+        );
+        if !is_known || !is_plain || !is_order && !is_strict {
+            return None;
+        }
+        // Objects are compared by what they are, not by what they hold.
+        let mut fields = self.structure(of.of).0.fields.iter();
+        let holds_objects = |ty| matches!(ty, Type::Instance(_) | Type::Mixed(_));
+        if is_strict && fields.any(|field| holds_objects(field.ty)) {
+            return None;
+        }
+        let objects = [left, right].map(|it| self.expression(&it.object).by_ref());
+        let (key, is_tag) = self.chosen_name(&left.expression);
+        let compare = self.comparison_by_name(of.of, is_tag, it.operator);
+        let [left, right] = objects;
+        Some(Ex::boolean(format!("{compare}({left}, {right}, {key})?")))
+    }
+
+    /// The path of the function that does that.
+    fn comparison_by_name(&mut self, of: StructId, is_tag: bool, by: BinaryOperator) -> String {
+        if let Some(name) = self.by_name.get(&(of, is_tag, Some(by))) {
+            return name.clone();
+        }
+        let ty = Type::Instance(InstanceType {
+            of,
+            is_nullable: false,
+        });
+        let mut code = String::new();
+        let fields = self.structure(of).0.fields.iter();
+        let fields: Vec<String> = fields.map(|it| it.name.clone()).collect();
+        for (index, field) in fields.iter().enumerate() {
+            let [left, right] = ["left", "right"].map(|name| {
+                let object = Ex {
+                    ty,
+                    ..Ex::reference(name.to_owned())
+                };
+                self.field_access(of, index).read(&object)
+            });
+            let test = name_test(field, is_tag);
+            let result = self.binary_operator(by, &left, &right).condition();
+            let _ = write!(code, "if {test} {{ return Ok({result}); }} ");
+        }
+        let kind = self.representation(ty);
+        // Neither has the property.
+        let result = by == BinaryOperator::StrictEquality;
+        let parameters = format!("left: &{kind}, right: &{kind}");
+        self.add_by_name(
+            (of, is_tag, Some(by)),
+            &parameters,
+            "bool",
+            &code,
+            &result.to_string(),
+        )
+    }
+
+    /// Declares a function that does something with the fields that a name chooses, and returns its
+    /// path.
+    fn add_by_name(
+        &mut self,
+        key: (StructId, bool, Option<BinaryOperator>),
+        parameters: &str,
+        result: &str,
+        code: &str,
+        otherwise: &str,
+    ) -> String {
+        let (given, text) = if key.1 {
+            ("js::Tag", "&name.text(&crate::TAGS).name()")
+        } else {
+            ("&js::JsString", "name")
+        };
+        let start = if key.2.is_some() {
+            "compare_by_name"
+        } else {
+            "property_by_name"
+        };
+        let name = self.item_names.unique(start.to_owned());
+        let _ = writeln!(
+            self.items,
+            "\n#[inline]\nfn {name}({parameters}, name: {given}) -> js::Completion<{result}> {{ \
+             {code} js::missing({text})?; Ok({otherwise}) }}",
+        );
+        let name = format!("self::{name}");
+        self.by_name.insert(key, name.clone());
+        name
+    }
+
+    /// The code for such a name, and whether that is a tag or a reference to a String.
+    fn chosen_name(&mut self, name: &Expression<'a>) -> (String, bool) {
+        let name = self.expression(name);
+        if name.tag.is_none() {
+            return (text_key(&name), false);
+        }
+        let tag = name.represented_as(Type::Tag);
+        let key = match name.ty {
+            Type::String => tag,
+            _ => format!("{tag}.or_name({})", super::tag_of("\"undefined\"")),
+        };
+        (key, true)
+    }
+
+    /// What a field that such a name chooses evaluates to.
+    fn type_by_name(&self, of: StructId) -> Option<Type> {
+        Some(super::structs::stored(
+            self.structure(of).0.by_name?.or_undefined(),
+        ))
+    }
+
+    /// The path of the function that reads it, given a tag or a reference to a String.
+    fn reader_by_name(&mut self, of: StructId, is_tag: bool, ty: Type) -> String {
+        if let Some(name) = self.by_name.get(&(of, is_tag, None)) {
+            return name.clone();
+        }
+        let object = Type::Instance(InstanceType {
+            of,
+            is_nullable: false,
+        });
+        let object = Ex {
+            ty: object,
+            ..Ex::reference("object".to_owned())
+        };
+        let mut code = String::new();
+        for (index, field) in self.structure(of).0.fields.iter().enumerate() {
+            let test = name_test(&field.name, is_tag);
+            let value = self.field_access(of, index).read(&object);
+            let value = value.represented_as(ty);
+            let _ = write!(code, "if {test} {{ return Ok({value}); }} ");
+        }
+        let (kind, result) = (self.representation(object.ty), self.representation(ty));
+        let parameters = format!("object: &{kind}");
+        let key = (of, is_tag, None);
+        self.add_by_name(key, &parameters, &result, &code, super::undefined(ty))
     }
 
     /// The same for a name that is in the program.
@@ -295,8 +484,18 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(Ex::value(format!("js::object_from_pairs({pairs})?")));
         };
         let (key, value) = self.structure(ty.of).0.entry()?;
-        let entries = self.pairs(from, stored_element(key), stored_element(value?))?;
-        let name = if self.has_tags(ty) {
+        let named = |given| match given {
+            Type::Number | Type::Integer => Type::Number,
+            Type::OptionalNumber | Type::OptionalInteger => Type::OptionalNumber,
+            _ => stored_element(key),
+        };
+        let (entries, given) = self.pairs_named(from, &named, stored_element(value?))?;
+        let is_number = matches!(given, Type::Number | Type::OptionalNumber);
+        let name = if is_number && self.is_numbered(ty) {
+            "js::IndexKey::from(key)".to_owned()
+        } else if is_number {
+            "js::IndexKey::from(key).text()".to_owned()
+        } else if self.has_tags(ty) {
             format!("key.or_name({})", super::tag_of("\"undefined\""))
         } else if self.is_numbered(ty) {
             "js::IndexKey::from(&key.or_undefined())".to_owned()
@@ -786,5 +985,25 @@ fn record_properties(read: &str, record: &Ex) -> String {
         format!("{object}.object().map(|it| it.properties({read})).unwrap_or_default()")
     } else {
         format!("{object}.properties({read})")
+    }
+}
+
+/// A name of a property as a reference to a String.
+fn text_key(name: &Ex) -> String {
+    match name.ty {
+        Type::String => name.looked_ref(),
+        Type::Number => Ex::number_text(&name.code).looked_ref(),
+        Type::OptionalString => format!("&{}.name()", name.operand()),
+        _ => format!("&{}", name.converted("to_string")),
+    }
+}
+
+/// Whether `name`, a tag or a reference to a String, is that of a field.
+fn name_test(field: &str, is_tag: bool) -> String {
+    let text = quote(field);
+    if is_tag {
+        format!("name == {}", super::tag_of(&text))
+    } else {
+        format!("name.is({text})")
     }
 }

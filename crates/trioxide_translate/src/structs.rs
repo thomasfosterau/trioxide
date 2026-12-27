@@ -230,6 +230,9 @@ pub struct Struct {
     /// The names that the literals give a dictionary, in their order, if they could have made
     /// objects that always have the same.
     pub turned: Vec<String>,
+    /// What `object[name]` evaluates to for a name that the program calculates, if it reads some
+    /// that way.
+    pub by_name: Option<Type>,
 }
 
 /// The number of [`Struct::primitives`] among the kinds, and where that is in the graph.
@@ -271,6 +274,7 @@ impl Struct {
             first_names: Vec::new(),
             is_numbered: false,
             turned: Vec::new(),
+            by_name: None,
         }
     }
 
@@ -2805,6 +2809,12 @@ fn find_in<'a>(
             return Vec::new();
         }
         let apart = walker.apart;
+        if !walker.looked_up.is_empty() {
+            // What else happened may be because they had no such property.
+            literals.looked_up.extend(walker.looked_up);
+            *known = before;
+            continue;
+        }
         let (turned, mut met, grown) = (walker.turned, walker.met.into_inner(), walker.grown);
         if met.is_empty() {
             met = walker.met_in_unknown;
@@ -2948,6 +2958,8 @@ struct Literals<'a> {
     copied: FxHashMap<(usize, Span), Vec<usize>>,
     /// The literals that are taken for something else, with the form and names that each had.
     turned: Vec<(usize, Form, Option<Vec<usize>>)>,
+    /// Those that stay structs though the program calculates names of properties that it reads.
+    looked_up: BTreeSet<usize>,
     /// Those that were of one kind with others that are no dictionaries by the program's types.
     apart: BTreeSet<usize>,
     /// The literals that stand for the arrays with a key and a value in those that hold them.
@@ -3535,6 +3547,8 @@ struct Walker<'w, 'c, 'a> {
     given_target: Option<Ty>,
     /// The literals that are to be taken for something else, by their number among these.
     turned: Vec<usize>,
+    /// The same for those of [`Literals::looked_up`].
+    looked_up: Vec<usize>,
     /// See [`Literals::apart`].
     apart: Vec<usize>,
     /// The names that literals start dictionaries with.
@@ -3679,6 +3693,10 @@ struct Walker<'w, 'c, 'a> {
     /// The kinds of objects of which something calculates the name of a property, with what the
     /// program's types say of that.
     by_calculated_name: BTreeMap<usize, Dictionaries>,
+    /// Those of them that something doesn't only read.
+    enumerated: BTreeSet<usize>,
+    /// Those that it reads by other names than texts of the program.
+    named_freely: BTreeSet<usize>,
     /// What the properties of the objects that literals make start with.
     held: FxHashMap<usize, Vec<Ty>>,
     /// The calls of `JSON.parse` in each module.
@@ -3768,6 +3786,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             frozen: BTreeSet::new(),
             given_target: None,
             turned: Vec::new(),
+            looked_up: Vec::new(),
             apart: Vec::new(),
             met: RefCell::default(),
             met_in_unknown: Vec::new(),
@@ -3839,6 +3858,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             searched: Vec::new(),
             listed_fields: Vec::new(),
             by_calculated_name: BTreeMap::new(),
+            enumerated: BTreeSet::new(),
+            named_freely: BTreeSet::new(),
             held: FxHashMap::default(),
             parses: Vec::new(),
             boxes: Boxes::default(),
@@ -5591,6 +5612,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }),
             given: Vec::new(),
             turned: Vec::new(),
+            by_name: None,
             late: None,
             is_opened: self.opened.contains(&root),
             is_foreign: false,
@@ -5702,6 +5724,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             first_names: self.first_names(kind),
             is_numbered: self.is_numbered(kind),
             turned: self.turned_names(kind),
+            by_name: self.is_looked_up(kind).then(|| {
+                let ty = self.slot(Slot::Element(kind));
+                instance(ty).unwrap_or_else(|| ty.item_type())
+            }),
         }
     }
 
@@ -6966,7 +6992,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(element) = self.tuple_element(it) {
             return self.ty_of_member(Some(element));
         }
-        match self.element(it) {
+        match self.element(it).or_else(|| self.looked_up(it)) {
             Some(list) => self.slot(Slot::Element(list)).join(Ty::UNDEFINED),
             None if self.ty(&it.object).is_string() && !it.optional => {
                 match self.ty(&it.expression) {
@@ -7718,8 +7744,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.walk_member(element);
             return;
         }
+        if self.walk_looked_up(it) {
+            return;
+        }
         if self.element(it).is_none() {
-            self.note_name(&it.object, &it.expression, self.dictionary(it));
+            self.note_read_name(it);
             walk::walk_computed_member_expression(self, it);
             return;
         }

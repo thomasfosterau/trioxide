@@ -1,0 +1,2057 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+js::instance_environment! {
+    COLUMNS : List_3,
+}
+struct Object {
+    id: js::JsString,
+    text: js::JsString,
+    done: bool,
+    priority: i64,
+    note: js::OptionalString,
+}
+fn object_new(
+    argument_0: js::JsString,
+    argument_1: js::JsString,
+    argument_2: bool,
+    argument_3: i64,
+    argument_4: js::OptionalString,
+) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        id: argument_0,
+        text: argument_1,
+        done: argument_2,
+        priority: argument_3,
+        note: argument_4,
+    })
+}
+#[derive(Clone)]
+struct Object_2 {
+    key: js::Tag,
+    title: js::Tag,
+}
+fn object_new_2(argument_0: js::Tag, argument_1: js::Tag) -> js::Small<Object_2> {
+    js::Small::new(Object_2 {
+        key: argument_0,
+        title: argument_1,
+    })
+}
+struct Object_3 {
+    id: js::JsString,
+    done: bool,
+    priority: i64,
+}
+fn object_new_3(
+    argument_0: js::JsString,
+    argument_1: bool,
+    argument_2: i64,
+) -> js::Instance<Object_3> {
+    js::Instance::new(Object_3 {
+        id: argument_0,
+        done: argument_1,
+        priority: argument_2,
+    })
+}
+impl js::ToJsonStruct for Object_3 {
+    fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {
+        let start = out.open();
+        out.property(start, "id", ",\"id\":", &(self.id))?;
+        out.property(start, "done", ",\"done\":", &(self.done))?;
+        out.property(start, "priority", ",\"priority\":", &((self.priority) as f64))?;
+        out.close(start);
+        Ok(())
+    }
+}
+#[derive(Clone)]
+struct Tuple {
+    n0: js::Tag,
+    n1: f64,
+}
+fn tuple_new(argument_0: js::Tag, argument_1: f64) -> js::Small<Tuple> {
+    js::Small::new(Tuple {
+        n0: argument_0,
+        n1: argument_1,
+    })
+}
+#[derive(Clone)]
+struct Object_4 {
+    by: js::Tag,
+    descending: bool,
+}
+fn object_new_4(argument_0: js::Tag, argument_1: bool) -> js::Small<Object_4> {
+    js::Small::new(Object_4 {
+        by: argument_0,
+        descending: argument_1,
+    })
+}
+struct Tuple_2 {
+    n0: js::Tag,
+    n1: js::Value,
+}
+fn tuple_new_2(argument_0: js::Tag, argument_1: js::Value) -> js::Instance<Tuple_2> {
+    js::Instance::new(Tuple_2 {
+        n0: argument_0,
+        n1: argument_1,
+    })
+}
+#[derive(Clone)]
+struct Object_5 {
+    width: f64,
+    wide: bool,
+    label: js::Tag,
+}
+fn object_new_5(
+    argument_0: f64,
+    argument_1: bool,
+    argument_2: js::Tag,
+) -> js::Small<Object_5> {
+    js::Small::new(Object_5 {
+        width: argument_0,
+        wide: argument_1,
+        label: argument_2,
+    })
+}
+struct Object_6 {
+    start: i64,
+    name: js::Tag,
+    tags: js::Value,
+    at: js::Value,
+}
+fn object_new_6(
+    argument_0: i64,
+    argument_1: js::Tag,
+    argument_2: js::Value,
+    argument_3: js::Value,
+) -> js::Instance<Object_6> {
+    js::Instance::new(Object_6 {
+        start: argument_0,
+        name: argument_1,
+        tags: argument_2,
+        at: argument_3,
+    })
+}
+struct List {
+    elements: js::Elements<js::OptionalInteger>,
+}
+impl js::List for List {
+    type Element = js::OptionalInteger;
+    fn holding(elements: js::Elements<js::OptionalInteger>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalInteger> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalInteger; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_2 {
+    elements: js::Elements<js::Nullable<Object>>,
+}
+impl js::List for List_2 {
+    type Element = js::Nullable<Object>;
+    fn holding(elements: js::Elements<js::Nullable<Object>>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Object>> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::Nullable<Object>; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_3 {
+    elements: js::Elements<js::NullableSmall<Object_2>>,
+}
+impl js::List for List_3 {
+    type Element = js::NullableSmall<Object_2>;
+    fn holding(elements: js::Elements<js::NullableSmall<Object_2>>) -> Self {
+        List_3 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::NullableSmall<Object_2>> {
+        &self.elements
+    }
+}
+fn list_new_3<const N: usize>(
+    elements: [js::NullableSmall<Object_2>; N],
+) -> js::Instance<List_3> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_4 {
+    elements: js::Elements<js::Nullable<Object_3>>,
+}
+impl js::List for List_4 {
+    type Element = js::Nullable<Object_3>;
+    fn holding(elements: js::Elements<js::Nullable<Object_3>>) -> Self {
+        List_4 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Object_3>> {
+        &self.elements
+    }
+}
+fn list_new_4<const N: usize>(
+    elements: [js::Nullable<Object_3>; N],
+) -> js::Instance<List_4> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+impl js::ToJsonStruct for List_4 {
+    fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {
+        js::write_elements(self, out)
+    }
+}
+struct List_5 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_5 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_5 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_5<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_5> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_6 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_6 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_6 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_6<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_6> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_7 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_7 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_7 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_7<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_7> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_8 {
+    elements: js::Elements<js::Value>,
+}
+impl js::List for List_8 {
+    type Element = js::Value;
+    fn holding(elements: js::Elements<js::Value>) -> Self {
+        List_8 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Value> {
+        &self.elements
+    }
+}
+fn list_new_8<const N: usize>(elements: [js::Value; N]) -> js::Instance<List_8> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct Record {
+    table: js::Table<js::Tag, js::Value>,
+}
+impl js::Collection for Record {
+    type Key = js::Tag;
+    type Value = js::Value;
+    fn holding(table: js::Table<js::Tag, js::Value>) -> Self {
+        Record { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, js::Value> {
+        &self.table
+    }
+    #[inline]
+    fn place(name: js::Tag) -> usize {
+        const NAME_0: u32 = js::Tag::of(&crate::TAGS, "theme").number();
+        const NAME_1: u32 = js::Tag::of(&crate::TAGS, "size").number();
+        const NAME_2: u32 = js::Tag::of(&crate::TAGS, "wide").number();
+        match name.number() {
+            NAME_0 => 0,
+            NAME_1 => 1,
+            NAME_2 => 2,
+            _ => usize::MAX,
+        }
+    }
+}
+impl js::CopyStruct for Record {
+    fn empty(&self) -> js::Object {
+        self.table.empty_object()
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        self.table.copy_to(object, copies);
+    }
+}
+struct List_9 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_9 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_9 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_9<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_9> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_10 {
+    elements: js::Elements<js::Value>,
+}
+impl js::List for List_10 {
+    type Element = js::Value;
+    fn holding(elements: js::Elements<js::Value>) -> Self {
+        List_10 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Value> {
+        &self.elements
+    }
+}
+fn list_new_10<const N: usize>(elements: [js::Value; N]) -> js::Instance<List_10> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_11 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_11 {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_11 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_11<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_11> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_12 {
+    elements: js::Elements<js::OptionalBoolean>,
+}
+impl js::List for List_12 {
+    type Element = js::OptionalBoolean;
+    fn holding(elements: js::Elements<js::OptionalBoolean>) -> Self {
+        List_12 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalBoolean> {
+        &self.elements
+    }
+}
+fn list_new_12<const N: usize>(
+    elements: [js::OptionalBoolean; N],
+) -> js::Instance<List_12> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_13 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_13 {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_13 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_13<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_13> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_14 {
+    elements: js::Elements<js::OptionalBoolean>,
+}
+impl js::List for List_14 {
+    type Element = js::OptionalBoolean;
+    fn holding(elements: js::Elements<js::OptionalBoolean>) -> Self {
+        List_14 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalBoolean> {
+        &self.elements
+    }
+}
+fn list_new_14<const N: usize>(
+    elements: [js::OptionalBoolean; N],
+) -> js::Instance<List_14> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct Map {
+    table: js::Table<js::Tag, js::Nullable<Set>>,
+}
+impl js::Collection for Map {
+    type Key = js::Tag;
+    type Value = js::Nullable<Set>;
+    fn holding(table: js::Table<js::Tag, js::Nullable<Set>>) -> Self {
+        Map { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, js::Nullable<Set>> {
+        &self.table
+    }
+}
+struct Map_2 {
+    table: js::Table<js::Tag, js::Nullable<Map_3>>,
+}
+impl js::Collection for Map_2 {
+    type Key = js::Tag;
+    type Value = js::Nullable<Map_3>;
+    fn holding(table: js::Table<js::Tag, js::Nullable<Map_3>>) -> Self {
+        Map_2 { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, js::Nullable<Map_3>> {
+        &self.table
+    }
+}
+struct List_15 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_15 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_15 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_15<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_15> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct Set {
+    table: js::Table<js::Tag, ()>,
+}
+impl js::Collection for Set {
+    type Key = js::Tag;
+    type Value = ();
+    fn holding(table: js::Table<js::Tag, ()>) -> Self {
+        Set { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, ()> {
+        &self.table
+    }
+}
+struct List_16 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_16 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_16 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_16<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_16> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+impl js::CopyStruct for List_16 {
+    fn empty(&self) -> js::Object {
+        js::create_array_from_list([])
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        js::copy_elements(self, object, copies);
+    }
+}
+struct List_17 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_17 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_17 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_17<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_17> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_18 {
+    elements: js::Elements<js::NullableSmall<Tuple>>,
+}
+impl js::List for List_18 {
+    type Element = js::NullableSmall<Tuple>;
+    fn holding(elements: js::Elements<js::NullableSmall<Tuple>>) -> Self {
+        List_18 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::NullableSmall<Tuple>> {
+        &self.elements
+    }
+}
+fn list_new_18<const N: usize>(
+    elements: [js::NullableSmall<Tuple>; N],
+) -> js::Instance<List_18> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct Map_3 {
+    table: js::Table<js::Tag, js::OptionalNumber>,
+}
+impl js::Collection for Map_3 {
+    type Key = js::Tag;
+    type Value = js::OptionalNumber;
+    fn holding(table: js::Table<js::Tag, js::OptionalNumber>) -> Self {
+        Map_3 { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, js::OptionalNumber> {
+        &self.table
+    }
+}
+struct List_19 {
+    elements: js::Elements<js::NullableSmall<Object_4>>,
+}
+impl js::List for List_19 {
+    type Element = js::NullableSmall<Object_4>;
+    fn holding(elements: js::Elements<js::NullableSmall<Object_4>>) -> Self {
+        List_19 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::NullableSmall<Object_4>> {
+        &self.elements
+    }
+}
+fn list_new_19<const N: usize>(
+    elements: [js::NullableSmall<Object_4>; N],
+) -> js::Instance<List_19> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_20 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_20 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_20 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_20<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_20> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_21 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_21 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_21 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_21<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_21> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_22 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_22 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_22 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_22<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_22> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_23 {
+    elements: js::Elements<js::Nullable<Tuple_2>>,
+}
+impl js::List for List_23 {
+    type Element = js::Nullable<Tuple_2>;
+    fn holding(elements: js::Elements<js::Nullable<Tuple_2>>) -> Self {
+        List_23 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Tuple_2>> {
+        &self.elements
+    }
+}
+fn list_new_23<const N: usize>(
+    elements: [js::Nullable<Tuple_2>; N],
+) -> js::Instance<List_23> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct Record_2 {
+    table: js::Table<js::OptionalString, js::Value>,
+}
+impl js::Collection for Record_2 {
+    type Key = js::OptionalString;
+    type Value = js::Value;
+    fn holding(table: js::Table<js::OptionalString, js::Value>) -> Self {
+        Record_2 { table }
+    }
+    fn table(&self) -> &js::Table<js::OptionalString, js::Value> {
+        &self.table
+    }
+}
+struct Record_3 {
+    table: js::Table<js::Tag, js::Value>,
+}
+impl js::Collection for Record_3 {
+    type Key = js::Tag;
+    type Value = js::Value;
+    fn holding(table: js::Table<js::Tag, js::Value>) -> Self {
+        Record_3 { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, js::Value> {
+        &self.table
+    }
+    #[inline]
+    fn place(name: js::Tag) -> usize {
+        const NAME_0: u32 = js::Tag::of(&crate::TAGS, "name").number();
+        const NAME_1: u32 = js::Tag::of(&crate::TAGS, "tags").number();
+        const NAME_2: u32 = js::Tag::of(&crate::TAGS, "at").number();
+        const NAME_3: u32 = js::Tag::of(&crate::TAGS, "show").number();
+        match name.number() {
+            NAME_0 => 0,
+            NAME_1 => 1,
+            NAME_2 => 2,
+            NAME_3 => 3,
+            _ => usize::MAX,
+        }
+    }
+}
+struct List_24 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_24 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_24 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_24<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_24> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_25 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_25 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_25 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_25<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_25> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_26 {
+    elements: js::Elements<js::NullableSmall<Object_5>>,
+}
+impl js::List for List_26 {
+    type Element = js::NullableSmall<Object_5>;
+    fn holding(elements: js::Elements<js::NullableSmall<Object_5>>) -> Self {
+        List_26 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::NullableSmall<Object_5>> {
+        &self.elements
+    }
+}
+fn list_new_26<const N: usize>(
+    elements: [js::NullableSmall<Object_5>; N],
+) -> js::Instance<List_26> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_27 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_27 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_27 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_27<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_27> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_28 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_28 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_28 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_28<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_28> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_29 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_29 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_29 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_29<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_29> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_30 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_30 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_30 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_30<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_30> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn rows_direct() -> js::Completion<js::Instance<List_2>> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        let list = {
+            let length = js::array_length(6.0)?;
+            js::Instance::<List>::filled(length, js::OptionalInteger::of(0_i64))
+        };
+        list.map::<
+                List_2,
+            >(|
+            _: js::OptionalInteger,
+            argument_1: f64,
+        | -> js::Completion<js::Nullable<Object>> {
+            let i = js::known_integer(argument_1);
+            Ok(
+                js::Nullable::of(
+                    self::object_new(
+                        js::concat(
+                            &[js::Part::ascii("r"), js::Part::number((i as f64))],
+                        )?,
+                        js::concat(
+                            &[
+                                js::Part::ascii("row "),
+                                js::Part::number(
+                                    ((((i * 5_i64) as u64 % 7_i64 as u64) as i64) as f64),
+                                ),
+                            ],
+                        )?,
+                        ((i as u32 % 2_i64 as u32) as i64) == 0_i64,
+                        (((i * 37_i64) as u64 % 11_i64 as u64) as i64),
+                        if (((i as u32 % 3_i64 as u32) as i64) != 0) {
+                            js::OptionalString::UNDEFINED
+                        } else {
+                            js::OptionalString::from(
+                                js::concat(
+                                    &[js::Part::ascii("n"), js::Part::number((i as f64))],
+                                )?,
+                            )
+                        },
+                    ),
+                ),
+            )
+        })?
+    });
+}
+#[inline]
+fn compare_by_name(
+    left: &js::Instance<Object>,
+    right: &js::Instance<Object>,
+    name: js::Tag,
+) -> js::Completion<bool> {
+    if name == const { js::Tag::of(&crate::TAGS, "id") } {
+        return Ok(*(&left.id) < *(&right.id));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "text") } {
+        return Ok(*(&left.text) < *(&right.text));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "done") } {
+        return Ok(js::is_less_than(left.done, right.done)?);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "priority") } {
+        return Ok(left.priority < right.priority);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "note") } {
+        return Ok(js::is_less_than(&*(&left.note).lent(), &*(&right.note).lent())?);
+    }
+    js::missing(&name.text(&crate::TAGS).name())?;
+    Ok(false)
+}
+#[inline]
+fn compare_by_name_2(
+    left: &js::Instance<Object>,
+    right: &js::Instance<Object>,
+    name: js::Tag,
+) -> js::Completion<bool> {
+    if name == const { js::Tag::of(&crate::TAGS, "id") } {
+        return Ok(*(&left.id) > *(&right.id));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "text") } {
+        return Ok(*(&left.text) > *(&right.text));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "done") } {
+        return Ok(js::is_greater_than(left.done, right.done)?);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "priority") } {
+        return Ok(left.priority > right.priority);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "note") } {
+        return Ok(js::is_greater_than(&*(&left.note).lent(), &*(&right.note).lent())?);
+    }
+    js::missing(&name.text(&crate::TAGS).name())?;
+    Ok(false)
+}
+fn sorted_direct(
+    all: &js::Instance<List_2>,
+    parameter1: &js::NullableSmall<Object_4>,
+) -> js::Completion<js::Instance<List_2>> {
+    let _depth = js::Depth::enter()?;
+    let source = parameter1.clone();
+    if source.is_nullish() {
+        js::require_object_coercible(&source.nullish(), "", "by")?;
+    }
+    let source = source.known();
+    let by = source.by;
+    let descending = source.descending;
+    let sign = if descending { -1.0 } else { 1.0 };
+    return Ok({
+        let list = js::Instance::<
+            List_2,
+        >::collected({
+            let mut values = ::std::vec::Vec::new();
+            js::spread_into(&mut values, all.clone().iterate(), 0);
+            values
+        });
+        list.sort(|
+            argument_0: &js::Nullable<Object>,
+            argument_1: &js::Nullable<Object>,
+        | -> js::Completion<f64> {
+            let a = argument_0.known_ref();
+            let b = argument_1.known_ref();
+            Ok(
+                if self::compare_by_name(a, b, by)? {
+                    -sign
+                } else {
+                    if self::compare_by_name_2(a, b, by)? { sign } else { 0.0 }
+                },
+            )
+        })?
+    });
+}
+fn parsed_direct() -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let text = js::json_stringify(
+            &js::Nullable::of({
+                let list = self::rows_direct()?;
+                list.lent()
+                    .map::<
+                        List_4,
+                    >(|
+                        argument_0: &js::Nullable<Object>,
+                        _: f64,
+                    | -> js::Completion<js::Nullable<Object_3>> {
+                        let parameter0 = argument_0.known_ref();
+                        let source = parameter0.clone();
+                        let id = (&source.id);
+                        let done = source.done;
+                        let priority = source.priority;
+                        return Ok(
+                            js::Nullable::of(
+                                self::object_new_3(id.clone(), done, priority),
+                            ),
+                        );
+                    })?
+            }),
+            "",
+        )?
+        .known_string();
+    let all = {
+        struct Read;
+        impl js::JsonRead for Read {
+            type Output = js::Instance<List_8>;
+            fn read(
+                json: &mut impl js::JsonSource,
+            ) -> js::Completion<js::Instance<List_8>> {
+                Ok(js::json_list::<List_8>(json.array(|json| Ok(json.value()?))?))
+            }
+        }
+        js::json_parse::<Read>(&text)?
+    };
+    let by = self::list_new_5([
+        const { js::Tag::of(&crate::TAGS, "priority") },
+        const { js::Tag::of(&crate::TAGS, "done") },
+        const { js::Tag::of(&crate::TAGS, "id") },
+    ]);
+    return Ok({
+        by.map_joined(
+            " ",
+            |
+                argument_0: js::Tag,
+                _: f64,
+                joined_text: &mut js::TextWriter,
+            | -> js::Completion<()> {
+                let name = argument_0;
+                Ok({
+                    {
+                        let list = {
+                            let list = js::Instance::<
+                                List_8,
+                            >::collected({
+                                let mut values = ::std::vec::Vec::new();
+                                js::spread_into(&mut values, all.clone().iterate(), 0);
+                                values
+                            });
+                            list.sort(|
+                                argument_0: &js::Value,
+                                argument_1: &js::Value,
+                            | -> js::Completion<f64> {
+                                let a = argument_0;
+                                let b = argument_1;
+                                Ok(
+                                    if js::is_greater_than(
+                                        &*js::passing(
+                                            js::get_element(a, &name.text(&crate::TAGS).known_string())?,
+                                        ),
+                                        &*js::passing(
+                                            js::get_element(b, &name.text(&crate::TAGS).known_string())?,
+                                        ),
+                                    )? {
+                                        -1.0
+                                    } else {
+                                        if js::is_less_than(
+                                            &*js::passing(
+                                                js::get_element(a, &name.text(&crate::TAGS).known_string())?,
+                                            ),
+                                            &*js::passing(
+                                                js::get_element(b, &name.text(&crate::TAGS).known_string())?,
+                                            ),
+                                        )? {
+                                            1.0
+                                        } else {
+                                            0.0
+                                        }
+                                    },
+                                )
+                            })?
+                        };
+                        list.lent()
+                            .write_joined(
+                                joined_text,
+                                ",",
+                                |
+                                    argument_0: &js::Value,
+                                    _: f64,
+                                    joined_text: &mut js::TextWriter,
+                                | -> js::Completion<()> {
+                                    let row = argument_0;
+                                    Ok({
+                                        joined_text
+                                            .add(
+                                                &js::OptionalString::declared(
+                                                    js::get_v_at(row, js::site!("id"))?,
+                                                )?,
+                                            )?
+                                    })
+                                },
+                            )?
+                    };
+                })
+            },
+        )?
+    });
+}
+fn change_direct(
+    changes: &js::Instance<List_23>,
+) -> js::Completion<js::Instance<Record>> {
+    let _depth = js::Depth::enter()?;
+    let settings = {
+        let record = js::Instance::<Record>::with_properties([])?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "theme") },
+                js::string!("light"),
+            )?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "size") },
+                js::Value::number(12.0),
+            )?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "wide") },
+                js::Value::boolean(false),
+            )?;
+        record
+    };
+    {
+        let mut i = 0_i64;
+        while i < i64::from(changes.length()) {
+            {
+                let source = changes.peek(i).clone();
+                if source.is_nullish() {
+                    js::iterate(&source.nullish(), "")?;
+                }
+                let source = source.known();
+                let name = source.n0;
+                let value = (&source.n1).clone();
+                {
+                    let key = name;
+                    (&settings).set_property(&key, value)?;
+                }
+            }
+            i += 1;
+        }
+    }
+    return Ok(settings.clone());
+}
+fn described_direct(limits: &js::Instance<Record_2>) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let parts = js::Local::<js::OptionalString>::new([]);
+    {
+        let record = limits.clone();
+        let mut names = record.properties(|key, _| key.clone());
+        while let Some(name_2) = names.next() {
+            if !record.has_own(name_2.known_text()) {
+                continue;
+            }
+            let name = name_2.known_string();
+            parts
+                .push(
+                    js::OptionalString::from(
+                        js::concat(
+                            &[
+                                js::Part::text(&name),
+                                js::Part::ascii(":"),
+                                js::Part::text(
+                                    &js::owned_to_string(limits.property(&name)?)?,
+                                ),
+                            ],
+                        )?,
+                    ),
+                )?;
+        }
+    }
+    return Ok(parts.join(",")?);
+}
+fn parts_direct(
+    field: &js::Instance<Record_3>,
+    names: &js::Instance<List_24>,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        ({
+            names
+                .map::<
+                    List_10,
+                >(|argument_0: js::Tag, _: f64| -> js::Completion<js::Value> {
+                    let name = argument_0;
+                    let it = field.property(&name)?;
+                    return Ok(
+                        if js::is_type(&it, "function") {
+                            js::call_function(&it, &[], "it")?
+                        } else {
+                            js::call_method(
+                                &js::global_at(js::site!("JSON"))?,
+                                js::site!("stringify"),
+                                js::only(&it),
+                                &"JSON.stringify",
+                            )?
+                        },
+                    );
+                })?
+        })
+            .join(" ")?,
+    );
+}
+#[inline]
+fn property_by_name(
+    object: &js::Small<Object_5>,
+    name: &js::JsString,
+) -> js::Completion<js::Value> {
+    if name.is("width") {
+        return Ok(js::Value::number(object.width));
+    }
+    if name.is("wide") {
+        return Ok(js::Value::boolean(object.wide));
+    }
+    if name.is("label") {
+        return Ok(object.label.text(&crate::TAGS).value());
+    }
+    js::missing(name)?;
+    Ok(js::Value::Undefined)
+}
+fn compared_direct(
+    a: &js::NullableSmall<Object_5>,
+    b: &js::Small<Object_5>,
+    by: &js::OptionalString,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let is_less = js::is_less_than(
+        &*js::passing({
+            let (object, key) = (a, &by.name());
+            if object.is_nullish() {
+                object.reading(&key.to_string())?;
+            }
+            self::property_by_name(object.reading("")?, key)?
+        }),
+        &*js::passing(self::property_by_name(b, &by.name())?),
+    )?;
+    let is_more = js::is_greater_than_or_equal(
+        &*js::passing({
+            let (object, key) = (a, &by.name());
+            if object.is_nullish() {
+                object.reading(&key.to_string())?;
+            }
+            self::property_by_name(object.reading("")?, key)?
+        }),
+        &*js::passing(self::property_by_name(b, &by.name())?),
+    )?;
+    return Ok({
+        let list = self::list_new_12([
+            js::OptionalBoolean::from(is_less),
+            js::OptionalBoolean::from(is_more),
+            js::OptionalBoolean::from(
+                js::is_strictly_equal(
+                    &*js::passing({
+                        let (object, key) = (a, &by.name());
+                        if object.is_nullish() {
+                            object.reading(&key.to_string())?;
+                        }
+                        self::property_by_name(object.reading("")?, key)?
+                    }),
+                    &*js::passing(self::property_by_name(b, &by.name())?),
+                ),
+            ),
+            js::OptionalBoolean::from(
+                !js::is_strictly_equal(
+                    &*js::passing({
+                        let (object, key) = (a, &by.name());
+                        if object.is_nullish() {
+                            object.reading(&key.to_string())?;
+                        }
+                        self::property_by_name(object.reading("")?, key)?
+                    }),
+                    &*js::passing(self::property_by_name(b, &by.name())?),
+                ),
+            ),
+        ]);
+        list.map_joined(
+            "",
+            |
+                argument_0: js::OptionalBoolean,
+                _: f64,
+                joined_text: &mut js::TextWriter,
+            | -> js::Completion<()> {
+                let argument0 = argument_0.is_true();
+                Ok({
+                    joined_text.concat(&[js::Part::number(f64::from(argument0))]);
+                })
+            },
+        )?
+    });
+}
+#[inline]
+fn compare_by_name_3(
+    left: &js::Instance<Object_6>,
+    right: &js::Instance<Object_6>,
+    name: js::Tag,
+) -> js::Completion<bool> {
+    if name == const { js::Tag::of(&crate::TAGS, "start") } {
+        return Ok(left.start < right.start);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "name") } {
+        return Ok(
+            left.name.text(&crate::TAGS).known_string()
+                < right.name.text(&crate::TAGS).known_string(),
+        );
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "tags") } {
+        return Ok(js::is_less_than((&left.tags), (&right.tags))?);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "at") } {
+        return Ok(js::is_less_than((&left.at), (&right.at))?);
+    }
+    js::missing(&name.text(&crate::TAGS).name())?;
+    Ok(false)
+}
+#[inline]
+fn compare_by_name_4(
+    left: &js::Instance<Object_6>,
+    right: &js::Instance<Object_6>,
+    name: js::Tag,
+) -> js::Completion<bool> {
+    if name == const { js::Tag::of(&crate::TAGS, "start") } {
+        return Ok(left.start > right.start);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "name") } {
+        return Ok(
+            left.name.text(&crate::TAGS).known_string()
+                > right.name.text(&crate::TAGS).known_string(),
+        );
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "tags") } {
+        return Ok(js::is_greater_than((&left.tags), (&right.tags))?);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "at") } {
+        return Ok(js::is_greater_than((&left.at), (&right.at))?);
+    }
+    js::missing(&name.text(&crate::TAGS).name())?;
+    Ok(false)
+}
+#[inline]
+fn compare_by_name_5(
+    left: &js::Instance<Object_6>,
+    right: &js::Instance<Object_6>,
+    name: js::Tag,
+) -> js::Completion<bool> {
+    if name == const { js::Tag::of(&crate::TAGS, "start") } {
+        return Ok(left.start == right.start);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "name") } {
+        return Ok(left.name == right.name);
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "tags") } {
+        return Ok(js::is_strictly_equal((&left.tags), (&right.tags)));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "at") } {
+        return Ok(js::is_strictly_equal((&left.at), (&right.at)));
+    }
+    js::missing(&name.text(&crate::TAGS).name())?;
+    Ok(true)
+}
+fn spans_direct(
+    a: &js::Instance<Object_6>,
+    b: &js::Instance<Object_6>,
+    by: js::Tag,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        let list = self::list_new_14([
+            js::OptionalBoolean::from(self::compare_by_name_3(a, b, by)?),
+            js::OptionalBoolean::from(self::compare_by_name_4(a, b, by)?),
+            js::OptionalBoolean::from(self::compare_by_name_5(a, b, by)?),
+        ]);
+        list.map_joined(
+            "",
+            |
+                argument_0: js::OptionalBoolean,
+                _: f64,
+                joined_text: &mut js::TextWriter,
+            | -> js::Completion<()> {
+                let argument0 = argument_0.is_true();
+                Ok({
+                    joined_text.concat(&[js::Part::number(f64::from(argument0))]);
+                })
+            },
+        )?
+    });
+}
+#[inline]
+fn property_by_name_2(
+    object: &js::Instance<Object>,
+    name: js::Tag,
+) -> js::Completion<js::Value> {
+    if name == const { js::Tag::of(&crate::TAGS, "id") } {
+        return Ok(js::Value::String((&object.id).clone()));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "text") } {
+        return Ok(js::Value::String((&object.text).clone()));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "done") } {
+        return Ok(js::Value::boolean(object.done));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "priority") } {
+        return Ok(js::Value::number((object.priority as f64)));
+    }
+    if name == const { js::Tag::of(&crate::TAGS, "note") } {
+        return Ok((&object.note).clone().value());
+    }
+    js::missing(&name.text(&crate::TAGS).name())?;
+    Ok(js::Value::Undefined)
+}
+#[inline]
+fn property_by_name_3(
+    object: &js::Instance<Object>,
+    name: &js::JsString,
+) -> js::Completion<js::Value> {
+    if name.is("id") {
+        return Ok(js::Value::String((&object.id).clone()));
+    }
+    if name.is("text") {
+        return Ok(js::Value::String((&object.text).clone()));
+    }
+    if name.is("done") {
+        return Ok(js::Value::boolean(object.done));
+    }
+    if name.is("priority") {
+        return Ok(js::Value::number((object.priority as f64)));
+    }
+    if name.is("note") {
+        return Ok((&object.note).clone().value());
+    }
+    js::missing(name)?;
+    Ok(js::Value::Undefined)
+}
+fn main_direct() -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let all = self::rows_direct()?;
+    let sorts = js::Items::<
+        js::NullableSmall<Object_4>,
+        _,
+    >::new([
+        js::NullableSmall::of(
+            self::object_new_4(const { js::Tag::of(&crate::TAGS, "priority") }, false),
+        ),
+        js::NullableSmall::of(
+            self::object_new_4(const { js::Tag::of(&crate::TAGS, "text") }, true),
+        ),
+        js::NullableSmall::of(
+            self::object_new_4(const { js::Tag::of(&crate::TAGS, "done") }, false),
+        ),
+    ]);
+    {
+        let mut i = 0_i64;
+        while i < 3_i64 {
+            {
+                let sort = sorts.peek(i);
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
+                        js::site!("log"),
+                    )?
+                    .call(
+                        &[
+                            js::Value::String(
+                                sort.reading("by")?.by.text(&crate::TAGS).known_string(),
+                            ),
+                            js::Value::String({
+                                let list = self::sorted_direct(&all, sort)?;
+                                list.lent()
+                                    .map_joined(
+                                        ",",
+                                        |
+                                            argument_0: &js::Nullable<Object>,
+                                            _: f64,
+                                            joined_text: &mut js::TextWriter,
+                                        | -> js::Completion<()> {
+                                            let row = argument_0.known_ref();
+                                            Ok({
+                                                joined_text.concat(&[js::Part::text((&row.id))]);
+                                            })
+                                        },
+                                    )?
+                            }),
+                        ],
+                        "console.log",
+                    )?;
+            }
+            i += 1;
+        }
+    }
+    {
+        let list = all.slice(js::ListKey::number(0.0), js::ListKey::defined(2.0));
+        let mut iterator = list.lend();
+        while let Some(value) = iterator.next() {
+            let row_2 = value.known_ref();
+            js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+                .call(
+                    &[
+                        js::Value::String({
+                            let list = COLUMNS.with(|it| it.lasting("columns"))?.clone();
+                            list.lent()
+                                .map_joined(
+                                    " ",
+                                    |
+                                        argument_0: &js::NullableSmall<Object_2>,
+                                        _: f64,
+                                        joined_text: &mut js::TextWriter,
+                                    | -> js::Completion<()> {
+                                        let parameter0 = argument_0.known_ref();
+                                        let source = parameter0.clone();
+                                        let key = source.key;
+                                        let title = source.title;
+                                        return Ok({
+                                            joined_text
+                                                .concat(
+                                                    &[
+                                                        js::Part::text(&title.text(&crate::TAGS).known_string()),
+                                                        js::Part::ascii("="),
+                                                        js::Part::text(
+                                                            &js::owned_to_string(self::property_by_name_2(row_2, key)?)?,
+                                                        ),
+                                                    ],
+                                                );
+                                        });
+                                    },
+                                )?
+                        }),
+                    ],
+                    "console.log",
+                )?;
+        }
+    }
+    let missing = self::list_new_22([
+            js::OptionalString::from(js::text!("x")),
+            js::OptionalString::from(js::text!("Priority").to_lower_case()),
+        ])
+        .peek(((i64::from(all.length()) as u32 % 2_i64 as u32) as i64))
+        .clone();
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            js::only(
+                &*js::passing({
+                    let (object, key_) = (&all.at(0.0), &missing.name());
+                    if object.is_nullish() {
+                        object.reading(&key_.to_string())?;
+                    }
+                    self::property_by_name_3(object.reading("")?, key_)?
+                }),
+            ),
+            "console.log",
+        )?;
+    let found = {
+        all.lent()
+            .find(|argument_0: &js::Nullable<Object>, _: f64| -> js::Completion<bool> {
+                let row_3 = argument_0;
+                Ok(row_3.reading("priority")?.priority > 100_i64)
+            })?
+    };
+    if let Err(throw) = (|| -> js::Completion<()> {
+        js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+            .call(
+                js::only(
+                    &*js::passing({
+                        let (object, key_) = (
+                            &found,
+                            COLUMNS
+                                .with(|it| it.lasting("columns"))?
+                                .read_at(0.0, |it| Ok(it.reading("key")?.key))?,
+                        );
+                        if object.is_nullish() {
+                            object.reading(&key_.text(&crate::TAGS).name().to_string())?;
+                        }
+                        self::property_by_name_2(object.reading("")?, key_)?
+                    }),
+                ),
+                "console.log",
+            )?;
+        Ok(())
+    })() {
+        let error_2 = throw.into_value();
+        let error = error_2;
+        js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+            .call(
+                js::only(&*js::passing(js::get_v_at(&error, js::site!("message"))?)),
+                "console.log",
+            )?;
+    }
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            js::only(
+                &*js::passing('chain3: {
+                    self::property_by_name_2(
+                        &{
+                            let base = found.clone();
+                            if base.is_nullish() {
+                                break 'chain3 js::Value::Undefined;
+                            }
+                            base.known()
+                        },
+                        COLUMNS
+                            .with(|it| it.lasting("columns"))?
+                            .read_at(0.0, |it| Ok(it.reading("key")?.key))?,
+                    )?
+                }),
+            ),
+            "console.log",
+        )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(&[js::Value::String(self::parsed_direct()?)], "console.log")?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &{
+                let mut copies = js::Copies::default();
+                let values = [
+                    copies
+                        .copy(
+                            &js::Nullable::of(
+                                self::change_direct(
+                                    &self::list_new_23([
+                                        js::Nullable::of(
+                                            self::tuple_new_2(
+                                                const { js::Tag::of(&crate::TAGS, "size") },
+                                                js::Value::number(14.0),
+                                            ),
+                                        ),
+                                        js::Nullable::of(
+                                            self::tuple_new_2(
+                                                const { js::Tag::of(&crate::TAGS, "wide") },
+                                                js::Value::boolean(true),
+                                            ),
+                                        ),
+                                    ]),
+                                )?,
+                            ),
+                        ),
+                    self::change_direct(&self::list_new_23([]))?
+                        .property(&const { js::Tag::of(&crate::TAGS, "theme") })?,
+                ];
+                copies.finish(values)
+            },
+            "console.log",
+        )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::String(
+                    self::described_direct(
+                        &{
+                            let record = js::Instance::<Record_2>::with_properties([])?;
+                            record
+                                .set_property(&js::text!("most"), js::Value::number(3.0))?;
+                            record
+                                .set_property(&js::text!("label"), js::string!("few"))?;
+                            record
+                        },
+                    )?,
+                ),
+                js::Value::String(
+                    self::described_direct(
+                        &{
+                            let record = js::Instance::<Record_2>::with_properties([])?;
+                            record
+                                .set_property(&js::text!("least"), js::Value::number(1.0))?;
+                            record
+                                .set_property(&js::text!("most"), js::Value::number(2.0))?;
+                            record
+                                .set_property(&js::text!("label"), js::string!("some"))?;
+                            record
+                        },
+                    )?,
+                ),
+            ],
+            "console.log",
+        )?;
+    let field = {
+        let record = js::Instance::<Record_3>::with_properties([])?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "name") },
+                js::string!("f"),
+            )?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "tags") },
+                js::Value::Object(js::create_array_from_list([js::string!("a")])),
+            )?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "at") },
+                js::Value::Object(
+                    js::object_literal(
+                        js::literal![js::key!("line"),],
+                        [js::Value::number(3.0)],
+                    ),
+                ),
+            )?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "show") },
+                js::Value::Object(
+                    js::function_create(
+                        js::FunctionKind::Method,
+                        &js::key!(""),
+                        0,
+                        [],
+                        |call| { Ok(js::string!("shown")) },
+                    ),
+                ),
+            )?;
+        record
+    };
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::String(
+                    self::parts_direct(
+                        &field,
+                        &self::list_new_24([
+                            const { js::Tag::of(&crate::TAGS, "name") },
+                            const { js::Tag::of(&crate::TAGS, "tags") },
+                            const { js::Tag::of(&crate::TAGS, "at") },
+                            const { js::Tag::of(&crate::TAGS, "show") },
+                        ]),
+                    )?,
+                ),
+            ],
+            "console.log",
+        )?;
+    let index = self::index_new();
+    {
+        let items = js::Items::<
+            js::Tag,
+            _,
+        >::new([
+            const { js::Tag::of(&crate::TAGS, "a") },
+            const { js::Tag::of(&crate::TAGS, "b") },
+            const { js::Tag::of(&crate::TAGS, "a") },
+        ]);
+        let mut i_2 = 0_i64;
+        while i_2 < 3_i64 {
+            {
+                let key_2 = items.at(i_2);
+                let mut keys = index
+                    .keys
+                    .peek()
+                    .known_ref()
+                    .look_up(&const { js::Tag::of(&crate::TAGS, "x") });
+                if !keys.is_object() {
+                    let _ = index
+                        .keys
+                        .peek()
+                        .known_ref()
+                        .store(
+                            const { js::Tag::of(&crate::TAGS, "x") },
+                            js::Nullable::of({
+                                let assigned = js::Instance::<Set>::with_entries([]);
+                                keys = js::Nullable::of(assigned.clone());
+                                assigned
+                            }),
+                        );
+                }
+                let _ = keys.reading("add")?.store(key_2, ());
+                let counts = {
+                    let left = index
+                        .counts
+                        .peek()
+                        .known_ref()
+                        .look_up(&const { js::Tag::of(&crate::TAGS, "x") });
+                    if left.is_object() {
+                        left.known()
+                    } else {
+                        js::Instance::<Map_3>::with_entries([])
+                    }
+                };
+                let _ = index
+                    .counts
+                    .peek()
+                    .known_ref()
+                    .store(
+                        const { js::Tag::of(&crate::TAGS, "x") },
+                        js::Nullable::of(
+                            counts
+                                .store(
+                                    key_2,
+                                    js::OptionalNumber::from(
+                                        ({
+                                            let left = counts.look_up(&key_2);
+                                            if left.is_undefined() { 0.0 } else { left.number() }
+                                        }) + 1.0,
+                                    ),
+                                ),
+                        ),
+                    );
+            }
+            i_2 += 1;
+        }
+    }
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &{
+                let mut copies = js::Copies::default();
+                let values = [
+                    copies
+                        .copy(
+                            &js::Nullable::of(
+                                self::index_of_direct(
+                                    &index,
+                                    const { js::Tag::of(&crate::TAGS, "x") },
+                                )?,
+                            ),
+                        ),
+                    copies
+                        .copy(
+                            &js::Nullable::of(
+                                self::index_of_direct(
+                                    &index,
+                                    const { js::Tag::of(&crate::TAGS, "y") },
+                                )?,
+                            ),
+                        ),
+                    js::Value::String(
+                        self::index_counted_direct(
+                            &index,
+                            const { js::Tag::of(&crate::TAGS, "x") },
+                        )?,
+                    ),
+                    js::Value::String(
+                        self::index_counted_direct(
+                            &index,
+                            const { js::Tag::of(&crate::TAGS, "y") },
+                        )?,
+                    ),
+                ];
+                copies.finish(values)
+            },
+            "console.log",
+        )?;
+    let sizes = self::list_new_26([
+        js::NullableSmall::of({
+            let value_0 = 2.0;
+            let value_1 = false;
+            self::object_new_5(value_0, value_1, ::std::default::Default::default())
+        }),
+        js::NullableSmall::of({
+            let value_0 = 10.0;
+            let value_1 = const { js::Tag::of(&crate::TAGS, "b") };
+            let value_2 = true;
+            self::object_new_5(value_0, value_2, value_1)
+        }),
+        js::NullableSmall::of({
+            let value_0 = 10.0;
+            let value_1 = const { js::Tag::of(&crate::TAGS, "a") };
+            let value_2 = true;
+            self::object_new_5(value_0, value_2, value_1)
+        }),
+        js::NullableSmall::of({
+            let value_0 = f64::NAN;
+            let value_1 = false;
+            self::object_new_5(value_0, value_1, ::std::default::Default::default())
+        }),
+    ]);
+    let names = self::list_new_27([
+        js::OptionalString::from(js::text!("width")),
+        js::OptionalString::from(js::text!("label")),
+        js::OptionalString::from(js::text!("wide")),
+        missing.clone(),
+    ]);
+    {
+        let mut i_3 = 0_i64;
+        while i_3 < 4_i64 {
+            {
+                let a = sizes.peek(i_3);
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
+                        js::site!("log"),
+                    )?
+                    .call(
+                        &[
+                            js::Value::String({
+                                sizes
+                                    .lent()
+                                    .map_joined(
+                                        " | ",
+                                        |
+                                            argument_0: &js::NullableSmall<Object_5>,
+                                            _: f64,
+                                            joined_text: &mut js::TextWriter,
+                                        | -> js::Completion<()> {
+                                            let b = argument_0.known_ref();
+                                            Ok({
+                                                {
+                                                    names
+                                                        .lent()
+                                                        .write_joined(
+                                                            joined_text,
+                                                            " ",
+                                                            |
+                                                                argument_0: &js::OptionalString,
+                                                                _: f64,
+                                                                joined_text: &mut js::TextWriter,
+                                                            | -> js::Completion<()> {
+                                                                let name = argument_0;
+                                                                Ok({
+                                                                    joined_text
+                                                                        .concat(
+                                                                            &[js::Part::text(&self::compared_direct(a, b, name)?)],
+                                                                        );
+                                                                })
+                                                            },
+                                                        )?
+                                                };
+                                            })
+                                        },
+                                    )?
+                            }),
+                        ],
+                        "console.log",
+                    )?;
+            }
+            i_3 += 1;
+        }
+    }
+    let tags = js::Value::Object(js::create_array_from_list([js::string!("b")]));
+    let first = self::object_new_6(
+        1_i64,
+        const { js::Tag::of(&crate::TAGS, "x") },
+        tags,
+        js::Value::Object(
+            js::object_literal(js::literal![js::key!("line"),], [js::Value::number(1.0)]),
+        ),
+    );
+    let second = self::object_new_6(
+        1_i64,
+        const { js::Tag::of(&crate::TAGS, "y") },
+        js::Value::Object(js::create_array_from_list([js::string!("c")])),
+        (&first.at).clone(),
+    );
+    let third = {
+        let source_0 = &first;
+        let value_0_0 = source_0.start;
+        let value_0_1 = source_0.name;
+        let value_0_3 = (&source_0.at).clone();
+        let value_1 = js::Value::Object(js::create_array_from_list([js::string!("b")]));
+        self::object_new_6(value_0_0, value_0_1, value_1, value_0_3)
+    };
+    {
+        let items_2 = js::Items::<
+            js::Tag,
+            _,
+        >::new([
+            const { js::Tag::of(&crate::TAGS, "start") },
+            const { js::Tag::of(&crate::TAGS, "name") },
+            const { js::Tag::of(&crate::TAGS, "tags") },
+            const { js::Tag::of(&crate::TAGS, "at") },
+        ]);
+        let mut i_4 = 0_i64;
+        while i_4 < 4_i64 {
+            {
+                let by = items_2.at(i_4);
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
+                        js::site!("log"),
+                    )?
+                    .call(
+                        &[
+                            js::Value::String(self::spans_direct(&first, &second, by)?),
+                            js::Value::String(self::spans_direct(&first, &third, by)?),
+                            js::Value::String(self::spans_direct(&first, &first, by)?),
+                            js::Value::String(by.text(&crate::TAGS).known_string()),
+                        ],
+                        "console.log",
+                    )?;
+            }
+            i_4 += 1;
+        }
+    }
+    Ok(())
+}
+struct Index {
+    keys: js::Field<js::Nullable<Map>>,
+    counts: js::Field<js::Nullable<Map_2>>,
+}
+fn index_of_direct(
+    this: &js::Instance<Index>,
+    name: js::Tag,
+) -> js::Completion<js::Instance<List_16>> {
+    let _depth = js::Depth::enter()?;
+    let items = js::Instance::<
+        List_15,
+    >::collected({
+        let mut values = ::std::vec::Vec::new();
+        js::spread_into(
+            &mut values,
+            ({
+                let left = this.keys.peek().known_ref().look_up(&name);
+                if left.is_object() {
+                    left.known()
+                } else {
+                    js::Instance::<Set>::with_entries([])
+                }
+            })
+                .entries(|key, _| key.clone()),
+            0,
+        );
+        values
+    });
+    let result = js::Instance::<List_16>::with_length(f64::from(items.length()))?;
+    {
+        let mut i = 0_i64;
+        let length = i64::from(items.length());
+        while i < length {
+            'next1: {
+                if !(({
+                    let key = i;
+                    items.has(key)
+                })) {
+                    break 'next1;
+                }
+                let key = items.at(i);
+                {
+                    let index = i;
+                    (&result)
+                        .set_at(
+                            index,
+                            js::OptionalString::from(
+                                key
+                                    .text(&crate::TAGS)
+                                    .reading("toUpperCase")?
+                                    .to_upper_case(),
+                            ),
+                        );
+                }
+            }
+            i += 1;
+        }
+    }
+    return Ok(result.clone());
+}
+fn index_counted_direct(
+    this: &js::Instance<Index>,
+    name: js::Tag,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        let list = js::Instance::<
+            List_18,
+        >::collected({
+            let mut values = ::std::vec::Vec::new();
+            js::spread_into(
+                &mut values,
+                ({
+                    let left = this.counts.peek().known_ref().look_up(&name);
+                    if left.is_object() {
+                        left.known()
+                    } else {
+                        js::Instance::<Map_3>::with_entries([])
+                    }
+                })
+                    .entries(|key, value| (key.clone(), value.clone()))
+                    .map(|(key, value)| js::NullableSmall::of(
+                        self::tuple_new(key, value.number()),
+                    )),
+                0,
+            );
+            values
+        });
+        list.lent()
+            .map_joined(
+                ",",
+                |
+                    argument_0: &js::NullableSmall<Tuple>,
+                    _: f64,
+                    joined_text: &mut js::TextWriter,
+                | -> js::Completion<()> {
+                    let parameter0 = argument_0.known_ref();
+                    let source = parameter0.clone();
+                    let key = source.n0;
+                    let count = source.n1;
+                    return Ok({
+                        joined_text
+                            .concat(
+                                &[
+                                    js::Part::text(&key.text(&crate::TAGS).known_string()),
+                                    js::Part::number(count),
+                                ],
+                            );
+                    });
+                },
+            )?
+    });
+}
+fn index_new() -> js::Instance<Index> {
+    let this = js::Instance::new(Index {
+        keys: ::std::default::Default::default(),
+        counts: ::std::default::Default::default(),
+    });
+    this.keys.set(js::Nullable::of(js::Instance::<Map>::with_entries([])));
+    this.counts.set(js::Nullable::of(js::Instance::<Map_2>::with_entries([])));
+    this
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    {
+        let value = js::Nullable::of(
+            self::list_new_3([
+                js::NullableSmall::of(
+                    self::object_new_2(
+                        const { js::Tag::of(&crate::TAGS, "id") },
+                        const { js::Tag::of(&crate::TAGS, "Id") },
+                    ),
+                ),
+                js::NullableSmall::of(
+                    self::object_new_2(
+                        const { js::Tag::of(&crate::TAGS, "done") },
+                        const { js::Tag::of(&crate::TAGS, "Done") },
+                    ),
+                ),
+                js::NullableSmall::of(
+                    self::object_new_2(
+                        const { js::Tag::of(&crate::TAGS, "priority") },
+                        const { js::Tag::of(&crate::TAGS, "Priority") },
+                    ),
+                ),
+                js::NullableSmall::of(
+                    self::object_new_2(
+                        const { js::Tag::of(&crate::TAGS, "note") },
+                        const { js::Tag::of(&crate::TAGS, "Note") },
+                    ),
+                ),
+            ]),
+        );
+        COLUMNS.with(|it| it.set(value));
+    }
+    Ok(())
+}

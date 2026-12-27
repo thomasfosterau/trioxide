@@ -1475,6 +1475,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   different types in fixed places, such as an entry, is a tuple, a struct with a field for each.
   Both start as an ordinary struct or list in the analysis. The use that needs the other form
   turns them, and the analysis starts again (`trioxide_translate`'s `structs/dictionaries.rs`).
+  If the properties have several types and the program only reads them that way, as in
+  `rows.sort((a, b) => (a[by] < b[by] ? -1 : 1))`, the object stays a struct. A Rust function
+  compares the name with those of the fields and returns that field's value.
 - `text.split(separator)` with a String or a regular expression literal without the `y` flag makes a list of Strings.
 - A function that is kept in a variable, a field, a list or a `Map`, or passed on, is a struct with
   a pointer to its code and what it captured (`trioxide_ecma::closure`), if the program only calls,

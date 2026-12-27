@@ -2510,6 +2510,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(result) = self.compare_instances(it) {
             return result;
         }
+        if let Some(result) = self.compare_by_name(it) {
+            return result;
+        }
         if let Some(result) = self.record_has(it) {
             return result;
         }
