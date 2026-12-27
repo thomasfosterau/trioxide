@@ -92,6 +92,7 @@ fn translated_programs() {
         "completions",
         "classes",
         "coroutines",
+        "generators",
         "decorators",
         "direct",
         "methods",
@@ -274,8 +275,8 @@ fn yielded_instances() {
         "js::Nullable<Tree>",
         "js::Instance<Tuple>",
     ] {
-        let yields = format!("js::Yields<{ty}>");
-        assert!(text.contains(&yields), "{yields} is missing: {text}");
+        let body = format!("js::LoopBody<{ty}>");
+        assert!(text.contains(&body), "{body} is missing: {text}");
     }
 }
 

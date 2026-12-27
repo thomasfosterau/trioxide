@@ -201,7 +201,7 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(runs) = self.generating.borrow_mut().remove(&call) {
             let coroutine = match runs {
                 Runs::WithLoop(body) => {
-                    return self.running(&body, place, function, path, (&passed, &arguments));
+                    return self.running(&body, place, function, path, (passed, &arguments));
                 }
                 Runs::With(channel, yields) => Some((channel, yields)),
                 Runs::Inside => None,
