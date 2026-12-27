@@ -103,7 +103,7 @@ impl Timing {
             info.into(),
             url.into(),
             "fetch".into(),
-            js::host_global(),
+            js::Realm::current().global(),
             "".into(),
         ];
         // It only fails if the program replaced what a timeline needs.
