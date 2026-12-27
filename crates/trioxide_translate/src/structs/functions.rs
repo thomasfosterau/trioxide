@@ -99,6 +99,13 @@ impl<'a> Walker<'_, '_, 'a> {
         !self.plain.borrow()[self.kind(kind) - self.context.candidates.len()]
     }
 
+    /// For each literal whether some function of its kind returns something else than a promise.
+    pub(super) fn found_plain(&self) -> Vec<bool> {
+        let first = self.context.candidates.len();
+        let literals = 0..self.literals.plain.len();
+        literals.map(|it| !self.settles(first + it)).collect()
+    }
+
     /// What the functions of a kind return, or what the promises are for.
     pub(super) fn returned_by(&self, kind: usize) -> Ty {
         self.slot(Slot::Field(self.kind(kind), RETURNS))

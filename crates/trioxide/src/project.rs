@@ -27,6 +27,7 @@ use crate::{
     originals::Originals,
     own_iterators,
     pipeline::{ModuleCompiler, ModuleSource},
+    plainer,
     report::ModuleReport,
 };
 
@@ -544,6 +545,8 @@ impl Project {
         project.replace_sources(functions);
         let loops = iterated::declare(project.graph.modules());
         project.replace_sources(loops);
+        let parts = plainer::declare_parts(project.graph.modules());
+        project.replace_sources(parts);
         let copies = omitted::declare(project.graph.modules());
         project.replace_sources(copies);
         named_keys::split(&mut project.graph, named_keys::For::Lists);
@@ -636,6 +639,10 @@ impl Project {
         }
         let loops = iterator_methods::declare(&mut *self.oracle, self.graph.modules());
         if self.replace_sources(loops) {
+            self.analyse();
+        }
+        let same = plainer::declare_comparisons(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(same) {
             self.analyse();
         }
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());

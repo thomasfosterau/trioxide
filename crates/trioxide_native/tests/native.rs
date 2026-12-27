@@ -537,6 +537,16 @@ fn lists_from_getters() {
     snapshot(&dir, "generated", source);
 }
 
+/// Comparisons and loops that go through the names of an object's properties read its fields.
+#[test]
+fn objects_compared_by_key() {
+    let dir = repo().join("tests/native/fixtures/objects-compared-by-key");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let mut modules = program.modules.iter();
+    let (_, source) = modules.find(|it| it.0.contains("state")).unwrap();
+    snapshot(&dir, "generated", source);
+}
+
 #[test]
 fn unsupported_programs() {
     let dir = repo().join("tests/native/unsupported-language");

@@ -161,46 +161,152 @@ impl js::Faced for Object_2 {
     js::FacedClass::of_literal(::std::vec![js::key!("key"),]);
 }
 pub struct Function {
-    pub captures: js::Captures,
-    pub code: fn(&js::Captures, &js::Value) -> js::Completion<js::OptionalNumber>,
+    get_deps: js::Instance<crate::input::Function_10>,
+    deps: js::Binding,
+    result: ::std::cell::Cell<js::OptionalNumber>,
+    fn_: js::Value,
+    opts: js::Instance<Object>,
 }
 pub struct Function_2 {
     pub header: js::Header,
-    pub captures: js::Captures,
-    pub code: fn(&js::Captures, &js::Value) -> js::Completion<js::Value>,
+    get_deps: js::Instance<crate::input::Function>,
+    deps: js::Binding,
+    result: js::Binding,
+    fn_: js::Instance<crate::input::Function_2>,
+    opts: js::Instance<crate::input::Object_2>,
 }
 impl js::Cyclic for Function_2 {
     fn header(&self) -> &js::Header {
         &self.header
     }
     fn trace(&self, links: &mut js::Links<'_, '_>) {
-        links.captures(&self.captures);
+        links.instance(self.get_deps.as_nullable());
+        links.binding(&self.deps);
+        links.binding(&self.result);
+        links.instance(self.fn_.as_nullable());
+        links.instance(self.opts.as_nullable());
     }
 }
 pub struct Function_3 {
-    pub captures: js::Captures,
-    pub code: fn(&js::Captures, &js::Value) -> js::Completion<js::Value>,
+    get_deps: js::Instance<crate::input::Function_6>,
+    deps: js::Binding,
+    result: js::Binding,
+    fn_: js::Instance<crate::input::Function_7>,
+    opts: js::Instance<Object_2>,
 }
 pub struct Function_4 {
     pub header: js::Header,
-    pub captures: js::Captures,
-    pub code: fn(&js::Captures) -> js::Completion<js::Value>,
+    deps: js::Instance<crate::input::Function_4>,
+    last: js::Binding,
+    result: js::Binding,
+    fn_: js::Instance<crate::input::Function_5>,
+    count: ::std::cell::Cell<i64>,
 }
 impl js::Cyclic for Function_4 {
     fn header(&self) -> &js::Header {
         &self.header
     }
     fn trace(&self, links: &mut js::Links<'_, '_>) {
-        links.captures(&self.captures);
+        links.instance(self.deps.as_nullable());
+        links.binding(&self.last);
+        links.binding(&self.result);
+        links.instance(self.fn_.as_nullable());
     }
 }
 pub struct Function_5 {
-    pub captures: js::Captures,
-    pub code: fn(&js::Captures) -> js::Completion<js::OptionalNumber>,
+    deps: js::Instance<crate::input::Function_8>,
+    last: js::Binding,
+    result: ::std::cell::Cell<js::OptionalNumber>,
+    fn_: js::Instance<crate::input::Function_9>,
+    count: ::std::cell::Cell<i64>,
 }
 pub struct Function_6 {
-    pub captures: js::Captures,
-    pub code: fn(&js::Captures) -> js::Completion<js::OptionalString>,
+    deps: js::Instance<crate::input::Function_11>,
+    last: js::Binding,
+    result: js::Binding,
+    fn_: js::Instance<crate::input::Function_12>,
+    count: ::std::cell::Cell<i64>,
+}
+pub fn function_code(
+    call: &Function,
+    force: &js::Value,
+) -> js::Completion<js::OptionalNumber> {
+    let _depth = js::Depth::enter()?;
+    let get_deps = &call.get_deps;
+    let deps = &call.deps;
+    let result = &call.result;
+    let fn_ = &call.fn_;
+    let opts = &call.opts;
+    let new_deps = { (get_deps.code)(&get_deps.captures)? };
+    let changed = (js::get_number_at(&new_deps, js::site!("length"))?
+        != deps.path().number(js::site!("length"))?)
+        || js::known_boolean(
+            &js::Visited::of(&new_deps, js::site!("some"))?
+                .some(
+                    &js::Visitor {
+                        kind: js::FunctionKind::Method,
+                        name: &js::key!(""),
+                        length: 2,
+                        captures: &js::lend_bindings([&deps]),
+                        values: &[],
+                        instances: &[],
+                    },
+                    |call| {
+                        let [deps] = call.captures();
+                        let dep = js::to_number(call.borrowed(0))?;
+                        let index = js::to_number(call.borrowed(1))?;
+                        Ok(
+                            js::Value::boolean({
+                                COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
+                                js::OptionalNumber::declared(
+                                    &deps.path().get_element(index)?,
+                                )? != dep
+                            }),
+                        )
+                    },
+                    "newDeps.some",
+                )?,
+        );
+    if !changed {
+        return Ok(result.get());
+    }
+    deps.initialize(new_deps.clone());
+    result
+        .set(
+            js::OptionalNumber::from(
+                js::known_number(
+                    &js::call_function(
+                        fn_,
+                        &{
+                            let mut list = ::std::vec::Vec::new();
+                            js::add_arguments(&mut list, &new_deps, "newDeps", 0)?;
+                            list
+                        },
+                        "fn",
+                    )?,
+                ),
+            ),
+        );
+    let _ = 'chain1: {
+        js::evaluate_call(
+            &{
+                let callee = {
+                    let object = opts.clone();
+                    js::Callee {
+                        function: object.on_change.get(),
+                        this: js::handed(&object),
+                    }
+                };
+                if callee.function.is_nullish() {
+                    break 'chain1 js::Value::Undefined;
+                }
+                callee
+            },
+            &[result.get().value()],
+            "opts.onChange",
+        )?
+    };
+    return Ok(result.get());
 }
 pub fn memo_direct(
     get_deps: &js::Instance<crate::input::Function_10>,
@@ -217,105 +323,92 @@ pub fn memo_direct(
         js::Nullable::declared(default2)?.known()
     };
     let deps = js::Binding::new(js::Value::Object(js::create_array_from_list([])));
-    let result = js::Binding::new(js::OptionalNumber::UNDEFINED.value());
+    let result = ::std::cell::Cell::new(js::OptionalNumber::UNDEFINED);
     return Ok(
         js::Instance::new(Function {
-            captures: js::Captures::new(
-                [&deps, &result],
-                [fn_],
-                [
-                    js::Kept::of_cyclic::<
-                        crate::input::Function_10,
-                    >(get_deps.as_nullable()),
-                    js::Kept::of_cyclic::<Object>(opts.as_nullable()),
-                ],
-            ),
-            code: |call, force: &js::Value| {
-                let _depth = js::Depth::enter()?;
-                let [deps, result] = call.captures();
-                let [fn_] = call.values();
-                let [get_deps, opts] = call.instances();
-                let get_deps = &*get_deps.instance::<crate::input::Function_10>();
-                let opts = &*opts.instance::<Object>();
-                let new_deps = { (get_deps.code)(&get_deps.captures)? };
-                let changed = (js::get_number_at(&new_deps, js::site!("length"))?
-                    != deps.path().number(js::site!("length"))?)
-                    || js::known_boolean(
-                        &js::Visited::of(&new_deps, js::site!("some"))?
-                            .some(
-                                &js::Visitor {
-                                    kind: js::FunctionKind::Method,
-                                    name: &js::key!(""),
-                                    length: 2,
-                                    captures: &js::lend_bindings([&deps]),
-                                    values: &[],
-                                    instances: &[],
-                                },
-                                |call| {
-                                    let [deps] = call.captures();
-                                    let dep = js::to_number(call.borrowed(0))?;
-                                    let index = js::to_number(call.borrowed(1))?;
-                                    Ok(
-                                        js::Value::boolean({
-                                            COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
-                                            js::OptionalNumber::declared(
-                                                &deps.path().get_element(index)?,
-                                            )? != dep
-                                        }),
-                                    )
-                                },
-                                "newDeps.some",
-                            )?,
-                    );
-                if !changed {
-                    return Ok(
-                        js::OptionalNumber::declared(&*js::passing(result.value()))?,
-                    );
-                }
-                deps.initialize(new_deps.clone());
-                result
-                    .initialize(
-                        js::OptionalNumber::from(
-                                js::known_number(
-                                    &js::call_function(
-                                        fn_,
-                                        &{
-                                            let mut list = ::std::vec::Vec::new();
-                                            js::add_arguments(&mut list, &new_deps, "newDeps", 0)?;
-                                            list
-                                        },
-                                        "fn",
-                                    )?,
-                                ),
-                            )
-                            .value(),
-                    );
-                let _ = 'chain1: {
-                    js::evaluate_call(
-                        &{
-                            let callee = {
-                                let object = opts.clone();
-                                js::Callee {
-                                    function: object.on_change.get(),
-                                    this: js::handed(&object),
-                                }
-                            };
-                            if callee.function.is_nullish() {
-                                break 'chain1 js::Value::Undefined;
-                            }
-                            callee
-                        },
-                        &[
-                            js::OptionalNumber::declared(&*js::passing(result.value()))?
-                                .value(),
-                        ],
-                        "opts.onChange",
-                    )?
-                };
-                return Ok(js::OptionalNumber::declared(&*js::passing(result.value()))?);
-            },
+            get_deps: get_deps.clone(),
+            deps: deps.clone(),
+            result: ::std::cell::Cell::new(result.get()),
+            fn_: fn_.clone(),
+            opts: opts.clone(),
         }),
     );
+}
+pub fn function_code_2(
+    call: &Function_2,
+    force: &js::Value,
+) -> js::Completion<js::Value> {
+    let _depth = js::Depth::enter()?;
+    let get_deps = &call.get_deps;
+    let deps = &call.deps;
+    let result = &call.result;
+    let fn_ = &call.fn_;
+    let opts = &call.opts;
+    let new_deps = { crate::input::function_code(&get_deps)? };
+    let changed = (((if deps.instance::<crate::input::Tuple>().is_undefined() {
+        0.0
+    } else {
+        2.0
+    }) != 2.0)
+        || (!(!({
+            COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
+            !js::is_strictly_equal(
+                &*js::passing('chain1: {
+                    ({
+                        let base = deps.instance::<crate::input::Tuple>();
+                        if base.is_nullish() {
+                            break 'chain1 js::Value::Undefined;
+                        }
+                        base.known()
+                    })
+                        .n0
+                        .get()
+                }),
+                &*js::passing(new_deps.n0.get()),
+            )
+        }))))
+        || (!(!({
+            COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
+            !js::is_strictly_equal(
+                &*js::passing('chain2: {
+                    js::Value::String(
+                        ({
+                            let base = deps.instance::<crate::input::Tuple>();
+                            if base.is_nullish() {
+                                break 'chain2 js::Value::Undefined;
+                            }
+                            base.known()
+                        })
+                            .n1
+                            .text(&crate::TAGS)
+                            .known_string(),
+                    )
+                }),
+                &new_deps.n1.text(&crate::TAGS).known_string(),
+            )
+        })));
+    if !changed {
+        return Ok(result.value());
+    }
+    deps.hold_cyclic::<crate::input::Tuple>(js::Nullable::of(new_deps.clone()));
+    result
+        .initialize({
+            crate::input::function_code_2(
+                &fn_,
+                &new_deps.n0.get(),
+                &new_deps.n1.text(&crate::TAGS).known_string(),
+            )?
+        });
+    let _ = {
+        let callee = opts.on_change.get();
+        match (&result.value(),) {
+            (passed_0,) => {
+                let function = callee.callable("opts.onChange")?;
+                crate::input::function_code_3(&function, passed_0)?
+            }
+        }
+    };
+    return Ok(result.value());
 }
 pub fn memo_list_0n2_direct(
     get_deps: &js::Instance<crate::input::Function>,
@@ -337,97 +430,117 @@ pub fn memo_list_0n2_direct(
     let result = js::Binding::new(js::Value::Undefined);
     return Ok(
         js::Instance::new(Function_2 {
+            get_deps: get_deps.clone(),
+            deps: deps.clone(),
+            result: result.clone(),
+            fn_: fn_.clone(),
+            opts: opts.clone(),
             header: js::Header::new(),
-            captures: js::Captures::new(
-                [&deps, &result],
-                [],
-                [
-                    js::Kept::of_cyclic::<
-                        crate::input::Function,
-                    >(get_deps.as_nullable()),
-                    js::Kept::of_cyclic::<crate::input::Function_2>(fn_.as_nullable()),
-                    js::Kept::of_cyclic::<crate::input::Object_2>(opts.as_nullable()),
-                ],
-            ),
-            code: |call, force: &js::Value| {
-                let _depth = js::Depth::enter()?;
-                let [deps, result] = call.captures();
-                let [get_deps, fn_, opts] = call.instances();
-                let get_deps = &*get_deps.instance::<crate::input::Function>();
-                let fn_ = &*fn_.instance::<crate::input::Function_2>();
-                let opts = &*opts.instance::<crate::input::Object_2>();
-                let new_deps = { (get_deps.code)(&get_deps.captures)? };
-                let changed = (((if deps.instance::<crate::input::Tuple>().is_undefined()
-                {
-                    0.0
-                } else {
-                    2.0
-                }) != 2.0)
-                    || (!(!({
-                        COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
-                        !js::is_strictly_equal(
-                            &*js::passing('chain1: {
-                                ({
-                                    let base = deps.instance::<crate::input::Tuple>();
-                                    if base.is_nullish() {
-                                        break 'chain1 js::Value::Undefined;
-                                    }
-                                    base.known()
-                                })
-                                    .n0
-                                    .get()
-                            }),
-                            &*js::passing(new_deps.n0.get()),
-                        )
-                    }))))
-                    || (!(!({
-                        COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
-                        !js::is_strictly_equal(
-                            &*js::passing('chain2: {
-                                js::Value::String(
-                                    ({
-                                        let base = deps.instance::<crate::input::Tuple>();
-                                        if base.is_nullish() {
-                                            break 'chain2 js::Value::Undefined;
-                                        }
-                                        base.known()
-                                    })
-                                        .n1
-                                        .text(&crate::TAGS)
-                                        .known_string(),
-                                )
-                            }),
-                            &new_deps.n1.text(&crate::TAGS).known_string(),
-                        )
-                    })));
-                if !changed {
-                    return Ok(result.value());
-                }
-                deps.hold_cyclic::<
-                        crate::input::Tuple,
-                    >(js::Nullable::of(new_deps.clone()));
-                result
-                    .initialize({
-                        (fn_
-                            .code)(
-                            &fn_.captures,
-                            &new_deps.n0.get(),
-                            &new_deps.n1.text(&crate::TAGS).known_string(),
-                        )?
-                    });
-                let _ = {
-                    let callee = opts.on_change.get();
-                    match (&result.value(),) {
-                        (passed_0,) => {
-                            let function = callee.callable("opts.onChange")?;
-                            (function.code)(&function.captures, passed_0)?
-                        }
-                    }
-                };
-                return Ok(result.value());
-            },
         }),
     );
+}
+pub fn function_code_3(
+    call: &Function_3,
+    force: &js::Value,
+) -> js::Completion<js::Value> {
+    let _depth = js::Depth::enter()?;
+    let get_deps = &call.get_deps;
+    let deps = &call.deps;
+    let result = &call.result;
+    let fn_ = &call.fn_;
+    let opts = &call.opts;
+    let new_deps = { crate::input::function_code_6(&get_deps)? };
+    let changed = ((((if deps.instance::<crate::input::Tuple_3>().is_undefined() {
+        0.0
+    } else {
+        3.0
+    }) != 3.0)
+        || (!(!({
+            COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
+            !js::is_strictly_equal(
+                &*js::passing('chain1: {
+                    ({
+                        let base = deps.instance::<crate::input::Tuple_3>();
+                        if base.is_nullish() {
+                            break 'chain1 js::Value::Undefined;
+                        }
+                        base.known()
+                    })
+                        .n0
+                        .get()
+                }),
+                &*js::passing(new_deps.n0.get()),
+            )
+        }))))
+        || (!(!({
+            COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
+            !js::is_strictly_equal(
+                &*js::passing('chain2: {
+                    js::Value::number(
+                        ({
+                            let base = deps.instance::<crate::input::Tuple_3>();
+                            if base.is_nullish() {
+                                break 'chain2 js::Value::Undefined;
+                            }
+                            base.known()
+                        })
+                            .n1,
+                    )
+                }),
+                new_deps.n1,
+            )
+        }))))
+        || (!(!({
+            COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
+            !js::is_strictly_equal(
+                &*js::passing('chain3: {
+                    js::Value::number(
+                        ({
+                            let base = deps.instance::<crate::input::Tuple_3>();
+                            if base.is_nullish() {
+                                break 'chain3 js::Value::Undefined;
+                            }
+                            base.known()
+                        })
+                            .n2,
+                    )
+                }),
+                new_deps.n2,
+            )
+        })));
+    if !changed {
+        return Ok(result.value());
+    }
+    deps.hold_cyclic::<crate::input::Tuple_3>(js::Nullable::of(new_deps.clone()));
+    result
+        .initialize({
+            crate::input::function_code_7(
+                &fn_,
+                &new_deps.n0.get(),
+                new_deps.n1,
+                new_deps.n2,
+            )?
+        });
+    let _ = 'chain4: {
+        js::evaluate_call(
+            &{
+                let callee = {
+                    let object = opts.clone();
+                    js::Callee {
+                        function: object.on_change.get(),
+                        this: js::handed(&object),
+                    }
+                };
+                if callee.function.is_nullish() {
+                    break 'chain4 js::Value::Undefined;
+                }
+                callee
+            },
+            js::only(&*js::passing(result.value())),
+            "opts.onChange",
+        )?
+    };
+    return Ok(result.value());
 }
 pub fn memo_list_0n3_direct(
     get_deps: &js::Instance<crate::input::Function_6>,
@@ -449,125 +562,58 @@ pub fn memo_list_0n3_direct(
     let result = js::Binding::new(js::Value::Undefined);
     return Ok(
         js::Instance::new(Function_3 {
-            captures: js::Captures::new(
-                [&deps, &result],
-                [],
-                [
-                    js::Kept::of_cyclic::<
-                        crate::input::Function_6,
-                    >(get_deps.as_nullable()),
-                    js::Kept::of_cyclic::<crate::input::Function_7>(fn_.as_nullable()),
-                    js::Kept::of_cyclic::<Object_2>(opts.as_nullable()),
-                ],
-            ),
-            code: |call, force: &js::Value| {
-                let _depth = js::Depth::enter()?;
-                let [deps, result] = call.captures();
-                let [get_deps, fn_, opts] = call.instances();
-                let get_deps = &*get_deps.instance::<crate::input::Function_6>();
-                let fn_ = &*fn_.instance::<crate::input::Function_7>();
-                let opts = &*opts.instance::<Object_2>();
-                let new_deps = { (get_deps.code)(&get_deps.captures)? };
-                let changed = ((((if deps
-                    .instance::<crate::input::Tuple_3>()
-                    .is_undefined()
-                {
-                    0.0
-                } else {
-                    3.0
-                }) != 3.0)
-                    || (!(!({
-                        COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
-                        !js::is_strictly_equal(
-                            &*js::passing('chain1: {
-                                ({
-                                    let base = deps.instance::<crate::input::Tuple_3>();
-                                    if base.is_nullish() {
-                                        break 'chain1 js::Value::Undefined;
-                                    }
-                                    base.known()
-                                })
-                                    .n0
-                                    .get()
-                            }),
-                            &*js::passing(new_deps.n0.get()),
-                        )
-                    }))))
-                    || (!(!({
-                        COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
-                        !js::is_strictly_equal(
-                            &*js::passing('chain2: {
-                                js::Value::number(
-                                    ({
-                                        let base = deps.instance::<crate::input::Tuple_3>();
-                                        if base.is_nullish() {
-                                            break 'chain2 js::Value::Undefined;
-                                        }
-                                        base.known()
-                                    })
-                                        .n1,
-                                )
-                            }),
-                            new_deps.n1,
-                        )
-                    }))))
-                    || (!(!({
-                        COMPARED.set(js::rounded_integer(COMPARED.get() + 1));
-                        !js::is_strictly_equal(
-                            &*js::passing('chain3: {
-                                js::Value::number(
-                                    ({
-                                        let base = deps.instance::<crate::input::Tuple_3>();
-                                        if base.is_nullish() {
-                                            break 'chain3 js::Value::Undefined;
-                                        }
-                                        base.known()
-                                    })
-                                        .n2,
-                                )
-                            }),
-                            new_deps.n2,
-                        )
-                    })));
-                if !changed {
-                    return Ok(result.value());
-                }
-                deps.hold_cyclic::<
-                        crate::input::Tuple_3,
-                    >(js::Nullable::of(new_deps.clone()));
-                result
-                    .initialize({
-                        (fn_
-                            .code)(
-                            &fn_.captures,
-                            &new_deps.n0.get(),
-                            new_deps.n1,
-                            new_deps.n2,
-                        )?
-                    });
-                let _ = 'chain4: {
-                    js::evaluate_call(
-                        &{
-                            let callee = {
-                                let object = opts.clone();
-                                js::Callee {
-                                    function: object.on_change.get(),
-                                    this: js::handed(&object),
-                                }
-                            };
-                            if callee.function.is_nullish() {
-                                break 'chain4 js::Value::Undefined;
-                            }
-                            callee
-                        },
-                        js::only(&*js::passing(result.value())),
-                        "opts.onChange",
-                    )?
-                };
-                return Ok(result.value());
-            },
+            get_deps: get_deps.clone(),
+            deps: deps.clone(),
+            result: result.clone(),
+            fn_: fn_.clone(),
+            opts: opts.clone(),
         }),
     );
+}
+pub fn function_code_4(call: &Function_4) -> js::Completion<js::Value> {
+    let _depth = js::Depth::enter()?;
+    let deps = &call.deps;
+    let last = &call.last;
+    let result = &call.result;
+    let fn_ = &call.fn_;
+    let count = &call.count;
+    let next = { crate::input::function_code_4(&deps)? };
+    if ((if last.instance::<crate::input::Tuple_2>().is_undefined() { 0.0 } else { 1.0 })
+        == 1.0)
+        && (!(!js::object_is(
+            &next.n0.get(),
+            &'chain1: {
+                ({
+                    let base = last.instance::<crate::input::Tuple_2>();
+                    if base.is_nullish() {
+                        break 'chain1 js::Value::Undefined;
+                    }
+                    base.known()
+                })
+                    .n0
+                    .get()
+            },
+        )?))
+    {
+        return Ok(result.value());
+    }
+    last.hold_cyclic::<crate::input::Tuple_2>(js::Nullable::of(next.clone()));
+    return Ok({
+        let assigned = {
+            crate::input::function_code_5(
+                &fn_,
+                (({
+                    let old = count.get();
+                    let updated = js::rounded_integer(old + 1);
+                    count.set(updated);
+                    updated
+                }) as f64),
+                &next.n0.get(),
+            )?
+        };
+        result.initialize(assigned.clone());
+        assigned
+    });
 }
 pub fn remember_list_0n1_direct(
     deps: &js::Instance<crate::input::Function_4>,
@@ -578,76 +624,81 @@ pub fn remember_list_0n1_direct(
         crate::input::Tuple_2,
     >(js::Nullable::UNDEFINED);
     let result = js::Binding::new(js::Value::Undefined);
-    let count = js::Binding::new(js::Value::number(0.0));
+    let count = ::std::cell::Cell::new(0_i64);
     return Ok(
         js::Instance::new(Function_4 {
+            deps: deps.clone(),
+            last: last.clone(),
+            result: result.clone(),
+            fn_: fn_.clone(),
+            count: ::std::cell::Cell::new(count.get()),
             header: js::Header::new(),
-            captures: js::Captures::new(
-                [&last, &result, &count],
-                [],
-                [
-                    js::Kept::of_cyclic::<crate::input::Function_4>(deps.as_nullable()),
-                    js::Kept::of_cyclic::<crate::input::Function_5>(fn_.as_nullable()),
-                ],
-            ),
-            code: |call| {
-                let _depth = js::Depth::enter()?;
-                let [last, result, count] = call.captures();
-                let [deps, fn_] = call.instances();
-                let deps = &*deps.instance::<crate::input::Function_4>();
-                let fn_ = &*fn_.instance::<crate::input::Function_5>();
-                let next = { (deps.code)(&deps.captures)? };
-                if ((if last.instance::<crate::input::Tuple_2>().is_undefined() {
-                    0.0
-                } else {
-                    1.0
-                }) == 1.0)
-                    && (!(!js::known_boolean(
-                        &js::Method::member(
-                                &js::global_at(js::site!("Object"))?,
-                                js::site!("is"),
-                            )?
-                            .call(
-                                &[
-                                    next.n0.get(),
-                                    'chain1: {
-                                        ({
-                                            let base = last.instance::<crate::input::Tuple_2>();
-                                            if base.is_nullish() {
-                                                break 'chain1 js::Value::Undefined;
-                                            }
-                                            base.known()
-                                        })
-                                            .n0
-                                            .get()
-                                    },
-                                ],
-                                "Object.is",
-                            )?,
-                    )))
-                {
-                    return Ok(result.value());
-                }
-                last.hold_cyclic::<
-                        crate::input::Tuple_2,
-                    >(js::Nullable::of(next.clone()));
-                return Ok({
-                    let assigned = {
-                        (fn_
-                            .code)(
-                            &fn_.captures,
-                            {
-                                let old = count.number();
-                                count.set_number(old + 1.0);
-                                old + 1.0
-                            },
-                            &next.n0.get(),
-                        )?
-                    };
-                    result.initialize(assigned.clone());
-                    assigned
-                });
+        }),
+    );
+}
+pub fn function_code_5(call: &Function_5) -> js::Completion<js::OptionalNumber> {
+    let _depth = js::Depth::enter()?;
+    let deps = &call.deps;
+    let last = &call.last;
+    let result = &call.result;
+    let fn_ = &call.fn_;
+    let count = &call.count;
+    let next = { crate::input::function_code_8(&deps)? };
+    if (((if last.instance::<crate::input::Tuple_4>().is_undefined() {
+        0.0
+    } else {
+        2.0
+    }) == 2.0)
+        && (!(!js::object_is(
+            &next.n0.get(),
+            &'chain1: {
+                ({
+                    let base = last.instance::<crate::input::Tuple_4>();
+                    if base.is_nullish() {
+                        break 'chain1 js::Value::Undefined;
+                    }
+                    base.known()
+                })
+                    .n0
+                    .get()
             },
+        )?)))
+        && (!(!js::object_is(
+            &js::Value::number(next.n1),
+            &'chain2: {
+                js::Value::number(
+                    ({
+                        let base = last.instance::<crate::input::Tuple_4>();
+                        if base.is_nullish() {
+                            break 'chain2 js::Value::Undefined;
+                        }
+                        base.known()
+                    })
+                        .n1,
+                )
+            },
+        )?))
+    {
+        return Ok(result.get());
+    }
+    last.hold_cyclic::<crate::input::Tuple_4>(js::Nullable::of(next.clone()));
+    return Ok(
+        js::OptionalNumber::from({
+            let assigned = {
+                crate::input::function_code_9(
+                    &fn_,
+                    (({
+                        let old = count.get();
+                        let updated = js::rounded_integer(old + 1);
+                        count.set(updated);
+                        updated
+                    }) as f64),
+                    &next.n0.get(),
+                    next.n1,
+                )?
+            };
+            result.set(js::OptionalNumber::from(assigned));
+            assigned
         }),
     );
 }
@@ -659,105 +710,81 @@ pub fn remember_list_0n2_direct(
     let last = js::Binding::holding_cyclic::<
         crate::input::Tuple_4,
     >(js::Nullable::UNDEFINED);
-    let result = js::Binding::new(js::OptionalNumber::UNDEFINED.value());
-    let count = js::Binding::new(js::Value::number(0.0));
+    let result = ::std::cell::Cell::new(js::OptionalNumber::UNDEFINED);
+    let count = ::std::cell::Cell::new(0_i64);
     return Ok(
         js::Instance::new(Function_5 {
-            captures: js::Captures::new(
-                [&last, &result, &count],
-                [],
-                [
-                    js::Kept::of_cyclic::<crate::input::Function_8>(deps.as_nullable()),
-                    js::Kept::of_cyclic::<crate::input::Function_9>(fn_.as_nullable()),
-                ],
-            ),
-            code: |call| {
-                let _depth = js::Depth::enter()?;
-                let [last, result, count] = call.captures();
-                let [deps, fn_] = call.instances();
-                let deps = &*deps.instance::<crate::input::Function_8>();
-                let fn_ = &*fn_.instance::<crate::input::Function_9>();
-                let next = { (deps.code)(&deps.captures)? };
-                if (((if last.instance::<crate::input::Tuple_4>().is_undefined() {
-                    0.0
-                } else {
-                    2.0
-                }) == 2.0)
-                    && (!(!js::known_boolean(
-                        &js::Method::member(
-                                &js::global_at(js::site!("Object"))?,
-                                js::site!("is"),
-                            )?
-                            .call(
-                                &[
-                                    next.n0.get(),
-                                    'chain1: {
-                                        ({
-                                            let base = last.instance::<crate::input::Tuple_4>();
-                                            if base.is_nullish() {
-                                                break 'chain1 js::Value::Undefined;
-                                            }
-                                            base.known()
-                                        })
-                                            .n0
-                                            .get()
-                                    },
-                                ],
-                                "Object.is",
-                            )?,
-                    ))))
-                    && (!(!js::known_boolean(
-                        &js::Method::member(
-                                &js::global_at(js::site!("Object"))?,
-                                js::site!("is"),
-                            )?
-                            .call(
-                                &[
-                                    js::Value::number(next.n1),
-                                    'chain2: {
-                                        js::Value::number(
-                                            ({
-                                                let base = last.instance::<crate::input::Tuple_4>();
-                                                if base.is_nullish() {
-                                                    break 'chain2 js::Value::Undefined;
-                                                }
-                                                base.known()
-                                            })
-                                                .n1,
-                                        )
-                                    },
-                                ],
-                                "Object.is",
-                            )?,
-                    )))
-                {
-                    return Ok(
-                        js::OptionalNumber::declared(&*js::passing(result.value()))?,
-                    );
-                }
-                last.hold_cyclic::<
-                        crate::input::Tuple_4,
-                    >(js::Nullable::of(next.clone()));
-                return Ok(
-                    js::OptionalNumber::from({
-                        let assigned = {
-                            (fn_
-                                .code)(
-                                &fn_.captures,
-                                {
-                                    let old = count.number();
-                                    count.set_number(old + 1.0);
-                                    old + 1.0
-                                },
-                                &next.n0.get(),
-                                next.n1,
-                            )?
-                        };
-                        result.initialize(js::OptionalNumber::from(assigned).value());
-                        assigned
-                    }),
-                );
+            deps: deps.clone(),
+            last: last.clone(),
+            result: ::std::cell::Cell::new(result.get()),
+            fn_: fn_.clone(),
+            count: ::std::cell::Cell::new(count.get()),
+        }),
+    );
+}
+pub fn function_code_6(call: &Function_6) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    let deps = &call.deps;
+    let last = &call.last;
+    let result = &call.result;
+    let fn_ = &call.fn_;
+    let count = &call.count;
+    let next = { crate::input::function_code_10(&deps)? };
+    if (((if last.instance::<crate::input::Tuple_5>().is_undefined() {
+        0.0
+    } else {
+        2.0
+    }) == 2.0)
+        && (!(!js::object_is(
+            &js::Value::number(next.n0),
+            &'chain1: {
+                js::Value::number(
+                    ({
+                        let base = last.instance::<crate::input::Tuple_5>();
+                        if base.is_nullish() {
+                            break 'chain1 js::Value::Undefined;
+                        }
+                        base.known()
+                    })
+                        .n0,
+                )
             },
+        )?)))
+        && (!(!js::object_is(
+            &next.n1.get(),
+            &'chain2: {
+                ({
+                    let base = last.instance::<crate::input::Tuple_5>();
+                    if base.is_nullish() {
+                        break 'chain2 js::Value::Undefined;
+                    }
+                    base.known()
+                })
+                    .n1
+                    .get()
+            },
+        )?))
+    {
+        return Ok(js::OptionalString::declared(result.value())?);
+    }
+    last.hold_cyclic::<crate::input::Tuple_5>(js::Nullable::of(next.clone()));
+    return Ok(
+        js::OptionalString::from({
+            let assigned = {
+                crate::input::function_code_11(
+                    &fn_,
+                    (({
+                        let old = count.get();
+                        let updated = js::rounded_integer(old + 1);
+                        count.set(updated);
+                        updated
+                    }) as f64),
+                    next.n0,
+                    &next.n1.get(),
+                )?
+            };
+            result.initialize(js::OptionalString::from(assigned.clone()).value());
+            assigned
         }),
     );
 }
@@ -770,105 +797,14 @@ pub fn n02_remember_list_0n2_direct(
         crate::input::Tuple_5,
     >(js::Nullable::UNDEFINED);
     let result = js::Binding::new(js::OptionalString::UNDEFINED.value());
-    let count = js::Binding::new(js::Value::number(0.0));
+    let count = ::std::cell::Cell::new(0_i64);
     return Ok(
         js::Instance::new(Function_6 {
-            captures: js::Captures::new(
-                [&last, &result, &count],
-                [],
-                [
-                    js::Kept::of_cyclic::<crate::input::Function_11>(deps.as_nullable()),
-                    js::Kept::of_cyclic::<crate::input::Function_12>(fn_.as_nullable()),
-                ],
-            ),
-            code: |call| {
-                let _depth = js::Depth::enter()?;
-                let [last, result, count] = call.captures();
-                let [deps, fn_] = call.instances();
-                let deps = &*deps.instance::<crate::input::Function_11>();
-                let fn_ = &*fn_.instance::<crate::input::Function_12>();
-                let next = { (deps.code)(&deps.captures)? };
-                if (((if last.instance::<crate::input::Tuple_5>().is_undefined() {
-                    0.0
-                } else {
-                    2.0
-                }) == 2.0)
-                    && (!(!js::known_boolean(
-                        &js::Method::member(
-                                &js::global_at(js::site!("Object"))?,
-                                js::site!("is"),
-                            )?
-                            .call(
-                                &[
-                                    js::Value::number(next.n0),
-                                    'chain1: {
-                                        js::Value::number(
-                                            ({
-                                                let base = last.instance::<crate::input::Tuple_5>();
-                                                if base.is_nullish() {
-                                                    break 'chain1 js::Value::Undefined;
-                                                }
-                                                base.known()
-                                            })
-                                                .n0,
-                                        )
-                                    },
-                                ],
-                                "Object.is",
-                            )?,
-                    ))))
-                    && (!(!js::known_boolean(
-                        &js::Method::member(
-                                &js::global_at(js::site!("Object"))?,
-                                js::site!("is"),
-                            )?
-                            .call(
-                                &[
-                                    next.n1.get(),
-                                    'chain2: {
-                                        ({
-                                            let base = last.instance::<crate::input::Tuple_5>();
-                                            if base.is_nullish() {
-                                                break 'chain2 js::Value::Undefined;
-                                            }
-                                            base.known()
-                                        })
-                                            .n1
-                                            .get()
-                                    },
-                                ],
-                                "Object.is",
-                            )?,
-                    )))
-                {
-                    return Ok(js::OptionalString::declared(result.value())?);
-                }
-                last.hold_cyclic::<
-                        crate::input::Tuple_5,
-                    >(js::Nullable::of(next.clone()));
-                return Ok(
-                    js::OptionalString::from({
-                        let assigned = {
-                            (fn_
-                                .code)(
-                                &fn_.captures,
-                                {
-                                    let old = count.number();
-                                    count.set_number(old + 1.0);
-                                    old + 1.0
-                                },
-                                next.n0,
-                                &next.n1.get(),
-                            )?
-                        };
-                        result
-                            .initialize(
-                                js::OptionalString::from(assigned.clone()).value(),
-                            );
-                        assigned
-                    }),
-                );
-            },
+            deps: deps.clone(),
+            last: last.clone(),
+            result: result.clone(),
+            fn_: fn_.clone(),
+            count: ::std::cell::Cell::new(count.get()),
         }),
     );
 }

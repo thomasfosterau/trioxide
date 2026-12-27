@@ -42,14 +42,18 @@ use trioxide_types::Type;
 
 use super::{
     Decisions, Position,
-    arrays::{Kept, NamesIn, prove_array},
+    arrays::{Kept, NamesIn, ObjectNames, prove_array},
     track_position,
     util::{Query, never_nullish},
 };
 use crate::{Pass, PassContext};
 
 /// PLAN §4 pass 7 (`"for-of"`).
-pub struct ForOf;
+pub struct ForOf {
+    /// Whether loops over the names of an object's properties stay (see
+    /// [`PassOptions::is_native`](crate::PassOptions::is_native)).
+    pub is_native: bool,
+}
 
 impl Pass for ForOf {
     fn name(&self) -> &'static str {
@@ -63,6 +67,7 @@ impl Pass for ForOf {
         };
         let mut visitor = Visitor {
             query,
+            object_names: ObjectNames::new(program, self.is_native),
             kept: Kept::new(program, ctx.keep, query),
             position: Position::default(),
             decisions: Decisions::new(self.name()),
@@ -80,6 +85,7 @@ impl Pass for ForOf {
 
 struct Visitor<'f> {
     query: Query<'f>,
+    object_names: ObjectNames,
     kept: Kept,
     position: Position,
     decisions: Decisions,
@@ -149,6 +155,10 @@ impl<'a> Visitor<'_> {
             return;
         }
         let span = for_of.span;
+        if self.object_names.has(&for_of.right, ctx.scoping()) {
+            self.decisions.skipped(span, ObjectNames::REASON);
+            return;
+        }
         // Generated references carry the loop's span (DCE tells uses apart by span).
         let at = span;
         let proof = match prove_array(self.query, &for_of.right) {
