@@ -13,17 +13,29 @@ use super::{
     structs::{lent, public},
 };
 use crate::{
-    analysis::{Capture, Type, Variable},
+    analysis::{Capture, Storage, Type, Variable},
     declared::untyped_name,
-    structs::{Field, Form, InstanceType, Results, StructId, THIS, parameter_field},
+    structs::{Field, Form, InstanceType, Part, Passed, Results, StructId, THIS, parameter_field},
 };
+
+/// A variable that an object of a literal holds for its functions, which are Rust functions.
+#[derive(Debug)]
+pub(super) struct Held {
+    pub capture: Capture,
+    /// The name and type of the field with it.
+    pub field: String,
+    pub rust: String,
+    /// Code that shows it to the collector.
+    pub links: String,
+    pub is_copied: bool,
+}
 
 impl<'a> Lowerer<'_, 'a> {
     /// Declares the structs for functions.
     pub(super) fn function_structs(&self) -> String {
         let mut out = String::new();
         for (index, it) in self.module.analysis.structs.all.iter().enumerate() {
-            if it.module != self.place || it.form != Form::Function || it.is_called {
+            if it.module != self.place || it.form != Form::Function || it.called.is_some() {
                 continue;
             }
             let (name, public) = (self.type_name(StructId(index)), public(it));
@@ -294,7 +306,101 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn is_called(&self, it: &Expression<'a>) -> bool {
         let structs = &self.module.analysis.structs;
         let ty = structs.types.get(&it.node_id());
-        Code::of(it).is_some() && ty.is_some_and(|ty| structs.all[ty.of.0].is_called)
+        Code::of(it).is_some() && ty.is_some_and(|ty| structs.all[ty.of.0].called.is_some())
+    }
+
+    /// Lowers the functions of an object literal that become Rust functions. Returns what the
+    /// object holds for them.
+    pub(super) fn called_functions(&mut self, parts: &[Part<'_, 'a>], of: StructId) -> Vec<String> {
+        let functions = parts.iter().filter_map(|part| match part {
+            Part::Property(_, value) if self.is_called(value) => Some(*value),
+            _ => None,
+        });
+        let functions: Vec<&Expression<'a>> = functions.collect();
+        if functions.is_empty() {
+            return Vec::new();
+        }
+        let analysis = &self.module.analysis;
+        let frames = functions.iter().map(|it| analysis.frame_of[&it.node_id()]);
+        let frames: Vec<_> = frames.collect();
+        self.holders.extend(frames.iter().map(|it| (*it, of)));
+        let (structure, names) = self.structure(of);
+        let has_captures = structure.has_captures;
+        let mut held: Vec<Held> = Vec::new();
+        let mut values = Vec::new();
+        for frame in frames.iter().filter(|_| has_captures) {
+            for &capture in &analysis.frames[frame.0].captures {
+                if held.iter().any(|it| it.capture == capture) || self.is_itself(capture, of) {
+                    continue;
+                }
+                let name = self.captured_name(capture);
+                let mut field = name.clone();
+                while names.has(&field) || held.iter().any(|it| it.field == field) {
+                    field.push('_');
+                }
+                let (it, value) = self.hold(capture, &name, field);
+                held.push(it);
+                values.push(value);
+            }
+        }
+        self.held.insert(of, held);
+        for it in functions {
+            self.typed_function(it, "");
+        }
+        values
+    }
+
+    /// Whether this is the constant that holds the only object of this kind, for functions in it.
+    pub(super) fn is_itself(&self, capture: Capture, of: StructId) -> bool {
+        let structs = &self.module.analysis.structs;
+        let literal = match capture {
+            Capture::Symbol(symbol) => structs.itselves.get(&symbol),
+            _ => None,
+        };
+        let ty = literal.and_then(|it| structs.types.get(it));
+        ty.is_some_and(|it| it.of == of)
+    }
+
+    /// How an object holds a variable, and code for its value there.
+    fn hold(&self, capture: Capture, name: &str, field: String) -> (Held, String) {
+        let copy = format!("{name}.clone()");
+        let variable = match capture {
+            Capture::Symbol(symbol) => self.variable(symbol),
+            _ => None,
+        };
+        let (rust, links, is_copied, value) = if let Some(ty) = self.captured_instance(capture) {
+            let is_cyclic = self.structure(ty.of).0.is_cyclic;
+            let links = format!("links.instance(self.{field}.as_nullable());");
+            let links = if is_cyclic { links } else { String::new() };
+            (self.representation(Type::Instance(ty)), links, false, copy)
+        } else if let Some(it) = variable.filter(|it| it.storage == Storage::Cell) {
+            let ty = self.representation(it.stored());
+            let value = format!("::std::cell::Cell::new({name}.get())");
+            let ty = format!("::std::cell::Cell<{ty}>");
+            (ty, String::new(), false, value)
+        } else if !self.is_fixed(capture) {
+            let links = format!("links.binding(&self.{field});");
+            ("js::Binding".to_owned(), links, false, copy)
+        } else if let Some(it) = variable.filter(|it| it.ty != Type::Any) {
+            let value = Ex {
+                ty: it.ty,
+                ..Ex::reference(name.to_owned())
+            };
+            let is_copied = it.ty.is_copied();
+            let value = value.represented_as(it.ty);
+            (self.representation(it.ty), String::new(), is_copied, value)
+        } else {
+            let links = format!("links.any(&self.{field});");
+            ("js::Value".to_owned(), links, false, copy)
+        };
+        let held = Held {
+            capture,
+            field,
+            rust,
+            links,
+            is_copied,
+        };
+        (held, value)
     }
 
     /// A function expression that has no object. One that is [called](Self::is_called) becomes a
@@ -307,9 +413,8 @@ impl<'a> Lowerer<'_, 'a> {
         let ty = *analysis.structs.types.get(&id)?;
         let function = analysis.direct.get(&id)?;
         let (structure, names) = self.structure(ty.of);
-        let called = structure
-            .is_called
-            .then(|| (names.new.clone(), public(structure)));
+        let called = structure.called;
+        let called = called.map(|it| (it, names.new.clone(), public(structure)));
         let (is_cyclic, is_opened) = (structure.is_cyclic, structure.is_opened);
         let receiver = Self::receiver_type(&structure.fields[THIS]);
         let uses_this = analysis.structs.receivers.contains_key(&id);
@@ -330,7 +435,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_async,
             is_started: is_async,
             passes_on,
-            is_passed: is_on_stack || called.is_some(),
+            is_passed: is_on_stack || matches!(called, Some((Passed::Instance, ..))),
             returns: fields[0],
             receiver: receiver.filter(|_| uses_this),
             ..Body::PLAIN
@@ -404,12 +509,21 @@ impl<'a> Lowerer<'_, 'a> {
                 ..Ex::instance(code, ty)
             });
         }
-        if let Some((name, public)) = called {
-            let this = self.receiver_of(self.own_frame())?;
-            let this = self.type_name(this.of);
+        if let Some((passed, name, public)) = called {
+            let passed = match passed {
+                Passed::Nothing => String::new(),
+                Passed::Object => {
+                    let of = self.holders[&frame];
+                    format!("call: &js::Instance<{}>,", self.type_name(of))
+                }
+                Passed::Instance => {
+                    let this = self.receiver_of(self.own_frame())?;
+                    format!("this: &js::Instance<{}>,", self.type_name(this.of))
+                }
+            };
             let returns = self.representation(fields[0]);
             let item = format!(
-                "\n{public}fn {name}(this: &js::Instance<{this}>, {}) -> js::Completion<{returns}> {{
+                "\n{public}fn {name}({passed} {}) -> js::Completion<{returns}> {{
                     let _depth = js::Depth::enter()?; {code}
                 }}\n",
                 signature.join(", ")
@@ -498,9 +612,8 @@ impl<'a> Lowerer<'_, 'a> {
         let arguments: Vec<&Expression<'a>> = arguments.collect();
         let source = quote(&self.describe(&it.callee));
         let (structure, names) = self.structure(ty.of);
-        let method = structure
-            .is_called
-            .then(|| self.item(structure.module, &names.new));
+        let method = structure.called;
+        let method = method.map(|it| (it, self.item(structure.module, &names.new)));
 
         let mut code = String::from("{ ");
         let (this, mut callee) = if method.is_some() {
@@ -550,8 +663,15 @@ impl<'a> Lowerer<'_, 'a> {
             if is_closure {
                 return format!("{function}({})?", passed.join(", "));
             }
-            if let Some(method) = &method {
-                let passed = this.iter().chain(passed).map(String::as_str);
+            if let Some((given, method)) = &method {
+                let object = this.as_deref().unwrap_or_default();
+                let given = match given {
+                    Passed::Nothing => None,
+                    Passed::Instance | Passed::Object => Some(object.to_owned()),
+                };
+                let this = this.iter().filter(|_| has_this);
+                let passed = given.iter().chain(this).chain(passed);
+                let passed = passed.map(String::as_str);
                 return format!("{method}({})?", passed.collect::<Vec<_>>().join(", "));
             }
             let captures = format!("&{function}.captures");
