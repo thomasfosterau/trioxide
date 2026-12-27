@@ -9,25 +9,27 @@
 //! [`TYPED_ARRAYS`] or [`BUILT_INS`], in `o` for a parameter that gets only objects, or in `k_` and
 //! the name of a class. Those of private fields can end in the last.
 //! Directives say it for other fields, see [`typed_fields`], and for what a function returns, see
-//! [`instance_result`] and [`primitive_result`].
+//! [`instance_result`] and [`primitive_result`]. The keys of assignments with a calculated name are
+//! arguments of [`WRITES`], after what the assignment can reach.
 
 use std::borrow::Cow;
 
-use oxc_allocator::Allocator;
+use oxc_allocator::{Allocator, TakeIn as _};
 use oxc_ast::{
     ast::{
-        Argument, BindingIdentifier, CallExpression, Class, ClassElement, Directive, Expression,
-        IdentifierReference, MethodDefinition, Program,
+        Argument, BindingIdentifier, CallExpression, Class, ClassElement, ComputedMemberExpression,
+        Directive, Expression, IdentifierReference, MethodDefinition, Program,
     },
     builder::AstBuilder,
 };
-use oxc_ast_visit::{Visit, VisitMut, walk};
+use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_semantic::Scoping;
 use oxc_str::Ident;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
-use trioxide_types::{BuiltInClass, TypedArrayKind};
+use oxc_span::Span;
+use trioxide_types::{BuiltInClass, Sorts, TypedArrayKind, Written};
 
 use crate::{
     analysis::Elements,
@@ -200,8 +202,121 @@ impl<'a> VisitMut<'a> for PropertyNamer<'a> {
     }
 }
 
-/// Code without the types that names and directives have.
+/// The name of a function that isn't there, which gets the key of an `object[key]` that is assigned
+/// or deleted. Its first argument says what that can reach: names after `=`, `#` for elements, or
+/// the number of [`Sorts`].
+const WRITES: &str = "trioxide$writes";
+
+/// What to write before such a key. A `)` goes after it.
+pub fn written_key(written: &Written) -> Option<String> {
+    let text = match written {
+        Written::Named(names) => {
+            let is_plain = |it: char| it.is_ascii_alphanumeric() || matches!(it, '_' | '$' | '-');
+            let mut all = names.iter();
+            if !all.all(|name| !name.is_empty() && name.chars().all(is_plain)) {
+                return None;
+            }
+            format!("={}", names.join(" "))
+        }
+        Written::Numbered => "#".to_owned(),
+        Written::Dictionary(sorts) => sorts.number().to_string(),
+    };
+    Some(format!("{WRITES}(\"{text}\", "))
+}
+
+/// Removes these calls. Returns what each such `object[key]` can reach, by its place.
+pub fn unwrap_keys<'a>(
+    allocator: &'a Allocator,
+    program: &mut Program<'a>,
+) -> FxHashMap<Span, Written> {
+    let mut found = FxHashMap::default();
+    if program.source_text.contains(WRITES) {
+        let ast = AstBuilder::from_program(allocator, program);
+        KeyUnwrapper {
+            ast,
+            found: &mut found,
+        }
+        .visit_program(program);
+    }
+    found
+}
+
+struct KeyUnwrapper<'f, 'a> {
+    ast: AstBuilder<'a>,
+    found: &'f mut FxHashMap<Span, Written>,
+}
+
+impl<'a> KeyUnwrapper<'_, 'a> {
+    /// Takes the key out of such a call.
+    fn unwrap(&self, it: &mut Expression<'a>) -> Option<Written> {
+        let Expression::CallExpression(call) = it else {
+            return None;
+        };
+        if !matches!(&call.callee, Expression::Identifier(id) if id.name == WRITES) {
+            return None;
+        }
+        let [Argument::StringLiteral(text), key] = &mut call.arguments[..] else {
+            return None;
+        };
+        let text = text.value.as_str()?;
+        let written = match text.strip_prefix('=') {
+            Some(names) => Written::Named(names.split(' ').map(str::to_owned).collect()),
+            None if text == "#" => Written::Numbered,
+            None => Written::Dictionary(Sorts::of_number(text.parse().ok()?)?),
+        };
+        let key = key.as_expression_mut()?.take_in(&self.ast);
+        *it = key;
+        Some(written)
+    }
+}
+
+impl<'a> VisitMut<'a> for KeyUnwrapper<'_, 'a> {
+    fn visit_computed_member_expression(&mut self, it: &mut ComputedMemberExpression<'a>) {
+        if let Some(written) = self.unwrap(&mut it.expression) {
+            self.found.insert(it.span, written);
+        }
+        walk_mut::walk_computed_member_expression(self, it);
+    }
+
+    fn visit_expression(&mut self, it: &mut Expression<'a>) {
+        self.unwrap(it);
+        walk_mut::walk_expression(self, it);
+    }
+}
+
+/// Code without those calls.
+fn without_calls(code: &str) -> Cow<'_, str> {
+    let mut parts = code.split(WRITES);
+    let first = parts.next().unwrap_or_default();
+    let mut out = String::new();
+    for part in parts {
+        // The key, up to the parenthesis that closes the call.
+        let key = part.split_once(", ").map_or("", |(_, key)| key);
+        let mut depth = 0;
+        let end = key.find(|it| {
+            match it {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth < 0
+        });
+        let end = end.unwrap_or(key.len());
+        out.push_str(&key[..end]);
+        out.push_str(key[end..].strip_prefix(')').unwrap_or_default());
+    }
+    if out.is_empty() {
+        Cow::Borrowed(code)
+    } else {
+        Cow::Owned(format!("{first}{out}"))
+    }
+}
+
+/// Code without the types that names, directives and keys have.
 pub fn untyped_code(code: &str) -> Cow<'_, str> {
+    if let Cow::Owned(code) = without_calls(code) {
+        return Cow::Owned(untyped_code(&code).into_owned());
+    }
     let is_directive = |line: &str| {
         let texts = [RESULT, ANY_RECEIVER, PROPERTY, FIELDS];
         let line = line.trim_start().strip_prefix('"');

@@ -8,7 +8,7 @@
 //! - It reads all public fields.
 //! - It assigns the public fields that have the name of a property that the program assigns to an
 //!   object it knows nothing of. If the program assigns properties whose names it calculates,
-//!   those are all fields.
+//!   those are all fields, unless its types say that they aren't: see `dictionary_writes.rs`.
 //! - It gives an instance a property instead of a method with a name that the program assigns to
 //!   such an object. Code that knows the class then looks for that before it calls the method.
 //!   Names that only ever get instances or new objects don't count: those are for other objects,
@@ -22,18 +22,24 @@
 use std::collections::BTreeSet;
 
 use oxc_ast::ast::{
-    AssignmentExpression, AssignmentTarget, CallExpression, Expression, Function,
-    ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier, PropertyKey,
-    SimpleAssignmentTarget, StaticMemberExpression, UnaryExpression,
+    Argument, AssignmentExpression, AssignmentTarget, CallExpression, ComputedMemberExpression,
+    Expression, Function, ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier,
+    PropertyKey, SimpleAssignmentTarget, StaticMemberExpression, UnaryExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
+use oxc_span::Span;
 use oxc_syntax::node::NodeId;
 use oxc_syntax::operator::UnaryOperator;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Assigned, Context, Direct, Form, Key, Kinds, Property, Shown, Slot, Ty, Walker};
+use trioxide_types::Written;
+
+use super::{
+    Assigned, Context, Direct, Form, Key, Kinds, Property, Shown, Slot, Ty, Walker,
+    dictionary_writes::Dictionaries,
+};
 use crate::analysis::Type;
 
 /// How many steps each word of a `js::Late` has room for.
@@ -318,10 +324,11 @@ impl<'a> Walker<'_, '_, 'a> {
     /// The same for the properties of objects that literals make.
     fn expose_literal(&mut self, kind: usize) {
         let is_adopting = self.is_adopting(kind);
+        let is_any_written = self.may_be_one(kind, self.writes_any);
         for name in self.names(kind).unwrap_or_default() {
             let slot = Slot::Field(kind, name);
             let written = self.written_names.get(self.literals.names[name]).copied();
-            let written = if self.writes_any {
+            let written = if is_any_written {
                 Some(Ty::OTHER)
             } else {
                 written
@@ -386,13 +393,14 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some(names) = self.names(kind) else {
             return false;
         };
+        let is_any_written = self.may_be_one(kind, self.writes_any);
         let is_searched = self.searched.iter().any(|it| self.kind(it.2) == kind);
         let is_plain = |&name: &usize| {
             let text = self.literals.names[name];
             let is_lacked = self.slot(Slot::Lacks(kind, name)) != Ty::default();
             // Numbers come first, in their own order.
             let is_number = text.starts_with(|first: char| first.is_ascii_digit());
-            let is_written = self.writes_any || self.written_names.contains_key(text);
+            let is_written = is_any_written || self.written_names.contains_key(text);
             let is_added = is_lacked && is_written;
             !is_number && !is_added && !self.deleted.contains(text)
         };
@@ -402,7 +410,7 @@ impl<'a> Walker<'_, '_, 'a> {
             .copied()
             .filter(|it| Some(*it) != late)
             .collect();
-        !self.deletes_any
+        !self.may_be_one(kind, self.deletes_any)
             && !is_searched
             && names.iter().all(is_plain)
             && self.has_shapes(kind, &first)
@@ -431,6 +439,7 @@ impl<'a> Walker<'_, '_, 'a> {
     fn expose_fields(&mut self, root: usize, class: usize) {
         let shown = self.shown(class).unwrap_or_default();
         let is_vouched_for = self.is_vouched_for(class);
+        let is_any_written = !is_vouched_for && self.may_be_one(root, self.writes_any);
         for Shown { field, .. } in shown.into_iter().filter(|it| !it.is_bound) {
             let slot = Slot::Field(root, field);
             let (key, _) = self.context.families.fields(root)[field];
@@ -440,7 +449,7 @@ impl<'a> Walker<'_, '_, 'a> {
             {
                 self.join(slot, ty);
             }
-            if self.writes_any && !is_vouched_for {
+            if is_any_written {
                 self.join(slot, Ty::OTHER);
             }
             if self.is_checking {
@@ -594,7 +603,7 @@ impl<'a> Walker<'_, '_, 'a> {
                 .any(|(key, _)| matches!(key, Key::Public(it) if *it == name)),
         };
         self.copied.iter().any(|it| root_of(*it) == kind)
-            && (self.writes_any
+            && (self.may_be_one(kind, self.writes_any)
                 || self.writes_others
                 || self.written_names.keys().any(|it| !is_known(it)))
     }
@@ -711,7 +720,12 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     fn may_write_any(&mut self) {
-        self.has_changed |= !std::mem::replace(&mut self.writes_any, true);
+        self.has_changed |= self.writes_any.add(Dictionaries::any());
+    }
+
+    /// What `object[key]` can stand for by the program's types, if they say it.
+    fn reached(&self, it: &ComputedMemberExpression<'a>) -> Option<&Written> {
+        self.here().written.get(&it.span)
     }
 
     /// Whether an assignment can't be one of a member of a class.
@@ -737,6 +751,24 @@ impl<'a> Walker<'_, '_, 'a> {
                     self.note_written(name.value.as_str().unwrap_or_default(), given);
                     return;
                 }
+                match self.reached(it).cloned() {
+                    Some(Written::Named(names)) => {
+                        for name in names {
+                            self.note_written(&name, given);
+                        }
+                        return;
+                    }
+                    Some(Written::Dictionary(sorts)) => {
+                        self.writes_others = true;
+                        self.has_changed |= self.writes_any.add(Dictionaries::of(sorts));
+                        return;
+                    }
+                    Some(Written::Numbered) => {
+                        self.writes_others = true;
+                        return;
+                    }
+                    None => {}
+                }
                 let key = self.ty(&it.expression);
                 if key.is_number() {
                     self.writes_others = true;
@@ -760,7 +792,18 @@ impl<'a> Walker<'_, '_, 'a> {
             && self.is_unknown_object(&it.object)
             && !self.ty(&it.expression).is_number()
         {
-            self.deletes_any = true;
+            let any = match self.reached(it).cloned() {
+                Some(Written::Named(names)) => {
+                    let count = self.deleted.len();
+                    self.deleted.extend(names);
+                    self.has_changed |= self.deleted.len() != count;
+                    return;
+                }
+                Some(Written::Dictionary(sorts)) => Dictionaries::of(sorts),
+                Some(Written::Numbered) => return,
+                None => Dictionaries::any(),
+            };
+            self.has_changed |= self.deletes_any.add(any);
         }
     }
 
@@ -770,37 +813,43 @@ impl<'a> Walker<'_, '_, 'a> {
             && matches!(&it.object, Expression::Identifier(id) if self.symbol(id).is_none())
         {
             if is_deleter(it) {
-                self.deletes_any = true;
-            } else {
+                self.deletes_any.add(Dictionaries::any());
+            } else if self.named_function != Some(it.node_id.get()) {
                 self.may_write_any();
             }
         }
     }
 
     /// Notes the properties that a call of a function of `Object` or `Reflect` gives an object, if
-    /// it names them.
-    pub(super) fn note_given(&mut self, it: &CallExpression<'a>) {
+    /// it names them. Returns what [`Self::named_function`] was.
+    pub(super) fn note_given(&mut self, it: &CallExpression<'a>) -> Option<NodeId> {
         let object = it.arguments.first().and_then(|it| it.as_expression());
         if self.is_global_call(it) && object.is_some_and(|it| self.is_unknown_object(it)) {
             for name in given_names(it) {
                 self.note_written(name, Ty::OTHER);
             }
         }
+        let function = named_function(it);
+        std::mem::replace(&mut self.named_function, function)
     }
 
     /// Notes what modules do that this doesn't go through.
-    pub(super) fn add_writes(&mut self, writes: &Writes<'a>) {
+    pub(super) fn add_writes(&mut self, writes: &Writes<'_, 'a>) {
         for name in &writes.assigned {
             self.note_written(name, Ty::OTHER);
         }
         for name in &writes.given_objects {
             self.note_write(name, Ty::OTHER, false);
         }
+        for name in &writes.assigned_by_types {
+            self.note_written(name, Ty::OTHER);
+        }
+        self.deleted.extend(writes.deleted_by_types.iter().cloned());
         self.deleted
             .extend(writes.deleted.iter().map(|it| (*it).to_owned()));
-        self.writes_any |= writes.any;
+        self.writes_any.add(writes.any);
         self.writes_others |= writes.numbers;
-        self.deletes_any |= writes.deletes_any;
+        self.deletes_any.add(writes.deletes_any);
         self.library_names.clone_from(&writes.by_library);
     }
 
@@ -923,9 +972,40 @@ fn given_names<'a>(it: &CallExpression<'a>) -> Vec<&'a str> {
     names
 }
 
+/// The callee of a call of such a function, if [`given_names`] finds the names of all properties
+/// that it assigns.
+fn named_function(it: &CallExpression<'_>) -> Option<NodeId> {
+    let Expression::StaticMemberExpression(function) = &it.callee else {
+        return None;
+    };
+    let others = it.arguments.get(1..)?;
+    let is_named = |it: &Argument<'_>| match it {
+        Argument::ObjectExpression(it) => it.properties.iter().all(|it| {
+            let key = match it {
+                ObjectPropertyKind::ObjectProperty(it) => &it.key,
+                ObjectPropertyKind::MethodProperty(it) => &it.key,
+                ObjectPropertyKind::SpreadProperty(_) => return false,
+            };
+            match key {
+                PropertyKey::StaticIdentifier(_) => true,
+                PropertyKey::StringLiteral(it) => it.value.as_str().is_some(),
+                _ => false,
+            }
+        }),
+        _ => false,
+    };
+    let is_known = match function.property.name.as_str() {
+        "assign" | "defineProperties" => others.iter().all(is_named),
+        _ => {
+            matches!(others.first(), Some(Argument::StringLiteral(it)) if it.value.as_str().is_some())
+        }
+    };
+    (is_known && is_writer(function)).then(|| function.node_id.get())
+}
+
 /// What code does with properties of whatever objects it has.
 #[derive(Default)]
-pub(super) struct Writes<'a> {
+pub(super) struct Writes<'c, 'a> {
     /// Assignments in the module that this is at which can't be ones of a member.
     named: FxHashSet<NodeId>,
     assigned: FxHashSet<&'a str>,
@@ -934,21 +1014,28 @@ pub(super) struct Writes<'a> {
     /// Assignments in the module that this is at which do that.
     objects: FxHashSet<NodeId>,
     deleted: FxHashSet<&'a str>,
-    /// It assigns some whose names it calculates.
-    any: bool,
+    /// The names that types say for others.
+    assigned_by_types: FxHashSet<String>,
+    deleted_by_types: FxHashSet<String>,
+    /// What the module's types say, see [`ModuleContext::written`].
+    written: Option<&'c FxHashMap<Span, Written>>,
+    /// The functions of calls that have the names of all they assign.
+    named_functions: FxHashSet<NodeId>,
+    /// The objects of which it assigns some whose names it calculates.
+    any: Dictionaries,
     /// It assigns some that are named by a number.
     numbers: bool,
-    /// It deletes some whose names it calculates.
-    deletes_any: bool,
+    /// Those of which it deletes some whose names it calculates.
+    deletes_any: Dictionaries,
     /// What Node's modules assign that may be properties of a program's objects.
     by_library: FxHashSet<&'a str>,
 }
 
-impl<'a> Writes<'a> {
+impl<'c, 'a> Writes<'c, 'a> {
     /// What all other modules than `inside` do. Values can get there without an import. The
     /// implementations of Node's modules only assign properties of a program's instances if they
     /// are documented to, so a value that doesn't fit there is left for the field itself to find.
-    pub(super) fn outside(context: &Context<'_, 'a>, inside: &[usize]) -> Self {
+    pub(super) fn outside(context: &Context<'c, 'a>, inside: &[usize]) -> Self {
         let modules = &context.modules;
         let mut writes = Self::default();
         let is_own = inside.iter().any(|it| modules[*it].is_library);
@@ -968,6 +1055,7 @@ impl<'a> Writes<'a> {
                 };
                 objects.visit_program(module.program);
                 writes.objects = objects.targets;
+                writes.written = Some(module.written);
                 writes.visit_program(module.program);
             } else if !inside.contains(&place) {
                 let mut library = LibraryWrites(&mut writes.by_library);
@@ -1018,7 +1106,13 @@ impl<'a> Visit<'a> for LibraryWrites<'_, 'a> {
     }
 }
 
-impl<'a> Visit<'a> for Writes<'a> {
+impl Writes<'_, '_> {
+    fn reached(&self, it: &ComputedMemberExpression<'_>) -> Option<&Written> {
+        self.written?.get(&it.span)
+    }
+}
+
+impl<'a> Visit<'a> for Writes<'_, 'a> {
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
         match it {
             SimpleAssignmentTarget::StaticMemberExpression(it) => {
@@ -1035,7 +1129,17 @@ impl<'a> Visit<'a> for Writes<'a> {
             SimpleAssignmentTarget::ComputedMemberExpression(it) => match &it.expression {
                 Expression::NumericLiteral(_) => self.numbers = true,
                 Expression::StringLiteral(name) => self.assigned.extend(name.value.as_str()),
-                _ => self.any = true,
+                _ => match self.reached(it).cloned() {
+                    Some(Written::Named(names)) => self.assigned_by_types.extend(names),
+                    Some(Written::Dictionary(sorts)) => {
+                        self.numbers = true;
+                        self.any.add(Dictionaries::of(sorts));
+                    }
+                    Some(Written::Numbered) => self.numbers = true,
+                    None => {
+                        self.any.add(Dictionaries::any());
+                    }
+                },
             },
             _ => {}
         }
@@ -1044,12 +1148,17 @@ impl<'a> Visit<'a> for Writes<'a> {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         self.assigned.extend(given_names(it));
+        self.named_functions.extend(named_function(it));
         walk::walk_call_expression(self, it);
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-        self.any |= is_writer(it);
-        self.deletes_any |= is_deleter(it);
+        if is_writer(it) && !self.named_functions.contains(&it.node_id.get()) {
+            self.any.add(Dictionaries::any());
+        }
+        if is_deleter(it) {
+            self.deletes_any.add(Dictionaries::any());
+        }
         walk::walk_static_member_expression(self, it);
     }
 
@@ -1059,7 +1168,16 @@ impl<'a> Visit<'a> for Writes<'a> {
                 Expression::StaticMemberExpression(member) => {
                     self.deleted.insert(member.property.name.as_str());
                 }
-                Expression::ComputedMemberExpression(_) => self.deletes_any = true,
+                Expression::ComputedMemberExpression(it) => match self.reached(it).cloned() {
+                    Some(Written::Named(names)) => self.deleted_by_types.extend(names),
+                    Some(Written::Dictionary(sorts)) => {
+                        self.deletes_any.add(Dictionaries::of(sorts));
+                    }
+                    Some(Written::Numbered) => {}
+                    None => {
+                        self.deletes_any.add(Dictionaries::any());
+                    }
+                },
                 _ => {}
             }
         }

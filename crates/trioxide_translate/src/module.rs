@@ -27,6 +27,7 @@ use trioxide_common::{
     sloppy::{is_own_error, is_script, is_sloppy},
     typed_specifier,
 };
+use trioxide_types::Written;
 
 use crate::{
     CODE, LINK_CODE, SourceModule,
@@ -117,6 +118,8 @@ pub struct Module<'a> {
     pub stars: Vec<String>,
     /// Whether its default export is the value of an `export =`.
     pub has_export_assignment: bool,
+    /// See [`Parsed::written`].
+    pub written: FxHashMap<Span, Written>,
     /// Whether it uses `await` outside functions.
     pub is_async: bool,
     pub is_typescript: bool,
@@ -286,6 +289,9 @@ pub struct Parsed<'a> {
     pub required: Vec<Span>,
     /// Whether its default export is the value of an `export =`.
     pub has_export_assignment: bool,
+    /// What assignments to an `object[key]`, or deleting it, can reach by the program's types, where
+    /// they say so. By where that is.
+    pub written: FxHashMap<Span, Written>,
 }
 
 /// Parses a module and removes its TypeScript. `can_swap` is as for [`patterns::lower`],
@@ -313,6 +319,7 @@ pub fn parse<'a>(
     };
     let path = Some(module.path.to_path_buf());
     let program = allocator.alloc(parsed.program);
+    let written = declared::unwrap_keys(allocator, program);
     if report(
         &mut parsed
             .diagnostics
@@ -393,7 +400,11 @@ pub fn parse<'a>(
         is_moved: false,
     };
     let parsed = analyse(module, syntax, diagnostics)?;
-    Some(Parsed { methods, ..parsed })
+    Some(Parsed {
+        methods,
+        written,
+        ..parsed
+    })
 }
 
 /// The syntax of a module after all changes.
@@ -455,6 +466,7 @@ pub fn analyse<'a>(
         spans: FxHashMap::default(),
         required: syntax.required,
         has_export_assignment: syntax.has_export_assignment,
+        written: FxHashMap::default(),
     };
     parsed.collect(diagnostics);
     Some(parsed)
