@@ -5,6 +5,7 @@ mod assign;
 mod awaits;
 mod bigints;
 mod callbacks;
+mod caught;
 mod class;
 mod closures;
 mod collections;

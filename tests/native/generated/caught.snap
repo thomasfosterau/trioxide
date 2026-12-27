@@ -1,0 +1,182 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod caught;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
+        caught::instantiate();
+        caught::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 2] = [
+    js::StaticText::new(""),
+    js::StaticText::new("empty"),
+];
+
+//- caught.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+impl js::CopyStruct for ParseError {
+    fn empty(&self) -> js::Object {
+        js::Copies::instance_of("ParseError")
+    }
+    fn whole(instance: &js::Instance<Self>) -> Option<js::Value> {
+        Some(instance.boxed())
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        match self.class {
+            0 => {
+                object
+                    .copied_property(
+                        js::key!("line"),
+                        copies.copy(&(self.line.get() as f64)),
+                    );
+            }
+            _ => {}
+        }
+    }
+}
+impl js::BoxStruct for ParseError {
+    const CLASSES: &'static [js::BoxedClass] = &[
+        js::BoxedClass {
+            name: "ParseError",
+            extends: js::Parent::Error("Error"),
+        },
+    ];
+    const IS_FIXED: bool = true;
+    fn class(&self) -> usize {
+        self.class as usize
+    }
+    fn carrier(&self) -> &js::Carrier {
+        &self.carrier
+    }
+    fn error(&self) -> Option<js::ShownError<'_>> {
+        matches!(self.class, 0)
+            .then(|| js::ShownError {
+                part: &self.error,
+                message: self.message.get().known_string(),
+            })
+    }
+    fn set_message(&self, message: js::JsString) {
+        self.message.set(message.into());
+    }
+}
+fn line_of_direct(text: &js::Value) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    if let Err(throw) = (|| -> js::Completion<()> {
+        if js::is_text(text, "") {
+            return Err(
+                js::Throw::new(
+                        self::parse_error_new_2(
+                                const { js::Tag::of(&crate::TAGS, "empty") },
+                                1_i64,
+                            )?
+                            .boxed(),
+                    )
+                    .into(),
+            );
+        }
+        Ok(())
+    })() {
+        let error_2 = throw.into_value();
+        let e = error_2;
+        let error = e.clone();
+        return Ok(
+            js::concat(
+                &[
+                    js::Part::text(
+                        &js::owned_to_string(
+                            match js::unboxed::<ParseError>(&error) {
+                                ::std::option::Option::Some(it) if matches!(it.class, 0) => {
+                                    js::Value::String(it.message.get().known_string())
+                                }
+                                _ => js::get_v_at(&error, js::site!("message"))?,
+                            },
+                        )?,
+                    ),
+                    js::Part::ascii(" at "),
+                    js::Part::text(
+                        &js::owned_to_string(
+                            match js::unboxed::<ParseError>(&error) {
+                                ::std::option::Option::Some(it) if matches!(it.class, 0) => {
+                                    js::Value::number((it.line.get() as f64))
+                                }
+                                _ => js::get_v_at(&error, js::site!("line"))?,
+                            },
+                        )?,
+                    ),
+                ],
+            )?,
+        );
+    }
+    return Ok(js::into_string(text.clone()));
+}
+struct ParseError {
+    class: u32,
+    carrier: js::Carrier,
+    error: js::ErrorPart,
+    message: js::Field<js::OptionalString>,
+    line: ::std::cell::Cell<i64>,
+}
+fn parse_error_constructor_direct(
+    this: &js::Instance<ParseError>,
+    message: js::Tag,
+    line: i64,
+) -> js::Completion {
+    let _ = {
+        this.message
+            .set(
+                js::OptionalString::from(
+                    this
+                        .error
+                        .start(
+                            js::OptionalString::from(
+                                message.text(&crate::TAGS).known_string(),
+                            ),
+                            &js::Value::Undefined,
+                        )?,
+                ),
+            );
+        js::Value::Undefined
+    };
+    (this).line.set(line);
+    Ok(js::Value::Undefined)
+}
+fn parse_error_init(
+    this: &js::Instance<ParseError>,
+    argument_0: js::Tag,
+    argument_1: i64,
+) -> js::Completion<()> {
+    self::parse_error_constructor_direct(this, argument_0, argument_1)?;
+    Ok(())
+}
+fn parse_error_new_2(
+    argument_0: js::Tag,
+    argument_1: i64,
+) -> js::Completion<js::Instance<ParseError>> {
+    let this = js::Instance::new(ParseError {
+        class: 0,
+        carrier: ::std::default::Default::default(),
+        error: ::std::default::Default::default(),
+        message: ::std::default::Default::default(),
+        line: ::std::default::Default::default(),
+    });
+    self::parse_error_init(&this, argument_0, argument_1)?;
+    Ok(this)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

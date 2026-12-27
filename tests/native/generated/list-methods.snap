@@ -127,7 +127,6 @@ fn counts_direct(
     return Ok(all.clone());
 }
 fn cube_direct(size: i64) -> js::Completion<js::Instance<List_3>> {
-    let _depth = js::Depth::enter()?;
     let all = js::Instance::<List_3>::with_length((size as f64))?;
     {
         let mut items = js::Viewed::view(&all);
