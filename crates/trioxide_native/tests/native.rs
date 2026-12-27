@@ -506,7 +506,11 @@ fn objects_that_do_not_escape() {
 /// The types of a bundle's variables come from the files that its source map leads to.
 #[test]
 fn bundles_with_source_maps() {
-    for name in ["declared-bundle", "declared-bundle-dictionaries"] {
+    for name in [
+        "declared-bundle",
+        "declared-bundle-classes",
+        "declared-bundle-dictionaries",
+    ] {
         let dir = repo().join("tests/native/fixtures").join(name);
         let program = compile(&dir.join("input.ts")).unwrap();
         let mut modules = program.modules.iter();

@@ -659,12 +659,13 @@ impl Project {
                 self.analyse();
             }
         }
-        if let Some(mut originals) = Originals::of(self.graph.modules(), &self.root) {
+        if let Some((mut originals, classes)) = Originals::of(self.graph.modules(), &self.root) {
             let modules = self.graph.modules().iter();
             let described: Vec<_> = modules
                 .filter_map(|it| {
                     let source = declared_names::describe_bundled(
                         &mut originals,
+                        &classes,
                         it.id,
                         &it.source,
                         it.source_type,
