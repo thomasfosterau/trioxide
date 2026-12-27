@@ -15,7 +15,7 @@ use std::{
 use rustc_hash::FxHashMap;
 
 use crate::{
-    Attributes, Property, PropertyKey, PropertyValue, Value, heap, lasting,
+    Attributes, JsString, Property, PropertyKey, PropertyValue, Value, heap, lasting,
     thin::{Either, SharedOrOwn, ThinVec},
     trace::{Trace, Tracer},
 };
@@ -426,15 +426,18 @@ impl Properties {
         Some(self.entries()[position].1.enumerable)
     }
 
-    /// The enumerable keys that are Strings, in the order of `Reflect.ownKeys`, as elements of an
-    /// array. `None` if any is an array index, as those come first.
-    pub(crate) fn enumerable_names(&self) -> Option<Vec<Option<Value>>> {
+    /// The enumerable keys that are Strings, in the order of `Reflect.ownKeys`. `None` if any is an
+    /// array index, as those come first.
+    #[inline]
+    pub(crate) fn enumerable_names<T>(&self, of: impl Fn(JsString) -> T) -> Option<Vec<T>> {
         let entries = self.entries();
         let mut names = Vec::with_capacity(entries.len());
         for (key, attributes) in entries {
             match key {
                 PropertyKey::Index(_) => return None,
-                PropertyKey::String(_) if attributes.enumerable => names.push(Some(key.to_value())),
+                PropertyKey::String(name) if attributes.enumerable => {
+                    names.push(of(name.text()));
+                }
                 PropertyKey::String(_) | PropertyKey::Symbol(_) => {}
             }
         }
