@@ -374,7 +374,7 @@ pub(crate) fn number_to_index(value: f64) -> usize {
 }
 
 /// `ToIndex`.
-pub(crate) fn to_index(value: &Value) -> Completion<usize> {
+pub fn to_index(value: &Value) -> Completion<usize> {
     let index = to_integer_or_infinity(value)?;
     if (0.0..=9_007_199_254_740_991.0).contains(&index) {
         Ok(number_to_index(index))
