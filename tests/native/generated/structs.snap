@@ -34,15 +34,14 @@ js::instance_environment! {
 }
 struct Function {
     header: js::Header,
-    captures: js::Captures,
-    code: fn(&js::Captures) -> js::Completion<f64>,
+    own: js::Instance<Counter>,
 }
 impl js::Cyclic for Function {
     fn header(&self) -> &js::Header {
         &self.header
     }
     fn trace(&self, links: &mut js::Links<'_, '_>) {
-        links.captures(&self.captures);
+        links.instance(self.own.as_nullable());
     }
 }
 impl js::CopyStruct for Listed {
@@ -125,33 +124,24 @@ fn find_direct(
     }
     return Ok(node.clone());
 }
+fn function_code(call: &Function) -> f64 {
+    let own = &call.own;
+    (({
+        let old = (own).count.get();
+        let updated = js::rounded_integer(old + 1);
+        (own).count.set(updated);
+        old
+    }) as f64)
+}
 fn increment_direct() -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
     let own = self::counter_new();
     (&own)
         .link(
             |it| &it.changed,
             js::Nullable::of(
                 js::Instance::new(Function {
+                    own: own.clone(),
                     header: js::Header::new(),
-                    captures: js::Captures::new(
-                        [],
-                        [],
-                        [js::Kept::of_cyclic::<Counter>(own.as_nullable())],
-                    ),
-                    code: |call| {
-                        let _depth = js::Depth::enter()?;
-                        let [own] = call.instances();
-                        let own = &*own.instance::<Counter>();
-                        Ok(
-                            (({
-                                let old = (own).count.get();
-                                let updated = js::rounded_integer(old + 1);
-                                (own).count.set(updated);
-                                old
-                            }) as f64),
-                        )
-                    },
                 }),
             ),
         );

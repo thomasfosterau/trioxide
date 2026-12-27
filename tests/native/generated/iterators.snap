@@ -162,7 +162,6 @@ fn names_direct(
     return Ok(self::called_f0_direct(count, users)?);
 }
 fn called_f1_direct(users: &js::Instance<Map>) -> js::Completion<js::Instance<List_3>> {
-    let _depth = js::Depth::enter()?;
     let list_i12 = self::list_new_3([]);
     let mut left_i10 = 1_i64;
     {
@@ -186,7 +185,6 @@ fn called_f1_direct(users: &js::Instance<Map>) -> js::Completion<js::Instance<Li
     return Ok(list_i12.clone());
 }
 fn first_direct(users: &js::Instance<Map>) -> js::Completion<js::Nullable<User>> {
-    let _depth = js::Depth::enter()?;
     let source = self::called_f1_direct(users)?;
     let first = source.at(0_f64);
     return Ok(first.clone());
@@ -228,24 +226,24 @@ fn user_constructor_direct(
     name: js::Tag,
     age: i64,
     active: bool,
-) -> js::Completion {
+) -> js::Value {
     (this).name.set(name);
     (this).age.set(age);
     (this).active.set(active);
-    Ok(js::Value::Undefined)
+    js::Value::Undefined
 }
 fn user_new_2(
     argument_0: js::Tag,
     argument_1: i64,
     argument_2: bool,
-) -> js::Completion<js::Instance<User>> {
+) -> js::Instance<User> {
     let this = js::Instance::new(User {
         name: ::std::default::Default::default(),
         age: ::std::default::Default::default(),
         active: ::std::default::Default::default(),
     });
-    self::user_constructor_direct(&this, argument_0, argument_1, argument_2)?;
-    Ok(this)
+    self::user_constructor_direct(&this, argument_0, argument_1, argument_2);
+    this
 }
 struct Stack {
     items: js::Field<js::Nullable<List>>,
@@ -254,7 +252,6 @@ fn stack_symbol_iterator_direct_for_each(
     loop_body: &mut (impl js::LoopBody<js::OptionalNumber> + ?Sized),
     this: &js::Instance<Stack>,
 ) -> js::StatementCompletion<js::Value> {
-    let _depth = js::Depth::enter()?;
     let mut at = i64::from(this.items.look(|it| Ok(it.known_ref().length()))?);
     {
         'l1: loop {
@@ -283,12 +280,12 @@ fn stack_symbol_iterator_direct_for_each(
     }
     Ok(js::Value::Undefined)
 }
-fn stack_new() -> js::Completion<js::Instance<Stack>> {
+fn stack_new() -> js::Instance<Stack> {
     let this = js::Instance::new(Stack {
         items: ::std::default::Default::default(),
     });
     this.items.set(js::Nullable::of(self::list_new([])));
-    Ok(this)
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -300,17 +297,17 @@ pub fn evaluate() -> js::Completion<()> {
         (
             js::OptionalNumber::from(1.0),
             js::Nullable::of(
-                self::user_new_2(const { js::Tag::of(&crate::TAGS, "a") }, 2_i64, true)?,
+                self::user_new_2(const { js::Tag::of(&crate::TAGS, "a") }, 2_i64, true),
             ),
         ),
         (
             js::OptionalNumber::from(2.0),
             js::Nullable::of(
-                self::user_new_2(const { js::Tag::of(&crate::TAGS, "b") }, 3_i64, false)?,
+                self::user_new_2(const { js::Tag::of(&crate::TAGS, "b") }, 3_i64, false),
             ),
         ),
     ]);
-    let stack_2 = self::stack_new()?;
+    let stack_2 = self::stack_new();
     stack_2
         .items
         .get()
