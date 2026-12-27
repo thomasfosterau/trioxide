@@ -368,12 +368,12 @@ impl<T: ToJsonStruct> ToJson for Nullable<T> {
     }
 }
 
-impl<L: List<Element: ToJson>> ToJsonStruct for L {
-    fn write_instance(&self, out: &mut JsonWriter) -> Completion<()> {
-        let elements = self.elements();
-        // `toJSON` of an element can change the list.
-        out.array(elements.length(), |index| elements.get(i64::from(index)))
-    }
+/// Writes a list. Each that needs this has a [`ToJsonStruct`] of its own, see
+/// [`copy_elements`](crate::copy_elements).
+pub fn write_elements<L: List<Element: ToJson>>(list: &L, out: &mut JsonWriter) -> Completion<()> {
+    let elements = list.elements();
+    // `toJSON` of an element can change the list.
+    out.array(elements.length(), |index| elements.get(i64::from(index)))
 }
 
 /// Where a compiled `JSON.parse` reads from.

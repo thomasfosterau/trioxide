@@ -31,6 +31,7 @@ mod error;
 mod function_texts;
 mod generics;
 mod groups;
+mod helpers;
 mod islands;
 mod json_types;
 mod mixins;

@@ -642,6 +642,27 @@ impl<'a> Lowerer<'_, 'a> {
                     js::Instance::new(js::List::holding(js::Elements::new(elements)))
                 }}\n"
             );
+            if list.is_shown {
+                let _ = write!(
+                    out,
+                    "\nimpl js::CopyStruct for {name} {{
+                        fn empty(&self) -> js::Object {{ js::create_array_from_list([]) }}
+                        fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{
+                            js::copy_elements(self, object, copies);
+                        }}
+                    }}\n"
+                );
+            }
+            if list.is_written {
+                let _ = write!(
+                    out,
+                    "\nimpl js::ToJsonStruct for {name} {{
+                        fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {{
+                            js::write_elements(self, out)
+                        }}
+                    }}\n"
+                );
+            }
             if is_cyclic {
                 let _ = write!(
                     out,

@@ -411,6 +411,22 @@ fn classes_beside_untyped_code() {
     }
 }
 
+/// A module has its own copy of small functions that it only calls, so that lists it gives them
+/// keep their types, which no output shows.
+#[test]
+fn copies_of_helpers() {
+    let source = repo().join("tests/native/fixtures/helpers-imported/input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    assert!(
+        text.contains("let mut segments: js::Nullable<List"),
+        "`last` makes a list any value: {text}"
+    );
+    assert!(
+        text.contains("crate::utils::counted_direct("),
+        "a function that uses variables of its module is copied: {text}"
+    );
+}
+
 /// Generic classes and functions have a copy for each type they are used with, which no output
 /// shows.
 #[test]
