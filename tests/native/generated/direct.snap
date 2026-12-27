@@ -42,6 +42,14 @@ impl js::List for List {
 fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
+impl js::CopyStruct for List {
+    fn empty(&self) -> js::Object {
+        js::create_array_from_list([])
+    }
+    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
+        js::copy_elements(self, object, copies);
+    }
+}
 struct List_2 {
     elements: js::Elements<js::OptionalNumber>,
 }

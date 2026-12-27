@@ -156,22 +156,20 @@ impl<T: CopyStruct> Copied for Instance<T> {
     }
 }
 
-impl<L: List<Element: Copied>> CopyStruct for L {
-    fn empty(&self) -> Object {
-        crate::create_array_from_list([])
+/// Puts copies of the elements of a list in an array without any.
+///
+/// Each list that needs this has a [`CopyStruct`] of its own, as Rust can't tell that lists which
+/// hold lists like themselves have one if all of them share it.
+pub fn copy_elements<L: List<Element: Copied>>(list: &L, array: &Object, copies: &mut Copies) {
+    let elements = list.elements();
+    for (index, element) in elements.with_indexes() {
+        let value = element.copied(copies);
+        array.literal_property(PropertyKey::Index(index), value);
     }
-
-    fn fill(&self, object: &Object, copies: &mut Copies) {
-        let elements = self.elements();
-        for (index, element) in elements.with_indexes() {
-            let value = element.copied(copies);
-            object.literal_property(PropertyKey::Index(index), value);
-        }
-        let length = Value::from(elements.length());
-        // Holes at the end.
-        let set = crate::set(object, &crate::key!("length"), length);
-        set.expect("a new array takes any length");
-    }
+    let length = Value::from(elements.length());
+    // Holes at the end.
+    let set = crate::set(array, &crate::key!("length"), length);
+    set.expect("a new array takes any length");
 }
 
 impl Copied for Value {

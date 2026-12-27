@@ -1,0 +1,152 @@
+---
+source: crates/trioxide_analysis/tests/facts.rs
+description: tests/fixtures/analysis/hoisted-counters
+input_file: tests/fixtures/analysis/hoisted-counters/input.ts
+---
+//- input.ts
+functions:
+  <module> (1:1): allocates
+  twice (2:1): reads
+  found (9:1): reads
+  inBranches (15:1): pure
+  captured (22:1): reads
+    calls 25:10 -> next
+    calls 25:19 -> next
+  next (24:16): reads
+  capturedEarly (28:1): reads allocates
+    calls 30:17 -> read
+    calls 32:18 -> read
+  read (29:16): reads
+  thrown (35:1): reads writes allocates calls-unknown
+  main (45:8) open: reads writes allocates throws calls-unknown
+    calls 47:15 -> twice
+    calls 47:29 -> found
+    calls 47:46 -> inBranches
+    calls 48:15 -> captured
+    calls 48:28 -> capturedEarly
+    calls 48:45 -> thrown
+    calls 48:58 -> thrown
+nodes:
+  2:10 bind `twice`: function@proven
+  2:16 bind `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  3:7 bind `total`: 0@proven
+  4:12 bind `i`: 0@proven
+  4:19 binary `i < items.length`: boolean@proven
+  4:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  4:23 member `items.length`: 3@proven
+  4:23 ref `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  4:37 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
+  4:37 ref `i`: number[0, 3] int nonNaN nonNegZero@proven
+  4:42 assign `total += items[i]!`: number[1, inf] int nonNaN nonNegZero@proven
+  4:42 ref `total`: number[0, inf] int nonNaN nonNegZero@proven
+  4:51 non-null `items[i]!`: number[1, 3] int nonNaN nonNegZero@proven
+  4:51 member `items[i]`: number[1, 3] int nonNaN nonNegZero@proven in-bounds@proven
+  4:51 ref `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  4:57 ref `i`: number[0, 2] int nonNaN nonNegZero@proven
+  5:12 bind `i`: 0@proven
+  5:19 bind `last`: -1@proven
+  5:26 unary `-1`: -1@proven
+  5:30 binary `i < items.length`: boolean@proven
+  5:30 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  5:34 member `items.length`: 3@proven
+  5:34 ref `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  5:48 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
+  5:48 ref `i`: number[0, 3] int nonNaN nonNegZero@proven
+  5:53 assign `last = i`: number[0, 2] int nonNaN nonNegZero@proven
+  5:53 ref `last`: number[0, 2] int nonNaN nonNegZero@proven
+  5:60 ref `i`: number[0, 2] int nonNaN nonNegZero@proven
+  6:10 binary `total + last`: number[-1, inf] int nonNaN nonNegZero@proven
+  6:10 ref `total`: number[0, inf] int nonNaN nonNegZero@proven
+  6:18 ref `last`: number[-1, 9007199254740992] int nonNaN nonNegZero@proven
+  9:10 bind `found`: function@proven
+  9:16 bind `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  9:33 bind `wanted`: 2@proven
+  10:7 bind `at`: unknown
+  11:12 bind `i`: 0@proven
+  11:19 binary `i < items.length`: boolean@proven
+  11:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  11:23 member `items.length`: 3@proven
+  11:23 ref `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  11:37 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
+  11:37 ref `i`: number[0, 3] int nonNaN nonNegZero@proven
+  11:46 binary `items[i] === wanted`: boolean@proven
+  11:46 member `items[i]`: number[1, 3] int nonNaN nonNegZero@proven in-bounds@proven
+  11:46 ref `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  11:52 ref `i`: number[0, 2] int nonNaN nonNegZero@proven
+  11:59 ref `wanted`: 2@proven
+  11:67 assign `at = i`: number[0, 2] int nonNaN nonNegZero@proven
+  11:67 ref `at`: number[0, 2] int nonNaN nonNegZero@proven
+  11:72 ref `i`: number[0, 2] int nonNaN nonNegZero@proven
+  12:10 ref `at`: undefined | (number[0, 9007199254740992] int nonNaN nonNegZero)@proven
+  15:10 bind `inBranches`: function@proven
+  15:21 bind `flag`: boolean@proven
+  16:7 bind `size`: unknown
+  17:7 ref `flag`: boolean@proven
+  17:13 assign `size = 1`: 1@proven
+  17:13 ref `size`: 1@proven
+  18:8 assign `size = 2`: 2@proven
+  18:8 ref `size`: 2@proven
+  19:10 ref `size`: number[1, 2] int nonNaN nonNegZero@proven
+  22:10 bind `captured`: function@proven
+  22:19 bind `count`: 2@proven
+  23:7 bind `step`: 3@proven
+  23:14 binary `count + 1`: 3@proven
+  23:14 ref `count`: 2@proven
+  24:9 bind `next`: function@proven
+  24:22 binary `step * 2`: 6@proven
+  24:22 ref `step`: 3@proven
+  25:10 binary `next() + next()`: 12@proven
+  25:10 call `next()`: 6@proven
+  25:10 ref `next`: function@proven
+  25:19 call `next()`: 6@proven
+  25:19 ref `next`: function@proven
+  28:10 bind `capturedEarly`: function@proven
+  29:9 bind `read`: function@proven
+  29:22 ref `late`: undefined | 1@proven
+  30:9 bind `first`: undefined | 1@proven
+  30:17 call `read()`: undefined | 1@proven
+  30:17 ref `read`: function@proven
+  31:7 bind `late`: 1@proven
+  32:10 array `[first, read()]`: unknown[]@proven escape=unknown
+  32:11 ref `first`: undefined | 1@proven
+  32:18 call `read()`: undefined | 1@proven
+  32:18 ref `read`: function@proven
+  35:10 bind `thrown`: function@proven
+  35:17 bind `text`: string@proven
+  37:5 call `JSON.parse(text)`: unknown
+  37:5 member `JSON.parse`: unknown
+  37:5 ref `JSON`: unknown
+  37:16 ref `text`: string@proven
+  38:9 bind `size`: number[0, 9007199254740991] int nonNaN nonNegZero@proven
+  38:16 member `text.length`: number[0, 9007199254740991] int nonNaN nonNegZero@proven
+  38:16 ref `text`: string@proven
+  40:12 ref `size`: undefined | (number[0, 9007199254740991] int nonNaN nonNegZero)@proven
+  42:10 ref `size`: number[0, 9007199254740991] int nonNaN nonNegZero@proven
+  45:17 bind `main`: function@proven
+  46:9 bind `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  46:17 array `[1, 2, 3]`: (number[1, 3] int nonNaN nonNegZero)[]@proven escape=known stable-shape
+  47:3 call `console.log(twice(items), found(items...`: unknown
+  47:3 member `console.log`: unknown
+  47:3 ref `console`: unknown
+  47:15 call `twice(items)`: number[-1, inf] int nonNaN nonNegZero@proven
+  47:15 ref `twice`: function@proven
+  47:21 ref `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  47:29 call `found(items, 2)`: undefined | (number[0, 9007199254740992] int nonNaN nonNegZero)@proven
+  47:29 ref `found`: function@proven
+  47:35 ref `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  47:46 call `inBranches(items.length > 2)`: number[1, 2] int nonNaN nonNegZero@proven
+  47:46 ref `inBranches`: function@proven
+  47:57 binary `items.length > 2`: boolean@proven
+  47:57 member `items.length`: 3@proven
+  47:57 ref `items`: (number[1, 3] int nonNaN nonNegZero)[]@proven
+  48:3 call `console.log(captured(2), capturedEarl...`: unknown
+  48:3 member `console.log`: unknown
+  48:3 ref `console`: unknown
+  48:15 call `captured(2)`: 12@proven
+  48:15 ref `captured`: function@proven
+  48:28 call `capturedEarly()`: unknown[]@proven
+  48:28 ref `capturedEarly`: function@proven
+  48:45 call `thrown('1')`: undefined | (number[0, 9007199254740991] int nonNaN nonNegZero)@proven
+  48:45 ref `thrown`: function@proven
+  48:58 call `thrown('{')`: undefined | (number[0, 9007199254740991] int nonNaN nonNegZero)@proven
+  48:58 ref `thrown`: function@proven

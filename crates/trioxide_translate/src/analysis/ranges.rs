@@ -232,7 +232,9 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                 let is_candidate = analysis.variables.get(symbol).is_some_and(|it| {
                     is_followed(it.ty)
                         && !it.is_checked
-                        && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
+                        // Other `var`s may be `undefined` first.
+                        && (it.ty == Type::Number
+                            || !flags.intersects(SymbolFlags::FunctionScopedVariable)
                             || collector.parameters.contains(symbol))
                 });
                 if !is_candidate {

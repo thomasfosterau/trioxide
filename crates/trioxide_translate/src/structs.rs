@@ -105,7 +105,8 @@ use crate::{
     copies::is_copy,
     declared::{
         Declared, DeclaredPrimitive, DeclaredResult, DeclaredShape, declared_class,
-        declared_fields, declared_primitive, has_any_receiver, json_parse, untyped_name,
+        declared_fields, declared_primitive, has_any_receiver, holds_objects, json_parse,
+        untyped_name,
     },
     globals::Pattern,
     integers::Range,
@@ -5282,6 +5283,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         declared_primitive(name).map_or(ty, Ty::declared)
     }
 
+    /// The part of a union that a parameter gets if functions of its kind are called with that:
+    /// what the program declares it to be. Any other value throws.
+    fn declared_part(&self, (module, symbol): Variable, ty: Ty) -> Ty {
+        if self.union(ty).is_none() {
+            return ty;
+        }
+        let name = self.context.modules[module].scoping.symbol_name(symbol);
+        if holds_objects(name) {
+            return Ty {
+                others: Kinds::NONE,
+                ..ty
+            };
+        }
+        declared_primitive(name).map_or(ty, Ty::declared)
+    }
+
     /// The name with its type of a field, and a module that declares it, if every class of the
     /// family that has one, or one that it extends, declares the same.
     fn declared_field(&self, root: usize, key: Key<'_>) -> Option<(usize, &'a str)> {
@@ -6240,8 +6257,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(list) = self.names_list(it) {
             return Ty::instance(list);
         }
-        if let Some((list, _)) = self.split_list(it) {
-            return Ty::instance(list);
+        if let Some((ty, _)) = self.split_list(it) {
+            return ty;
         }
         if let Some(matched) = self.matched(it) {
             return matched.ty;
@@ -7400,8 +7417,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if self.is_checking {
                 self.check_items(self.kind(list));
             }
-        } else if let Some((list, has_groups)) = self.split_list(it) {
+        } else if let Some((ty, has_groups)) = self.split_list(it) {
             walk::walk_call_expression(self, it);
+            let Some(list) = ty.class else {
+                return;
+            };
             self.join(Slot::Element(list), Ty::STRING);
             if has_groups {
                 self.join(Slot::Element(list), Ty::UNDEFINED);

@@ -4640,7 +4640,8 @@ impl Analysis {
                     Type::Any if self.known.symbol(*symbol) != Type::Any => {
                         self.known.symbol(*symbol)
                     }
-                    Type::Any => declared_type(scoping, *symbol).unwrap_or(ty),
+                    // Any other part of a union throws.
+                    Type::Any | Type::Mixed(_) => declared_type(scoping, *symbol).unwrap_or(ty),
                     // Of others, Rust has no value to start with.
                     ty if is_set_first && !ty.has_blank() => ty.join(Type::Undefined),
                     ty => ty,

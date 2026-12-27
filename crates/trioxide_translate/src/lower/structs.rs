@@ -642,6 +642,27 @@ impl<'a> Lowerer<'_, 'a> {
                     js::Instance::new(js::List::holding(js::Elements::new(elements)))
                 }}\n"
             );
+            if list.is_shown {
+                let _ = write!(
+                    out,
+                    "\nimpl js::CopyStruct for {name} {{
+                        fn empty(&self) -> js::Object {{ js::create_array_from_list([]) }}
+                        fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{
+                            js::copy_elements(self, object, copies);
+                        }}
+                    }}\n"
+                );
+            }
+            if list.is_written {
+                let _ = write!(
+                    out,
+                    "\nimpl js::ToJsonStruct for {name} {{
+                        fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {{
+                            js::write_elements(self, out)
+                        }}
+                    }}\n"
+                );
+            }
             if is_cyclic {
                 let _ = write!(
                     out,
@@ -3503,6 +3524,16 @@ impl Ex {
         }
     }
 
+    /// A reference to the instance in a union that the program declares to be one.
+    pub(super) fn declared_part(&self, ty: InstanceType) -> String {
+        let method = if ty.is_nullable {
+            "declared_nullable"
+        } else {
+            "declared"
+        };
+        format!("{}.{method}()?", self.operand())
+    }
+
     /// The value of a variable, in which the program found one of type `ty`.
     pub(super) fn found(self, ty: Type) -> Self {
         let place = self.operand();
@@ -3574,6 +3605,7 @@ impl Ex {
                 format!("js::Nullable::of({})", self.owned())
             }
             Type::Instance(_) => format!("{}.known()", self.owned()),
+            Type::Mixed(_) => format!("{}.clone()", self.declared_part(ty)),
             // Only for a part that never runs, like the argument for a parameter that every call
             // leaves to its default value, or a function that nothing calls.
             Type::Any if !ty.is_nullable => {
