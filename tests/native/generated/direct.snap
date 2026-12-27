@@ -93,8 +93,8 @@ fn is_short_direct(text: js::Tag) -> js::Completion<bool> {
             < self::gcd_direct(12.0, 18.0)?,
     );
 }
-fn half_direct(n: f64) -> js::Completion<f64> {
-    return Ok(n / 2.0);
+fn half_direct(n: f64) -> f64 {
+    return n / 2.0;
 }
 fn forward_direct(callee: &js::Value, values: &[js::Value]) -> js::Completion {
     let _depth = js::Depth::enter()?;
@@ -138,7 +138,7 @@ pub fn evaluate() -> js::Completion<()> {
                             js::Tag::of(&crate::TAGS, "four")
                         })?,
                     ),
-                    js::Value::number(self::half_direct(3.0)?),
+                    js::Value::number(self::half_direct(3.0)),
                     copies
                         .copy(
                             &js::Nullable::of({
@@ -153,7 +153,7 @@ pub fn evaluate() -> js::Completion<()> {
                                     _: f64,
                                 | -> js::Completion<js::OptionalNumber> {
                                     let argument0 = argument_0.number();
-                                    Ok(js::OptionalNumber::from(self::half_direct(argument0)?))
+                                    Ok(js::OptionalNumber::from(self::half_direct(argument0)))
                                 })?
                             }),
                         ),

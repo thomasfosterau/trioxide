@@ -107,7 +107,6 @@ fn list_new<const N: usize>(
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn read_direct(result: &js::Instance<Object_2>) -> js::Completion<js::OptionalNumber> {
-    let _depth = js::Depth::enter()?;
     return Ok(
         if matches!(& result.variant, ObjectKind::Variant_2 { .. }) {
             js::OptionalNumber::from(
@@ -163,7 +162,7 @@ fn main_direct(count: &js::Value) -> js::Completion<f64> {
             index = js::rounded_integer(index + 1);
         }
     }
-    let box_: js::Mixed<Object> = self::cache_get_direct(&self::cache_new()?, count)?;
+    let box_: js::Mixed<Object> = self::cache_get_direct(&self::cache_new(), count)?;
     let mut sum = self::size_direct(&self::object_new_3(box_.clone()))?
         + self::size_direct(
             &{ self::object_new_3(::std::default::Default::default()) },
@@ -200,11 +199,11 @@ fn cache_get_direct(
         }
     });
 }
-fn cache_new() -> js::Completion<js::Instance<Cache>> {
+fn cache_new() -> js::Instance<Cache> {
     let this = js::Instance::new(Cache {
         box_: ::std::default::Default::default(),
     });
-    Ok(this)
+    this
 }
 /// Creates the module's functions.
 pub fn instantiate() {}

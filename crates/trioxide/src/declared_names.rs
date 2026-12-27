@@ -4,7 +4,7 @@
 //! its variables before them, which the passes keep: `amount: number` becomes `amount$trioxide_n`.
 //! `trioxide_translate::declared` reads these names. For results, there are directives.
 
-use std::{borrow::Cow, cell::RefCell};
+use std::cell::RefCell;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -78,6 +78,16 @@ impl Parents {
 }
 
 impl<'a> Visit<'a> for Parents {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let Some((name, class)) = class_of_variable(it)
+            && let Some(heritage) = &class.heritage
+            && let Expression::Identifier(parent) = heritage.expression.get_inner_expression()
+        {
+            self.0.push((name.to_owned(), parent.name.to_string()));
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
     fn visit_class(&mut self, it: &Class<'a>) {
         if let (Some(id), Some(heritage)) = (&it.id, &it.heritage)
             && let Expression::Identifier(parent) = heritage.expression.get_inner_expression()
@@ -88,7 +98,53 @@ impl<'a> Visit<'a> for Parents {
     }
 }
 
+/// The class without a name of its own that a variable gets, and so its name. Bundlers write
+/// classes like this.
+fn class_of_variable<'b, 'a>(it: &'b VariableDeclarator<'a>) -> Option<(&'b str, &'b Class<'a>)> {
+    match (&it.id, &it.init) {
+        (BindingPattern::BindingIdentifier(id), Some(Expression::ClassExpression(class)))
+            if class.id.is_none() =>
+        {
+            Some((id.name.as_str(), class))
+        }
+        _ => None,
+    }
+}
+
 impl Classes {
+    /// The same for the classes of the files that bundles among `modules` were made of. `names`
+    /// are what the bundles call the [classes with a `#name`](classes_with_private_names), and
+    /// `sources` the texts of the files.
+    ///
+    /// A `#name` can't be read from a proxy of an instance, so what is declared to be one isn't a
+    /// proxy in a program that works.
+    pub(crate) fn of_originals<'s>(
+        mut names: FxHashMap<ClassId, String>,
+        sources: impl Iterator<Item = (&'s str, SourceType)>,
+        modules: &[Module],
+    ) -> Self {
+        let mut doubts = Doubts::default();
+        for (source, source_type) in sources {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, source, source_type).parse();
+            doubts.visit_program(&parsed.program);
+        }
+        let mut finder = ClassFinder::default();
+        let mut parents = Parents::default();
+        for module in modules {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
+            finder.visit_program(&parsed.program);
+            parents.visit_program(&parsed.program);
+        }
+        names.retain(|_, name| finder.counts.get(name) == Some(&1));
+        Self {
+            names,
+            doubts,
+            made_by_language: parents.made_by_language(),
+        }
+    }
+
     pub(crate) fn of(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Self {
         let mut finder = ClassFinder::default();
         let mut doubts = Doubts::default();
@@ -165,15 +221,24 @@ fn can_be_instance(ty: &Type) -> bool {
 
 impl<'a> Visit<'a> for ClassFinder {
     fn visit_class(&mut self, it: &Class<'a>) {
-        if let (Some(id), Some(module)) = (&it.id, self.module) {
+        if let Some(id) = &it.id {
             let name = id.name.to_string();
             *self.counts.entry(name.clone()).or_default() += 1;
-            if it.body.body.iter().any(is_private) {
+            if let Some(module) = self.module
+                && it.body.body.iter().any(is_private)
+            {
                 let node = it.node_id.get();
                 self.found.insert(ClassId { module, node }, name);
             }
         }
         walk::walk_class(self, it);
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let Some((name, _)) = class_of_variable(it) {
+            *self.counts.entry(name.to_owned()).or_default() += 1;
+        }
+        walk::walk_variable_declarator(self, it);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
@@ -191,6 +256,26 @@ impl<'a> Visit<'a> for ClassFinder {
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.has_proxies |= it.name == "Proxy";
     }
+}
+
+/// Where a program names its classes that have a `#name`.
+pub(crate) fn classes_with_private_names(program: &Program<'_>) -> Vec<Span> {
+    #[derive(Default)]
+    struct Found(Vec<Span>);
+
+    impl<'a> Visit<'a> for Found {
+        fn visit_class(&mut self, it: &Class<'a>) {
+            let mut keys = it.body.body.iter().filter_map(ClassElement::property_key);
+            if keys.any(PropertyKey::is_private_identifier) {
+                self.0.extend(it.id.as_ref().map(|id| id.span));
+            }
+            walk::walk_class(self, it);
+        }
+    }
+
+    let mut found = Found::default();
+    found.visit_program(program);
+    found.0
 }
 
 /// Whether no other class or object can have such a member.
@@ -225,7 +310,8 @@ pub(crate) fn describe_variables(
     describe(
         source,
         source_type,
-        Some(classes),
+        classes,
+        false,
         &mut |at| match at {
             At::Name(span) => oracle.borrow_mut().symbol_type_at(module, span),
             At::Value(span) => oracle.borrow_mut().type_at(module, span),
@@ -234,9 +320,10 @@ pub(crate) fn describe_variables(
     )
 }
 
-/// The same for a module that a bundler made.
+/// The same for a module that a bundler made. `classes` are those of the originals.
 pub(crate) fn describe_bundled(
     originals: &mut Originals,
+    classes: &Classes,
     module: ModuleId,
     source: &str,
     source_type: SourceType,
@@ -248,9 +335,16 @@ pub(crate) fn describe_bundled(
     describe(
         source,
         source_type,
-        None,
+        classes,
+        true,
         &mut |at| match at {
-            At::Name(span) => originals.borrow_mut().symbol_type_at(module, span),
+            At::Name(span) => {
+                let mut originals = originals.borrow_mut();
+                originals.symbol_type_at(module, span).or_else(|| {
+                    let ty = originals.holder_type_at(module, span);
+                    ty.filter(|ty| classes.only(ty).is_some())
+                })
+            }
             At::Value(_) => None,
         },
         &|target| originals.borrow_mut().written_at(module, target),
@@ -269,7 +363,8 @@ enum At {
 fn describe(
     source: &str,
     source_type: SourceType,
-    classes: Option<&Classes>,
+    classes: &Classes,
+    is_bundle: bool,
     type_at: &mut dyn FnMut(At) -> Option<Type>,
     written_at: &dyn Fn(&Target) -> Option<Written>,
 ) -> Option<String> {
@@ -288,15 +383,7 @@ fn describe(
         .flat_map(|it| scoping.symbol_redeclarations(it))
         .map(|it| it.span)
         .collect();
-    let of_program = classes.map_or_else(
-        || {
-            let mut parents = Parents::default();
-            parents.visit_program(&parsed.program);
-            Cow::Owned(parents.made_by_language())
-        },
-        |classes| Cow::Borrowed(&classes.made_by_language),
-    );
-    let made_by_language = |name: &String| of_program.contains(name);
+    let made_by_language = |name: &String| classes.made_by_language.contains(name);
     let constructors = finder.constructors.iter();
     let constructors = constructors.filter(|(class, _)| made_by_language(class));
     let constructors: Vec<Span> = constructors.map(|(_, span)| *span).collect();
@@ -317,9 +404,7 @@ fn describe(
                 .any(|it| it.contains_inclusive(scoping.symbol_span(symbol)));
         if is_known && let Some(ty) = type_at(At::Name(scoping.symbol_span(symbol))) {
             let guesses = finder.guesses.get(&symbol);
-            if let Some(classes) = classes
-                && let Some(class) = classes.only(&ty)
-            {
+            if let Some(class) = classes.only(&ty) {
                 if guesses.is_none_or(|it| it.are_only(class, classes, type_at)) {
                     names.insert(symbol, instance_name(name, class));
                 }
@@ -345,28 +430,26 @@ fn describe(
             places.push((start, scoping.symbol_name(symbol).to_owned(), typed.clone()));
         }
     }
-    if let Some(classes) = classes {
-        for field in &finder.fields {
-            if made_by_language(&field.class) {
-                continue;
+    for field in &finder.fields {
+        if made_by_language(&field.class) {
+            continue;
+        }
+        let Some(ty) = field.declared.and_then(|it| type_at(At::Name(it))) else {
+            continue;
+        };
+        let name = &field.name;
+        let typed = match classes.only(&ty) {
+            Some(class) if field.guesses.are_only(class, classes, type_at) => {
+                Some(instance_name(name, class))
             }
-            let Some(ty) = field.declared.and_then(|it| type_at(At::Name(it))) else {
-                continue;
-            };
-            let name = &field.name;
-            let typed = match classes.only(&ty) {
-                Some(class) if field.guesses.are_only(class, classes, type_at) => {
-                    Some(instance_name(name, class))
-                }
-                Some(_) => None,
-                None => letter(&ty)
-                    .filter(|it| classes.doubts.allow(&format!("#{name}"), *it != 'b'))
-                    .map(|it| typed_name(name, it)),
-            };
-            if let Some(typed) = typed {
-                let typed = |start: &u32| (*start, format!("#{name}"), format!("#{typed}"));
-                places.extend(field.places.iter().map(typed));
-            }
+            Some(_) => None,
+            None => letter(&ty)
+                .filter(|it| classes.doubts.allow(&format!("#{name}"), *it != 'b'))
+                .map(|it| typed_name(name, it)),
+        };
+        if let Some(typed) = typed {
+            let typed = |start: &u32| (*start, format!("#{name}"), format!("#{typed}"));
+            places.extend(field.places.iter().map(typed));
         }
     }
     for result in &finder.results {
@@ -375,9 +458,7 @@ fn describe(
             Some(ty) if result.is_getter => ty,
             _ => continue,
         };
-        let directive = if let Some(classes) = classes
-            && let Some(class) = classes.only(&ty)
-        {
+        let directive = if let Some(class) = classes.only(&ty) {
             let is_known = result.guesses.are_only(class, classes, type_at);
             is_known.then(|| instance_result(class))
         } else {
@@ -387,31 +468,28 @@ fn describe(
         };
         places.extend(directive.map(|it| (result.start, String::new(), it)));
     }
-    if let Some(classes) = classes {
-        for (start, class, fields) in &finder.public_fields {
-            if made_by_language(class) {
-                continue;
+    for (start, class, fields) in &finder.public_fields {
+        if made_by_language(class) {
+            continue;
+        }
+        let typed = fields.iter().filter_map(|(name, declared)| {
+            let ty = type_at(At::Name(*declared))?;
+            if let Some(class) = classes.only(&ty) {
+                let is_known = !classes.doubts.are_guessed(name);
+                return is_known.then(|| instance_name(name, class));
             }
-            let typed = fields.iter().filter_map(|(name, declared)| {
-                let ty = type_at(At::Name(*declared))?;
-                if let Some(class) = classes.only(&ty) {
-                    let is_known = !classes.doubts.are_guessed(name);
-                    return is_known.then(|| instance_name(name, class));
-                }
-                let letter = letter(&ty)?;
-                let is_known = classes.doubts.allow(name, letter != 'b');
-                is_known.then(|| typed_name(name, letter))
-            });
-            let typed: Vec<String> = typed.collect();
-            if !typed.is_empty() {
-                places.push((*start, String::new(), typed_fields(&typed)));
-            }
+            let letter = letter(&ty)?;
+            let is_known = classes.doubts.allow(name, letter != 'b');
+            is_known.then(|| typed_name(name, letter))
+        });
+        let typed: Vec<String> = typed.collect();
+        if !typed.is_empty() {
+            places.push((*start, String::new(), typed_fields(&typed)));
         }
     }
     // In a bundle, the original file says which types can be trusted.
-    let is_trusted = |it: &Expression<'_>, has_path: bool| {
-        classes.is_none() || finder.is_trusted(it, has_path, source)
-    };
+    let is_trusted =
+        |it: &Expression<'_>, has_path: bool| is_bundle || finder.is_trusted(it, has_path, source);
     for target in calculated_names::find(&parsed.program, &is_trusted) {
         if let Some(call) = written_at(&target).as_ref().and_then(written_key) {
             places.push((target.key.start, String::new(), call));
@@ -458,6 +536,32 @@ pub(crate) fn trusted_names(program: &Program<'_>) -> Vec<Span> {
         })
         .map(|it| scoping.symbol_span(it));
     variables.chain(results.map(|it| it.name)).collect()
+}
+
+/// The same of variables and fields that can be trusted to hold instances of the class that they are
+/// declared to hold, or fields of what else they are declared to.
+pub(crate) fn trusted_holders(program: &Program<'_>) -> Vec<Span> {
+    let semantic = SemanticBuilder::new().build(program).semantic;
+    let scoping = semantic.scoping();
+    let finder = Finder::of(program, scoping);
+    let variables = scoping
+        .symbol_ids()
+        .filter(|it| {
+            let flags = scoping.symbol_flags(*it);
+            flags.intersects(SymbolFlags::Variable)
+                && !finder.doubted.contains(it)
+                && !finder.properties.contains_key(it)
+                && !finder.guesses.contains_key(it)
+        })
+        .map(|it| scoping.symbol_span(it));
+    let private = finder.fields.iter().filter(|it| it.guesses.are_none());
+    let private = private.filter_map(|it| it.declared);
+    let public = finder
+        .public_fields
+        .iter()
+        .flat_map(|(_, _, fields)| fields);
+    let public = public.map(|(_, declared)| *declared);
+    variables.chain(private).chain(public).collect()
 }
 
 /// The assignments of a program to properties whose names it calculates, of objects whose declared

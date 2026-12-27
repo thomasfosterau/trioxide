@@ -1150,7 +1150,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Finding the types of structs goes through the program until nothing changes, and again from the
   start for each struct that turns out not to be possible. `structs/units.rs` notes which types each
   statement and method depends on, and leaves out those for which nothing changed. It only ends
-  after going through everything once more.
+  after going through everything once more. Functions given to methods such as `map` count as called
+  directly at first. Those that something else than a list gets need objects, which the rest of the
+  analysis has to know, so it stops there, and goes on with what it knew before (`structs::Earlier`).
 - `if (!count.ok) return count;` passes a `Result<number>` on as a `Result<Item>`. That would make
   both one struct, with a `value` that is a number or an item. `trioxide_translate::narrowed`
   returns `{ ok: false, error: count.error }` instead, as Rust code has to. It finds the tests that
@@ -1621,7 +1623,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   there and has the same name, or one like `name$1`. JavaScript files need types in comments
   (`@param {string}`); those in which TypeScript finds a value of another type than declared, or a
   `null`, aren't trusted, as nothing says that their authors use strict types. Files that a
-  framework compiles (`.svelte.ts`) aren't used.
+  framework compiles (`.svelte.ts`) aren't used. Variables, fields and results declared as a class with
+  a `#name` hold its instances (or `null` or `undefined`), as in TypeScript programs, if the bundles
+  have the class once, whatever they call it.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a
