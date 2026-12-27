@@ -37,7 +37,7 @@ fn function_code(call: &Function) -> js::Completion<js::Value> {
 }
 fn scoped_direct(all: &js::Value) -> js::Completion<js::Instance<Function>> {
     let _depth = js::Depth::enter()?;
-    let scope = js::Binding::scope(4, 9);
+    let scope = js::Binding::scope(0, 9);
     scope.slot(0).initialize(js::get_v_at(all, js::site!("a"))?);
     scope.slot(1).initialize(js::get_v_at(all, js::site!("b"))?);
     scope.slot(2).initialize(js::get_v_at(all, js::site!("c"))?);

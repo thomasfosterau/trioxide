@@ -81,6 +81,7 @@ mod table;
 mod tag;
 mod task;
 mod text;
+mod text_writer;
 mod thin;
 mod thread;
 mod trace;
@@ -118,7 +119,7 @@ pub use self::{
             object_keys, object_names, object_own_names, object_own_symbols, object_pairs,
             object_prototype, object_prototype_of, object_tag, object_to_string, object_values,
         },
-        events::{self, abort_signal, is_abort_signal, new_abort_signal},
+        events::{self, abort_reason, abort_signal, is_abort_signal, new_abort_signal},
         global::{decode_uri_component, encode_uri_component, parse_float, parse_int},
         iterator::PairIterators,
         json::constants,
@@ -129,8 +130,8 @@ pub use self::{
         own_date::OwnDate,
         regexp::{
             Matcher, RegExp, Replaced, is_at_edge, position_of, regexp_create, regexp_exec_in,
-            regexp_literal, regexp_match_all_in, regexp_match_in, regexp_split_in, regexp_test_in,
-            unit_table,
+            regexp_is_match_in, regexp_literal, regexp_match_all_in, regexp_match_in,
+            regexp_split_in, regexp_test_in, unit_table,
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
@@ -144,6 +145,7 @@ pub use self::{
             put_typed_element,
         },
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
+        web::forgiving_base64,
         wire::{WireHooks, WireReader, WireSource, WireWriter},
     },
     called::CalledAs,
@@ -206,7 +208,7 @@ pub use self::{
     },
     instance::{
         Cyclic, Field, Instance, InstanceVariable, Link, Links, MixedLink, MixedVariable, Nested,
-        Nests, Nullable, ValueLink,
+        Nests, Nullable, ValueLink, ValuePlace,
     },
     items::Items,
     json::{
@@ -217,15 +219,15 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        Deferred, ErrorKind, WeakReference, async_iterator_prototype, coded_error, describe,
-        dom_exception, error_object, iterator_prototype, native_class, native_method,
-        prototype_for, set_error_code, shared_symbol,
+        Deferred, ErrorKind, WeakReference, WeakValues, async_iterator_prototype, coded_error,
+        create_proxy, describe, dom_exception, error_object, freeze, iterator_prototype,
+        native_class, native_method, prototype_for, set_error_code, shared_symbol,
     },
     list::{
-        Elements, JoinedText, List, ListIteration, ListKey, ListPart, ListView, Local,
-        OptionalBigInt, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed,
-        added, array_length, is_at_least, is_at_most, is_greater, is_less, is_newer,
-        is_newer_value, limit_below, limit_up_to, spread_into,
+        Elements, List, ListIteration, ListKey, ListPart, ListView, Local, OptionalBigInt,
+        OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed, added,
+        array_length, is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value,
+        limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
     loop_body::{Iterations, LoopBody, delegated, run_all, run_values},
@@ -261,13 +263,14 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    task::{Element, Group, Reports, Results, Task, Tasks},
+    task::{Element, Group, Promised, Reports, Results, Task, Tasks},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
-        concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,
-        known_string, owned_string_of, owned_to_string, owned_to_text, string_of, surround,
-        to_text, unit_of,
+        concatenation_is, concatenation_length, grow, grow_value, into_string, is_concatenation,
+        is_string, known_string, owned_string_of, owned_to_string, owned_to_text, string_of,
+        surround, to_text, unit_of,
     },
+    text_writer::{TextWriter, append_written},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
         start_worker,

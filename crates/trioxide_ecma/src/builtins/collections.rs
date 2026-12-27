@@ -585,7 +585,7 @@ impl Trace for WeakTable {
 }
 
 impl WeakTable {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         thread_local!(static NEXT: Cell<u64> = const { Cell::new(0) });
         let id = NEXT.get();
         NEXT.set(id + 1);
@@ -595,14 +595,14 @@ impl WeakTable {
         }
     }
 
-    fn get(&self, key: &Value) -> Option<Value> {
+    pub(crate) fn get(&self, key: &Value) -> Option<Value> {
         match key {
             Value::Object(object) => object.weak_entry(self.id),
             _ => self.symbols.get(key),
         }
     }
 
-    fn set(&self, key: &Value, value: Value) {
+    pub(crate) fn set(&self, key: &Value, value: Value) {
         match key {
             Value::Object(object) => object.set_weak_entry(self.id, value),
             _ => self.symbols.set(key.clone(), value),

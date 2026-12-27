@@ -82,6 +82,7 @@ const REQUESTS = [
   '/object/sql',
   '/object/fetch',
   '/object/error',
+  '/object/copies',
   '/object/callback',
   '/object/alarm',
   '/object/id',

@@ -95,6 +95,35 @@ fn words_direct(count: &js::Value) -> js::Completion<js::JsString> {
         )?,
     );
 }
+fn words_direct_into(
+    count: &js::Value,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let list = self::list_new([
+        js::OptionalString::from(js::text!("b")),
+        js::OptionalString::from(js::text!("a")),
+    ]);
+    list.push(js::OptionalString::from(js::string_of(count)?))?;
+    {
+        let index = 4.0;
+        let current = (&list).at(index).value();
+        if current.is_nullish() {
+            (&list).set_at(index, js::OptionalString::from(js::text!("last")));
+        }
+    }
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::text(&list.sort_as_text()?.join("-")?),
+                    js::Part::boolean(
+                        list.includes(&js::OptionalString::from(js::text!("a"))),
+                    ),
+                ],
+            );
+    });
+}
 fn sieve_direct(count: &js::Value) -> js::Completion<i64> {
     let _depth = js::Depth::enter()?;
     let flags = js::call_method(
@@ -124,22 +153,23 @@ fn cyclic_direct() -> js::Completion<f64> {
     let list = js::Value::Object(
         js::create_array_from_list([js::Value::number(1.0), js::Value::Null]),
     );
-    js::Push::of(&list, js::site!("push"))?
-        .call(
-            js::Value::Object(
-                js::function_create(
-                    js::FunctionKind::Method,
-                    &js::key!(""),
-                    0,
-                    js::captured([], [&list], []),
-                    |call| {
-                        let [list] = call.values();
-                        Ok(js::get_length(list)?)
-                    },
-                ),
+    js::push(
+        &list,
+        js::site!("push"),
+        js::Value::Object(
+            js::function_create(
+                js::FunctionKind::Method,
+                &js::key!(""),
+                0,
+                js::captured([], [&list], []),
+                |call| {
+                    let [list] = call.values();
+                    Ok(js::get_length(list)?)
+                },
             ),
-            "list.push",
-        )?;
+        ),
+        &"list.push",
+    )?;
     return Ok(js::known_number(&js::Method::element(&list, 2.0)?.call(&[], "list[2]")?));
 }
 fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {

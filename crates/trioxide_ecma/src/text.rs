@@ -10,8 +10,8 @@ use crate::{
     builtins::string::{Substitution, get_substitution, lower_case, upper_case},
     environment::{Binding, Slot},
     error,
-    instance::Field,
-    list::{JoinedText, ListKey, OptionalNumber, OptionalString},
+    instance::{Field, ValuePlace},
+    list::{ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string, trimmed},
     string::{Piece, StackText, StringBuilder, Units, latin1_unit},
 };
@@ -216,7 +216,7 @@ fn length_of(pieces: &[Piece<'_>]) -> Completion<usize> {
     reason = "what each part is is only known where it is made"
 )]
 #[inline(always)]
-fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
+pub(crate) fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
     // Unlike a loop, `array::from_fn` isn't always inlined.
     let mut pieces = [Piece::Units(Units::Latin1(&[])); N];
     for (piece, part) in pieces.iter_mut().zip(parts) {
@@ -253,18 +253,6 @@ fn concat_any(pieces: &[Piece<'_>]) -> Completion<JsString> {
         return Ok(JsString::clone(text));
     }
     Ok(JsString::of_pieces(pieces))
-}
-
-impl JoinedText<'_> {
-    /// Adds an element that is the string-concatenation of all parts.
-    #[expect(
-        clippy::inline_always,
-        reason = "what each part is is only known where it is made"
-    )]
-    #[inline(always)]
-    pub fn concat<const N: usize>(&mut self, parts: &[Part<'_>; N]) {
-        self.push_pieces(&pieces(parts));
-    }
 }
 
 /// `text += parts`, where a program's variable holds `text`.
@@ -424,6 +412,35 @@ fn grow_any(place: &impl TextPlace, pieces: &[Piece<'_>]) -> Completion<()> {
     if added > 0 {
         place.update(|text| text.append(pieces));
     }
+    Ok(())
+}
+
+/// `place += parts`, where the place can hold any value and evaluating the parts can't change what
+/// is there.
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
+pub fn grow_value<const N: usize>(
+    place: &impl ValuePlace,
+    parts: &[Part<'_>; N],
+) -> Completion<()> {
+    let pieces = pieces(parts);
+    if place.update_text(|text| text.append_short(&pieces)) == Some(true) {
+        return Ok(());
+    }
+    grow_any_value(place, &pieces)
+}
+
+#[inline(never)]
+fn grow_any_value(place: &impl ValuePlace, pieces: &[Piece<'_>]) -> Completion<()> {
+    if let Some(result) = place.update_text(|text| append_any(text, pieces)) {
+        return result;
+    }
+    let mut text = owned_to_text(place.held())?;
+    append_any(&mut text, pieces)?;
+    place.set_text(text);
     Ok(())
 }
 
@@ -1090,7 +1107,7 @@ impl Units<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Part, StackText, concat};
-    use crate::JsString;
+    use crate::{JsString, Value, function::lent};
 
     #[test]
     fn positions_are_those_of_the_language() {
@@ -1113,6 +1130,7 @@ mod tests {
         let long = JsString::from("0123456789".repeat(50).as_str());
         let wide = JsString::from("ab\u{416}cd");
         let mut kept = Vec::new();
+        let mut values = Vec::new();
         for start in [0.0, 100.0, 495.0] {
             let (mut one, mut other, mut short) =
                 (StackText::new(), StackText::new(), StackText::new());
@@ -1122,6 +1140,7 @@ mod tests {
             let made = short
                 .concat(&[Part::number(start), Part::ascii("-"), Part::text(&wide)])
                 .expect("it is short");
+            values.push(Value::clone(&lent(made)));
             let end = one.slice(made, Some(-2.0), None);
             kept.extend([made.clone(), end.clone(), end.concat(made)]);
             let narrow = other.slice(&wide, Some(0.0), Some(2.0));
@@ -1135,6 +1154,10 @@ mod tests {
         assert_eq!(lengths[14..], [5, 3, 2, 9, 2, 11, 1]);
         assert_eq!(kept[8].to_string(), "2345678901".repeat(30)[..298]);
         assert_eq!(kept[19].to_string(), "cd495-ab\u{416}cd");
+        for (value, start) in values.iter().zip(["0", "100", "495"]) {
+            let expected = Value::from(format!("{start}-ab\u{416}cd").as_str());
+            assert!(crate::is_strictly_equal(value, &expected));
+        }
     }
 
     #[test]

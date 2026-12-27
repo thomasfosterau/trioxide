@@ -33,6 +33,7 @@ mod structs;
 mod views;
 mod with_names;
 mod workers;
+mod writers;
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -52,6 +53,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 use trioxide_types::BuiltInClass;
 
 use array_views::Items;
+use writers::{TextPart, Writer};
 
 use crate::{
     CODE, Program, Target,
@@ -91,7 +93,9 @@ struct Ex {
     /// `ToInt32` of a Number or `undefined`, if that takes less than making the Number.
     word: Option<String>,
     /// The code for the `js::Part`s that a String is the concatenation of.
-    parts: Option<Vec<String>>,
+    parts: Option<Vec<TextPart>>,
+    /// See [`TextPart::written`].
+    written: Option<Box<str>>,
     /// The String that this is a part of, and the call that makes that part of it.
     cut: Option<Box<Cut>>,
     /// How to look at the value where it is stored.
@@ -241,6 +245,7 @@ impl Ex {
             integer: None,
             word: None,
             parts: None,
+            written: None,
             cut: None,
             stored: None,
             unit: None,
@@ -706,6 +711,9 @@ impl Ex {
             Type::Instance(ty) if ty.is_nullable => format!("{}.is_object()", self.operand()),
             Type::Instance(_) if self.is_pure => "true".to_owned(),
             Type::Instance(_) => format!("({{ let _ = {}; true }})", self.code),
+            _ if let Some(rest) = self.code.strip_prefix("js::regexp_test_in(") => {
+                format!("js::regexp_is_match_in({rest}")
+            }
             _ => match self.stored_path() {
                 Some(path) => format!("{path}.is_true()"),
                 None => format!("js::to_boolean({})", self.passing()),
@@ -936,8 +944,10 @@ struct Body {
     results: crate::structs::Results,
     /// Whether it returns a promise as a `js::Task`.
     gives_task: bool,
-    /// Whether it adds what it returns to `joined_text`, a `js::JoinedText`.
+    /// Whether it adds what it returns to `joined_text`, a `js::TextWriter`.
     is_joined: bool,
+    /// Whether that is the text of what [calls](writers) it, and all that it returns.
+    is_writer: bool,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
     receiver: Option<Type>,
     /// Whether it is a constructor that [makes](Lowerer::makes) the object.
@@ -973,6 +983,7 @@ impl Body {
         results: crate::structs::Results::Value,
         gives_task: false,
         is_joined: false,
+        is_writer: false,
         receiver: None,
         makes: None,
         has_made: false,
@@ -1000,6 +1011,8 @@ struct Chain {
 struct ProgramNames {
     /// The Rust functions of each module that direct calls call.
     direct: Vec<FxHashMap<NodeId, String>>,
+    /// Those of them that also have a copy that adds what they return to a text.
+    writers: Vec<FxHashMap<NodeId, Writer>>,
     /// Those that other modules call.
     shared: FxHashSet<FunctionPlace>,
     /// The functions that can await a call of themselves, or go through what their own code
@@ -1039,6 +1052,10 @@ struct Lowerer<'g, 'a> {
     empty: FxHashSet<SymbolId>,
     /// The array and object literals that may take over what they copy first.
     renewed: Vec<NodeId>,
+    /// See [`Writer::variables`], for the function that is lowered.
+    text_variables: Vec<SymbolId>,
+    /// Whether it lowers a function again, whose own functions are there already.
+    is_copying: bool,
     body: Body,
     jumps: Vec<Jump>,
     chains: Vec<Chain>,
@@ -1292,6 +1309,7 @@ pub fn program(
     });
     let mut names = ProgramNames {
         direct: Vec::new(),
+        writers: Vec::new(),
         shared: calls.map(|it| (it.module, it.function)).collect(),
         recursive: awaits::recursive(graph),
         looped: awaits::looped(graph),
@@ -1310,6 +1328,16 @@ pub fn program(
         let (direct, new) = function::direct_names(&module.analysis, &mut items);
         names.direct.push(direct);
         own_names.push((items, new));
+    }
+    for (place, found) in writers::find(graph).into_iter().enumerate() {
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort_unstable_by_key(|(id, _)| *id);
+        let named = found.into_iter().map(|(id, variables)| {
+            let name = format!("{}_into", names.direct[place][&id]);
+            let name = own_names[place].0.variable(&name);
+            (id, Writer { name, variables })
+        });
+        names.writers.push(named.collect());
     }
     if let Some(module) = graph.0.first() {
         for it in module.analysis.structs.all.iter() {
@@ -1341,6 +1369,8 @@ pub fn program(
             lenders: FxHashSet::default(),
             empty: FxHashSet::default(),
             renewed: Vec::new(),
+            text_variables: Vec::new(),
+            is_copying: false,
             body: Body {
                 is_async: module.is_async,
                 ..Body::PLAIN
@@ -1663,6 +1693,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 integer: None,
                 word: None,
                 parts: None,
+                written: None,
                 cut: None,
                 stored: None,
                 unit: None,

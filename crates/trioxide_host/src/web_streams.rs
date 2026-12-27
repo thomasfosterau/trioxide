@@ -12,7 +12,7 @@ mod iterate;
 pub(crate) mod pipe;
 pub(crate) mod readable;
 pub(crate) mod reader;
-mod tee;
+pub(crate) mod tee;
 pub(crate) mod transform;
 pub(crate) mod writable;
 

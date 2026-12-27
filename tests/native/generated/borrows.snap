@@ -111,6 +111,77 @@ fn weigh_direct(count: &js::Value) -> js::Completion<js::JsString> {
         )?,
     );
 }
+fn weigh_direct_into(
+    count: &js::Value,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    let bag = self::bag_new();
+    {
+        let mut index = 0_i64;
+        while js::is_less_than((index as f64), count)? {
+            {
+                self::bag_add_direct(
+                    &bag,
+                    &self::item_new_2(
+                        &js::concat(
+                            &[js::Part::ascii("item "), js::Part::number((index as f64))],
+                        )?,
+                        ((js::rounded_integer(index * 7_i64) as u64 % 5_i64 as u64)
+                            as i64),
+                    ),
+                )?;
+            }
+            index = js::rounded_integer(index + 1);
+        }
+    }
+    self::bag_double_direct(&bag)?;
+    let last = bag.items.peek().known_ref().peek(js::number_operand(count)? - 1.0);
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::number(self::bag_total_direct(&bag)?),
+                    js::Part::ascii(" "),
+                    js::Part::boolean(self::bag_is_sorted_direct(&bag)?),
+                    js::Part::ascii(" "),
+                    js::Part::optional(
+                        &('chain2: {
+                            js::OptionalString::from(
+                                ({
+                                    let base = last.clone();
+                                    if base.is_nullish() {
+                                        break 'chain2 js::OptionalString::UNDEFINED;
+                                    }
+                                    base.known()
+                                })
+                                    .name
+                                    .get()
+                                    .known_string(),
+                            )
+                        }),
+                    ),
+                    js::Part::ascii(" "),
+                    js::Part::optional(
+                        &('chain3: {
+                            js::OptionalString::from(
+                                ({
+                                    let base = self::bag_forget_direct(&bag);
+                                    if base.is_nullish() {
+                                        break 'chain3 js::OptionalString::UNDEFINED;
+                                    }
+                                    base.known()
+                                })
+                                    .name
+                                    .get()
+                                    .known_string(),
+                            )
+                        }),
+                    ),
+                ],
+            );
+    });
+}
 #[derive(Clone)]
 struct Item {
     name: js::Field<js::OptionalString>,

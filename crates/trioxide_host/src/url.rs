@@ -12,9 +12,14 @@ pub(crate) use functions::domain_to_ascii;
 pub use functions::exports;
 #[cfg(feature = "package_json")]
 pub(crate) use functions::file_url_of;
-#[cfg(any(feature = "module", feature = "package_json"))]
+#[cfg(feature = "workers")]
+pub(crate) use functions::params_class;
+#[cfg(any(feature = "module", feature = "package_json", feature = "workers"))]
 pub(crate) use functions::url_class;
 use ordinary::Places;
+#[cfg(feature = "fetch")]
+pub(crate) use params::{form_pairs, form_text};
+pub(crate) use site::invalid;
 use trioxide_ecma::{
     self as js, Attributes, Call, Completion, ErrorKind, JsString, Object, Throw, Value,
 };
@@ -54,7 +59,7 @@ fn missing(names: &[&str]) -> Throw {
 #[cfg(feature = "http2")]
 pub(crate) fn origin_of(input: &JsString) -> Completion<JsString> {
     let address = Address::parse(input, None);
-    let address = address.ok_or_else(|| site::invalid(Some(input), None))?;
+    let address = address.ok_or_else(|| invalid(Some(input), None))?;
     Ok(address.part(1))
 }
 
@@ -70,9 +75,42 @@ fn define_class(name: &str, constructor: &Object, prototype: &Object) {
     js::set_clone_steps(prototype, Value::Null);
 }
 
+/// A URL, or a type error with a message whose cause says that it isn't one.
+#[cfg(feature = "fetch")]
+pub(crate) fn address_of(
+    input: &JsString,
+    message: impl FnOnce() -> String,
+) -> Completion<Address> {
+    Address::parse(input, None).ok_or_else(|| {
+        let error = js::type_error(&message()).into_value();
+        if let Value::Object(error) = &error {
+            let cause = invalid(Some(input), None).into_value();
+            error.define_value("cause", cause, Attributes::HIDDEN);
+        }
+        Throw::new(error)
+    })
+}
+
+/// The parts of a URL, by number.
+#[cfg(feature = "fetch")]
+#[derive(Clone, Copy)]
+pub(crate) enum Part {
+    Href = 0,
+    Origin = 1,
+    Protocol = 2,
+    Username = 3,
+    Password = 4,
+    Host = 5,
+    Hostname = 6,
+    Port = 7,
+    Pathname = 8,
+    Search = 9,
+    Hash = 10,
+}
+
 /// A URL, whose parts are numbered in this order: href, origin, protocol,
 /// username, password, host, hostname, port, pathname, search, hash.
-enum Address {
+pub(crate) enum Address {
     /// One whose parts are parts of its text.
     Ordinary {
         href: JsString,
@@ -82,7 +120,7 @@ enum Address {
 }
 
 /// A URL that the `url` crate took apart.
-struct Other {
+pub(crate) struct Other {
     url: Url,
     /// The parts that something read since the last change.
     parts: [OnceCell<JsString>; PARTS],
@@ -117,7 +155,7 @@ impl Address {
     }
 
     /// `None` if this isn't a URL.
-    fn parse(input: &JsString, base: Option<&JsString>) -> Option<Self> {
+    pub(crate) fn parse(input: &JsString, base: Option<&JsString>) -> Option<Self> {
         let ordinary = match base {
             None => Self::ordinary(input.clone()),
             Some(base) => Self::ordinary_on(base, input),
@@ -131,6 +169,11 @@ impl Address {
             Some(base) => Url::parse(&base.to_string()).and_then(|base| base.join(&input)),
         };
         url.ok().map(Self::from)
+    }
+
+    #[cfg(feature = "fetch")]
+    pub(crate) fn get(&self, part: Part) -> JsString {
+        self.part(part as usize)
     }
 
     fn part(&self, part: usize) -> JsString {
@@ -152,7 +195,7 @@ impl Address {
     }
 
     /// Sets a part. A value it can't have is ignored.
-    fn set(&mut self, part: usize, value: &str) {
+    pub(crate) fn set(&mut self, part: usize, value: &str) {
         if let Self::Ordinary { href, .. } = self {
             let Ok(url) = Url::parse(&href.to_string()) else {
                 return;

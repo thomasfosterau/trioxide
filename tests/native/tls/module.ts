@@ -313,7 +313,8 @@ for (const [host, own] of [
   ['::1', certificate('IP Address:0:0:0:0:0:0:0:1')], ['[::1]', certificate('IP Address:0:0:0:0:0:0:0:1')],
   ['::2', certificate('IP Address:0:0:0:0:0:0:0:1, IP Address:2001:DB8:0:0:1:0:0:1, IP Address:2.2.2.2')],
   ['evil', certificate('DNS:"a\\u002c DNS:evil"')], ['b', certificate('DNS:"a\\u002c x", DNS:b')], ['b', certificate('DNS:"a')],
-  ['xn--a.b.com', certificate('DNS:xn--*.b.com')], ['a..com', certificate('DNS:a..com')], ['', certificate('DNS:a')],
+  ['xn--a.b.com', certificate('DNS:xn--*.b.com')], ['b', certificate('DNS:"b\\q"')], ['b', certificate('DNS:a,DNS:b')],
+  ['a..com', certificate('DNS:a..com')], ['', certificate('DNS:a')],
 ] as const) {
   try {
     const error = checkServerIdentity(host, own) as (Failure & { reason: string; host: string; cert: unknown }) | undefined;

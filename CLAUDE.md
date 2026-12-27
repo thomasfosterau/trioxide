@@ -38,14 +38,14 @@ Also useful:
   standard streams, in a terminal too, in `tests/native/stdio`. Those that start
   modules of their own as processes are in `tests/native/processes`. CommonJS files, JSON and packages are in
   `tests/native/commonjs`. The runtime's sources are embedded in the CLI, so rebuild
-  it after changing `trioxide_ecma` or `trioxide_host` (Node's modules, in JavaScript), and list
+  it after changing `trioxide_ecma` or `trioxide_host` (Node's modules), and list
   new files in `trioxide_native/src/build.rs`.
 - `trioxide native --environment web|workers|ecmascript` leaves out Node's globals and modules
   (`environment` in `trioxide.json` also takes changes by name). A new global that isn't the
   language's goes in `HOST_GLOBALS` in `trioxide_translate/src/environment.rs`.
 - `trioxide native src/index.ts --target workers -o out` writes a Cloudflare Worker as a `workers-rs`
   project (`trioxide_translate/src/target.rs`, `trioxide_host/src/workers.rs` and
-  `lib/internal/workers`). `pnpm --filter trioxide-workers-tests test` builds the one in
+  `workers/`). `pnpm --filter trioxide-workers-tests test` builds the one in
   `tests/workers` and compares its answers with the original's in workerd (about a minute). It installs
   `worker-build` the first time.
 - `trioxide svelte examples/sveltekit` compiles a small SvelteKit app to WASM through Rust, into
