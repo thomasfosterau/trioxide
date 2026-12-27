@@ -6,6 +6,10 @@
 use super::{Contents, Elements, List, callbacks::no_initial_value};
 use crate::{Completion, Value, array::create_array_from_literal, instance::Instance};
 
+/// How many elements a filtered list has room for at first, if as many are looked at. More only
+/// once there are more, as it may keep few.
+pub(super) const FEW: usize = 16;
+
 /// A list that nothing changes while this is used.
 pub struct Lent<'l, L: List>(&'l Contents<L::Element>);
 
@@ -108,11 +112,9 @@ impl<'l, L: List> Lent<'l, L> {
         &self,
         mut callback: impl FnMut(&L::Element, f64) -> Completion<M::Element>,
     ) -> Completion<Instance<M>> {
-        let mut mapped = Contents::default();
+        let mut mapped = Contents::with_capacity(self.0.dense.len());
         self.visit(|element, index| {
-            let index = f64::from(index);
-            let value = callback(element, index)?;
-            mapped.set(index, value);
+            mapped.put(index, callback(element, f64::from(index))?);
             Ok(())
         })?;
         mapped.lengthen(self.0.length());
@@ -142,7 +144,7 @@ impl<'l, L: List> Lent<'l, L> {
         &self,
         mut test: impl FnMut(&L::Element, f64) -> Completion<bool>,
     ) -> Completion<Instance<L>> {
-        let mut kept = Contents::default();
+        let mut kept = Contents::with_capacity(self.0.dense.len().min(FEW));
         self.visit(|element, index| {
             if test(element, f64::from(index))? {
                 kept.dense.push(element.clone());

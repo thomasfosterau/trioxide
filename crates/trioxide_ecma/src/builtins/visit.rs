@@ -17,6 +17,9 @@ use crate::{
 
 use super::{Slots, array};
 
+/// Room for as many elements is made at once for what a test leaves.
+const FEW: usize = 16;
+
 /// A function that needs no object as long as only methods of the language call it.
 #[derive(Debug)]
 pub struct Visitor<'f> {
@@ -274,9 +277,10 @@ impl<'v> Visited<'v> {
             return self.method(visitor, code.pointer(), source);
         };
         let visitor = &Visiting { visitor, code };
-        let mut left = Vec::new();
+        let length = array.length();
+        let mut left = Vec::with_capacity(length.min(FEW));
         let mut arguments = Arguments::new(array.value);
-        for index in 0..array.length() {
+        for index in 0..length {
             if let Some(value) = array.present(index)? {
                 arguments.set_element(value, index);
                 if to_boolean(&passing(visitor.call(&arguments.0)?)) {

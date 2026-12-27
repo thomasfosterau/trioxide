@@ -1851,7 +1851,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let list = self.temporary("list");
         let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
-        for element in &it.elements {
+        for (index, element) in it.elements.iter().enumerate() {
             let _ = match element {
                 ArrayExpressionElement::SpreadElement(spread)
                     if let Some(slice) = self.slice(&spread.argument) =>
@@ -1860,15 +1860,32 @@ impl<'a> Lowerer<'_, 'a> {
                     write!(code, "{list}.extend({slice}.iter().cloned(){map});")
                 }
                 ArrayExpressionElement::SpreadElement(spread) => {
-                    let values = self.generated(&spread.argument).unwrap_or_else(|| {
+                    let map = if has_hole {
+                        ".into_iter().map(Some)"
+                    } else {
+                        ""
+                    };
+                    if let Some(values) = self.generated(&spread.argument) {
+                        write!(code, "{list}.extend({values}{map});")
+                    } else {
                         let iterable = self.iterable(&spread.argument, false).by_ref();
                         let name = quote(&self.describe(&spread.argument));
-                        format!("js::iterable_to_list({iterable}, {name})?")
-                    });
-                    if has_hole {
-                        write!(code, "{list}.extend({values}.into_iter().map(Some));")
-                    } else {
-                        write!(code, "{list}.extend({values});")
+                        if has_hole {
+                            write!(
+                                code,
+                                "{list}.extend(js::iterable_to_list({iterable}, {name})?{map});"
+                            )
+                        } else {
+                            let more = (it.elements[index + 1..].iter())
+                                .filter(|it| {
+                                    !matches!(it, ArrayExpressionElement::SpreadElement(_))
+                                })
+                                .count();
+                            write!(
+                                code,
+                                "js::add_iterable(&mut {list}, {iterable}, {name}, {more})?;"
+                            )
+                        }
                     }
                 }
                 ArrayExpressionElement::Elision(_) => write!(code, "{list}.push(None);"),

@@ -4,7 +4,7 @@
 
 use std::ops::ControlFlow;
 
-use super::{Contents, Elements, List, ListElement, MOST_HOLES};
+use super::{Contents, Elements, List, ListElement, MOST_HOLES, lent::FEW};
 use crate::{
     Completion, Value, array::create_array_from_literal, builtins::array::merge_sort, error,
     instance::Instance,
@@ -155,11 +155,9 @@ impl<L: List> Instance<L> {
         mut callback: impl FnMut(L::Element, f64) -> Completion<M::Element>,
     ) -> Completion<Instance<M>> {
         let length = self.length();
-        let mut mapped = Contents::default();
+        let mut mapped = Contents::with_capacity(self.elements().count());
         self.visit(|element, index| {
-            let index = f64::from(index);
-            let value = callback(element, index)?;
-            mapped.set(index, value);
+            mapped.put(index, callback(element, f64::from(index))?);
             Ok(ControlFlow::<()>::Continue(()))
         })?;
         mapped.lengthen(length);
@@ -190,7 +188,7 @@ impl<L: List> Instance<L> {
         &self,
         mut test: impl FnMut(L::Element, f64) -> Completion<bool>,
     ) -> Completion<Self> {
-        let mut kept = Contents::default();
+        let mut kept = Contents::with_capacity(self.elements().count().min(FEW));
         self.visit(|element, index| {
             if test(element.clone(), f64::from(index))? {
                 kept.dense.push(element);
