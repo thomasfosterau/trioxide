@@ -65,6 +65,17 @@ pub(crate) fn object<const N: usize>(properties: [(&str, Value); N]) -> Object {
     object
 }
 
+/// The new object that a constructor is for, or `this` if that is an instance already.
+pub(crate) fn made_by(call: &js::Call<'_>, class: &Object) -> Completion {
+    let class: Value = class.into();
+    if call.new_target.is_none() && js::ordinary_has_instance(&class, call.this)? {
+        return Ok(call.this.clone());
+    }
+    let prototype = js::get_v_at(&class, js::site!("prototype"))?;
+    let prototype = prototype.as_object().cloned().unwrap_or_default();
+    Ok(Object::create(Some(js::prototype_for(call, &prototype)?)).into())
+}
+
 /// Throws if a class is called without `new`.
 pub(crate) fn needs_new(call: &js::Call<'_>, name: &str) -> Completion<()> {
     if call.new_target.is_some() {
