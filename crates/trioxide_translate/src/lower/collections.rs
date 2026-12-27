@@ -55,11 +55,14 @@ fn places(names: &[String]) -> String {
 impl<'a> Lowerer<'_, 'a> {
     /// Declares the struct for a kind of `Map` or `Set`.
     pub(super) fn collection_struct(&self, it: &Struct, public: &str, name: &str) -> String {
-        let types: Vec<_> = it
+        let mut types: Vec<_> = it
             .fields
             .iter()
             .map(|field| self.representation(stored_element(field.ty)))
             .collect();
+        if it.is_numbered {
+            "js::IndexKey".clone_into(&mut types[0]);
+        }
         let (key, value) = (&types[0], types.get(1).map_or("()", |it| it));
         let mut out = String::new();
         let (header, header_value) = if it.is_cyclic {
@@ -136,6 +139,10 @@ impl<'a> Lowerer<'_, 'a> {
         let fields = &self.structure(ty.of).0.fields;
         let types: Vec<_> = fields.iter().map(|it| stored_element(it.ty)).collect();
         if items == Items::Elements {
+            if let Some((code, element)) = self.texts(object) {
+                let items = vec![element];
+                return Some(Iteration { code, items });
+            }
             let list = self.expression(object);
             let iterate = self.iterate_list(object, &list);
             return Some(Iteration {
@@ -201,6 +208,9 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         }
         let of = numbered.map_or(&it.right, |(_, _, object, _)| object);
+        if numbered.is_none() && self.has_texts(of) {
+            return None;
+        }
         let (_, element) = analysis.list(of)?;
         let element = stored_element(element);
         if element.is_copied() || !analysis.unchanged.contains(&it.node_id.get()) {

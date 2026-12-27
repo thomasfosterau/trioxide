@@ -54,6 +54,8 @@ pub struct RegExp {
     /// The flags `g` and `y`.
     is_global: bool,
     is_sticky: bool,
+    /// Whether it has one of the flags `u` and `v`.
+    is_unicode: bool,
 }
 
 /// What can match a pattern at run time.
@@ -117,6 +119,41 @@ enum Found {
     /// With where each group starts and ends.
     Own(Range, Groups, Option<Names>),
     Grouped(Match),
+}
+
+/// A match that a function replaces.
+#[expect(missing_debug_implementations, reason = "programs only get its parts")]
+pub struct Replaced<'t> {
+    found: Found,
+    text: &'t JsString,
+}
+
+impl Replaced<'_> {
+    /// The whole match for 0, or what a group matched that every match has.
+    pub fn text(&self, index: usize) -> JsString {
+        self.found
+            .group(index)
+            .map_or_else(JsString::empty, |it| self.text.substring(it.start, it.end))
+    }
+
+    /// What a group matched, if anything.
+    pub fn part(&self, index: usize) -> OptionalString {
+        match self.found.group(index) {
+            Some(range) => self.text.substring(range.start, range.end).into(),
+            None => OptionalString::UNDEFINED,
+        }
+    }
+
+    /// Where the match starts.
+    #[expect(clippy::cast_precision_loss, reason = "texts are shorter than 2 ** 53")]
+    pub fn position(&self) -> f64 {
+        self.found.start() as f64
+    }
+
+    /// The text that is searched.
+    pub fn whole(&self) -> JsString {
+        self.text.clone()
+    }
 }
 
 impl Found {
@@ -277,6 +314,7 @@ impl RegExp {
             source,
             is_global: flags.contains('g'),
             is_sticky: flags.contains('y'),
+            is_unicode: flags.contains(['u', 'v']),
             flags: String::from_iter(shown).into(),
             matcher,
             engines,
@@ -309,10 +347,6 @@ impl RegExp {
         self.flags
             .as_ascii()
             .is_some_and(|flags| flags.contains(flag))
-    }
-
-    fn is_unicode(&self) -> bool {
-        self.has('u') || self.has('v')
     }
 
     /// The parts of a text between the matches of one that isn't sticky, and what groups match.
@@ -413,6 +447,38 @@ impl RegExp {
         substitute(matches, text, replacement, &template)
     }
 
+    /// The same with a function that replaces matches.
+    pub fn replace_with(
+        &self,
+        text: &JsString,
+        is_remembered: bool,
+        mut replacement: impl FnMut(&Replaced<'_>) -> Completion<JsString>,
+    ) -> Completion<JsString> {
+        // All are found before the first is replaced.
+        let matches = if self.is_global {
+            self.find_all(text)
+        } else {
+            self.find(text, 0).into_iter().collect()
+        };
+        if is_remembered && let Some(last) = matches.last() {
+            remember(text, last);
+        }
+        if matches.is_empty() {
+            return Ok(text.clone());
+        }
+        let mut out = StringBuilder::default();
+        let mut next = 0;
+        for found in matches {
+            check_length(out.len())?;
+            out.push_range(text, next, found.start());
+            next = found.end();
+            out.push(&replacement(&Replaced { found, text })?);
+        }
+        out.push_range(text, next, text.len());
+        check_length(out.len())?;
+        Ok(out.finish())
+    }
+
     /// The same with a replacement that is only text. `only` is the match if there can't be more.
     fn replace_plain(
         &self,
@@ -475,7 +541,7 @@ impl RegExp {
     fn find(&self, text: &JsString, mut start: usize) -> Option<Found> {
         let mut found = self.find_from(text, start)?;
         // A reference to a group that matched half a pair can end in the middle of a character.
-        while self.is_unicode()
+        while self.is_unicode
             && found.end() > 0
             && let Some((0x10000.., 2)) = text.code_point_at(found.end() - 1)
         {
@@ -494,7 +560,7 @@ impl RegExp {
     fn find_from(&self, text: &JsString, mut start: usize) -> Option<Found> {
         // In the middle of a character, it starts with that.
         if start > 0
-            && self.is_unicode()
+            && self.is_unicode
             && let Some((0x10000.., 2)) = text.code_point_at(start - 1)
         {
             start -= 1;
@@ -516,7 +582,8 @@ impl RegExp {
     }
 
     /// The matcher that the compiler wrote, if it can match `text`.
-    #[inline]
+    #[expect(clippy::inline_always, reason = "it is two comparisons")]
+    #[inline(always)]
     fn matcher<'t>(&self, text: &'t JsString) -> Option<(Matcher, &'t [u8])> {
         match (self.matcher, text.units()) {
             (Some(matcher), Units::Latin1(units)) => Some((matcher, units)),
@@ -618,7 +685,7 @@ impl RegExp {
             return;
         }
         let units = units_of(text);
-        if self.is_unicode() || text.as_ascii().is_some() {
+        if self.is_unicode || text.as_ascii().is_some() {
             each(regex.find_from_utf16(&units, start), take);
         } else {
             each(regex.find_from_ucs2(&units, start), take);
@@ -971,32 +1038,81 @@ pub fn regexp_test_in(
         && let Slots::RegExp(regexp, _) = object.slots()
         && object.has_only_first(&intrinsics().regexp_prototype)
     {
-        let made;
-        let text = if let Value::String(text) = argument {
-            text
-        } else {
-            made = to_string(argument)?;
-            &made
-        };
-        let regexp = regexp.borrow();
-        let start = last_index(object)?;
-        let keeps_index = regexp.is_global || regexp.is_sticky;
-        if !keeps_index {
-            return Ok(regexp.test(text, is_remembered).into());
-        }
-        // Where the match ends is enough here.
-        if !is_remembered
-            && start <= text.len()
-            && let Some((matcher, units)) = regexp.matcher(text)
-        {
-            let found = (matcher.find)(units, start, regexp.is_sticky, &mut []);
-            set_last_index(object, found.map_or(0, |(_, end)| end))?;
-            return Ok(found.is_some().into());
-        }
-        let found = find(object, &regexp, text, is_remembered)?;
-        return Ok(found.is_some().into());
+        return Ok(test_plain(object, regexp, argument, is_remembered)?.into());
     }
     Method::member(object, site)?.call(std::slice::from_ref(argument), source)
+}
+
+/// `ToBoolean` of [`regexp_test_in`].
+#[inline]
+pub fn regexp_is_match_in(
+    object: &Value,
+    argument: &Value,
+    site: &'static Site,
+    source: &str,
+    is_remembered: bool,
+) -> Completion<bool> {
+    if let Value::Object(object) = object
+        && let Slots::RegExp(regexp, _) = object.slots()
+        && object.has_only_first(&intrinsics().regexp_prototype)
+    {
+        return test_plain(object, regexp, argument, is_remembered);
+    }
+    let result = regexp_test_in(object, argument, site, source, is_remembered)?;
+    Ok(to_boolean(&result))
+}
+
+/// The same for an expression that has only its own `lastIndex`.
+fn test_plain(
+    object: &Object,
+    regexp: &RefCell<Rc<RegExp>>,
+    argument: &Value,
+    is_remembered: bool,
+) -> Completion<bool> {
+    if !is_remembered
+        && let Value::String(text) = argument
+        && let Some(found) = test_onwards(object, &regexp.borrow(), text)
+    {
+        return Ok(found);
+    }
+    let made;
+    let text = if let Value::String(text) = argument {
+        text
+    } else {
+        made = to_string(argument)?;
+        &made
+    };
+    let regexp = regexp.borrow();
+    if !(regexp.is_global || regexp.is_sticky) {
+        last_index(object)?;
+        return Ok(regexp.test(text, is_remembered));
+    }
+    Ok(find(object, &regexp, text, is_remembered)?.is_some())
+}
+
+/// `test` with a matcher that the compiler wrote, which starts at `lastIndex` and sets it. `None` if
+/// that isn't as simple.
+#[inline]
+fn test_onwards(object: &Object, regexp: &RegExp, text: &JsString) -> Option<bool> {
+    let (matcher, units) = regexp.matcher(text)?;
+    if !(regexp.is_global || regexp.is_sticky) {
+        return None;
+    }
+    object.replace_first_number(|start| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "compared with what it was"
+        )]
+        let whole = start as u32;
+        if f64::from(whole).to_bits() != start.to_bits() || whole as usize > units.len() {
+            return None;
+        }
+        let found = (matcher.find)(units, whole as usize, regexp.is_sticky, &mut []);
+        #[expect(clippy::cast_precision_loss, reason = "lengths are under 2^53")]
+        let end = found.map_or(0.0, |(_, end)| end as f64);
+        Some((end, found.is_some()))
+    })
 }
 
 /// `text.replace(/pattern/, replacement)`, whose last argument is as above.
@@ -1010,6 +1126,29 @@ macro_rules! regexp_replace {
         // The function that replaces may run this again.
         match PATTERN.with(::std::clone::Clone::clone) {
             Ok(pattern) => pattern.replace($text, $replacement, $is_remembered),
+            Err(error) => Err(error),
+        }
+    }};
+}
+
+/// `text.replace(/pattern/, replacement)` with a function that needs no object. It gets a
+/// [`Replaced`].
+#[macro_export]
+macro_rules! regexp_replace_with {
+    ($source:literal, $flags:literal, $matcher:expr, $text:expr, $is_remembered:literal, |$found:ident| $replacement:expr) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags, $matcher)
+        );
+        // The function that replaces may run this again.
+        match PATTERN.with(::std::clone::Clone::clone) {
+            Ok(pattern) => pattern.replace_with(
+                $text,
+                $is_remembered,
+                |$found: &$crate::Replaced<'_>| -> $crate::Completion<$crate::JsString> {
+                    $replacement
+                },
+            ),
             Err(error) => Err(error),
         }
     }};
@@ -1799,7 +1938,7 @@ fn parts(regexp: &RegExp, text: &JsString, is_remembered: bool) -> Vec<OptionalS
     {
         let end = found.end();
         if end == start {
-            index = advance(text, found.start(), regexp.is_unicode());
+            index = advance(text, found.start(), regexp.is_unicode);
             last = Some(found);
             continue;
         }
@@ -1833,7 +1972,7 @@ fn next_match(object: &Object, text: &JsString, index: usize) -> Option<usize> {
     });
     Some(match found {
         Some(found) => found.start(),
-        None if regexp.is_unicode() => index,
+        None if regexp.is_unicode => index,
         None => text.len(),
     })
 }

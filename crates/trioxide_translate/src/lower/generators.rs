@@ -91,6 +91,7 @@ impl Generators {
                 }
             }
             all.find_uses(graph, place, &mut uses);
+            all.suspending.extend(shown(module, place));
         }
         // `yield*` is a part of the generator around it.
         let mut delegates = Vec::new();
@@ -227,6 +228,28 @@ impl Generators {
             uses.push(found);
         }
     }
+}
+
+/// The methods of classes whose instances untyped code gets, which calls them through objects.
+fn shown(module: &Module<'_>, place: usize) -> Vec<FunctionPlace> {
+    let opened = module.analysis.structs.all.iter();
+    let classes = opened.filter(|it| it.is_opened).flat_map(|it| &it.classes);
+    let nodes = classes.filter(|it| it.module == place);
+    let nodes = nodes.filter_map(|it| module.nodes.kind(it.node?).as_class());
+    let methods = nodes
+        .flat_map(|it| &it.body.body)
+        .filter_map(|it| match it {
+            oxc_ast::ast::ClassElement::MethodDefinition(it) if !it.r#static => {
+                Some(it.value.node_id.get())
+            }
+            _ => None,
+        });
+    let direct = &module.analysis.direct;
+    let generators = methods.filter(|it| {
+        let it = direct.get(it);
+        it.is_some_and(|it| it.is_generator() && !it.is_async_generator())
+    });
+    generators.map(|it| (place, it)).collect()
 }
 
 /// A generator, and those that it goes through with `yield*`, unless it does so with other values.

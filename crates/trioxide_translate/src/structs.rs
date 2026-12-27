@@ -29,6 +29,7 @@ mod boxing;
 mod called_fields;
 mod claims;
 mod class_values;
+mod deriving;
 mod dictionaries;
 mod dictionary_writes;
 mod emitters;
@@ -42,6 +43,9 @@ mod kept;
 mod named_writes;
 mod narrowing;
 mod opened;
+mod promised;
+pub mod replacing;
+mod settlers;
 mod small;
 mod split;
 mod units;
@@ -80,8 +84,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_types::Written;
 
 pub use self::{
-    awaiting::{Maker, MappedAll, all_of, awaited_all, awaited_call, held},
+    awaiting::{Maker, MappedAll, all_of, awaited_all, awaited_call, given_to_all, held},
     claims::{Claim, Uses},
+    deriving::{Derived, Derives, Deriving, Handler, returns_promise},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, from_entries, is_bare_object, match_call,
         name_variable, object_assign, object_items, own_test, plain_name, split_call,
@@ -94,6 +99,8 @@ pub use self::{
         implied_call, implied_call_at, symbol_function, symbol_in_errors, symbol_key, symbol_name,
     },
     narrowing::Narrowing,
+    promised::MadePromise,
+    settlers::Settler,
     split::{Splits, property_name},
 };
 use self::{
@@ -118,6 +125,7 @@ use crate::{
         untyped_name,
     },
     globals::Pattern,
+    guesses::is_guess,
     integers::Range,
     intrinsics::{Changes, native_error},
     module::Variable,
@@ -213,6 +221,11 @@ pub struct Struct {
     /// The names that a literal gives a dictionary, in their order, if they are chosen among the
     /// texts of the program. Others can have been added or deleted.
     pub first_names: Vec<String>,
+    /// Whether some names of the properties of a dictionary are Numbers.
+    pub is_numbered: bool,
+    /// The names that the literals give a dictionary, in their order, if they could have made
+    /// objects that always have the same.
+    pub turned: Vec<String>,
 }
 
 /// The number of [`Struct::primitives`] among the kinds, and where that is in the graph.
@@ -251,6 +264,8 @@ impl Struct {
             late: None,
             reassigned: Vec::new(),
             first_names: Vec::new(),
+            is_numbered: false,
+            turned: Vec::new(),
         }
     }
 
@@ -509,6 +524,8 @@ pub enum Form {
     Set,
     /// What function expressions make. The fields are for what it returns and is passed.
     Function,
+    /// What calls of async functions make. The field is for what that returns.
+    Promise,
 }
 
 /// The methods of `Map`s and `Set`s, except for those that make iterators.
@@ -567,7 +584,12 @@ impl Items {
             Form::List => Some(Self::Elements),
             Form::Map => Some(Self::Entries),
             Form::Set => Some(Self::Keys),
-            Form::Class | Form::Object | Form::Tuple | Form::Record | Form::Function => None,
+            Form::Class
+            | Form::Object
+            | Form::Tuple
+            | Form::Record
+            | Form::Function
+            | Form::Promise => None,
         }
     }
 
@@ -767,6 +789,8 @@ pub enum ListMethod {
     Sort,
     /// Not a method, but `new Promise(…)`, which calls its function right away too.
     Settle,
+    /// Not of lists, but the method of Strings.
+    Replace,
 }
 
 /// What a method does with what its callback returns.
@@ -847,6 +871,8 @@ impl ListMethod {
             Self::Some | Self::Every | Self::Filter => (2, Results::Condition),
             _ if self.visits_holes() => (2, Results::Condition),
             Self::Map | Self::FlatMap => (2, Results::Value),
+            // It depends on the pattern.
+            Self::Replace => (0, Results::Value),
             _ if self.is_reduction() => (3, Results::Value),
             _ if self.is_sort() => (2, Results::Number),
             _ => return None,
@@ -904,7 +930,9 @@ pub struct Callback<'e, 'a> {
 
 impl<'e, 'a> Callback<'e, 'a> {
     pub fn of(call: &'e CallExpression<'a>) -> Option<Self> {
-        Self::any(call).filter(Self::is_written)
+        Self::any(call)
+            .filter(Self::is_written)
+            .or_else(|| Some(replacing::replacement(call)?.0))
     }
 
     /// The same for a function that isn't written there, which any expression can give.
@@ -993,6 +1021,8 @@ pub enum Assigned<'a> {
     Known(Type),
     /// What a function of the module returns.
     Result(NodeId),
+    /// What is in another field.
+    Field(StructId, usize),
     Undefined,
 }
 
@@ -1143,6 +1173,12 @@ pub struct Structs {
     pub plain: FxHashSet<NodeId>,
     /// The calls of kinds of functions whose calls all [give promises](Struct::settles).
     pub settling: FxHashMap<NodeId, StructId>,
+    /// The calls that make a promise without an object, with its kind.
+    pub promises: FxHashMap<NodeId, StructId>,
+    /// What each `new Promise(…)` makes that needs no objects.
+    pub settlers: FxHashMap<NodeId, Settler>,
+    /// The calls of `then` and so on whose promises need no objects.
+    pub derived: FxHashMap<NodeId, Derived>,
     /// Those whose promise is what a function of such a kind returns.
     pub forwarded: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
@@ -1235,10 +1271,6 @@ pub struct ModuleContext<'c, 'a> {
     pub lists: &'c FxHashSet<Span>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
-    /// Whether it is one of those that declares variables to be of a class. Then code that assigns
-    /// properties of objects that nothing is known of, in any module, is taken to give the fields
-    /// of its classes only what fits. The field itself finds what doesn't, and throws.
-    pub vouches: bool,
     pub scoping: &'c Scoping,
     /// The variables of other modules that its imports stand for, except those whose values may
     /// be used in ways that this doesn't see.
@@ -1266,6 +1298,9 @@ pub struct ModuleContext<'c, 'a> {
     pub is_shared: Box<dyn Fn(SymbolId) -> bool + 'c>,
     /// Whether they share the `this` of a function or field definition.
     pub shares_this: Box<dyn Fn(NodeId) -> bool + 'c>,
+    /// Whether a function can wait for something, or a variable is of one.
+    pub waits: Box<dyn Fn(NodeId) -> bool + 'c>,
+    pub is_waiting: Box<dyn Fn(SymbolId) -> bool + 'c>,
     /// Whether a function captures nothing besides the `this` of a field definition or of the
     /// constructor of a class that extends nothing.
     pub takes_only_this: Box<dyn Fn(NodeId) -> bool + 'c>,
@@ -2660,6 +2695,9 @@ impl<'a> State<'a> {
             literals.module = module;
             literals.add_functions(context.modules[module].direct);
             literals.set_passing(context.modules[module].direct);
+            if !context.changes.promises {
+                literals.add_promises(context.modules[module].direct);
+            }
         }
         if !used_this && literals.uses_this.contains(&true) {
             for module in &context.modules {
@@ -2681,7 +2719,9 @@ fn find_in<'a>(
     let elsewhere = opened::Writes::outside(context, modules);
     // Untyped code calls methods of what is opened, which may call functions that nothing else does.
     let mut fills_functions = false;
-    while state.known.kinds.contains(&false) {
+    // Functions that replace matches of a pattern need no structs.
+    while state.known.kinds.contains(&false) || inlined(&context.modules, modules).next().is_some()
+    {
         let before = state.known.clone();
         let State {
             count,
@@ -2704,6 +2744,13 @@ fn find_in<'a>(
         walker.add_writes(&elsewhere);
         walker.boxable = walker.find_boxable();
         walker.solve();
+        let plain = walker.found_plain();
+        if plain != walker.literals.plain {
+            // Values that were taken to be promises until then have made other types unknown.
+            literals.plain = plain;
+            *known = before;
+            continue;
+        }
         let unserved = std::mem::take(&mut walker.unserved);
         let refused = std::mem::take(&mut walker.refused);
         let changes = walker.changes(&before.opened);
@@ -2858,10 +2905,26 @@ struct Literals<'a> {
     plain: Vec<bool>,
     /// The calls whose value is all that a function without an object returns, with that function.
     forwards: FxHashMap<FunctionPlace, NodeId>,
+    /// The literals that stand for the promises that functions return.
+    promises: FxHashMap<FunctionPlace, usize>,
+    /// The same by the literal of a function that is a value.
+    promise_of: FxHashMap<usize, usize>,
+    /// The same by the calls of functions of `Promise`.
+    made_promises: FxHashMap<FunctionPlace, usize>,
+    /// What stands for what each `new Promise(…)` makes.
+    settlers: FxHashMap<FunctionPlace, Settler<usize>>,
+    /// The literals that stand for the promises that calls of `then` and so on return.
+    derived: FxHashMap<FunctionPlace, usize>,
     /// How the program can get methods to other objects, if it has functions that use `this`.
     borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
     turns: Vec<Option<Turn>>,
+    /// How many functions have a copy of their code for a [guess](crate::guesses), and whether
+    /// this goes through one.
+    guesses: usize,
+    in_guess: bool,
+    /// The object literals of those functions by where they are, which are the same in both copies.
+    copied: FxHashMap<(usize, Span), Vec<usize>>,
     /// The literals that are taken for something else, with the form and names that each had.
     turned: Vec<(usize, Form, Option<Vec<usize>>)>,
     /// Those that were of one kind with others that are no dictionaries by the program's types.
@@ -3105,6 +3168,8 @@ impl<'a> Visit<'a> for Literals<'a> {
             && !self.are_collections_changed
         {
             self.add(it.node_id.get(), form);
+        } else {
+            self.add_settler(it);
         }
         walk::walk_new_expression(self, it);
     }
@@ -3132,6 +3197,8 @@ impl<'a> Visit<'a> for Literals<'a> {
         } else if let Some((_, declared)) = json_parse(it) {
             self.add_parsed(it.node_id.get(), declared);
         }
+        self.add_made_promise(it);
+        self.add_derived(it);
         walk::walk_call_expression(self, it);
     }
 
@@ -3161,8 +3228,22 @@ impl<'a> Visit<'a> for Literals<'a> {
             if let Some(turn) = self.turns.last_mut() {
                 *turn = Some(Turn::Record);
             }
+            if self.in_guess {
+                let copies = self.copied.entry((self.guesses, it.span)).or_default();
+                copies.push(literal);
+            }
         }
         walk::walk_object_expression(self, it);
+    }
+
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        let is_guess = matches!(&it.consequent, Statement::BlockStatement(it) if is_guess(it));
+        if is_guess {
+            self.guesses += 1;
+            self.in_guess = true;
+        }
+        walk::walk_if_statement(self, it);
+        self.in_guess &= !is_guess;
     }
 }
 
@@ -3172,10 +3253,10 @@ impl<'a> Visit<'a> for Literals<'a> {
 struct Idle {
     /// Those arguments.
     arguments: FxHashSet<(usize, NodeId)>,
-    /// The literals among them that are functions.
-    functions: Vec<usize>,
-    /// The classes and kinds of the others, and whether they are of new objects.
-    values: Vec<(usize, bool)>,
+    /// The literals among them of objects and functions.
+    new: Vec<usize>,
+    /// The classes and kinds of the others.
+    values: Vec<usize>,
     /// The parameters among them that can hold functions that the program knows nothing of.
     parameters: Vec<Variable>,
 }
@@ -3334,6 +3415,8 @@ struct Walker<'w, 'c, 'a> {
     texts: RefCell<FxHashSet<String>>,
     /// The dictionaries with names of properties that aren't among those.
     named: RefCell<FxHashSet<usize>>,
+    /// The dictionaries of which Numbers name properties, once the types are known.
+    numbered: RefCell<FxHashSet<usize>>,
     /// The slots that are given something this knows nothing of.
     doubtful: FxHashSet<Slot>,
     /// What something that nothing is known of flows to.
@@ -3346,9 +3429,11 @@ struct Walker<'w, 'c, 'a> {
     objects: Vec<Made>,
     /// The kinds of objects that `next()` of an iterator makes.
     firsts: Vec<usize>,
-    /// The properties that something may add to objects without them, or of which the place among
-    /// the others isn't known, by the kind and the number of the name.
+    /// The properties of which the place among the others isn't known, by the kind and the number of the name.
     unordered: Vec<(usize, usize)>,
+    /// The properties that something may add to objects without them, which puts them after all
+    /// others.
+    added: FxHashSet<(usize, usize)>,
     /// The properties that something assigns after a literal made the object, by the kind and the
     /// number of the name, and the lists that something adds to, with [`ELEMENTS`].
     changed: FxHashSet<(usize, usize)>,
@@ -3416,6 +3501,8 @@ struct Walker<'w, 'c, 'a> {
     known_uses: FxHashMap<usize, u32>,
     /// How often code reads properties by each name of objects that it doesn't know.
     unknown_uses: FxHashMap<&'a str, u32>,
+    /// Where those are that count.
+    counted_uses: FxHashSet<(usize, Span)>,
     /// What the target of the assignment that this goes into is given, if that is known.
     given_target: Option<Ty>,
     /// The literals that are to be taken for something else, by their number among these.
@@ -3498,6 +3585,14 @@ struct Walker<'w, 'c, 'a> {
     uncalled: Vec<FunctionPlace>,
     /// The calls of kinds of functions that return promises, with those.
     settling: Vec<(FunctionPlace, usize)>,
+    /// The calls that make promises of a kind, with that.
+    promised: Vec<(FunctionPlace, usize)>,
+    /// The `new Promise(…)`s that make no objects, with the kinds of what they make.
+    settlers: Vec<(FunctionPlace, Settler<usize>)>,
+    /// The calls of `then` and so on of promises that need no object.
+    derived: Vec<(FunctionPlace, Derived<usize>)>,
+    /// What goes from one field to another without being in the source.
+    passing: Vec<deriving::Passing>,
     /// Those that use `this`, with the kind of literal that it is.
     receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
@@ -3599,6 +3694,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             first_names: Vec::new(),
             texts: RefCell::default(),
             named: RefCell::default(),
+            numbered: RefCell::default(),
             doubtful: FxHashSet::default(),
             unknown: Vec::new(),
             idle: Idle::default(),
@@ -3606,6 +3702,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             objects: Vec::new(),
             firsts: Vec::new(),
             unordered: Vec::new(),
+            added: FxHashSet::default(),
             changed: FxHashSet::default(),
             compared: FxHashSet::default(),
             indexed: FxHashSet::default(),
@@ -3636,6 +3733,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             literal_in: FxHashMap::default(),
             known_uses: FxHashMap::default(),
             unknown_uses: FxHashMap::default(),
+            counted_uses: FxHashSet::default(),
             reassigned: BTreeSet::new(),
             frozen: BTreeSet::new(),
             given_target: None,
@@ -3680,6 +3778,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             functions: Vec::new(),
             uncalled: Vec::new(),
             settling: Vec::new(),
+            promised: Vec::new(),
+            settlers: Vec::new(),
+            derived: Vec::new(),
+            passing: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
@@ -3824,11 +3926,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         if !self.has_dropped && self.fills_functions {
-            for literal in std::mem::take(&mut self.idle.functions) {
+            for literal in std::mem::take(&mut self.idle.new) {
                 self.has_dropped |= !std::mem::replace(&mut self.dropped[literal], true);
             }
-            for (class, is_new) in std::mem::take(&mut self.idle.values) {
-                self.let_out(class, is_new);
+            for class in std::mem::take(&mut self.idle.values) {
+                self.let_out(class);
             }
             self.inexact.extend(self.idle.parameters.drain(..));
         }
@@ -4595,6 +4697,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             sequences.push(self.sequence(kind, given, path)?);
         }
         path.pop();
+        // Two could be added in any order.
+        let mut added = self.added.iter().filter(|(of, _)| self.kind(*of) == kind);
+        let last = added.next().map(|it| it.1);
+        let is_last = |name| {
+            let mut all = sequences.iter();
+            all.all(|it| !it.contains(&name) || it.last() == Some(&name))
+        };
+        if added.any(|it| Some(it.1) != last) || !last.is_none_or(is_last) {
+            return None;
+        }
+        open.retain(|name| Some(*name) != last);
         let mut order = Vec::new();
         while !open.is_empty() {
             // The first that no literal has after another one that is left.
@@ -4606,6 +4719,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             })?;
             order.push(open.remove(next));
         }
+        order.extend(last);
         Some(order)
     }
 
@@ -4673,6 +4787,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if !self.has_changed && !self.has_widened && self.fills_functions {
             self.fill_functions();
+            self.fill_promises();
         }
         self.has_changed || self.has_widened
     }
@@ -4781,7 +4896,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// What holds the elements, keys and values of a kind of list or collection.
     fn item_slots(&self, kind: usize) -> Vec<Slot> {
         match self.form(kind) {
-            Form::Class | Form::Object | Form::Tuple | Form::Function => Vec::new(),
+            Form::Class | Form::Object | Form::Tuple | Form::Function | Form::Promise => Vec::new(),
             Form::List => vec![Slot::Element(kind)],
             Form::Map | Form::Record => vec![Slot::Key(kind), Slot::Element(kind)],
             Form::Set => vec![Slot::Key(kind)],
@@ -4925,6 +5040,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 roots.push(root);
             }
         }
+        let has_promises = self.has_promises();
         let small = self.small(&roots);
         for &class in roots.iter().chain(&self.evaluated) {
             let id = StructId(all.len() + ids.len(), small.contains(&class));
@@ -5221,8 +5337,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             match slot {
                 Slot::Variable((module, symbol)) => {
                     use_in(*module, of, all);
-                    let is_shared = &self.context.modules[*module].is_shared;
-                    all[of.0].is_captured |= is_shared(*symbol);
+                    let context = &self.context.modules[*module];
+                    all[of.0].is_captured |= (context.is_shared)(*symbol)
+                        || has_promises && (context.is_waiting)(*symbol);
                     found[*module].0.variables.insert(*symbol, ty);
                 }
                 Slot::Result((module, function)) => {
@@ -5231,6 +5348,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 Slot::Yield((module, function)) => {
                     use_in(*module, of, all);
+                    // Loops in other modules name it, though nothing there may keep it.
+                    all[of.0].is_shared |= self.context.modules.len() > 1;
                     found[*module].0.yields.insert(*function, ty);
                 }
                 Slot::Field(..)
@@ -5313,11 +5432,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             found[module].0.uncalled.insert(function);
         }
         self.finish_settling(&ids, found);
+        self.finish_promises(&ids, found);
+        self.finish_settlers(&ids, found);
+        self.finish_derived(&ids, all, found);
         for &((module, function), of) in &self.receivers {
             let of = ids[&self.kind(of)];
             found[module].0.receivers.insert(function, of);
             all[of.0].is_shared |= all[of.0].module != module;
-            all[of.0].is_captured |= (self.context.modules[module].shares_this)(function);
+            let context = &self.context.modules[module];
+            all[of.0].is_captured |=
+                (context.shares_this)(function) || has_promises && (context.waits)(function);
         }
         for &(module, class, field, value) in &self.values {
             let index = self
@@ -5434,12 +5558,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_fixed: self.is_fixed(root),
             }),
             given: Vec::new(),
+            turned: Vec::new(),
             late: None,
             is_opened: self.opened.contains(&root),
             is_foreign: false,
             settles: false,
             is_adopting: false,
             first_names: Vec::new(),
+            is_numbered: false,
             reassigned: self
                 .reassigned
                 .iter()
@@ -5447,8 +5573,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .map(|it| it.1)
                 .collect(),
             is_captured: all.any(|it| {
-                let shares_this = &self.context.modules[it.module].shares_this;
-                it.frames().any(shares_this)
+                let context = &self.context.modules[it.module];
+                it.frames().any(|it| {
+                    (context.shares_this)(it) || self.has_promises() && (context.waits)(it)
+                })
             }),
         }
     }
@@ -5487,6 +5615,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 field(&self.literals.field_name(name), slot, Type::Unknown)
             };
             names.iter().map(property).collect()
+        } else if form == Form::Promise {
+            vec![field("", Slot::Field(kind, 0), Type::Unknown)]
         } else if form == Form::Function {
             let slots = self.function_slots(kind);
             slots.map(|slot| field("", slot, Type::Unknown)).collect()
@@ -5536,6 +5666,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .filter_map(reassigned)
                 .collect(),
             first_names: self.first_names(kind),
+            is_numbered: self.is_numbered(kind),
+            turned: self.turned_names(kind),
         }
     }
 
@@ -6479,6 +6611,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 return ty;
             }
             match (self.here().primitive)(expression) {
+                // What is known here can be more, too.
+                Some((declared, true)) if ty.primitive() == Some(declared) => ty,
                 Some((declared, true)) => Ty::declared(declared),
                 Some((Primitive::Number, _)) => Ty::NUMBER,
                 Some((Primitive::Boolean, _)) => Ty::BOOLEAN,
@@ -6645,6 +6779,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 // Awaiting a primitive value gives that.
                 let ty = self.ty(&it.argument);
+                if let Some(result) = self.awaited_promise(ty) {
+                    return result;
+                }
                 let is_primitive = ty.class.is_none() && !ty.others.has(Kinds::UNKNOWN);
                 if is_primitive { ty } else { Ty::OTHER }
             }
@@ -6652,6 +6789,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .constructed(it)
                 .or_else(|| self.new_list(it))
                 .or_else(|| self.new_collection(it).map(|(kind, _)| kind))
+                .or_else(|| self.settler(it).map(|it| it.promise))
                 .map_or_else(|| self.ty_of_object(it), Ty::instance),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
@@ -6833,8 +6971,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(node) = made.or_else(|| Some(self.late_mapped_all(it)?.node_id.get())) {
             return self.made(node).map_or(Ty::MADE, Ty::instance);
         }
+        if let Some(ty) = self
+            .ty_of_made_promise(it)
+            .or_else(|| self.ty_of_derived(it))
+        {
+            return ty;
+        }
         if self.async_result(it).is_some() {
-            return self.joined_result(it).unwrap_or(Ty::OTHER);
+            return self.joined_result(it).unwrap_or_else(|| {
+                let promise = self.promise_of(it);
+                promise.map_or(Ty::OTHER, Ty::instance)
+            });
         }
         if let Some(targets) = self.methods(it) {
             let property = self.property(&it.callee);
@@ -7135,8 +7282,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::CallExpression(it) if let Some(result) = self.joined_result(it) => {
                 self.walk_awaited(it, result);
             }
+            Expression::CallExpression(it)
+                if self.walk_made_promise(it) || self.walk_derived(it) => {}
             Expression::CallExpression(it) => {
-                self.hand_out_result(it);
+                self.make_promise(it);
                 self.note_frozen(it);
                 self.note_mocked(it);
                 let outer = self.note_given(it);
@@ -7157,6 +7306,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             // Going through the call did all there is.
             Expression::AwaitExpression(it) if self.held_result(&it.argument).is_some() => {}
+            Expression::AwaitExpression(it)
+                if let Some(result) = self.awaited_promise(self.ty(&it.argument)) =>
+            {
+                self.walk_promised(&it.argument, result);
+            }
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
@@ -7168,7 +7322,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ChainElement::PrivateFieldExpression(it) => self.walk_private(it),
                 ChainElement::ComputedMemberExpression(it) => self.walk_element(it),
                 ChainElement::CallExpression(it) => {
-                    self.hand_out_result(it);
+                    self.make_promise(it);
                     self.walk_call(it);
                 }
                 ChainElement::TSNonNullExpression(_) => walk::walk_expression(self, expression),
@@ -7986,7 +8140,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.note_assignment(None, kind, field);
             self.reassigned.insert((kind, field));
             if self.slot(Slot::Lacks(kind, field)) != Ty::default() {
-                self.unordered.push((kind, field));
+                self.added.insert((kind, field));
             }
             let value = self.slot(it.from);
             self.join(Slot::Field(kind, field), value);
@@ -8167,6 +8321,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             self.walk(object);
             self.visit_expression(name);
+        } else if self.walk_replacement(it) {
+            // That goes through all of it.
         } else if let Some((list, method)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
                 match member.object.get_inner_expression() {
@@ -8515,6 +8671,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             !self.is_guarded || direct.is_some_and(Direct::keeps_result)
         });
         match (function, argument) {
+            (Some(function), Some(argument))
+                if !self.is_guarded
+                    && self.direct(function).is_some_and(Direct::is_async)
+                    && let Some(result) = self.awaited_promise(self.ty(argument)) =>
+            {
+                // It waits for the promise.
+                self.widen(Slot::Result(function), result);
+                self.walk_promised(argument, result);
+                self.check_fits(result, Slot::Result(function), true);
+            }
             (Some(function), Some(argument)) => self.flow(argument, Slot::Result(function)),
             (Some(function), None) => self.join(Slot::Result(function), Ty::UNDEFINED),
             (None, argument) => {
@@ -8814,6 +8980,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             return false;
         }
+        if self.walk_settler(it) {
+            return true;
+        }
         self.give(id, &[Ty::OTHER, Ty::OTHER]);
         self.enter_callback(callback.function, callback.method);
         true
@@ -8981,7 +9150,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.note_assignment(Some(member.object), class, field);
                 self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
-                    self.unordered.push((class, field));
+                    self.added.insert((class, field));
                 }
             }
             match self.field(member) {
@@ -9185,7 +9354,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.note_assignment(Some(member.object), class, field);
                 self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
-                    self.unordered.push((class, field));
+                    self.added.insert((class, field));
                 }
                 self.join(Slot::Field(class, field), ty);
                 let update = self.alloc(it);
@@ -9253,6 +9422,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.join(slot, value);
                 }
                 self.may_lack(property);
+                let is_same = is_tracked && self.fits(value, self.slot(slot));
+                if self.is_checking && !is_same {
+                    self.hand_out(value);
+                }
+            } else if self.is_entry(property) {
+                let mut value = self.ty_of_member(Some(property));
+                if it.default.is_some() {
+                    value.undefined = false;
+                }
+                if is_tracked {
+                    self.join(slot, value);
+                }
                 let is_same = is_tracked && self.fits(value, self.slot(slot));
                 if self.is_checking && !is_same {
                     self.hand_out(value);
@@ -9967,7 +10148,9 @@ pub fn find_cycles(structs: &mut [Struct]) {
         .map(|it| {
             // What a function holds is what it captured, and objects that stand for instances can
             // have other properties.
-            let holds_any = it.form == Form::Function || it.is_opened || it.has_captures;
+            let holds_any = matches!(it.form, Form::Function | Form::Promise)
+                || it.is_opened
+                || it.has_captures;
             let any = holds_any.then_some(values);
             it.fields.iter().filter_map(target).chain(any).collect()
         })
@@ -9991,7 +10174,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
     // From where to where something leads that can change, if that is part of a cycle of kinds.
     let mut changing = Vec::new();
     for (from, targets) in targets.iter().enumerate() {
-        let of = structs.get(from).filter(|it| it.form != Form::Function);
+        let of = structs.get(from);
+        let of = of.filter(|it| !matches!(it.form, Form::Function | Form::Promise));
         let changes = |to: &usize| {
             of.is_none_or(|it| {
                 let mut fields = it.fields.iter();
@@ -10009,8 +10193,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let are_cyclic: Vec<bool> = (0..structs.len()).map(is_in_cycle).collect();
     for (index, it) in structs.iter_mut().enumerate() {
         // The object that stands for an instance refers to it, and it can refer to that.
-        it.is_cyclic = are_cyclic[index] || it.is_opened;
-        if it.form == Form::Function {
+        it.is_cyclic = are_cyclic[index] || it.is_opened || it.form == Form::Promise;
+        if matches!(it.form, Form::Function | Form::Promise) {
             continue;
         }
         for field in &mut it.fields {

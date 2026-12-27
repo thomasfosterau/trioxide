@@ -44,6 +44,7 @@ mod heap;
 mod hooks;
 mod host;
 mod html_dda;
+mod index_key;
 mod inspect;
 mod instance;
 #[cfg(feature = "interpret")]
@@ -71,6 +72,7 @@ mod properties;
 mod proxy;
 mod realm;
 mod record;
+mod renewed;
 mod replicas;
 mod site;
 mod small;
@@ -79,6 +81,8 @@ mod table;
 mod tag;
 mod task;
 mod text;
+mod text_writer;
+mod texts;
 mod thin;
 mod thread;
 mod trace;
@@ -116,7 +120,7 @@ pub use self::{
             object_keys, object_names, object_own_names, object_own_symbols, object_pairs,
             object_prototype, object_prototype_of, object_tag, object_to_string, object_values,
         },
-        events::{self, abort_signal, is_abort_signal, new_abort_signal},
+        events::{self, abort_reason, abort_signal, is_abort_signal, new_abort_signal},
         global::{decode_uri_component, encode_uri_component, parse_float, parse_int},
         iterator::PairIterators,
         json::constants,
@@ -126,20 +130,23 @@ pub use self::{
         number::{number_to_radix, to_fixed},
         own_date::OwnDate,
         regexp::{
-            Matcher, RegExp, is_at_edge, position_of, regexp_create, regexp_exec_in,
-            regexp_literal, regexp_match_all_in, regexp_match_in, regexp_split_in, regexp_test_in,
-            unit_table,
+            Matcher, RegExp, Replaced, is_at_edge, position_of, regexp_create, regexp_exec_in,
+            regexp_is_match_in, regexp_literal, regexp_match_all_in, regexp_match_in,
+            regexp_split_in, regexp_test_in, unit_table,
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
             ViewBytes, ViewMethod, array_buffer, buffer_length, from_bytes as create_uint8_array,
-            is_uint8_array, transfer_buffer, uint8_array, uint8_array_constructor, uint8_part,
-            uint8_view, view_bytes, view_number, viewed_part, with_bytes, with_bytes_mut,
+            is_uint8_array, put_view_bytes, transfer_buffer, uint8_array, uint8_array_constructor,
+            uint8_part, uint8_view, view_bytes, view_number, viewed_part, with_bytes,
+            with_bytes_mut,
         },
         typed_element::{
-            Clamped, Holder, TypedView, get_typed_element, get_typed_word, put_typed_element,
+            Clamped, Holder, TypedValue, TypedView, get_typed_element, get_typed_word,
+            put_typed_element,
         },
         visit::{Visited, VisitedArray, Visitor, VisitorCode},
+        web::forgiving_base64,
         wire::{WireHooks, WireReader, WireSource, WireWriter},
     },
     called::CalledAs,
@@ -195,13 +202,14 @@ pub use self::{
         run_timer, set_event_source, set_exit_action, set_host_timer, set_immediate,
         set_process_events, write_standard,
     },
+    index_key::IndexKey,
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,
         set_inspect_defaults, set_inspect_function, string_width,
     },
     instance::{
         Cyclic, Field, Instance, InstanceVariable, Link, Links, MixedLink, MixedVariable, Nested,
-        Nests, Nullable, ValueLink,
+        Nests, Nullable, ValueLink, ValuePlace,
     },
     items::Items,
     json::{
@@ -212,15 +220,15 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        Deferred, ErrorKind, WeakReference, async_iterator_prototype, coded_error, describe,
-        dom_exception, error_object, iterator_prototype, native_class, native_method,
-        prototype_for, set_error_code, shared_symbol,
+        Deferred, ErrorKind, WeakReference, WeakValues, async_iterator_prototype, coded_error,
+        create_proxy, describe, dom_exception, error_object, freeze, iterator_prototype,
+        native_class, native_method, prototype_for, set_error_code, shared_symbol,
     },
     list::{
-        Elements, JoinedText, List, ListIteration, ListKey, ListPart, ListView, Local,
-        OptionalBigInt, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed,
-        added, array_length, is_at_least, is_at_most, is_greater, is_less, is_newer,
-        is_newer_value, limit_below, limit_up_to, spread_into,
+        Elements, List, ListIteration, ListKey, ListPart, ListView, Local, OptionalBigInt,
+        OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString, Viewed, added,
+        array_length, is_at_least, is_at_most, is_greater, is_less, is_newer, is_newer_value,
+        limit_below, limit_up_to, spread_into,
     },
     literal::{Literal, extend_literal, object_literal},
     loop_body::{Iterations, LoopBody, delegated, run_all, run_values},
@@ -244,6 +252,7 @@ pub use self::{
         when_settled,
     },
     realm::{Realm, define_library_global, hide_globals, host_global},
+    renewed::empties,
     replicas::{
         allow_replicas, end_replicas, has_replicas, hear_replica, replica_count, start_replicas,
     },
@@ -255,13 +264,15 @@ pub use self::{
     string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    task::{Element, Group, Reports, Results, Task, Tasks},
+    task::{Derive, Element, Group, Pass, Promised, Reports, Results, Task, Tasks},
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
-        concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,
-        known_string, owned_string_of, owned_to_string, owned_to_text, string_of, surround,
-        to_text, unit_of,
+        concatenation_is, concatenation_length, grow, grow_value, into_string, is_concatenation,
+        is_string, known_string, owned_string_of, owned_to_string, owned_to_text, string_of,
+        surround, to_text, unit_of,
     },
+    text_writer::{TextWriter, append_written},
+    texts::{ObjectNames, Parts, Texts, names_of},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
         start_worker,

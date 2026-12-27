@@ -21,6 +21,12 @@ pub fn same_value(x: &Value, y: &Value) -> bool {
     }
 }
 
+/// `SameValue` of two Numbers.
+#[inline]
+pub fn same_number(x: f64, y: f64) -> bool {
+    x.is_nan() && y.is_nan() || x.to_bits() == y.to_bits()
+}
+
 /// `SameValueZero`.
 pub fn same_value_zero(x: &Value, y: &Value) -> bool {
     is_strictly_equal(x, y)

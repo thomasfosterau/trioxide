@@ -118,7 +118,7 @@ fn kept_direct(label: &js::Value) -> js::Instance<List> {
     let passed = js::Instance::new(Function { label: label.clone() });
     return self::list_new([
         js::Nullable::from_nullish(&self::early_direct(label)),
-        js::Nullable::of(passed.clone()),
+        js::Nullable::of(passed),
     ]);
 }
 fn function_code_2(call: &Function_2, _: &js::Value) -> js::Completion<js::Value> {
@@ -142,7 +142,7 @@ fn counter_direct(start: &js::Value) -> js::Completion<js::Instance<Object>> {
         label: label.clone(),
         list: list.clone(),
     });
-    return Ok(self::object_new(add.clone(), describe.clone()));
+    return Ok(self::object_new(add, describe));
 }
 /// Creates the module's functions.
 pub fn instantiate() {}

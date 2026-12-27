@@ -1,0 +1,500 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+#[derive(Clone)]
+pub struct Object {
+    pub status: js::Tag,
+    pub data: js::OptionalString,
+    pub count: f64,
+    pub is_stale: bool,
+}
+pub fn object_new(
+    argument_0: js::Tag,
+    argument_1: js::OptionalString,
+    argument_2: f64,
+    argument_3: bool,
+) -> js::Small<Object> {
+    js::Small::new(Object {
+        status: argument_0,
+        data: argument_1,
+        count: argument_2,
+        is_stale: argument_3,
+    })
+}
+pub struct List {
+    pub elements: js::Elements<js::Tag>,
+}
+impl js::List for List {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+pub fn list_new<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+pub struct Record {
+    table: js::Table<js::Tag, js::Value>,
+}
+impl js::Collection for Record {
+    type Key = js::Tag;
+    type Value = js::Value;
+    fn holding(table: js::Table<js::Tag, js::Value>) -> Self {
+        Record { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, js::Value> {
+        &self.table
+    }
+    #[inline]
+    fn place(name: js::Tag) -> usize {
+        const NAME_0: u32 = js::Tag::of(&crate::TAGS, "data").number();
+        const NAME_1: u32 = js::Tag::of(&crate::TAGS, "error").number();
+        const NAME_2: u32 = js::Tag::of(&crate::TAGS, "status").number();
+        const NAME_3: u32 = js::Tag::of(&crate::TAGS, "updates").number();
+        match name.number() {
+            NAME_0 => 0,
+            NAME_1 => 1,
+            NAME_2 => 2,
+            NAME_3 => 3,
+            _ => usize::MAX,
+        }
+    }
+}
+struct List_2 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_2 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_3 {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List_3 {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List_3 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new_3<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List_3> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+pub fn make_result_direct(step: i64) -> js::Completion<js::Small<Object>> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        self::object_new(
+            (if step < 2_i64 {
+                const { js::Tag::of(&crate::TAGS, "pending") }
+            } else {
+                const { js::Tag::of(&crate::TAGS, "success") }
+            }),
+            if step < 3_i64 {
+                js::OptionalString::UNDEFINED
+            } else {
+                js::OptionalString::from(
+                    js::concat(
+                        &[
+                            js::Part::ascii("data "),
+                            js::Part::number(
+                                (((step as u32 / 2_i64 as u32) as i64) as f64),
+                            ),
+                        ],
+                    )?,
+                )
+            },
+            if step > 5_i64 { f64::NAN } else { f64::from((step as i32) >> 1) },
+            step == 4_i64,
+        ),
+    );
+}
+pub fn has_changed_direct(
+    result: &js::Small<Object>,
+    previous: &js::Small<Object>,
+) -> bool {
+    return (((result.status != previous.status)
+        || (*(&result.data) != *(&previous.data))) || (result.count != previous.count))
+        || (result.is_stale != previous.is_stale);
+}
+pub fn changes_direct(
+    result: &js::Small<Object>,
+    previous: &js::Small<Object>,
+) -> js::Completion<js::Instance<List>> {
+    let changed = self::list_new([]);
+    {
+        {
+            if result.status != previous.status {
+                changed.push(const { js::Tag::of(&crate::TAGS, "status") })?;
+            }
+        }
+        {
+            if *(&result.data) != *(&previous.data) {
+                changed.push(const { js::Tag::of(&crate::TAGS, "data") })?;
+            }
+        }
+        {
+            if result.count != previous.count {
+                changed.push(const { js::Tag::of(&crate::TAGS, "count") })?;
+            }
+        }
+        {
+            if result.is_stale != previous.is_stale {
+                changed.push(const { js::Tag::of(&crate::TAGS, "isStale") })?;
+            }
+        }
+    }
+    return Ok(changed.clone());
+}
+pub fn pairs_direct(
+    a: &js::Small<crate::input::Object>,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let mut text = js::text!("");
+    {
+        {
+            's1: {
+                {
+                    {
+                        if js::text!("x").is("x") {
+                            break 's1;
+                        }
+                        if a.x == a.x {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("x"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("x"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                    {
+                        if js::text!("x").is("y") {
+                            break 's1;
+                        }
+                        if a.x == a.y {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("x"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("y"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                    {
+                        if js::text!("x").is("label") {
+                            break 's1;
+                        }
+                        if js::is_strictly_equal(
+                            (a.x as f64),
+                            &a.label.text(&crate::TAGS).known_string(),
+                        ) {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("x"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("label"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        {
+            's2: {
+                {
+                    {
+                        if js::text!("y").is("x") {
+                            break 's2;
+                        }
+                        if a.y == a.x {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("y"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("x"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                    {
+                        if js::text!("y").is("y") {
+                            break 's2;
+                        }
+                        if a.y == a.y {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("y"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("y"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                    {
+                        if js::text!("y").is("label") {
+                            break 's2;
+                        }
+                        if js::is_strictly_equal(
+                            (a.y as f64),
+                            &a.label.text(&crate::TAGS).known_string(),
+                        ) {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("y"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("label"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        {
+            's3: {
+                {
+                    {
+                        if js::text!("label").is("x") {
+                            break 's3;
+                        }
+                        if js::is_strictly_equal(
+                            &a.label.text(&crate::TAGS).known_string(),
+                            (a.x as f64),
+                        ) {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("label"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("x"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                    {
+                        if js::text!("label").is("y") {
+                            break 's3;
+                        }
+                        if js::is_strictly_equal(
+                            &a.label.text(&crate::TAGS).known_string(),
+                            (a.y as f64),
+                        ) {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("label"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("y"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                    {
+                        if js::text!("label").is("label") {
+                            break 's3;
+                        }
+                        if a.label == a.label {
+                            js::append(
+                                &mut text,
+                                &[
+                                    js::Part::ascii("label"),
+                                    js::Part::ascii("="),
+                                    js::Part::ascii("label"),
+                                    js::Part::ascii(" "),
+                                ],
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return Ok(text);
+}
+pub fn reduce_direct(
+    state: &js::Instance<Record>,
+    action: &js::Small<crate::input::Object_2>,
+) -> js::Completion<js::Instance<Record>> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        if !action.manual {
+            if action.times.is_undefined() {
+                {
+                    let record = state.spread();
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "data") },
+                            js::Value::String(
+                                action.data.text(&crate::TAGS).known_string(),
+                            ),
+                        )?;
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "error") },
+                            js::Value::Null,
+                        )?;
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "status") },
+                            js::string!("success"),
+                        )?;
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "updates") },
+                            js::add(
+                                &*js::passing(
+                                    state
+                                        .property(&const { js::Tag::of(&crate::TAGS, "updates") })?,
+                                ),
+                                1.0,
+                            )?,
+                        )?;
+                    record
+                }
+            } else {
+                {
+                    let record = state.spread();
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "data") },
+                            js::Value::String(
+                                action.data.text(&crate::TAGS).known_string(),
+                            ),
+                        )?;
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "error") },
+                            js::Value::Null,
+                        )?;
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "status") },
+                            js::string!("success"),
+                        )?;
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "updates") },
+                            action.times.value(),
+                        )?;
+                    record
+                }
+            }
+        } else {
+            if action.times.is_undefined() {
+                {
+                    let record = state.spread();
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "data") },
+                            js::Value::String(
+                                action.data.text(&crate::TAGS).known_string(),
+                            ),
+                        )?;
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "updates") },
+                            js::add(
+                                &*js::passing(
+                                    state
+                                        .property(&const { js::Tag::of(&crate::TAGS, "updates") })?,
+                                ),
+                                1.0,
+                            )?,
+                        )?;
+                    record
+                }
+            } else {
+                {
+                    let record = state.spread();
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "data") },
+                            js::Value::String(
+                                action.data.text(&crate::TAGS).known_string(),
+                            ),
+                        )?;
+                    record
+                        .set_property(
+                            &const { js::Tag::of(&crate::TAGS, "updates") },
+                            action.times.value(),
+                        )?;
+                    record
+                }
+            }
+        },
+    );
+}
+pub fn show_direct(state: &js::Instance<Record>) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let parts = self::list_new_2([]);
+    let _ = {
+        let list = js::Instance::<
+            List_3,
+        >::collected(state.properties(|key, _| key.clone()).collect());
+        list.for_each(|argument_0: js::Tag, _: f64| -> js::Completion<js::Value> {
+            let key = argument_0;
+            let value = state.property(&key)?;
+            if (!value.is_null()) && (!value.is_undefined()) {
+                parts
+                    .push(
+                        js::OptionalString::from(
+                            js::concat(
+                                &[
+                                    js::Part::text(&key.text(&crate::TAGS).known_string()),
+                                    js::Part::ascii(":"),
+                                    js::Part::text(&js::to_string(&value)?),
+                                ],
+                            )?,
+                        ),
+                    )?;
+            }
+            Ok(js::Value::Undefined)
+        })?;
+        js::Value::Undefined
+    };
+    return Ok(parts.join(",")?);
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

@@ -135,26 +135,25 @@ pub fn renderer_join_direct(
         let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
             let item = value;
-            text = js::concat(
-                &[
-                    js::Part::text(&text),
-                    js::Part::text(
-                        &(if item.is_text() {
-                            item.known_text().clone()
-                        } else {
-                            js::concat(
-                                &[
-                                    js::Part::ascii("("),
-                                    js::Part::text(
-                                        &self::renderer_join_direct(item.nullable())?,
-                                    ),
-                                    js::Part::ascii(")"),
-                                ],
-                            )?
-                        }),
-                    ),
-                ],
-            )?;
+            text = ({
+                let joined_text = &mut js::TextWriter::new();
+                joined_text.concat(&[js::Part::text(&text)]);
+                if item.is_text() {
+                    joined_text.concat(&[js::Part::text(item.known_text())]);
+                } else {
+                    joined_text
+                        .concat(
+                            &[
+                                js::Part::ascii("("),
+                                js::Part::text(
+                                    &self::renderer_join_direct(item.nullable())?,
+                                ),
+                                js::Part::ascii(")"),
+                            ],
+                        );
+                };
+                joined_text.finish()?
+            });
         }
     }
     return Ok(text);
@@ -177,7 +176,7 @@ pub fn render_direct(page: i64, name: js::Tag) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let renderer = self::renderer_new_2(&self::state_1_new(), &js::Nullable::UNDEFINED);
     let _ = {
-        let callee = PAGES.with(|it| it.lasting("pages"))?.at(page);
+        let callee = PAGES.with(|it| it.lasting("pages"))?.peek(page).clone();
         match (&renderer, &self::object_new(name)) {
             (passed_0, passed_1) => {
                 let function = callee.callable("pages[page]")?;
@@ -185,7 +184,7 @@ pub fn render_direct(page: i64, name: js::Tag) -> js::Completion<js::JsString> {
             }
         }
     };
-    return Ok(self::renderer_join_direct(renderer.as_nullable())?);
+    return Ok(self::renderer_join_direct(&js::Nullable::of(renderer))?);
 }
 pub fn sizes_direct(value: &js::Instance<Renderer>) -> js::Completion<i64> {
     let renderer = value;
@@ -249,6 +248,28 @@ fn state_1_next_direct(this: &js::Instance<State1>) -> js::Completion<js::JsStri
             ],
         )?,
     );
+}
+fn state_1_next_direct_into(
+    this: &js::Instance<State1>,
+    joined_text: &mut js::TextWriter,
+) -> js::Completion<()> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        joined_text
+            .concat(
+                &[
+                    js::Part::ascii("s"),
+                    js::Part::number(
+                        (({
+                            let old = (this).uid.get();
+                            let updated = js::rounded_integer(old + 1);
+                            (this).uid.set(updated);
+                            updated
+                        }) as f64),
+                    ),
+                ],
+            );
+    });
 }
 impl js::Standing for State1 {
     fn object(this: &js::Instance<Self>) -> js::Object {
@@ -360,7 +381,7 @@ pub fn renderer_push_direct(
     this: &js::Instance<Renderer>,
     text: &js::OptionalString,
 ) -> js::Completion {
-    this.out.get().known().push(js::Mixed::from(text.clone().value()))?;
+    this.out.peek().known_ref().push(js::Mixed::from(text.clone().value()))?;
     Ok(js::Value::Undefined)
 }
 pub fn renderer_child_direct(
@@ -368,7 +389,7 @@ pub fn renderer_child_direct(
     fill: &impl Fn(&js::Instance<Renderer>) -> js::Completion<js::Value>,
 ) -> js::Completion {
     let child = self::renderer_new_2(this.global.peek().known_ref(), this.as_nullable());
-    this.out.get().known().push(js::Mixed::Object(child.clone()))?;
+    this.out.peek().known_ref().push(js::Mixed::Object(child.clone()))?;
     let _ = { fill(&child)? };
     Ok(js::Value::Undefined)
 }

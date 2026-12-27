@@ -21,12 +21,13 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    called_functions, complete, declared_names, function_texts, function_values, generics, groups,
-    helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys, omitted,
-    one_or_many,
+    called_and_passed, called_functions, complete, declared_names, function_texts, function_values,
+    generics, groups, helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys,
+    omitted, one_or_many,
     originals::Originals,
     own_iterators,
     pipeline::{ModuleCompiler, ModuleSource},
+    plainer,
     report::ModuleReport,
 };
 
@@ -462,14 +463,14 @@ impl Project {
         let texts = has_texts.then(|| function_texts::of(self.graph.modules()));
         let texts = texts.unwrap_or_default();
         let generics = generics::names(self.graph.modules());
-        let optimised =
-            self.optimised_for_native(entry, workers)
-                .and_then(|(project, entry, workers)| {
-                    let facts = &project.analysis.facts;
-                    project
-                        .translate(entry, &workers, Some(facts), &texts, &generics)
-                        .ok()
-                });
+        let optimised = self
+            .optimised_for_native(entry, workers, has_texts)
+            .and_then(|(project, entry, workers)| {
+                let facts = &project.analysis.facts;
+                project
+                    .translate(entry, &workers, Some(facts), &texts, &generics)
+                    .ok()
+            });
         debug_assert!(
             optimised.is_some(),
             "passes only write what can be compiled"
@@ -495,6 +496,7 @@ impl Project {
         &self,
         entry: ModuleId,
         workers: &[ModuleId],
+        has_texts: bool,
     ) -> Option<(Self, ModuleId, Vec<ModuleId>)> {
         let mut passes = self.options.passes.clone();
         for pass in ["inline-fn", "scalar"] {
@@ -544,8 +546,11 @@ impl Project {
         project.replace_sources(functions);
         let loops = iterated::declare(project.graph.modules());
         project.replace_sources(loops);
+        let parts = plainer::declare_parts(project.graph.modules());
+        project.replace_sources(parts);
         let copies = omitted::declare(project.graph.modules());
         project.replace_sources(copies);
+        named_keys::split(&mut project.graph, named_keys::For::Lists);
         function_values::declare(&mut project.graph);
         project.analyse();
         let has_types = project.describe_types();
@@ -579,18 +584,28 @@ impl Project {
                 }
             }
             if !changed {
-                let named = called_functions::declare(project.graph.modules());
-                if project.replace_sources(named) {
+                if project.name_functions(has_texts) {
                     project.analyse();
                 }
                 return Some((project, entry, workers));
             }
         }
-        let named = called_functions::declare(project.graph.modules());
-        project.replace_sources(named);
+        project.name_functions(has_texts);
         // The translation needs facts about the last round's output.
         project.analyse();
         Some((project, entry, workers))
+    }
+
+    /// Has functions be constants of which the translator knows all calls. Returns whether there
+    /// are any. Those with other code than the program's have to stay if it reads their text.
+    fn name_functions(&mut self, has_texts: bool) -> bool {
+        let named = called_functions::declare(self.graph.modules());
+        let has_named = self.replace_sources(named);
+        if has_texts {
+            return has_named;
+        }
+        let split = called_and_passed::declare(self.graph.modules());
+        self.replace_sources(split) || has_named
     }
 
     /// Gives the modules at some places other sources. Returns whether there are any.
@@ -609,7 +624,7 @@ impl Project {
 
     /// Copies functions for the names of properties that they get. Returns whether there are any.
     fn name_keys(&mut self) -> bool {
-        named_keys::split(&mut self.graph)
+        named_keys::split(&mut self.graph, named_keys::For::Keys)
     }
 
     /// Copies small functions into the modules that call them. Returns whether there are any.
@@ -633,13 +648,18 @@ impl Project {
         if self.replace_sources(generators) {
             self.analyse();
         }
-        let loops = iterator_methods::declare(&mut *self.oracle, self.graph.modules());
-        if self.replace_sources(loops) {
+        let same = plainer::declare_comparisons(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(same) {
             self.analyse();
         }
         let split = one_or_many::split(&mut *self.oracle, self.graph.modules());
         let mut has_any = self.replace_sources(split);
         if has_any {
+            self.analyse();
+        }
+        // Those copies say which iterators are of lists.
+        let loops = iterator_methods::declare(&mut *self.oracle, self.graph.modules());
+        if self.replace_sources(loops) {
             self.analyse();
         }
         for index in 0..2 {

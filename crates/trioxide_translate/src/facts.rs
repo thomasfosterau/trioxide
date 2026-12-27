@@ -22,6 +22,7 @@ use crate::{
     analysis::{Elements, Type, optional},
     copies::is_copy,
     declared::Said,
+    guesses::is_guess,
     integers::Range,
     structs::Primitive,
 };
@@ -211,27 +212,35 @@ impl Known {
 /// The kind of a node and where it is in the text.
 type Place = (AstType, Span);
 
-/// The nodes by the number of the [copy](crate::copies) that they are in, or 0, and their place.
-/// There is `None` where several share those.
+/// The nodes by the number of the copy that they are in, or 0, and their place. There is `None` where
+/// several share those. Whole classes and functions are [copied](crate::copies), and
+/// [blocks](crate::guesses).
 fn by_place(nodes: &AstNodes<'_>) -> FxHashMap<(usize, Place), Option<NodeId>> {
     let mut places = FxHashMap::default();
-    let mut copy = 0;
     let mut copies = 0;
+    let mut copy_of: FxHashMap<NodeId, usize> = FxHashMap::default();
     for node in nodes.iter() {
+        let parent = nodes.parent_id(node.id());
         // Nodes come after the one they are in.
-        if matches!(nodes.parent_kind(node.id()), AstKind::Program(_)) {
-            let name = match node.kind() {
-                AstKind::Class(it) => it.id.as_ref(),
-                AstKind::Function(it) => it.id.as_ref(),
-                AstKind::VariableDeclaration(it) => {
-                    let first = it.declarations.first();
-                    first.and_then(|it| it.id.get_binding_identifier())
-                }
-                _ => None,
-            };
-            let is_copy = name.is_some_and(|it| is_copy(&it.name));
-            copies += usize::from(is_copy);
-            copy = if is_copy { copies } else { 0 };
+        let mut copy = copy_of.get(&parent).copied().unwrap_or(0);
+        let is_copied = match node.kind() {
+            AstKind::BlockStatement(it) => is_guess(it),
+            _ if !matches!(nodes.kind(parent), AstKind::Program(_)) => false,
+            AstKind::Class(it) => it.id.as_ref().is_some_and(|it| is_copy(&it.name)),
+            AstKind::Function(it) => it.id.as_ref().is_some_and(|it| is_copy(&it.name)),
+            AstKind::VariableDeclaration(it) => {
+                let first = it.declarations.first();
+                let name = first.and_then(|it| it.id.get_binding_identifier());
+                name.is_some_and(|it| is_copy(&it.name))
+            }
+            _ => false,
+        };
+        if is_copied {
+            copies += 1;
+            copy = copies;
+        }
+        if copy > 0 {
+            copy_of.insert(node.id(), copy);
         }
         let place = (node.kind().ty(), node.kind().span());
         match places.entry((copy, place)) {

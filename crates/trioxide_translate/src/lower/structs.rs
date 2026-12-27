@@ -398,6 +398,16 @@ impl FieldAccess {
         is_plain.then(|| format!("&{object}.{}", self.name))
     }
 
+    /// The field of `object` that this is, if it holds any value and is always there.
+    pub fn value_cell(&self, object: &str) -> Option<String> {
+        let is_plain = self.place == Place::Struct
+            && self.ty == Type::Any
+            && self.late.is_none()
+            && !(self.is_tag || self.is_fixed)
+            && !(self.is_starting || self.object.is_nullable);
+        is_plain.then(|| format!("&{object}.{}", self.name))
+    }
+
     /// Assigns the field of `object`, code that can be used twice, as a statement.
     pub fn set(&self, object: &str, value: &Ex) -> String {
         let code = value.represented_as(self.stored());
@@ -424,6 +434,23 @@ impl FieldAccess {
         // The value is evaluated before the object is checked.
         let receiver = format!("{object}.assigning({})?", self.key);
         format!("{{ let value = {code}; {} }}", assign(&receiver, "value"))
+    }
+
+    /// Assigns `[]`, which `value` is, as a statement. A list that nothing else has is emptied.
+    pub fn empty(&self, object: &str, value: &Ex) -> Option<String> {
+        let (Type::Instance(from), Type::Instance(to)) = (value.ty, self.stored()) else {
+            return None;
+        };
+        let is_plain = self.place == Place::Struct
+            && from.of == to.of
+            && to.is_nullable
+            && !to.of.is_small()
+            && self.late.is_none()
+            && !(self.is_starting || self.is_fixed || self.is_link || self.object.is_nullable);
+        is_plain.then(|| {
+            let set = self.set(object, value);
+            format!("if !js::empties(&{object}.{}) {{ {set} }}", self.name)
+        })
     }
 
     /// The type of what the field stores. It starts without an instance.
@@ -624,6 +651,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn literal_structs(&self) -> String {
         let mut out = self.object_structs();
         out.push_str(&self.function_structs());
+        out.push_str(&self.promise_types());
         let all = self.module.analysis.structs.all.iter();
         for (index, (list, names)) in all.zip(&self.names.structs).enumerate() {
             if list.module == self.place && list.form == Form::Class {
@@ -744,6 +772,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let element = self.structure(ty.of).0.element()?;
         if it.elements.iter().any(ArrayExpressionElement::is_spread) {
+            if let Some(list) = self.renewed_list(it, ty, element) {
+                return Some(list);
+            }
             if let Some(list) = self.copied_list(it) {
                 let value = self.evaluated(list);
                 if value.ty == Type::Instance(ty) {
@@ -1035,6 +1066,13 @@ impl<'a> Lowerer<'_, 'a> {
             }
             return format!("{list}.concat([{}])?", parts.join(", "));
         }
+        if let (ListMethod::Push, [Argument::SpreadElement(spread)]) = (method, &it.arguments[..])
+            && self.module.analysis.list(&spread.argument).is_some()
+        {
+            let lowered = self.expression(&spread.argument);
+            let items = self.spread_list(&spread.argument, &lowered);
+            return format!("{list}.push_list(&{items})?");
+        }
         let items = method.items(&it.arguments);
         let others = it.arguments.len() - items.len();
         let others = it.arguments[..others].iter();
@@ -1073,6 +1111,9 @@ impl<'a> Lowerer<'_, 'a> {
             && let Some(field) = self.instance_field(&it.object, name)
         {
             return Some(self.field_of(it.node_id.get(), &it.object, it.optional, field));
+        }
+        if let Some(part) = self.part_at(it) {
+            return Some(part);
         }
         let (object, access) = self.element_access(it)?;
         if self.module.analysis.unchanged.contains(&it.node_id.get())
@@ -1230,6 +1271,12 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return Some(Ex::integer(Integer::Unsigned(length)));
         }
+        if it.property.name == "length"
+            && !it.optional
+            && let Some((parts, _)) = self.texts(&it.object)
+        {
+            return Some(Ex::integer(Integer::Unsigned(format!("{parts}.length()"))));
+        }
         let object = self.object_of(&it.object, it.optional);
         let around = object.place();
         let list = Ex {
@@ -1286,6 +1333,9 @@ impl<'a> Lowerer<'_, 'a> {
             && let Expression::NewExpression(new) = member.object.get_inner_expression()
         {
             return self.filled_list(new, arguments[0]);
+        }
+        if let Some(value) = self.parts_call(it, method, (ty, element)) {
+            return Some(value);
         }
         let returns_it = matches!(
             method,
@@ -1380,7 +1430,7 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         self.keep(&mut object, &arguments);
         if method.callback().is_some() && !arguments.is_empty() {
-            return self.callback_call(it, &object, ty, element);
+            return self.callback_call(it, &object, ty, element, false);
         }
         let list = method_receiver(&object, &member.property.name);
         let element = stored_element(element);
@@ -2179,11 +2229,18 @@ impl<'a> Lowerer<'_, 'a> {
         if is_array && !matches!(self.structure(ty.of).0.form, Form::List | Form::Tuple) {
             return false;
         }
+        if is_array && let Some((parts, _)) = self.texts(object) {
+            self.take_parts(&taken, ty, &parts, out);
+            return true;
+        }
         let value = self.expression(object);
         let source = self.unique("source");
         // A variable that nothing changes still has it for as long as these are in scope.
         let is_kept = value.ty == Type::Instance(ty)
             && matches!(value.kind, Kind::Variable(Some(symbol)) if !self.module.scoping.symbol_is_mutated(symbol));
+        if is_kept {
+            self.lend(&value);
+        }
         let (kept, known) = if is_kept {
             (value.by_ref(), "known_ref")
         } else {
@@ -2219,6 +2276,19 @@ impl<'a> Lowerer<'_, 'a> {
                 quote(&self.describe(object)),
                 quote(taken[0].name)
             );
+        }
+        if self.structure(ty.of).0.form == Form::Record {
+            let known = InstanceType {
+                is_nullable: false,
+                ..ty
+            };
+            let record = Ex::instance(source, known);
+            for it in &taken {
+                let value = self.entry_named(&record, it.name);
+                let value = self.or_default(value, it);
+                self.declare(it.symbol, &value, out);
+            }
+            return true;
         }
         for it in taken {
             let holds = self.variable(it.symbol).map(|it| it.ty);
@@ -2289,22 +2359,65 @@ impl<'a> Lowerer<'_, 'a> {
                 self.declare(it.symbol, &value, out);
                 continue;
             }
-            let holds = self.variable(it.symbol).map(|it| it.ty);
             let index = INDEXES.iter().position(|name| *name == it.name);
-            let mut value = self.element_of(ty, source, index.unwrap_or_default());
-            if let Some(default) = it.default {
-                let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
-                value = match value.ty {
-                    _ if let Some(ty @ Type::Mixed(_)) = holds => {
-                        self.mixed_or(&value, default, &key, ty)
-                    }
-                    Type::Number | Type::Boolean | Type::String => value,
-                    Type::Instance(field) if !field.is_nullable => value,
-                    Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
-                    _ => self.with_default(&value, default, &key),
-                };
-            }
+            let value = self.element_of(ty, source, index.unwrap_or_default());
+            let value = self.or_default(value, it);
             self.declare(it.symbol, &value, out);
+        }
+    }
+
+    /// Declares the variables that an array pattern gives parts of a text.
+    fn take_parts(
+        &mut self,
+        taken: &[Taken<'_, 'a>],
+        ty: InstanceType,
+        parts: &str,
+        out: &mut String,
+    ) {
+        let name = self.unique("parts");
+        let _ = writeln!(out, "let mut {name} = {parts};");
+        let element = stored_element(self.element_type(ty).unwrap_or(Type::Any));
+        let mut next = 0;
+        for it in taken {
+            let index = it
+                .rest
+                .map_or_else(|| INDEXES.iter().position(|name| *name == it.name), Some);
+            let index = index.unwrap_or_default();
+            for _ in next..index {
+                let _ = writeln!(out, "{name}.skip_part();");
+            }
+            next = index + 1;
+            let value = if it.rest.is_some() {
+                let list = self.type_name(ty.of);
+                let ty = InstanceType {
+                    is_nullable: false,
+                    ..ty
+                };
+                Ex::instance(
+                    format!("js::Instance::<{list}>::collected({name}.collect())"),
+                    ty,
+                )
+            } else {
+                let value = returned(element, format!("{name}.take_part()"));
+                self.or_default(value, it)
+            };
+            self.declare(it.symbol, &value, out);
+        }
+    }
+
+    /// What a pattern takes from an array or a dictionary, or its default if that is `undefined`.
+    fn or_default(&mut self, value: Ex, it: &Taken<'_, 'a>) -> Ex {
+        let Some(default) = it.default else {
+            return value;
+        };
+        let holds = self.variable(it.symbol).map(|it| it.ty);
+        let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
+        match value.ty {
+            _ if let Some(ty @ Type::Mixed(_)) = holds => self.mixed_or(&value, default, &key, ty),
+            Type::Number | Type::Boolean | Type::String => value,
+            Type::Instance(field) if !field.is_nullable => value,
+            Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
+            _ => self.with_default(&value, default, &key),
         }
     }
 

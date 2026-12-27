@@ -19,18 +19,29 @@ use crate::{
 impl<'a> Lowerer<'_, 'a> {
     /// Has `JSON.stringify` write instances of a struct with properties.
     pub(super) fn write_json(&self, id: StructId) -> String {
+        let converted = self.convert_to_json(id);
+        let name = self.type_name(id);
+        if self.is_always_converted(id) {
+            // Nothing else may know how to write what the fields hold.
+            return format!(
+                "\nimpl js::ToJsonStruct for {name} {{
+                    fn write_instance(&self, _: &mut js::JsonWriter) -> js::Completion<()> {{
+                        unreachable!(\"`toJSON` says what to write\")
+                    }}
+                    {converted}
+                }}\n"
+            );
+        }
         let properties = self.each_field(id, |name, field| {
             let (key, label) = (quote(name), quote(&format!(",\"{name}\":")));
             format!("out.property(start, {key}, {label}, &{field})?; ")
         });
-        let name = self.type_name(id);
         let mut fields = self.structure(id).0.fields.iter();
         let depth = if fields.any(|field| field.is_nested) {
             "let _depth = js::Depth::enter()?;"
         } else {
             ""
         };
-        let converted = self.convert_to_json(id);
         format!(
             "\nimpl js::ToJsonStruct for {name} {{
                 fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {{
@@ -39,6 +50,22 @@ impl<'a> Lowerer<'_, 'a> {
                 {converted}
             }}\n"
         )
+    }
+
+    /// Whether all instances of a struct have a `toJSON`. What that returns has none.
+    fn is_always_converted(&self, id: StructId) -> bool {
+        let structure = self.structure(id).0;
+        let Some((call, _)) = structure.json_call else {
+            return false;
+        };
+        let targets = self.module.analysis.dispatches.get(&call);
+        let mut made = structure.classes.iter().enumerate();
+        targets.is_some_and(|targets| {
+            !structure.is_family()
+                || made.all(|(class, it)| {
+                    !it.is_constructed || targets.iter().any(|(all, _)| all.contains(&class))
+                })
+        })
     }
 
     /// Has `JSON.stringify` write what the `toJSON` methods of a struct's classes return.

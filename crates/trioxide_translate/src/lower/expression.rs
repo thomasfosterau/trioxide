@@ -14,6 +14,7 @@ use oxc_syntax::{
     node::NodeId,
     operator::{BinaryOperator, LogicalOperator, UnaryOperator},
 };
+use trioxide_types::BuiltInClass;
 
 use super::{
     Chain, Ex, Integer, Kind, Lasts, Lender, Lowerer, Unit, argument_expressions,
@@ -27,6 +28,7 @@ use crate::analysis::{
     math_constant,
 };
 use crate::{
+    declared::untyped_name,
     direct_evals,
     keys::is_name,
     members::namespace_member,
@@ -133,6 +135,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Some(symbol) => {
                     let value = self.read(symbol);
                     let value = self.narrowed(value, it.node_id.get());
+                    let value = self.given_away(it, value);
                     self.last_use(it.node_id.get(), value)
                 }
                 None => self.read_global(&it.name),
@@ -199,10 +202,26 @@ impl<'a> Lowerer<'_, 'a> {
                     return choice;
                 }
                 let parts = match (&consequent.text, &alternate.text) {
-                    (Some(one), Some(other)) => Some(vec![format!(
-                        "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
-                    )]),
+                    (Some(one), Some(other)) => Some(vec![
+                        format!(
+                            "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
+                        )
+                        .into(),
+                    ]),
                     _ => None,
+                };
+                let written = match (consequent.written_whole(), alternate.written_whole()) {
+                    (None, None) => None,
+                    _ if !super::writers::is_text(ty) => None,
+                    (one, other) => {
+                        let [one, other] =
+                            [(one, &consequent), (other, &alternate)].map(|(written, value)| {
+                                written.unwrap_or_else(|| {
+                                    super::writers::written(&value.string_parts("to_text"))
+                                })
+                            });
+                        Some(format!("if {test} {{ {one} }} else {{ {other} }}").into())
+                    }
                 };
                 let has_tags = !self.module.analysis.structs.tags.is_empty();
                 let tag = match (consequent.as_tag(), alternate.as_tag()) {
@@ -223,6 +242,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex {
                     ty,
                     parts,
+                    written,
                     tag,
                     ..Ex::value(format!(
                         "if {test} {{ {consequent} }} else {{ {alternate} }}"
@@ -549,10 +569,15 @@ impl<'a> Lowerer<'_, 'a> {
             return Ex::wide(format!("({code}{} }})", value.to_whole()));
         }
         let ty = value.ty;
+        let written = value
+            .written_whole()
+            .filter(|_| super::writers::is_text(ty))
+            .map(|it| format!("{code}{it} }}").into());
         code.push_str(&value.represented_as(ty));
         code.push_str(" }");
         Ex {
             ty,
+            written,
             ..Ex::value(code)
         }
     }
@@ -1068,6 +1093,17 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
+        if let Some(made) = self.made_promise(it).or_else(|| self.derived_promise(it)) {
+            return made;
+        }
+        let made = self.plain_call(it);
+        match self.module.analysis.structs.promises.get(&it.node_id.get()) {
+            Some(kind) => self.promise(&made, *kind),
+            None => made,
+        }
+    }
+
+    fn plain_call(&mut self, it: &CallExpression<'a>) -> Ex {
         if let Some(call) = self.apply_arguments(it) {
             return call;
         }
@@ -1095,6 +1131,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(read) = self.module.analysis.view_read(&self.module.scoping, it) {
             return self.view_read(read, it);
+        }
+        if let Some(write) = self.view_write(it) {
+            return write;
         }
         let spread = self.module.analysis.math_spread(&self.module.scoping, it);
         if let Some((MathFunction::List(name), list)) = spread {
@@ -1306,6 +1345,54 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
+    /// A call such as `view.setInt32(…)` of a `DataView` with a Number.
+    fn view_write(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let set = view_method(it)?;
+        let element = set.strip_prefix("set_")?;
+        let analysis = &self.module.analysis;
+        let view = analysis.type_of(&self.module.scoping, &member.object);
+        if it.optional || member.optional || view != Type::BuiltIn(BuiltInClass::DataView) {
+            return None;
+        }
+        let expressions: Vec<&Expression<'a>> =
+            it.arguments.iter().map(argument_expression).collect();
+        let types: Vec<Type> = expressions.iter().map(|it| self.type_of(it)).collect();
+        // Finding the method comes before the arguments, and may throw.
+        let is_plain = matches!(
+            types[..],
+            [Type::Number, Type::Number] | [Type::Number, Type::Number, Type::Boolean]
+        ) && expressions
+            .iter()
+            .all(|it| matches!(it, Expression::BooleanLiteral(_)) || self.is_quiet(it));
+        if !is_plain {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let operands = self.operands(&expressions);
+        let number = |operand: &Ex| {
+            if operand.is_whole() {
+                operand.to_whole()
+            } else {
+                operand.to_number()
+            }
+        };
+        let little_endian = operands
+            .get(2)
+            .map_or_else(|| "false".to_owned(), Ex::condition);
+        let view = self.expression(&member.object).by_ref();
+        Some(Ex::value(format!(
+            "js::view_write!({} of {view}, {}, {}, {little_endian}, {}, {set}, {}, {source})?",
+            operands.len(),
+            number(&operands[0]),
+            number(&operands[1]),
+            view_number(element),
+            quote(&member.property.name)
+        )))
+    }
+
     /// A call such as `view.getInt32(…)` that gives a Rust number.
     fn view_read(&mut self, read: ViewRead, it: &CallExpression<'a>) -> Ex {
         let source = quote(&self.describe(&it.callee));
@@ -1332,11 +1419,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let view = self.expression(&member.object).by_ref();
             let element = &read.method["read_".len()..];
-            let number = match element.split_at(1) {
-                ("i", bits) => format!("i{}", bits.trim_start_matches(char::is_alphabetic)),
-                ("u", bits) => format!("u{}", bits.trim_start_matches(char::is_alphabetic)),
-                (_, bits) => format!("f{}", bits.trim_start_matches(char::is_alphabetic)),
-            };
+            let number = view_number(element);
             let bytes = self.view_bytes(&member.object);
             let bytes = bytes.map(|it| format!("{it} of ")).unwrap_or_default();
             format!(
@@ -1676,10 +1759,16 @@ impl<'a> Lowerer<'_, 'a> {
         let operands = self.passed_operands(&it.arguments);
         arguments.extend(self.all_passed(place.0, function, &operands));
         let name = self.item(place.0, &self.names.direct[place.0][&place.1]);
-        let result = self.called_result(it.node_id.get(), place, function, &name, &arguments);
+        let mut result = self.called_result(it.node_id.get(), place, function, &name, &arguments);
+        if let Some(writer) = self.names.writers[place.0].get(&place.1) {
+            let name = self.item(place.0, &writer.name);
+            arguments.push("joined_text".to_owned());
+            result.written = Some(format!("{name}({})?", arguments.join(", ")).into());
+        }
         Some(match self.dead_zone(place.0, function) {
             Some(check) => Ex {
                 code: format!("{{ {check} {} }}", result.code),
+                written: result.written.map(|it| format!("{check} {it}").into()),
                 ..result
             },
             None => result,
@@ -1703,7 +1792,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             return None;
         };
-        let name = quote(home.scoping.symbol_name(symbol));
+        let name = quote(untyped_name(home.scoping.symbol_name(symbol)));
         Some(format!("{binding}.check({name})?;"))
     }
 
@@ -1941,6 +2030,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             if let Some(collection) = self.new_collection(it) {
                 return collection;
+            }
+            if let Some(promise) = self.new_promise(it) {
+                return promise;
             }
             return self.new_instance(it, ty);
         }
@@ -3112,6 +3204,12 @@ fn common_method(it: &CallExpression<'_>) -> Option<(&'static str, &'static str)
         _ => "CommonMethod::of_text",
     };
     Some((of, call))
+}
+
+/// The Rust type of an element that `DataView`s call `int32`, `uint8` or `float64`.
+fn view_number(element: &str) -> String {
+    let bits = element.trim_start_matches(char::is_alphabetic);
+    format!("{}{bits}", &element[..1])
 }
 
 /// The runtime's function for a call of a method that is called like one of `DataView`'s.

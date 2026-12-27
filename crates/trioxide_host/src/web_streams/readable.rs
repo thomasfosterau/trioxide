@@ -26,6 +26,8 @@ use super::{
     transform::Transform,
     writable::{self, Writable},
 };
+#[cfg(feature = "fetch")]
+use crate::fetch::body::Whole;
 use crate::{access::get, errors::invalid_type};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -54,11 +56,14 @@ pub(crate) enum Source {
     Transform(Instance<Transform>),
     /// One of the two branches of another stream.
     Branch(Instance<Tee>, usize),
+    /// Bytes that it gives at once.
+    #[cfg(feature = "fetch")]
+    Whole(std::rc::Rc<Whole>),
     Nothing,
 }
 
 /// Something of the library that reads a chunk.
-#[cfg(feature = "web_adapters")]
+#[cfg(any(feature = "fetch", feature = "web_adapters"))]
 pub(crate) trait Reads {
     fn chunk(&self, value: Value);
     fn close(&self);
@@ -72,7 +77,7 @@ pub(crate) enum Request {
     Loop(Instance<Loop>, Deferred),
     Pipe(Instance<Pipe>),
     Tee(Instance<Tee>),
-    #[cfg(feature = "web_adapters")]
+    #[cfg(any(feature = "fetch", feature = "web_adapters"))]
     Own(Box<dyn Reads>),
 }
 
@@ -83,7 +88,7 @@ impl Request {
             Self::Loop(own, promise) => iterate::chunk(&own, &promise, value),
             Self::Pipe(own) => pipe::chunk(&own, value),
             Self::Tee(own) => tee::chunk(&own, value),
-            #[cfg(feature = "web_adapters")]
+            #[cfg(any(feature = "fetch", feature = "web_adapters"))]
             Self::Own(own) => own.chunk(value),
         }
     }
@@ -94,7 +99,7 @@ impl Request {
             Self::Loop(own, promise) => iterate::close(&own, &promise),
             Self::Pipe(own) => pipe::close(&own),
             Self::Tee(own) => tee::close(&own),
-            #[cfg(feature = "web_adapters")]
+            #[cfg(any(feature = "fetch", feature = "web_adapters"))]
             Self::Own(own) => own.close(),
         }
     }
@@ -106,7 +111,7 @@ impl Request {
             // They hear of it from the stream.
             Self::Pipe(_) => {}
             Self::Tee(own) => tee::error(&own),
-            #[cfg(feature = "web_adapters")]
+            #[cfg(any(feature = "fetch", feature = "web_adapters"))]
             Self::Own(own) => own.error(error),
         }
     }
@@ -120,7 +125,7 @@ impl Request {
             }
             Self::Pipe(own) => links.instance(own.as_nullable()),
             Self::Tee(own) => links.instance(own.as_nullable()),
-            #[cfg(feature = "web_adapters")]
+            #[cfg(any(feature = "fetch", feature = "web_adapters"))]
             Self::Own(own) => own.trace(links),
         }
     }
@@ -332,11 +337,12 @@ fn controlled(call: &Call<'_>) -> Completion<Stream> {
     Ok(controller.stream.get().known())
 }
 
-/// The stream of a controller that the library's functions of [`Source::Own`] get.
+/// The stream of a controller that the library's functions of [`Source::Own`] get, if it still
+/// has one.
 #[cfg(feature = "blob")]
 pub(crate) fn controlled_by(controller: &Value) -> Option<Stream> {
     let controller = js::instance_behind::<Controller>(controller)?;
-    Some(controller.stream.get().known())
+    controller.stream.get().object().cloned()
 }
 
 /// The same for the controller of a stream of bytes.
@@ -548,6 +554,28 @@ impl Source {
                 tee::pull(tee);
                 Settled::nothing()
             }
+            #[cfg(feature = "fetch")]
+            Self::Whole(whole) => {
+                let bytes = whole.take();
+                if !bytes.is_empty() {
+                    let chunk = js::create_uint8_array(bytes).into();
+                    if let Err(throw) = enqueue(stream, chunk) {
+                        return Settled::Done(Err(throw));
+                    }
+                }
+                js::when_done(
+                    Ok(Value::Undefined),
+                    stream,
+                    Value::Undefined,
+                    |stream, _, _| {
+                        // A buffer that is only partly filled fails the stream.
+                        if stream.is_readable() && close(stream).is_ok() {
+                            let _ = bytes::respond_to_close(stream);
+                        }
+                    },
+                );
+                Settled::nothing()
+            }
             Self::Nothing => Settled::nothing(),
         }
     }
@@ -559,6 +587,8 @@ impl Source {
             Self::Items(items) => iterate::cancel(items, reason),
             Self::Transform(transform) => Transform::cancel(transform, reason),
             Self::Branch(tee, index) => tee::cancel(tee, *index, reason),
+            #[cfg(feature = "fetch")]
+            Self::Whole(_) => Settled::nothing(),
             Self::Nothing => Settled::nothing(),
         }
     }
@@ -595,18 +625,26 @@ impl Source {
             Self::Items(own) => links.instance(own.as_nullable()),
             Self::Transform(own) => links.instance(own.as_nullable()),
             Self::Branch(own, _) => links.instance(own.as_nullable()),
+            #[cfg(feature = "fetch")]
+            Self::Whole(_) => {}
             Self::Nothing => {}
         }
     }
 }
 
 impl Readable {
+    /// Whether something has read from it, or canceled it.
+    #[cfg(feature = "fetch")]
+    pub(crate) fn is_disturbed(&self) -> bool {
+        self.is_disturbed.get()
+    }
+
     pub(crate) fn is_locked(&self) -> bool {
         self.lock.borrow().is_some()
     }
 
     /// Whether its source may give it more, going by the strategy.
-    #[cfg(feature = "web_adapters")]
+    #[cfg(any(feature = "fetch_client", feature = "web_adapters"))]
     pub(crate) fn has_room(&self) -> bool {
         self.is_readable() && self.high_water_mark.get() > self.total.get()
     }

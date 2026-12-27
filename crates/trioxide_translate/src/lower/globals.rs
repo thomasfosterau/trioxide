@@ -4,7 +4,11 @@ use oxc_ast::ast::{Argument, CallExpression, Expression, NumericLiteral};
 use oxc_syntax::operator::UnaryOperator;
 
 use super::{Ex, Lowerer, quote};
-use crate::{analysis::Type, globals::GlobalFunction};
+use crate::{
+    analysis::Type,
+    globals::{GlobalFunction, Pattern},
+    structs::replacing::Groups,
+};
 
 impl<'a> Lowerer<'_, 'a> {
     /// `Number(text)` and the like, of values whose types are known.
@@ -37,7 +41,9 @@ impl<'a> Lowerer<'_, 'a> {
                     | Type::OptionalString
             ),
             GlobalFunction::Boolean => true,
-            GlobalFunction::String => !matches!(ty, Type::Instance(_)),
+            GlobalFunction::String | GlobalFunction::FromCharCode => {
+                !matches!(ty, Type::Instance(_))
+            }
             GlobalFunction::ParseFloat | GlobalFunction::ParseInt => {
                 matches!(ty, Type::String | Type::OptionalString)
             }
@@ -146,6 +152,13 @@ impl<'a> Lowerer<'_, 'a> {
             .map(super::expression::argument_expression)
             .collect();
         let operands = self.operands(&arguments);
+        if function.rust == "object_is"
+            && let [left, right] = &operands[..]
+            && [left, right].iter().all(|it| it.ty == Type::Number)
+        {
+            let (left, right) = (&left.code, &right.code);
+            return Some(Ex::boolean(format!("js::same_number({left}, {right})")).simple());
+        }
         let is_generic = matches!(function.rust, "object_has_own" | "has_own_property");
         let as_argument = |(index, it): (usize, &Ex)| {
             if is_generic && index == 1 {
@@ -215,8 +228,61 @@ impl<'a> Lowerer<'_, 'a> {
         )))
     }
 
+    /// `text.replace(/pattern/, (match, group) => …)` with a closure.
+    fn replaced_by_closure(&mut self, it: &CallExpression<'a>) -> Option<String> {
+        let analysis = &self.module.analysis;
+        let is_remembered = analysis.changes.last_match;
+        let (function, pattern) = analysis.replacing(it)?;
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let direct = &analysis.direct[&function.node_id()];
+        let returns = direct.returns;
+        let groups = Groups::of(pattern);
+        let found = self.temporary("found");
+        let mut given = Vec::new();
+        let mut arguments = Vec::new();
+        for (index, symbol) in direct.parameters().iter().enumerate() {
+            let is_unused = self.module.scoping.symbol_is_unused(*symbol);
+            let after = index.checked_sub(groups.arguments() - 2);
+            let (ty, argument) = match (groups.argument(index), after) {
+                _ if is_unused => (Type::Any, "js::Value::Undefined".to_owned()),
+                (ty @ Type::OptionalString, _) => (ty, format!("{found}.part({index})")),
+                (ty @ Type::Number, _) => (ty, format!("{found}.position()")),
+                (ty, Some(_)) => (ty, format!("{found}.whole()")),
+                (ty, None) => (ty, format!("{found}.text({index})")),
+            };
+            given.push(ty);
+            arguments.push(argument);
+        }
+        let pattern = Pattern::new(pattern);
+        let pattern = self.regexp(&pattern.source, &pattern.flags);
+        let text = self.expression(&member.object);
+        // The function can assign the variable.
+        let text = match text.ty {
+            Type::String => text.string_owned(),
+            _ => text.converted("to_string"),
+        };
+        let closure = self.closure(function, &given, &|_| false, None, (returns, false));
+        let call = format!("({closure})({})", arguments.join(", "));
+        let result = match returns {
+            Type::String => call,
+            returns => {
+                let result = super::expression::returned(returns, "replaced".to_owned());
+                let result = result.converted("to_string");
+                format!("{{ let replaced = {call}?; Ok({result}) }}")
+            }
+        };
+        Some(format!(
+            "js::regexp_replace_with!({pattern}, &{text}, {is_remembered}, |{found}| {result})?"
+        ))
+    }
+
     /// `text.replace(/pattern/, replacement)`.
     pub(super) fn pattern_replace(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        if let Some(code) = self.replaced_by_closure(it) {
+            return Some(Ex::string(code));
+        }
         let analysis = &self.module.analysis;
         let call = analysis.pattern_replace(&self.module.scoping, it)?;
         // Anything else than a String may throw before the replacement is evaluated.

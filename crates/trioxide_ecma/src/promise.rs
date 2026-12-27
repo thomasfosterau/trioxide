@@ -235,6 +235,8 @@ pub(crate) enum Handler {
     Library(Box<dyn Continue>),
     /// The object of a promise that had none settles right away, without a job.
     Object(Box<dyn Follow>),
+    /// The same in a job.
+    Job(Box<dyn Follow>),
     /// Another promise of `%Promise%` was resolved to this one, and settles in the same way.
     Adopt(Object),
 }
@@ -398,7 +400,7 @@ impl Trace for Reaction {
             Handler::Adopt(object) | Handler::Generator(object) => object.trace(tracer),
             Handler::Await(waiting) => waiting.trace(tracer),
             Handler::Element(all, _) => tracer.instance(all),
-            Handler::Object(object) => object.trace(tracer),
+            Handler::Object(object) | Handler::Job(object) => object.trace(tracer),
             Handler::Library(step) => step.trace(tracer),
             Handler::Native(_) => {}
         }
@@ -529,6 +531,11 @@ pub(crate) fn use_turn(promise: &Object, turn: u32) -> bool {
 
 pub(crate) fn is_pending(promise: &Object) -> bool {
     matches!(&*slots(promise).state.borrow(), State::Pending(_))
+}
+
+/// Whether a promise is rejected.
+pub(crate) fn is_rejected(promise: &Object) -> bool {
+    matches!(&*slots(promise).state.borrow(), State::Rejected(_))
 }
 
 fn settle(promise: &Object, outcome: Completion) {
@@ -814,7 +821,7 @@ impl Handler {
             }
             Self::Native(handler) => handler(outcome),
             Self::Library(step) => step.go_on(outcome),
-            Self::Object(object) => object.settle(outcome),
+            Self::Object(object) | Self::Job(object) => object.settle(outcome),
             Self::Adopt(promise) => match outcome {
                 Ok(value) => resolve_promise(&promise, value),
                 Err(throw) => reject_promise(&promise, throw.into_value()),

@@ -12,7 +12,6 @@
 //! imports them.
 
 mod analysis;
-mod annotations;
 mod arguments;
 mod bigints;
 mod block_functions;
@@ -34,6 +33,7 @@ mod features;
 mod forwards;
 mod globals;
 mod guards;
+mod guesses;
 mod infallible;
 mod integers;
 mod intrinsics;
@@ -66,6 +66,7 @@ mod strings;
 mod structs;
 mod tail_calls;
 mod target;
+mod unrolled;
 mod with_statements;
 
 use std::{collections::BTreeSet, path::Path};
@@ -94,8 +95,8 @@ use crate::{
 pub use crate::{
     declared::{
         OBJECTS, any_receiver, declared_list, declared_value, declared_value_as, instance_name,
-        instance_result, letter_of, letter_of_class, primitive_result, typed_fields, typed_name,
-        typed_property, written_key,
+        instance_result, letter_of, letter_of_class, primitive_result, shared_name, typed_fields,
+        typed_name, typed_property, written_key,
     },
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     intrinsics::Changes,
@@ -443,8 +444,15 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     // Any module may be another one by now.
     let all: Vec<usize> = (0..graph.0.len()).collect();
     let analyse = |graph: &Graph<'_>, _: &[usize]| reanalyse(&known, graph, &all);
+    let guessed = guesses::guess(&allocator, &mut graph, &analyses, &analyse, &parse);
+    let analyses = guessed.unwrap_or(analyses);
     let settled = guards::settle(&allocator, &mut graph, &analyses, &analyse, &parse);
-    let analyses = settled.unwrap_or(analyses);
+    let mut analyses = settled.unwrap_or(analyses);
+    if let Some(it) = unrolled::settle(&allocator, &mut graph, &analyses, &analyse, &parse) {
+        // What tests ask about has types of its own now.
+        let settled = guards::settle(&allocator, &mut graph, &it, &analyse, &parse);
+        analyses = settled.unwrap_or(it);
+    }
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());
         module.analysis = analysis;

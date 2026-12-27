@@ -1239,7 +1239,8 @@ impl<'a> Cx<'_, '_, 'a> {
             return Val::never();
         };
         if builtin.callback.is_empty() || declared_only {
-            let _ = self.unknown_call(site, callback, &Val::unknown(), &[]);
+            // Any of them can be called, such as the second one of `JSON.stringify`.
+            let _ = self.unknown_call(site, callback, &Val::unknown(), &args.values[1..]);
             return Val::unknown();
         }
         let element = receiver.map_or_else(Val::unknown, |receiver| self.element(receiver, true));

@@ -3,10 +3,10 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    BinaryExpression, CallExpression, Expression, ForInStatement, ObjectExpression,
-    StaticMemberExpression,
+    Argument, BinaryExpression, CallExpression, ComputedMemberExpression, Expression,
+    ForInStatement, ObjectExpression, StaticMemberExpression,
 };
-use oxc_syntax::operator::BinaryOperator;
+use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 
 use super::{
     Ex, Kind, Lowerer,
@@ -19,8 +19,8 @@ use crate::{
     analysis::Type,
     globals::Pattern,
     structs::{
-        InstanceType, Items, MatchMethod, Part, Separator, StructId, from_entries, is_bare_object,
-        match_call, name_variable, object_items, parts, plain_name, split_call,
+        InstanceType, Items, ListMethod, MatchMethod, Part, Separator, StructId, from_entries,
+        is_bare_object, match_call, name_variable, object_items, parts, plain_name, split_call,
     },
 };
 
@@ -29,6 +29,11 @@ impl<'a> Lowerer<'_, 'a> {
     fn has_tags(&self, record: InstanceType) -> bool {
         let key = self.structure(record.of).0.entry().map(|(key, _)| key);
         matches!(key, Some(Type::Tag | Type::OptionalTag))
+    }
+
+    /// Whether its names are `js::IndexKey`s.
+    fn is_numbered(&self, record: InstanceType) -> bool {
+        self.structure(record.of).0.is_numbered
     }
 
     /// A name of a property of `record`, as a reference to what that takes for one.
@@ -42,20 +47,30 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("&{tag}.or_name({})", super::tag_of("\"undefined\""))
             };
         }
-        match name.ty {
+        let is_numbered = self.is_numbered(record);
+        let text = match name.ty {
+            Type::Number if is_numbered => return format!("&js::IndexKey::from({})", name.code),
             Type::String => name.looked_ref(),
             Type::Number => Ex::number_text(&name.code).looked_ref(),
             Type::OptionalString => format!("&{}.name()", name.operand()),
             _ => format!("&{}", name.converted("to_string")),
+        };
+        if is_numbered {
+            return format!("&js::IndexKey::from({text})");
         }
+        text
     }
 
     /// The same for a name that is in the program.
-    fn plain_key(&self, record: InstanceType, name: &str) -> String {
+    pub(super) fn plain_key(&self, record: InstanceType, name: &str) -> String {
         if self.has_tags(record) {
             return format!("&{}", super::tag_of(&quote(name)));
         }
-        format!("&js::text!({})", quote(name))
+        let text = format!("&js::text!({})", quote(name));
+        if self.is_numbered(record) {
+            return format!("&js::IndexKey::from({text})");
+        }
+        text
     }
 
     /// The same as code that can be used more than once, before `later` is evaluated.
@@ -66,8 +81,8 @@ impl<'a> Lowerer<'_, 'a> {
         later: &[&Expression<'a>],
         out: &mut String,
     ) -> String {
-        let has_tags = self.has_tags(record);
-        if self.type_of(name) == Type::String && !has_tags {
+        let is_made = self.has_tags(record) || self.is_numbered(record);
+        if self.type_of(name) == Type::String && !is_made {
             let mut value = self.expression(name);
             self.keep(&mut value, later);
             if matches!(value.kind, Kind::Variable(_) | Kind::Reference) {
@@ -76,7 +91,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let code = self.record_key(record, name);
         let key = self.temporary("key");
-        let copy = if has_tags { "" } else { ".clone()" };
+        let copy = if is_made { "" } else { ".clone()" };
         let _ = write!(out, "let {key} = {}{copy};", code.trim_start_matches('&'));
         format!("&{key}")
     }
@@ -86,6 +101,9 @@ impl<'a> Lowerer<'_, 'a> {
         let record = self.module.analysis.record(&it.right);
         if record.is_some_and(|(record, _)| self.has_tags(record)) {
             return tag_as(Type::String, name.to_owned());
+        }
+        if record.is_some_and(|(record, _)| self.is_numbered(record)) {
+            return Ex::string(format!("{name}.text()")).pure();
         }
         Ex::string(format!("{name}.known_string()")).pure()
     }
@@ -109,6 +127,26 @@ impl<'a> Lowerer<'_, 'a> {
             is_record: true,
             view: None,
         })
+    }
+
+    /// The property of a dictionary that a pattern names.
+    pub(super) fn entry_named(&self, record: &Ex, name: &str) -> Ex {
+        let Type::Instance(list) = record.ty else {
+            unreachable!("it is a dictionary");
+        };
+        let value = self
+            .structure(list.of)
+            .0
+            .entry()
+            .and_then(|(_, value)| value);
+        let access = ElementAccess {
+            list,
+            element: value.unwrap_or(Type::Any),
+            index: self.plain_key(list, name),
+            is_record: true,
+            view: None,
+        };
+        access.read_from(record)
     }
 
     /// `name in record`.
@@ -179,6 +217,9 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.type_name(ty.of);
         let element = self.structure(ty.of).0.entry().and_then(|(_, value)| value);
         let stored = stored_element(element.unwrap_or(Type::Any));
+        if let Some(record) = self.renewed_record(it, ty, stored) {
+            return record;
+        }
         let record = self.temporary("record");
         let empty = format!("js::Instance::<{name}>::with_properties([])?");
         let mut all = parts(it).unwrap_or_default().into_iter().peekable();
@@ -211,6 +252,8 @@ impl<'a> Lowerer<'_, 'a> {
                     let from = self.expression(from);
                     let read = if self.has_tags(ty) {
                         "|key, value| (*key, value.clone())"
+                    } else if self.is_numbered(ty) {
+                        "|key, value| (key.clone(), value.clone())"
                     } else {
                         "|key, value| (key.known_text().clone(), value.clone())"
                     };
@@ -255,6 +298,8 @@ impl<'a> Lowerer<'_, 'a> {
         let entries = self.pairs(from, stored_element(key), stored_element(value?))?;
         let name = if self.has_tags(ty) {
             format!("key.or_name({})", super::tag_of("\"undefined\""))
+        } else if self.is_numbered(ty) {
+            "js::IndexKey::from(&key.or_undefined())".to_owned()
         } else {
             "key.or_undefined()".to_owned()
         };
@@ -433,6 +478,116 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::instance(code, ty))
     }
 
+    /// The Strings that `text.split(separator)` or `Object.keys(object)` gives as an iterator,
+    /// where nothing else needs the list, with the type of its elements.
+    pub(super) fn texts(&mut self, it: &Expression<'a>) -> Option<(String, Type)> {
+        if let Some((object, element)) = self.names_of(it) {
+            let object = self.expression(object).by_ref();
+            return Some((format!("js::names_of({object})?"), element));
+        }
+        let (text, separator, element) = self.split_of(it)?;
+        let operands = self.operands(&[text, separator]);
+        let (text, separator) = (split_text(&operands[0]), operands[1].string_ref());
+        Some((format!("{text}.parts({separator})"), element))
+    }
+
+    /// Whether [`Self::texts`] can give the elements of an expression.
+    pub(super) fn has_texts(&self, it: &Expression<'a>) -> bool {
+        self.names_of(it).is_some() || self.split_of(it).is_some()
+    }
+
+    /// The object of `Object.keys(object)` with names that are only known when the program runs,
+    /// and the type of the elements.
+    fn names_of<'e>(&self, it: &'e Expression<'a>) -> Option<(&'e Expression<'a>, Type)> {
+        let Expression::CallExpression(call) = it.get_inner_expression() else {
+            return None;
+        };
+        let (object, Items::Keys) = object_items(call)? else {
+            return None;
+        };
+        let analysis = &self.module.analysis;
+        let ty = *analysis.structs.types.get(&call.node_id.get())?;
+        let element = stored_element(self.element_type(ty)?);
+        let is_dynamic =
+            analysis.record(object).is_none() && analysis.listed_object(object).is_none();
+        (is_dynamic && element == Type::OptionalString).then_some((object, element))
+    }
+
+    /// The text and separator of `text.split(separator)` with Strings, and the type of the
+    /// elements.
+    fn split_of<'e>(
+        &self,
+        it: &'e Expression<'a>,
+    ) -> Option<(&'e Expression<'a>, &'e Expression<'a>, Type)> {
+        let Expression::CallExpression(call) = it.get_inner_expression() else {
+            return None;
+        };
+        let (text, Separator::Text(separator)) = split_call(call)? else {
+            return None;
+        };
+        let ty = *self
+            .module
+            .analysis
+            .structs
+            .types
+            .get(&call.node_id.get())?;
+        let element = stored_element(self.element_type(ty)?);
+        (element == Type::OptionalString && self.type_of(separator) == Type::String)
+            .then_some((text, separator, element))
+    }
+
+    /// A call of a method of `text.split(separator)` or `Object.keys(object)` that needs no list.
+    pub(super) fn parts_call(
+        &mut self,
+        it: &CallExpression<'a>,
+        method: ListMethod,
+        (ty, element): (InstanceType, Type),
+    ) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        if it.optional || member.optional {
+            return None;
+        }
+        let read = match (method, &it.arguments[..]) {
+            (ListMethod::At, [Argument::NumericLiteral(index)]) => {
+                format!("part_at({})", whole_index(index.value)?)
+            }
+            (ListMethod::At, [Argument::UnaryExpression(index)])
+                if index.operator == UnaryOperator::UnaryNegation
+                    && matches!(&index.argument, Expression::NumericLiteral(it) if whole_index(it.value) == Some(1)) =>
+            {
+                "last_part()".to_owned()
+            }
+            (ListMethod::Pop, []) => "last_part()".to_owned(),
+            (ListMethod::Shift, []) => "part_at(0)".to_owned(),
+            (ListMethod::Map | ListMethod::Filter | ListMethod::ForEach, [function])
+                if takes_two(function)
+                    // Not to an array, which `map` of a list can also make.
+                    && (method != ListMethod::Map
+                        || self.module.analysis.structs.types.contains_key(&it.node_id.get()))
+                    && self.module.analysis.given_function(it).is_none()
+                    && !self.module.analysis.gives_tasks(function.to_expression()) =>
+            {
+                let (parts, _) = self.texts(&member.object)?;
+                return self.callback_call(it, &Ex::value(parts), ty, element, true);
+            }
+            _ => return None,
+        };
+        let (parts, element) = self.texts(&member.object)?;
+        Some(returned(element, format!("{parts}.{read}")))
+    }
+
+    /// `text.split(separator)[index]` and the like, which need no list.
+    pub(super) fn part_at(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let Expression::NumericLiteral(index) = &it.expression else {
+            return None;
+        };
+        let index = whole_index(index.value).filter(|_| !it.optional)?;
+        let (parts, element) = self.texts(&it.object)?;
+        Some(returned(element, format!("{parts}.part_at({index})")))
+    }
+
     /// The pattern, the flags and the matcher of a regular expression, as the macros take them.
     pub(super) fn regexp(&mut self, source: &str, flags: &str) -> String {
         let key = (source.to_owned(), flags.to_owned());
@@ -536,7 +691,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             (format!("{record}.properties({read})"), "")
         };
-        let key = if self.has_tags(ty) {
+        let key = if self.has_tags(ty) || self.is_numbered(ty) {
             format!("&{name}")
         } else {
             format!("{name}.known_text()")
@@ -558,9 +713,18 @@ impl<'a> Lowerer<'_, 'a> {
             stored_element(key),
             stored_element(value.unwrap_or(Type::Any)),
         ];
+        let is_numbered = self.is_numbered(record);
         let (read, items) = match items {
+            Items::Entries if is_numbered => (
+                "|key, value| (js::OptionalString::from(key.text()), value.clone())",
+                types,
+            ),
             Items::Entries => ("|key, value| (key.clone(), value.clone())", types),
             Items::Values => ("|_, value| value.clone()", vec![types[1]]),
+            _ if is_numbered => (
+                "|key, _| js::OptionalString::from(key.text())",
+                vec![types[0]],
+            ),
             _ => ("|key, _| key.clone()", vec![types[0]]),
         };
         let object = self.expression(object);
@@ -569,6 +733,25 @@ impl<'a> Lowerer<'_, 'a> {
             items,
         }
     }
+}
+
+/// A Number that is a small index.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "it is checked"
+)]
+fn whole_index(index: f64) -> Option<u32> {
+    (index.fract() == 0.0 && (0.0..1000.0).contains(&index)).then_some(index as u32)
+}
+
+/// Whether a function written there can't use a third argument, which is the list.
+fn takes_two(function: &Argument<'_>) -> bool {
+    matches!(
+        function,
+        Argument::ArrowFunctionExpression(it)
+            if it.params.rest.is_none() && it.params.items.len() <= 2
+    )
 }
 
 /// The String that `split` is called on, which throws for `undefined`.

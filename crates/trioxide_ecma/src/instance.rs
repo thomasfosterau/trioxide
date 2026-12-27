@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    Completion, Holder, Throw, Value,
+    Completion, Holder, JsString, Throw, Value,
     environment::{Binding, uninitialized},
     error::type_error,
     heap::{self, Freed, Header},
@@ -57,6 +57,14 @@ impl<T> Instance<T> {
         let this = ManuallyDrop::new(self);
         // SAFETY: it is from `Rc::into_raw`, and its count isn't given back with `self`.
         unsafe { Rc::from_raw(this.0.as_ptr()) }
+    }
+
+    /// Whether nothing else has a reference to it.
+    #[inline]
+    pub(crate) fn is_only(&self) -> bool {
+        // SAFETY: as for `strong_count`.
+        let fields = ManuallyDrop::new(unsafe { Rc::from_raw(self.0.as_ptr()) });
+        Rc::strong_count(&fields) == 1 && Rc::weak_count(&fields) == 0
     }
 
     /// How many references to it there are.
@@ -444,6 +452,52 @@ impl ValueLink {
     #[inline]
     pub fn peek(&self) -> &Value {
         peek_at(&self.0)
+    }
+}
+
+/// A field that can hold any value.
+pub trait ValuePlace {
+    /// The cell with the value.
+    #[doc(hidden)]
+    fn cell(&self) -> &Cell<Value>;
+
+    /// Its value.
+    #[doc(hidden)]
+    #[inline]
+    fn held(&self) -> Value {
+        copy_of(self.cell())
+    }
+
+    /// Has `change` change the String that this holds, if it holds one. It must not run code of
+    /// the program.
+    #[doc(hidden)]
+    #[inline]
+    fn update_text<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> Option<R> {
+        // SAFETY: nothing else has a reference to what is in the cell while `change` runs.
+        match unsafe { &mut *self.cell().as_ptr() } {
+            Value::String(text) => Some(change(text)),
+            _ => None,
+        }
+    }
+
+    /// Has this hold a String, which is no newer node.
+    #[doc(hidden)]
+    fn set_text(&self, text: JsString) {
+        let _old = self.cell().replace(Value::String(text));
+    }
+}
+
+impl ValuePlace for ValueLink {
+    #[inline]
+    fn cell(&self) -> &Cell<Value> {
+        &self.0
+    }
+}
+
+impl ValuePlace for Field<Value> {
+    #[inline]
+    fn cell(&self) -> &Cell<Value> {
+        &self.0
     }
 }
 

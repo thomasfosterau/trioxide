@@ -2238,6 +2238,20 @@ pub fn view_bytes<const N: usize>(value: &Value, index: impl ListKey) -> Option<
         .then_some(bytes)
 }
 
+/// Writes bytes at `index` in such a `DataView`. Returns whether they were there.
+#[inline]
+pub fn put_view_bytes<const N: usize>(value: &Value, index: impl ListKey, bytes: [u8; N]) -> bool {
+    if let Value::Object(object) = value
+        && let Slots::DataView(view) = object.slots()
+        && let Some(start) = index.index()
+    {
+        object.has_only_inherited(&intrinsics().data_view_prototype)
+            && view.store(start as usize, bytes)
+    } else {
+        false
+    }
+}
+
 /// Where the bytes of a `DataView` are, for a loop that runs no code but its own.
 ///
 /// The compiler only makes one of these where, until the loop ends, nothing can detach or resize a
@@ -2336,6 +2350,38 @@ macro_rules! view_read {
                     })
                 }
             },
+        }
+    };
+}
+
+/// `value.setInt32(index, number, is_little_endian)` or another method that writes a Rust number,
+/// whose type and the method's names follow. The first argument is how many the call has.
+#[macro_export]
+macro_rules! view_write {
+    ($count:literal of $value:expr, $index:expr, $new:expr, $is_little_endian:expr, $number:ident, $set:ident, $method:literal, $code:literal) => {
+        match ($value, $index, $new, $is_little_endian) {
+            (value, index, new, is_little_endian) => {
+                let element = $crate::TypedValue::<$number>::element(new);
+                let bytes = if is_little_endian {
+                    element.to_le_bytes()
+                } else {
+                    element.to_be_bytes()
+                };
+                if $crate::put_view_bytes(value, index, bytes) {
+                    Ok($crate::Value::Undefined)
+                } else {
+                    $crate::ViewMethod::member(value, $crate::site!($method)).and_then(|method| {
+                        method.$set(
+                            &[
+                                $crate::ListKey::value(index),
+                                $crate::ListKey::value(new),
+                                $crate::Value::boolean(is_little_endian),
+                            ][..$count],
+                            $code,
+                        )
+                    })
+                }
+            }
         }
     };
 }

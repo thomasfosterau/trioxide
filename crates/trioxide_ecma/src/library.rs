@@ -4,7 +4,7 @@
 use crate::{
     Attributes, Call, Completion, Object, Property, PropertyKey, PropertyValue, Symbol, Throw,
     Value,
-    builtins::{dom_exception, symbol_for},
+    builtins::{collections::WeakTable, dom_exception, symbol_for},
     error,
     function::{
         Code, builtin, builtin_constructor, get_prototype_from_constructor, native_closure,
@@ -12,6 +12,7 @@ use crate::{
     get_v_at, key,
     object::WeakObject,
     promise,
+    proxy::proxy_create,
     realm::intrinsics,
     site, to_string,
 };
@@ -23,6 +24,8 @@ pub enum ErrorKind {
     Error,
     /// `RangeError`.
     Range,
+    /// `SyntaxError`.
+    Syntax,
     /// `TypeError`.
     Type,
     /// `URIError`.
@@ -35,6 +38,7 @@ pub fn error_object(kind: ErrorKind, message: &str) -> Object {
     let prototype = match kind {
         ErrorKind::Error => &realm.error_prototype,
         ErrorKind::Range => &realm.range_error_prototype,
+        ErrorKind::Syntax => &realm.syntax_error_prototype,
         ErrorKind::Type => &realm.type_error_prototype,
         ErrorKind::Uri => &realm.uri_error_prototype,
     };
@@ -110,6 +114,16 @@ pub fn native_class(
 /// `default`.
 pub fn prototype_for(call: &Call<'_>, default: &Object) -> Completion<Object> {
     get_prototype_from_constructor(call.new_target.unwrap_or(call.function), default)
+}
+
+/// `Object.freeze(object)` for an object that the library made.
+///
+/// # Errors
+///
+/// Throws what a proxy's traps throw.
+pub fn freeze(object: &Object) -> Completion<()> {
+    crate::operations::set_integrity_level(object, true)?;
+    Ok(())
 }
 
 /// `%AsyncIteratorPrototype%`.
@@ -209,6 +223,33 @@ impl WeakReference {
     pub fn get(&self) -> Option<Object> {
         self.0.upgrade()
     }
+}
+
+/// What a library keeps for objects, each as long as its object is there, as a `WeakMap` does it.
+#[derive(Debug)]
+pub struct WeakValues(WeakTable);
+
+impl Default for WeakValues {
+    fn default() -> Self {
+        Self(WeakTable::new())
+    }
+}
+
+impl WeakValues {
+    /// The value for an object.
+    pub fn get(&self, object: &Object) -> Option<Value> {
+        self.0.get(&object.into())
+    }
+
+    /// Sets the value for an object, which may be a proxy.
+    pub fn set(&self, object: &Object, value: Value) {
+        self.0.set(&object.into(), value);
+    }
+}
+
+/// `new Proxy(target, handler)`.
+pub fn create_proxy(target: &Object, handler: &Object) -> Object {
+    proxy_create(&target.into(), &handler.into()).expect("both are objects")
 }
 
 /// Building the objects of a library.

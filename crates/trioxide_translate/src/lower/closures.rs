@@ -141,7 +141,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The start of a call of the function of a kind that `function` holds: what is called, and
     /// what it captures.
-    fn code_of(&self, id: StructId, function: &str) -> String {
+    pub(super) fn code_of(&self, id: StructId, function: &str) -> String {
         if self.has_own_code(id) {
             let reference = if function == "self" { "" } else { "&" };
             format!("{}({reference}{function}", self.maker(id))
@@ -319,7 +319,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether calls of a kind of function give a `js::Called` or `js::CalledAs`.
-    fn gives_called(&self, of: StructId) -> bool {
+    pub(super) fn gives_called(&self, of: StructId) -> bool {
         self.structure(of).0.settles || self.names.async_kinds.contains(&of)
     }
 
@@ -332,7 +332,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The type of what the promises are for that a kind of function returns.
-    fn settled_type(&self, of: StructId) -> Type {
+    pub(super) fn settled_type(&self, of: StructId) -> Type {
         match self.structure(of).0.fields[0].ty {
             Type::Unknown | Type::Undefined => Type::Any,
             ty => ty,
@@ -341,7 +341,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The value of a call of a kind of function for code that sees its promise, given the code of
     /// the call.
-    fn seen_from(&self, of: StructId, call: String) -> Ex {
+    pub(super) fn seen_from(&self, of: StructId, call: String) -> Ex {
         if !self.gives_called(of) {
             return returned(self.structure(of).0.fields[0].ty, call);
         }
@@ -367,20 +367,25 @@ impl<'a> Lowerer<'_, 'a> {
             }
             _ => self.passed_task(value),
         };
-        let from = match task.ty {
+        format!("{name}::task({}{})", task.code, self.turned(task.ty, ty))
+    }
+
+    /// Code after that for a `js::Task` for something of type `from`, which makes it one for what is
+    /// of type `ty`.
+    pub(super) fn turned(&self, from: Type, ty: Type) -> String {
+        let from = match from {
             Type::Unknown | Type::Undefined => Type::Any,
             ty => ty,
         };
         let value = returned(from, "value".to_owned());
-        let turn = match ty {
+        match ty {
             _ if from == ty => String::new(),
             Type::Any => format!(".turned_any(|value| Ok({}))", value.handed().owned()),
             ty => {
                 let value = value.represented_as(ty);
                 format!(".turned(|value| Ok({value})){}", self.tracing(ty))
             }
-        };
-        format!("{name}::task({}{turn})", task.code)
+        }
     }
 
     /// The Rust type of a parameter whose functions stay on the stack: one of its own for each
@@ -762,6 +767,74 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::instance(code, ty))
     }
 
+    /// A function of the kind `of` that resolves or rejects a promise without an object, which the
+    /// variable `promise` refers to.
+    pub(super) fn settling_function(
+        &self,
+        of: StructId,
+        promised: StructId,
+        promise: &str,
+        is_reject: bool,
+    ) -> String {
+        let structure = self.structure(of).0;
+        let (types, _) = self.signature(of);
+        let ty = structure.fields[parameter_field(0)].ty;
+        let at = usize::from(Self::receiver_type(&structure.fields[THIS]).is_some());
+        let signature: Vec<String> = types
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                let name = if index == at { "value" } else { "_" };
+                format!("{name}: {ty}")
+            })
+            .collect();
+        let value = if ty.is_copied() {
+            returned(ty, "value".to_owned())
+        } else {
+            Ex {
+                ty,
+                ..Ex::reference("value".to_owned())
+            }
+        };
+        let to = self.promised_type(promised);
+        let settle = if is_reject {
+            format!("reject({})", value.handed().owned())
+        } else if to == Type::Any {
+            format!("resolve_any({})", value.handed().owned())
+        } else {
+            format!("resolve({})", value.represented_as(to))
+        };
+        let result = if self.gives_called(of) {
+            "js::Called::value(js::Value::Undefined)".to_owned()
+        } else {
+            Ex::undefined().represented_as(structure.fields[0].ty)
+        };
+        let mut header = String::new();
+        if structure.is_cyclic {
+            header.push_str("header: js::Header::new(),");
+        }
+        if structure.is_opened {
+            header.push_str(
+                "face: ::std::default::Default::default(),
+                about: const { &js::FunctionAbout {
+                    kind: js::FunctionKind::Method, name: || js::key!(\"\"), length: 1,
+                } },",
+            );
+        }
+        format!(
+            "js::Instance::new({} {{ {header}
+                captures: js::Captures::new([], [], [js::Kept::of_cyclic({promise}.as_nullable())]),
+                code: |call, {}| {{
+                    let [promise] = call.instances::<1>();
+                    promise.instance::<js::Promised<{}>>().{settle};
+                    Ok({result})
+                }} }})",
+            self.type_name(of),
+            signature.join(", "),
+            self.representation(to),
+        )
+    }
+
     /// A call of a function that has no object.
     pub(super) fn function_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let (ty, returns) = self.module.analysis.called_value(it)?;
@@ -789,6 +862,23 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let code = self.call_of_kind(it, "None")?;
         Some(self.seen_from(ty.of, code))
+    }
+
+    /// Whether a function that is called stays in the field that it was read from until the call
+    /// returns, as do the instances around that field.
+    fn stays_in_field(&self, callee: &Expression<'a>) -> bool {
+        let object = match callee {
+            Expression::StaticMemberExpression(it) if !it.optional => &it.object,
+            Expression::PrivateFieldExpression(it) if !it.optional => &it.object,
+            Expression::ThisExpression(_) => return true,
+            Expression::Identifier(it) => {
+                let variable = self.symbol(it).and_then(|it| self.variable(it));
+                return variable.is_some_and(|it| it.storage == Storage::Local);
+            }
+            _ => return false,
+        };
+        let node = callee.node_id();
+        self.module.analysis.unchanged.contains(&node) && self.stays_in_field(object)
     }
 
     /// The code of a call of a function that has no object. If its kind can be async, `caller` is
@@ -825,13 +915,19 @@ impl<'a> Lowerer<'_, 'a> {
         let function = if is_kept && !(is_nullable && it.optional) {
             callee.code
         } else {
+            let stays = callee.kind == Kind::Reference && self.stays_in_field(&it.callee);
+            let (value, known) = if stays {
+                (callee.code, "known_ref")
+            } else {
+                (callee.owned(), "known")
+            };
             let name = self.temporary("callee");
-            let _ = write!(code, "let {name} = {};", callee.owned());
+            let _ = write!(code, "let {name} = {value};");
             if is_nullable && it.optional {
                 let stop = self.stop_chain();
                 let _ = write!(
                     code,
-                    "if {name}.is_nullish() {{ {stop} }} let {name} = {name}.known();"
+                    "if {name}.is_nullish() {{ {stop} }} let {name} = {name}.{known}();"
                 );
                 is_nullable = false;
             }
@@ -1191,7 +1287,7 @@ fn started(code: &str, mut kept: String, borrowed: &[String], called: Option<&st
 }
 
 /// An argument for a parameter of type `ty` of a function that has no object.
-fn passed_as(argument: &Ex, ty: Type) -> String {
+pub(super) fn passed_as(argument: &Ex, ty: Type) -> String {
     match (ty, argument.ty) {
         (ty, _) if ty.is_copied() => argument.represented_as(ty),
         (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),

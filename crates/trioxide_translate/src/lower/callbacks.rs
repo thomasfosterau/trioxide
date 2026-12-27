@@ -11,20 +11,25 @@ use super::{
     expression::returned,
     quote,
     structs::{lent, method_receiver, stored_element},
+    writers::{MISSING, is_text, written},
 };
 use crate::{
     analysis::Type,
-    structs::{Callback, InstanceType, ListMethod, Results, executor, parameter_field},
+    structs::{
+        Callback, InstanceType, ListMethod, Results, Settler, StructId, executor, parameter_field,
+    },
 };
 
 impl<'a> Lowerer<'_, 'a> {
-    /// A call of a list's method that calls a closure. `object` is the list, of type `ty`.
+    /// A call of a list's method that calls a closure. `object` is the list, of type `ty`, or the
+    /// parts that it would have (`is_parts`).
     pub(super) fn callback_call(
         &mut self,
         it: &CallExpression<'a>,
         object: &Ex,
         ty: InstanceType,
         element: Type,
+        is_parts: bool,
     ) -> Option<Ex> {
         let Callback {
             method,
@@ -71,8 +76,9 @@ impl<'a> Lowerer<'_, 'a> {
         };
 
         // Those of `sort` are of a copy.
-        let is_lent =
-            !stored.is_copied() && self.module.analysis.unchanged.contains(&it.node_id.get());
+        let is_lent = !is_parts
+            && !stored.is_copied()
+            && self.module.analysis.unchanged.contains(&it.node_id.get());
         let is_lent_at = |index: usize| match method {
             method if method.is_sort() => true,
             method if method.is_reduction() => is_lent && index == 1,
@@ -81,18 +87,19 @@ impl<'a> Lowerer<'_, 'a> {
 
         // The closure can change what the list is read from.
         let mut code = String::from("{ ");
-        let list = if matches!(object.kind, Kind::Variable(_)) || self.is_lasting(object) {
-            object.clone()
-        } else {
-            let name = self.temporary("list");
-            let _ = write!(code, "let {name} = {};", object.owned());
-            Ex {
-                ty: object.ty,
-                kind: Kind::Variable(None),
-                ..Ex::value(name)
-            }
-            .simple()
-        };
+        let list =
+            if is_parts || matches!(object.kind, Kind::Variable(_)) || self.is_lasting(object) {
+                object.clone()
+            } else {
+                let name = self.temporary("list");
+                let _ = write!(code, "let {name} = {};", object.owned());
+                Ex {
+                    ty: object.ty,
+                    kind: Kind::Variable(None),
+                    ..Ex::value(name)
+                }
+                .simple()
+            };
         let Expression::StaticMemberExpression(member) = &it.callee else {
             return None;
         };
@@ -102,7 +109,11 @@ impl<'a> Lowerer<'_, 'a> {
             ..ty
         };
         let whole = Ex::instance(format!("{receiver}.clone()"), whole);
-        let mut list = receiver;
+        let mut list = if is_parts {
+            object.code.clone()
+        } else {
+            receiver
+        };
         if method == ListMethod::ToSorted {
             list.push_str(".without_holes()");
         } else if is_lent && !method.is_sort() {
@@ -163,7 +174,12 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let call = match method {
             ListMethod::ForEach => {
-                let _ = write!(code, "{list}.for_each({closure})?; js::Value::Undefined }}");
+                let method = if is_parts {
+                    "for_each_part"
+                } else {
+                    "for_each"
+                };
+                let _ = write!(code, "{list}.{method}({closure})?; js::Value::Undefined }}");
                 return Some(Ex::value(code));
             }
             ListMethod::Some => format!("some({closure})"),
@@ -178,14 +194,29 @@ impl<'a> Lowerer<'_, 'a> {
             }
             ListMethod::FlatMap => format!("flat_map_to_values({closure})"),
             ListMethod::Map if let Some(separator) = separator => {
-                let _ = write!(code, "{list}.map_joined({separator}, {closure})? }}");
-                return Some(Ex::string(code));
+                let [written, joined] = if is_parts {
+                    ["write_parts_joined", "map_parts_joined"]
+                } else {
+                    ["write_joined", "map_joined"]
+                };
+                return Some(Ex {
+                    written: Some(
+                        format!("{code}{list}.{written}(joined_text, {separator}, {closure})? }}")
+                            .into(),
+                    ),
+                    ..Ex::string(format!("{code}{list}.{joined}({separator}, {closure})? }}"))
+                });
             }
             ListMethod::Map if let Some(mapped) = mapped => {
                 let name = self.type_name(mapped.of);
-                format!("map::<{name}>({closure})")
+                let method = if is_parts { "map_parts" } else { "map" };
+                format!("{method}::<{name}>({closure})")
             }
             ListMethod::Map => format!("map_to_values({closure})"),
+            ListMethod::Filter if is_parts => {
+                let name = self.type_name(ty.of);
+                format!("filter_parts::<{name}>({closure})")
+            }
             ListMethod::Filter => format!("filter({closure})"),
             method if method.is_sort() => format!("sort({closure})"),
             _ => {
@@ -222,6 +253,10 @@ impl<'a> Lowerer<'_, 'a> {
     /// Lowers `new Promise(…)` if its function can be a Rust closure.
     pub(super) fn new_promise(&mut self, it: &NewExpression<'a>) -> Option<Ex> {
         let (_, callback) = executor(it)?;
+        let settlers = &self.module.analysis.structs.settlers;
+        if let Some(settler) = settlers.get(&it.node_id.get()).copied() {
+            return Some(self.settled_promise(callback.function, settler));
+        }
         let direct = self
             .module
             .analysis
@@ -246,9 +281,70 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::value(format!("js::{make}({closure})")))
     }
 
+    /// The same if neither the promise nor the functions that settle it need an object.
+    fn settled_promise(&mut self, function: &Expression<'a>, settler: Settler) -> Ex {
+        let analysis = &self.module.analysis;
+        let is_used = |it: &SymbolId| !self.module.scoping.symbol_is_unused(*it);
+        let parameters = analysis.direct[&function.node_id()].parameters();
+        let functions = [(settler.resolve, false), (settler.reject, true)];
+        let functions: Vec<(StructId, bool)> = functions
+            .into_iter()
+            .zip(parameters)
+            .filter(|(_, it)| is_used(it))
+            .map(|it| it.0)
+            .collect();
+        let count = functions.last().map_or(0, |it| 1 + usize::from(it.1));
+        // What a parameter that isn't used gets doesn't matter.
+        let given = [(settler.resolve, false), (settler.reject, true)].map(|it| {
+            if functions.contains(&it) {
+                Type::Instance(InstanceType {
+                    of: it.0,
+                    is_nullable: false,
+                })
+            } else {
+                Type::Any
+            }
+        });
+        let promise = self.temporary("promise");
+        let made: Vec<String> = [(settler.resolve, false), (settler.reject, true)][..count]
+            .iter()
+            .map(|&(of, is_reject)| {
+                if functions.contains(&(of, is_reject)) {
+                    self.settling_function(of, settler.promise, &promise, is_reject)
+                } else {
+                    "js::Value::Undefined".to_owned()
+                }
+            })
+            .collect();
+        let closure = self.closure(
+            function,
+            &given[..count],
+            &|_| false,
+            None,
+            (Type::Any, false),
+        );
+        let ty = self.promised_type(settler.promise);
+        let reports = match self.reports(ty) {
+            Some(it) => format!("::std::option::Option::Some({it})"),
+            None => "::std::option::Option::None".to_owned(),
+        };
+        let code = format!(
+            "js::Promised::<{}>::executed({reports}, |{promise}| ({closure})({}))",
+            self.representation(ty),
+            made.join(", ")
+        );
+        Ex::instance(
+            code,
+            InstanceType {
+                of: settler.promise,
+                is_nullable: false,
+            },
+        )
+    }
+
     /// A Rust closure that takes parameters of the types `given`, of which some are references to
     /// where the values are stored. A parameter after those gets `whole`. One that `is_joined` adds
-    /// what it returns to a `js::JoinedText`.
+    /// what it returns to a `js::TextWriter`.
     pub(super) fn closure(
         &mut self,
         function: &Expression<'a>,
@@ -352,7 +448,7 @@ impl<'a> Lowerer<'_, 'a> {
                     self.closure_body(&body.statements, out);
                 }
                 body if let Expression::CallExpression(call) = body.to_expression()
-                    && self.module.analysis.is_joined(call.node_id.get()) =>
+                    && self.module.analysis.gives_task(call.node_id.get()) =>
                 {
                     task = Some(self.expression(body.to_expression()));
                 }
@@ -371,7 +467,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.body = body;
         self.jumps = jumps;
         if is_joined {
-            signature.push("joined_text: &mut js::JoinedText<'_>".to_owned());
+            signature.push("joined_text: &mut js::TextWriter".to_owned());
         }
         (signature.join(", "), task)
     }
@@ -387,6 +483,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// What a function returns that returns nothing.
     pub(super) fn no_result(&self) -> String {
+        if self.body.is_writer && self.body.returns == Type::OptionalString {
+            return MISSING.to_owned();
+        }
         if self.body.is_joined {
             return "()".to_owned();
         }
@@ -412,9 +511,15 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The same for a value.
     pub(super) fn joined_element(&self, value: &Ex) -> String {
+        if self.body.is_writer && self.body.returns == Type::OptionalString {
+            if is_text(value.ty) {
+                return written(&value.string_parts("to_text"));
+            }
+            let value = value.represented_as(Type::OptionalString);
+            return format!("joined_text.concat(&[js::Part::optional(&{value})])");
+        }
         if matches!(value.ty, Type::String | Type::Number | Type::Boolean) {
-            let parts = value.string_parts("to_text").join(", ");
-            return format!("joined_text.concat(&[{parts}])");
+            return written(&value.string_parts("to_text"));
         }
         let value = value.represented_as(self.body.returns);
         format!("joined_text.add(&{value})?")
@@ -435,17 +540,34 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Results::Condition if !self.is_in_boundary() => self.condition(value),
             _ => {
-                let consumed = self.consumed.len();
+                if let Some(rest) = self.rest_of_text(value) {
+                    let _ = write!(out, "{rest}");
+                    return "()".to_owned();
+                }
+                let (consumed, renewed) = (self.consumed.len(), self.renewed.len());
                 if !self.is_in_boundary() && !self.body.suspends() {
                     self.consume(value);
                 }
                 if self.body.is_joined && !self.is_in_boundary() {
                     let code = self.joined_result(value);
+                    let code = if self.body.is_writer && !self.text_variables.is_empty() {
+                        format!("joined_text.cut(text_start); {code}")
+                    } else {
+                        code
+                    };
+                    let code = format!("{{ {code} }}");
                     self.consumed.truncate(consumed);
+                    self.renewed.truncate(renewed);
                     return code;
                 }
-                let value = self.expression(value);
+                let value =
+                    if self.body.is_async && !self.body.is_generator && !self.is_in_boundary() {
+                        self.late_value(value)
+                    } else {
+                        self.expression(value)
+                    };
                 self.consumed.truncate(consumed);
+                self.renewed.truncate(renewed);
                 if !self.is_in_boundary() {
                     value.represented_as(self.body.returns)
                 } else if self.keeps_result() {

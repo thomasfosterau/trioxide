@@ -8,14 +8,12 @@ use trioxide_ecma::{
 };
 
 use super::{
-    construct_with,
     end::{End, Letter, new_end, open_mailbox},
-    global_class,
     handle::{Handle, Receive, give_handle, handle_of},
     port::{GETTER, define_handlers, next_message},
 };
 use crate::{
-    common::{invalid_this, needs_new, object, show_as},
+    common::{construct_with, global_class, invalid_this, needs_new, object, show_as},
     mailbox,
 };
 

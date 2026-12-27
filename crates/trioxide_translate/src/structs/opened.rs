@@ -60,19 +60,14 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some(class) = ty.class else {
             return;
         };
-        if self.drop_function(expression) {
+        if self.drop_new(expression) {
             return;
         }
-        let is_new = class >= self.context.candidates.len()
-            && matches!(
-                expression.get_inner_expression(),
-                Expression::ObjectExpression(_)
-            );
         if !self.is_opened(class) && self.is_idle(expression) {
-            self.idle.values.push((class, is_new));
+            self.idle.values.push(class);
             return;
         }
-        if !self.let_out(class, is_new) {
+        if !self.let_out(class) {
             return;
         }
         if self.claimed(expression, self.own_ty(expression)).is_some() {
@@ -84,30 +79,32 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Has the instances of a class or kind be objects for other code, or drops it.
-    pub(super) fn let_out(&mut self, class: usize, is_new: bool) -> bool {
+    pub(super) fn let_out(&mut self, class: usize) -> bool {
         self.note_loose(class);
-        let is_open = !is_new && self.open(class);
+        let is_open = self.open(class);
         if !is_open {
             self.drop_class(Some(class));
         }
         is_open
     }
 
-    /// If this is a function expression, has it make an object. Others of its kind don't have to:
-    /// what they are used for doesn't change if this one is any value.
-    fn drop_function(&mut self, expression: &Expression<'a>) -> bool {
+    /// If this is an object literal or a function expression, has it make an object. Others of its
+    /// kind don't have to: what they are used for doesn't change if this one is any value.
+    fn drop_new(&mut self, expression: &Expression<'a>) -> bool {
         let it = expression.get_inner_expression();
-        let is_function = matches!(
+        let is_new = matches!(
             it,
-            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            Expression::ArrowFunctionExpression(_)
+                | Expression::FunctionExpression(_)
+                | Expression::ObjectExpression(_)
         );
         let place = (self.module, it.node_id());
-        let Some(literal) = self.literals.by_node.get(&place).filter(|_| is_function) else {
+        let Some(literal) = self.literals.by_node.get(&place).filter(|_| is_new) else {
             return false;
         };
         let literal = literal + self.context.candidates.len();
         if self.is_idle(expression) {
-            self.idle.functions.push(literal);
+            self.idle.new.push(literal);
             return true;
         }
         self.has_dropped |= !std::mem::replace(&mut self.dropped[literal], true);
@@ -438,13 +435,11 @@ impl<'a> Walker<'_, '_, 'a> {
 
     fn expose_fields(&mut self, root: usize, class: usize) {
         let shown = self.shown(class).unwrap_or_default();
-        let is_vouched_for = self.is_vouched_for(class);
-        let is_any_written = !is_vouched_for && self.may_be_one(root, self.writes_any);
+        let is_any_written = self.may_be_one(root, self.writes_any);
         for Shown { field, .. } in shown.into_iter().filter(|it| !it.is_bound) {
             let slot = Slot::Field(root, field);
             let (key, _) = self.context.families.fields(root)[field];
-            if !is_vouched_for
-                && let Key::Public(name) = key
+            if let Key::Public(name) = key
                 && let Some(ty) = self.written_names.get(name).copied()
             {
                 self.join(slot, ty);
@@ -461,18 +456,13 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
-    /// See [`ModuleContext::vouches`].
-    fn is_vouched_for(&self, class: usize) -> bool {
-        self.context.modules[self.context.candidates[class].module].vouches
-    }
-
     /// Whether code that doesn't know a class may give an instance a property that takes the place
     /// of a method. Then only the object that stands for the instance knows what a call runs.
     pub(super) fn may_replace(&self, class: usize, key: Key<'_>) -> bool {
         let Key::Public(name) = key else {
             return false;
         };
-        self.replacing_names.contains(name) && self.is_opened(class) && !self.is_vouched_for(class)
+        self.replacing_names.contains(name) && self.is_opened(class)
     }
 
     /// Whether code can give an object something of a type instead of a method, or to have none.
@@ -504,8 +494,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Whether code that doesn't know a class may delete a field of it.
     fn may_delete(&self, class: usize) -> bool {
         let mut fields = self.context.candidates[class].fields.iter();
-        !self.is_vouched_for(class)
-            && fields.any(|it| matches!(it.key, Key::Public(name) if self.deleted.contains(name)))
+        fields.any(|it| matches!(it.key, Key::Public(name) if self.deleted.contains(name)))
     }
 
     /// Notes that code uses a property of `object` as a struct's, if it isn't its own.

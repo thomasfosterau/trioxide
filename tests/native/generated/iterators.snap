@@ -170,7 +170,7 @@ fn called_f1_direct(users: &js::Instance<Map>) -> js::Completion<js::Instance<Li
             let item_i9 = value;
             {
                 {
-                    list_i12.push(item_i9.clone())?;
+                    list_i12.push(item_i9)?;
                 }
             }
             if ({
@@ -310,8 +310,8 @@ pub fn evaluate() -> js::Completion<()> {
     let stack_2 = self::stack_new();
     stack_2
         .items
-        .get()
-        .known()
+        .peek()
+        .known_ref()
         .push_all([js::OptionalInteger::of(1_i64), js::OptionalInteger::of(2_i64)])?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(

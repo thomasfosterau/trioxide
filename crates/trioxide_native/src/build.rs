@@ -513,6 +513,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/record.rs"),
     ),
     (
+        "renewed.rs",
+        include_str!("../../trioxide_ecma/src/renewed.rs"),
+    ),
+    (
         "replicas.rs",
         include_str!("../../trioxide_ecma/src/replicas.rs"),
     ),
@@ -645,9 +649,18 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "string/utf8.rs",
         include_str!("../../trioxide_ecma/src/string/utf8.rs"),
     ),
+    (
+        "index_key.rs",
+        include_str!("../../trioxide_ecma/src/index_key.rs"),
+    ),
     ("tag.rs", include_str!("../../trioxide_ecma/src/tag.rs")),
     ("task.rs", include_str!("../../trioxide_ecma/src/task.rs")),
     ("text.rs", include_str!("../../trioxide_ecma/src/text.rs")),
+    ("texts.rs", include_str!("../../trioxide_ecma/src/texts.rs")),
+    (
+        "text_writer.rs",
+        include_str!("../../trioxide_ecma/src/text_writer.rs"),
+    ),
     ("thin.rs", include_str!("../../trioxide_ecma/src/thin.rs")),
     (
         "thread.rs",
@@ -934,10 +947,6 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "cursor.rs",
         include_str!("../../trioxide_host/src/cursor.rs"),
     ),
-    (
-        "decode.rs",
-        include_str!("../../trioxide_host/src/decode.rs"),
-    ),
     ("dgram.rs", include_str!("../../trioxide_host/src/dgram.rs")),
     (
         "dgram/state.rs",
@@ -974,6 +983,75 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "exchange.rs",
         include_str!("../../trioxide_host/src/exchange.rs"),
+    ),
+    ("fetch.rs", include_str!("../../trioxide_host/src/fetch.rs")),
+    (
+        "fetch/body.rs",
+        include_str!("../../trioxide_host/src/fetch/body.rs"),
+    ),
+    (
+        "fetch/form_data.rs",
+        include_str!("../../trioxide_host/src/fetch/form_data.rs"),
+    ),
+    (
+        "fetch/headers.rs",
+        include_str!("../../trioxide_host/src/fetch/headers.rs"),
+    ),
+    (
+        "fetch/mime.rs",
+        include_str!("../../trioxide_host/src/fetch/mime.rs"),
+    ),
+    (
+        "fetch/request.rs",
+        include_str!("../../trioxide_host/src/fetch/request.rs"),
+    ),
+    (
+        "fetch/response.rs",
+        include_str!("../../trioxide_host/src/fetch/response.rs"),
+    ),
+    (
+        "fetch_client.rs",
+        include_str!("../../trioxide_host/src/fetch_client.rs"),
+    ),
+    (
+        "fetch_client/connection.rs",
+        include_str!("../../trioxide_host/src/fetch_client/connection.rs"),
+    ),
+    (
+        "fetch_client/decode.rs",
+        include_str!("../../trioxide_host/src/fetch_client/decode.rs"),
+    ),
+    (
+        "fetch_client/digest.rs",
+        include_str!("../../trioxide_host/src/fetch_client/digest.rs"),
+    ),
+    (
+        "fetch_client/errors.rs",
+        include_str!("../../trioxide_host/src/fetch_client/errors.rs"),
+    ),
+    (
+        "fetch_client/exchange.rs",
+        include_str!("../../trioxide_host/src/fetch_client/exchange.rs"),
+    ),
+    (
+        "fetch_client/opening.rs",
+        include_str!("../../trioxide_host/src/fetch_client/opening.rs"),
+    ),
+    (
+        "fetch_client/referrer.rs",
+        include_str!("../../trioxide_host/src/fetch_client/referrer.rs"),
+    ),
+    (
+        "fetch_client/run.rs",
+        include_str!("../../trioxide_host/src/fetch_client/run.rs"),
+    ),
+    (
+        "fetch_client/schemes.rs",
+        include_str!("../../trioxide_host/src/fetch_client/schemes.rs"),
+    ),
+    (
+        "fetch_client/timing.rs",
+        include_str!("../../trioxide_host/src/fetch_client/timing.rs"),
     ),
     (
         "file_url.rs",
@@ -1401,8 +1479,28 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/web_crypto/webidl.rs"),
     ),
     (
+        "web_events.rs",
+        include_str!("../../trioxide_host/src/web_events.rs"),
+    ),
+    (
+        "webidl.rs",
+        include_str!("../../trioxide_host/src/webidl.rs"),
+    ),
+    (
         "websocket.rs",
         include_str!("../../trioxide_host/src/websocket.rs"),
+    ),
+    (
+        "websocket/class.rs",
+        include_str!("../../trioxide_host/src/websocket/class.rs"),
+    ),
+    (
+        "websocket/connection.rs",
+        include_str!("../../trioxide_host/src/websocket/connection.rs"),
+    ),
+    (
+        "websocket/frames.rs",
+        include_str!("../../trioxide_host/src/websocket/frames.rs"),
     ),
     (
         "worker_threads.rs",
@@ -1480,6 +1578,34 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "web_transfer.rs",
         include_str!("../../trioxide_host/src/web_transfer.rs"),
     ),
+    (
+        "workers/classes.rs",
+        include_str!("../../trioxide_host/src/workers/classes.rs"),
+    ),
+    (
+        "workers/engine.rs",
+        include_str!("../../trioxide_host/src/workers/engine.rs"),
+    ),
+    (
+        "workers/modules.rs",
+        include_str!("../../trioxide_host/src/workers/modules.rs"),
+    ),
+    (
+        "workers/proxy.rs",
+        include_str!("../../trioxide_host/src/workers/proxy.rs"),
+    ),
+    (
+        "workers/streams.rs",
+        include_str!("../../trioxide_host/src/workers/streams.rs"),
+    ),
+    (
+        "workers/to_engine.rs",
+        include_str!("../../trioxide_host/src/workers/to_engine.rs"),
+    ),
+    (
+        "workers/to_program.rs",
+        include_str!("../../trioxide_host/src/workers/to_program.rs"),
+    ),
     ("x509.rs", include_str!("../../trioxide_host/src/x509.rs")),
     (
         "x509/site.rs",
@@ -1490,10 +1616,6 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "deflate.rs",
         include_str!("../../trioxide_host/src/deflate.rs"),
-    ),
-    (
-        "digest.rs",
-        include_str!("../../trioxide_host/src/digest.rs"),
     ),
     ("dns.rs", include_str!("../../trioxide_host/src/dns.rs")),
     (
@@ -1587,10 +1709,6 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/histogram.rs"),
     ),
     ("http.rs", include_str!("../../trioxide_host/src/http.rs")),
-    (
-        "http/headers.rs",
-        include_str!("../../trioxide_host/src/http/headers.rs"),
-    ),
     (
         "access.rs",
         include_str!("../../trioxide_host/src/access.rs"),
@@ -1807,10 +1925,6 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/tcp/descriptor.rs"),
     ),
     (
-        "tcp/for_fetch.rs",
-        include_str!("../../trioxide_host/src/tcp/for_fetch.rs"),
-    ),
-    (
         "tcp/large_pages.rs",
         include_str!("../../trioxide_host/src/tcp/large_pages.rs"),
     ),
@@ -1828,6 +1942,18 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ),
     ("roots.rs", include_str!("../../trioxide_host/src/roots.rs")),
     ("tls.rs", include_str!("../../trioxide_host/src/tls.rs")),
+    (
+        "tls/certificates.rs",
+        include_str!("../../trioxide_host/src/tls/certificates.rs"),
+    ),
+    (
+        "tls/passphrase.rs",
+        include_str!("../../trioxide_host/src/tls/passphrase.rs"),
+    ),
+    (
+        "tls/pfx.rs",
+        include_str!("../../trioxide_host/src/tls/pfx.rs"),
+    ),
     (
         "tls/connect.rs",
         include_str!("../../trioxide_host/src/tls/connect.rs"),

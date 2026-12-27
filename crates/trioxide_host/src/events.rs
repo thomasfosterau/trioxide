@@ -7,7 +7,6 @@ pub(crate) mod waiting;
 
 use std::cell::Cell;
 
-pub use js::events::{follow_signal, observe_listeners};
 use trioxide_ecma::{
     self as js, Attributes, Binding, Call, Completion, ErrorKind, FunctionKind, Object,
     PropertyKey, Symbol, Throw, Value,

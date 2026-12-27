@@ -146,7 +146,7 @@ fn increment_direct() -> js::Completion<f64> {
             ),
         );
     let _ = {
-        let callee = own.changed.get();
+        let callee = own.changed.peek().clone();
         let function = callee.callable("own.changed")?;
         self::function_code(&function)
     };
@@ -361,7 +361,7 @@ fn branch_constructor_direct(this: &js::Instance<Branch>, name: js::Tag) {
     (this).name.set(name);
 }
 fn branch_grow_direct(this: &js::Instance<Branch>, name: js::Tag) -> js::Completion<()> {
-    this.branches.get().known().push(js::Nullable::of(self::branch_new_2(name)))?;
+    this.branches.peek().known_ref().push(js::Nullable::of(self::branch_new_2(name)))?;
     Ok(())
 }
 fn branch_new_2(argument_0: js::Tag) -> js::Instance<Branch> {

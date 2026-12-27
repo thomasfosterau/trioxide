@@ -91,6 +91,19 @@ fn parsed(text: &JsString) -> Vec<[JsString; 2]> {
     pairs
 }
 
+/// The names and values of a form's body.
+#[cfg(feature = "fetch")]
+pub(crate) fn form_pairs(text: &JsString) -> Vec<[JsString; 2]> {
+    let start = usize::from(text.code_unit_at(0) == Some(b'?'.into()));
+    parsed(&text.substring(start, text.len()))
+}
+
+/// The body that a `URLSearchParams` is.
+#[cfg(feature = "fetch")]
+pub(crate) fn form_text(value: &Value) -> Option<String> {
+    js::host_data::<Params>(value).map(|it| it.query.to_text())
+}
+
 fn decoded(text: &str) -> impl Iterator<Item = [JsString; 2]> {
     form_urlencoded::parse(text.as_bytes())
         .map(|(name, value)| [name, value].map(|it| it.into_owned().into()))

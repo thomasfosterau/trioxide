@@ -23,7 +23,7 @@ use super::{Analysis, Assigned, Parts, Storage, Type, update_results};
 use crate::{
     bigints::Width,
     integers::{EXACT, LARGEST, Range, Source, bitwise, is_literal},
-    structs::{self, Form},
+    structs::{self, Form, ListMethod},
 };
 
 /// How often a range can grow before it grows to the next of these at once.
@@ -325,6 +325,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     structs::Assigned::Result(function) => {
                         How::Copy(Place::Result(module, function))
                     }
+                    structs::Assigned::Field(of, index) => How::Copy(Place::Field(of.0, index)),
                     structs::Assigned::Undefined => How::Undefined,
                     structs::Assigned::Known(_) => How::Unknown,
                 };
@@ -887,7 +888,8 @@ impl Analysis {
         let direct = &self.direct[&function];
         match self.callback(nodes, direct) {
             Some((method, ..))
-                if method.is_reduction() && index == 0
+                if method == ListMethod::Replace
+                    || method.is_reduction() && index == 0
                     || method.callback().is_some_and(|(most, _)| index >= most) =>
             {
                 How::Unknown

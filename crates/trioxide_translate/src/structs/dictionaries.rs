@@ -328,10 +328,35 @@ impl<'a> Walker<'_, '_, 'a> {
             .collect()
     }
 
+    /// See [`Struct::is_numbered`](super::Struct::is_numbered).
+    pub(super) fn is_numbered(&self, kind: usize) -> bool {
+        let numbered = self.numbered.borrow();
+        self.form(kind) == Form::Record && numbered.iter().any(|of| self.kind(*of) == kind)
+    }
+
     /// Has the literals of a kind be of the other one that they can be, and returns whether they
     /// can.
     pub(super) fn turn(&mut self, kind: usize) -> bool {
         self.turn_literals(self.literals_of(kind))
+    }
+
+    /// The names of what the literals of a dictionary give it, if all of those had the same before
+    /// they turned out to be one.
+    pub(super) fn turned_names(&self, kind: usize) -> Vec<String> {
+        let mut all = self.literals_of(kind).into_iter().map(|literal| {
+            let mut turned = self.literals.turned.iter();
+            let (_, form, names) = turned.find(|it| it.0 == literal)?;
+            names.as_ref().filter(|_| *form == Form::Object)
+        });
+        let first = all
+            .next()
+            .flatten()
+            .filter(|_| self.form(kind) == Form::Record);
+        let Some(first) = first.filter(|first| all.all(|it| it == Some(first))) else {
+            return Vec::new();
+        };
+        let names = first.iter().map(|name| self.literals.field_name(*name));
+        names.collect()
     }
 
     /// The literals of a kind.
@@ -349,7 +374,17 @@ impl<'a> Walker<'_, '_, 'a> {
             return false;
         }
         self.has_dropped = true;
-        self.turned.extend(own);
+        // Nothing may be known yet of what calls the other copy of a function, so nothing would say
+        // that the same literal there is one too.
+        let first = self.context.candidates.len();
+        let copies = self.literals.copied.values();
+        let copies: Vec<usize> = copies
+            .filter(|all| all.iter().any(|it| own.contains(it)))
+            .flatten()
+            .copied()
+            .filter(|it| !own.contains(it) && !self.dropped[first + it])
+            .collect();
+        self.turned.extend(own.into_iter().chain(copies));
         true
     }
 
@@ -392,6 +427,9 @@ impl<'a> Walker<'_, '_, 'a> {
             self.text("undefined");
         } else if ty != Ty::default() && !ty.is_text() {
             self.named.borrow_mut().insert(record);
+        }
+        if self.is_checking && ty == Ty::NUMBER {
+            self.numbered.borrow_mut().insert(record);
         }
         self.is_name(name)
     }

@@ -24,6 +24,7 @@ use super::{
     array_views::Items,
     quote,
     structs::{self, Accessor, ElementAccess, FieldAccess},
+    writers::{codes, is_written, written},
 };
 use crate::{
     analysis::{Capture, Elements, Storage, Type, Variable},
@@ -116,7 +117,14 @@ impl<'a> Lowerer<'_, 'a> {
                 if matches!(variable.ty, Type::String | Type::OptionalString)
                     && let Some(added) = value.added_to_variable(&name) =>
             {
-                format!("js::append(&mut {name}, &[{added}])?;")
+                let code = written(added);
+                // A closure can't wait.
+                if is_written(added) && !code.contains(".await") {
+                    return format!(
+                        "js::append_written(&mut {name}, |joined_text| {{ {code} Ok(()) }})?;"
+                    );
+                }
+                format!("js::append(&mut {name}, &[{}])?;", codes(added))
             }
             Storage::Local
                 if matches!(variable.ty, Type::String | Type::OptionalString)
@@ -186,6 +194,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Storage::Local if self.can_borrow(symbol, variable, value) => {
                 self.borrowed.insert(symbol);
+                self.lend(value);
                 writeln!(out, "let {name} = {};", value.code)
             }
             Storage::Local | Storage::Fixed => {
@@ -761,7 +770,21 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = writeln!(out, "{{ {code} {added} }}");
             return;
         }
+        if let Place::Field(object, field) = &place
+            && it.operator == AssignmentOperator::Assign
+            && let Expression::ArrayExpression(list) = it.right.without_parentheses()
+            && list.elements.is_empty()
+            && let value = self.expression(&it.right)
+            && let Some(emptied) = field.empty(object, &value)
+        {
+            let _ = writeln!(out, "{{ {code} {emptied} }}");
+            return;
+        }
+        let is_renewed = it.operator == AssignmentOperator::Assign && self.renew_assigned(it);
         let value = self.assigned_value(it, target, &place);
+        if is_renewed {
+            self.renewed.pop();
+        }
         let put = self.put(&place, &value);
         let _ = if code.is_empty() && !put.starts_with("let ") {
             writeln!(out, "{put}")

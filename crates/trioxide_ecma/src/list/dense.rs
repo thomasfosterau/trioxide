@@ -8,6 +8,9 @@ use std::{
 /// Below this many, unused places at the front are left alone.
 const FEW: usize = 16;
 
+/// The most elements of an emptied list whose room is kept for others.
+const MOST_KEPT: usize = 256;
+
 /// A vector that elements can also be taken from and added to at the front.
 ///
 /// All are next to each other, unlike in a `VecDeque`, so that reading one is a single check of
@@ -50,9 +53,37 @@ impl<T: Default> Dense<T> {
         self.places.get_mut(self.start + index as usize)
     }
 
+    /// Makes room for more elements.
+    pub(super) fn reserve(&mut self, count: usize) {
+        self.places.reserve(count);
+    }
+
     #[inline]
     pub(super) fn push(&mut self, value: T) {
         self.places.push(value);
+    }
+
+    /// Adds an element at the end if that moves no others.
+    #[inline]
+    pub(super) fn push_in_room(&mut self, value: T) -> Result<(), T> {
+        let length = self.places.len();
+        if length == self.places.capacity() {
+            return Err(value);
+        }
+        // SAFETY: there is room for another one after the last.
+        unsafe {
+            self.places.as_mut_ptr().add(length).write(value);
+            self.places.set_len(length + 1);
+        }
+        Ok(())
+    }
+
+    /// Drops the elements, and returns the room they had if that isn't much.
+    pub(super) fn emptied(&mut self) -> Option<Self> {
+        let mut places = mem::take(&mut self.places);
+        places.clear();
+        self.start = 0;
+        (places.capacity() <= MOST_KEPT).then(|| places.into())
     }
 
     #[inline]
