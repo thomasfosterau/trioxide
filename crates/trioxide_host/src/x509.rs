@@ -1,12 +1,21 @@
-//! `native:x509`: what is in a certificate, for `node:crypto` and `node:tls`.
+//! What is in a certificate, for `node:crypto` and `node:tls`.
 
-use std::fmt::Write as _;
+#[cfg(feature = "certificate")]
+pub mod site;
+
+use std::{
+    fmt::Write as _,
+    net::{Ipv4Addr, Ipv6Addr},
+};
 
 use sha1::{Digest as _, Sha1};
 use sha2::{Sha256, Sha512};
-use trioxide_ecma::{self as js, Call, Completion, Value};
+use trioxide_ecma::{self as js, Attributes, Call, Completion, Object, Value};
 
-use crate::buffer;
+use crate::{
+    buffer::{self, Encoding, decode, encode},
+    common::object,
+};
 
 const BOOLEAN: u8 = 1;
 const INTEGER: u8 = 2;
@@ -288,6 +297,7 @@ fn general_name(name: Item<'_>) -> String {
 }
 
 /// The kind and the value of a name that programs can ask for.
+#[cfg(feature = "certificate")]
 fn plain_name(name: Item<'_>) -> Option<[String; 2]> {
     let (kind, value) = match name.tag & 0x1f {
         1 => ("email", string(name)),
@@ -373,6 +383,7 @@ fn serial_number(bytes: &[u8]) -> String {
 struct Extensions<'a> {
     names: Option<String>,
     /// The names that can be checked: kinds and values in turn.
+    #[cfg(feature = "certificate")]
     plain_names: Vec<String>,
     access: Option<String>,
     purposes: Option<Vec<String>>,
@@ -405,7 +416,10 @@ impl<'a> Extensions<'a> {
             "2.5.29.17" => {
                 let names: Vec<_> = value.items().map(general_name).collect();
                 self.names = Some(names.join(", "));
-                self.plain_names = value.items().filter_map(plain_name).flatten().collect();
+                #[cfg(feature = "certificate")]
+                {
+                    self.plain_names = value.items().filter_map(plain_name).flatten().collect();
+                }
             }
             "2.5.29.19" => {
                 let flag = value.items().next_if(BOOLEAN);
@@ -423,139 +437,408 @@ impl<'a> Extensions<'a> {
     }
 }
 
-fn list(values: impl IntoIterator<Item = Value>) -> Value {
-    js::create_array_from_list(values).into()
+/// A name: as lines, and the kinds and values of its parts.
+pub(crate) struct Name {
+    pub lines: String,
+    pub parts: Vec<(String, String)>,
 }
 
-fn text(text: &str) -> Value {
-    text.into()
-}
-
-fn optional(text: Option<String>) -> Value {
-    text.map_or(Value::Undefined, |text| text.as_str().into())
-}
-
-fn bytes(bytes: Option<&[u8]>) -> Value {
-    bytes.map_or(Value::Undefined, |bytes| buffer::create(bytes.to_vec()))
-}
-
-/// A name for JavaScript: its lines, and its kinds and values in turn.
-fn name(name: Item<'_>) -> Value {
-    let parts = attributes(name)
-        .into_iter()
-        .flat_map(|(kind, value, _)| [text(&kind), text(&value)]);
-    list([text(&lines(name)), list(parts)])
-}
-
-/// The key as Node shows it: the bits, the modulus, the exponent, its bytes and the curve.
-fn public_key(whole: Item<'_>) -> Option<Value> {
-    let mut key = whole.items();
-    let mut algorithm = key.expect(SEQUENCE)?.items();
-    let bits = key.next()?.bits()?;
-    let kind = algorithm.next()?;
-    let nothing = Value::Undefined;
-    Some(match dotted(kind.content).as_str() {
-        "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => {
-            let mut numbers = Items(bits).next()?.items();
-            let modulus = magnitude(numbers.expect(INTEGER)?.content);
-            let exponent = hexadecimal(magnitude(numbers.expect(INTEGER)?.content), "");
-            let size = modulus.len() * 8 - modulus.first()?.leading_zeros() as usize;
-            let size = u32::try_from(size).ok()?;
-            let exponent = exponent.trim_start_matches('0').to_lowercase();
-            list([
-                size.into(),
-                text(&hexadecimal(modulus, "")),
-                text(&format!("0x{exponent}")),
-                bytes(Some(whole.whole)),
-                nothing,
-            ])
+impl Name {
+    fn read(name: Item<'_>) -> Self {
+        let parts = attributes(name).into_iter();
+        Self {
+            lines: lines(name),
+            parts: parts.map(|(kind, value, _)| (kind, value)).collect(),
         }
-        "1.2.840.10045.2.1" => {
-            let curve = dotted(algorithm.expect(OBJECT_IDENTIFIER)?.content);
-            let (curve, size) = match curve.as_str() {
-                "1.2.840.10045.3.1.7" => ("prime256v1", 256),
-                "1.3.132.0.34" => ("secp384r1", 384),
-                "1.3.132.0.35" => ("secp521r1", 521),
-                "1.3.132.0.10" => ("secp256k1", 256),
-                "1.3.132.0.33" => ("secp224r1", 224),
-                "1.2.840.10045.3.1.1" => ("prime192v1", 192),
-                _ => return None,
-            };
-            list([
-                size.into(),
-                nothing.clone(),
-                nothing,
-                bytes(Some(bits)),
-                text(curve),
-            ])
+    }
+}
+
+/// The key of a certificate as Node shows it.
+pub(crate) enum KeyInfo {
+    Rsa {
+        bits: u32,
+        modulus: String,
+        exponent: String,
+        /// The whole key.
+        bytes: Vec<u8>,
+    },
+    Curve {
+        name: &'static str,
+        bits: u32,
+        point: Vec<u8>,
+    },
+}
+
+impl KeyInfo {
+    fn read(whole: Item<'_>) -> Option<Self> {
+        let mut key = whole.items();
+        let mut algorithm = key.expect(SEQUENCE)?.items();
+        let bits = key.next()?.bits()?;
+        let kind = algorithm.next()?;
+        Some(match dotted(kind.content).as_str() {
+            "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => {
+                let mut numbers = Items(bits).next()?.items();
+                let modulus = magnitude(numbers.expect(INTEGER)?.content);
+                let exponent = hexadecimal(magnitude(numbers.expect(INTEGER)?.content), "");
+                let size = modulus.len() * 8 - modulus.first()?.leading_zeros() as usize;
+                let exponent = exponent.trim_start_matches('0').to_lowercase();
+                Self::Rsa {
+                    bits: u32::try_from(size).ok()?,
+                    modulus: hexadecimal(modulus, ""),
+                    exponent: format!("0x{exponent}"),
+                    bytes: whole.whole.to_vec(),
+                }
+            }
+            "1.2.840.10045.2.1" => {
+                let curve = dotted(algorithm.expect(OBJECT_IDENTIFIER)?.content);
+                let (name, size) = match curve.as_str() {
+                    "1.2.840.10045.3.1.7" => ("prime256v1", 256),
+                    "1.3.132.0.34" => ("secp384r1", 384),
+                    "1.3.132.0.35" => ("secp521r1", 521),
+                    "1.3.132.0.10" => ("secp256k1", 256),
+                    "1.3.132.0.33" => ("secp224r1", 224),
+                    "1.2.840.10045.3.1.1" => ("prime192v1", 192),
+                    _ => return None,
+                };
+                Self::Curve {
+                    name,
+                    bits: size,
+                    point: bits.to_vec(),
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// What is in a certificate.
+pub(crate) struct Certificate {
+    /// All of it in DER.
+    pub raw: Vec<u8>,
+    pub subject: Name,
+    pub issuer: Name,
+    pub other_names: Option<String>,
+    /// Where to find out more about the issuer, in lines.
+    pub access: Option<String>,
+    pub valid_from: String,
+    pub valid_to: String,
+    pub serial_number: String,
+    /// Those of SHA-1, SHA-256 and SHA-512.
+    pub fingerprints: [String; 3],
+    pub purposes: Option<Vec<String>>,
+    pub is_authority: bool,
+    pub key: Option<KeyInfo>,
+    #[cfg(feature = "certificate")]
+    pub public_key: Vec<u8>,
+    /// What it's signed with, unless there are two algorithms.
+    #[cfg(feature = "certificate")]
+    pub algorithm: Option<String>,
+    #[cfg(feature = "certificate")]
+    pub signed: Vec<u8>,
+    #[cfg(feature = "certificate")]
+    pub signature: Vec<u8>,
+    /// The identifiers of its own key and of the issuer's.
+    own_key: Option<Vec<u8>>,
+    issuer_key: Option<Vec<u8>>,
+    /// Whether the key may sign certificates.
+    signs: bool,
+    /// The names that can be checked, kinds and values in turn.
+    #[cfg(feature = "certificate")]
+    pub plain_names: Vec<String>,
+}
+
+impl Certificate {
+    /// Reads DER.
+    pub(crate) fn read(der: &[u8]) -> Option<Self> {
+        let certificate = Items(der).expect(SEQUENCE)?;
+        let mut parts = certificate.items();
+        let signed = parts.expect(SEQUENCE)?;
+        let algorithm = parts.expect(SEQUENCE)?;
+        let signature = parts.next()?.bits()?;
+
+        let mut parts = signed.items();
+        parts.next_if(0xa0);
+        let serial = parts.expect(INTEGER)?;
+        let signed_algorithm = parts.expect(SEQUENCE)?;
+        let issuer = parts.expect(SEQUENCE)?;
+        let mut validity = parts.expect(SEQUENCE)?.items();
+        let subject = parts.expect(SEQUENCE)?;
+        let key = parts.expect(SEQUENCE)?;
+        let extensions = parts
+            .find(|part| part.tag == 0xa3)
+            .and_then(|part| part.items().next())
+            .map(Extensions::read)
+            .unwrap_or_default();
+        let whole = certificate.whole;
+        #[cfg(not(feature = "certificate"))]
+        let _ = (signature, algorithm, signed_algorithm);
+        Some(Self {
+            raw: der.to_vec(),
+            subject: Name::read(subject),
+            issuer: Name::read(issuer),
+            other_names: extensions.names,
+            access: extensions.access,
+            valid_from: time(validity.next()?)?,
+            valid_to: time(validity.next()?)?,
+            serial_number: serial_number(serial.content),
+            fingerprints: [
+                hexadecimal(&Sha1::digest(whole), ":"),
+                hexadecimal(&Sha256::digest(whole), ":"),
+                hexadecimal(&Sha512::digest(whole), ":"),
+            ],
+            purposes: extensions.purposes,
+            is_authority: extensions.is_authority && extensions.signs != Some(false),
+            key: KeyInfo::read(key),
+            #[cfg(feature = "certificate")]
+            public_key: key.whole.to_vec(),
+            #[cfg(feature = "certificate")]
+            algorithm: (algorithm.whole == signed_algorithm.whole).then(|| {
+                let kind = algorithm.items().next();
+                kind.map_or_else(String::new, |kind| dotted(kind.content))
+            }),
+            #[cfg(feature = "certificate")]
+            signed: signed.whole.to_vec(),
+            #[cfg(feature = "certificate")]
+            signature: signature.to_vec(),
+            own_key: extensions.own_key.map(<[u8]>::to_vec),
+            issuer_key: extensions.issuer_key.map(<[u8]>::to_vec),
+            signs: extensions.signs != Some(false),
+            #[cfg(feature = "certificate")]
+            plain_names: extensions.plain_names,
+        })
+    }
+
+    /// Whether this says that another one is its issuer's. The signature can still be wrong.
+    pub(crate) fn is_issued_by(&self, other: &Self) -> bool {
+        let is_key = match (&self.issuer_key, &other.own_key) {
+            (Some(issuer), Some(own)) => issuer == own,
+            _ => true,
+        };
+        self.issuer.lines == other.subject.lines && other.signs && is_key
+    }
+
+    /// The object that `getPeerCertificate()` returns, with Node's names in its order.
+    pub(crate) fn to_legacy(&self) -> Object {
+        let legacy = object([
+            ("subject", group(&self.subject.parts).into()),
+            ("issuer", group(&self.issuer.parts).into()),
+        ]);
+        let add = |name: &str, value: Value| {
+            legacy.define_value(name, value, Attributes::ALL);
+        };
+        if let Some(names) = &self.other_names {
+            add("subjectaltname", names.as_str().into());
         }
-        _ => return None,
-    })
+        if let Some(access) = &self.access {
+            add("infoAccess", access_of(access).into());
+        }
+        add("ca", self.is_authority.into());
+        match &self.key {
+            None => {}
+            Some(KeyInfo::Rsa {
+                bits,
+                modulus,
+                exponent,
+                bytes,
+            }) => {
+                add("modulus", modulus.as_str().into());
+                add("bits", (*bits).into());
+                add("exponent", exponent.as_str().into());
+                add("pubkey", buffer::create(bytes.clone()));
+            }
+            Some(KeyInfo::Curve { name, bits, point }) => {
+                add("bits", (*bits).into());
+                add("pubkey", buffer::create(point.clone()));
+                add("asn1Curve", (*name).into());
+                let own = match *name {
+                    "prime256v1" => Some("P-256"),
+                    "secp384r1" => Some("P-384"),
+                    "secp521r1" => Some("P-521"),
+                    _ => None,
+                };
+                if let Some(own) = own {
+                    add("nistCurve", own.into());
+                }
+            }
+        }
+        add("valid_from", self.valid_from.as_str().into());
+        add("valid_to", self.valid_to.as_str().into());
+        let names = ["fingerprint", "fingerprint256", "fingerprint512"];
+        for (name, own) in names.into_iter().zip(&self.fingerprints) {
+            add(name, own.as_str().into());
+        }
+        if let Some(purposes) = &self.purposes {
+            add("ext_key_usage", list(purposes));
+        }
+        add("serialNumber", self.serial_number.as_str().into());
+        add("raw", buffer::create(self.raw.clone()));
+        legacy
+    }
 }
 
-/// `parse(bytes)`: what is in a certificate in DER, or `undefined` if it isn't one: the subject
-/// and the issuer (see [`name`]), the other names, the information about the issuer, both times,
-/// the serial number, the fingerprints of SHA-1, SHA-256 and SHA-512, the purposes, whether it's
-/// an authority's, the key (see [`public_key`]), the whole key, and what signatures of it need:
-/// the algorithm (`undefined` if there are two), the signed part, the signature, the identifiers of its own key and of the
-/// issuer's, and whether the key may sign certificates. The last are the names that can be
-/// checked, kinds and values in turn.
-pub fn parse(call: &Call<'_>) -> Completion {
-    let parsed = js::with_bytes(&call.argument(0), describe).flatten();
-    Ok(parsed.unwrap_or(Value::Undefined))
+pub(crate) fn list(texts: &[String]) -> Value {
+    js::create_array_from_list(texts.iter().map(|text| text.as_str().into())).into()
 }
 
-fn describe(der: &[u8]) -> Option<Value> {
-    let certificate = Items(der).expect(SEQUENCE)?;
-    let mut parts = certificate.items();
-    let signed = parts.expect(SEQUENCE)?;
-    let algorithm = parts.expect(SEQUENCE)?;
-    let signature = parts.next()?.bits()?;
+/// Values by their kinds. What is there several times is a list.
+fn group(parts: &[(String, String)]) -> Object {
+    let groups = Object::create(None);
+    for (index, (kind, _)) in parts.iter().enumerate() {
+        if parts[..index].iter().any(|(other, _)| other == kind) {
+            continue;
+        }
+        let values = parts.iter().filter(|(own, _)| own == kind);
+        let values: Vec<String> = values.map(|(_, value)| value.clone()).collect();
+        let value = match values.as_slice() {
+            [value] => value.as_str().into(),
+            values => list(values),
+        };
+        groups.define_value(kind.as_str(), value, Attributes::ALL);
+    }
+    groups
+}
 
-    let mut parts = signed.items();
-    parts.next_if(0xa0);
-    let serial = parts.expect(INTEGER)?;
-    let signed_algorithm = parts.expect(SEQUENCE)?;
-    let issuer = parts.expect(SEQUENCE)?;
-    let mut validity = parts.expect(SEQUENCE)?.items();
-    let subject = parts.expect(SEQUENCE)?;
-    let key = parts.expect(SEQUENCE)?;
-    let extensions = parts
-        .find(|part| part.tag == 0xa3)
-        .and_then(|part| part.items().next())
-        .map(Extensions::read)
-        .unwrap_or_default();
+/// The lines of where to find out more as lists by the method.
+fn access_of(text: &str) -> Object {
+    let mut parts: Vec<(&str, Vec<String>)> = Vec::new();
+    for line in text.split('\n') {
+        let (method, value) = line.split_once(':').unwrap_or((line, line));
+        let value = unquoted(value);
+        match parts.iter_mut().find(|(own, _)| *own == method) {
+            Some((_, values)) => values.push(value),
+            None => parts.push((method, vec![value])),
+        }
+    }
+    let access = Object::create(None);
+    for (method, values) in parts {
+        access.define_value(method, list(&values), Attributes::ALL);
+    }
+    access
+}
 
-    let is_authority = extensions.is_authority && extensions.signs != Some(false);
-    let whole = certificate.whole;
-    Some(list([
-        name(subject),
-        name(issuer),
-        optional(extensions.names),
-        optional(extensions.access),
-        text(&time(validity.next()?)?),
-        text(&time(validity.next()?)?),
-        text(&serial_number(serial.content)),
-        text(&hexadecimal(&Sha1::digest(whole), ":")),
-        text(&hexadecimal(&Sha256::digest(whole), ":")),
-        text(&hexadecimal(&Sha512::digest(whole), ":")),
-        extensions.purposes.map_or(Value::Undefined, |purposes| {
-            list(purposes.iter().map(|purpose| text(purpose)))
+/// What [`quoted`] made of a value.
+fn unquoted(text: &str) -> String {
+    let inner = text
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'));
+    let Some(inner) = inner else {
+        return text.to_owned();
+    };
+    let mut value = String::new();
+    let mut characters = inner.chars();
+    while let Some(c) = characters.next() {
+        if c != '\\' {
+            value.push(c);
+            continue;
+        }
+        match characters.next() {
+            Some('u') => {
+                let digits: String = characters.by_ref().take(4).collect();
+                let code = u32::from_str_radix(&digits, 16).unwrap_or_default();
+                value.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+            escaped => value.extend(escaped),
+        }
+    }
+    value
+}
+
+/// The certificates in PEM, as DER.
+pub(crate) fn from_pem(text: &str) -> Vec<Vec<u8>> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some((_, start)) = rest.split_once("-----BEGIN ") {
+        rest = start;
+        let labels = ["X509 CERTIFICATE", "TRUSTED CERTIFICATE", "CERTIFICATE"];
+        let label = labels.iter().find(|label| start.starts_with(**label));
+        let body = label.and_then(|label| start[label.len()..].strip_prefix("-----"));
+        let Some(body) = body else {
+            continue;
+        };
+        let ends = labels.iter().filter_map(|label| {
+            let end = format!("-----END {label}-----");
+            body.find(&end).map(|index| (index, end.len()))
+        });
+        let Some((end, length)) = ends.min() else {
+            continue;
+        };
+        found.push(encode(&body[..end].into(), Encoding::Base64));
+        rest = &body[end + length..];
+    }
+    found
+}
+
+/// A certificate in PEM, in lines of 64 characters.
+pub(crate) fn to_pem(der: &[u8]) -> String {
+    let text = decode(der, Encoding::Base64).to_string();
+    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in text.as_bytes().chunks(64) {
+        pem.extend(line.iter().copied().map(char::from));
+        pem.push('\n');
+    }
+    pem + "-----END CERTIFICATE-----\n"
+}
+
+/// An IP address in the one way that certificates have it.
+pub(crate) fn canonical_ip(text: &str) -> Option<String> {
+    if let Ok(ip) = text.parse::<Ipv4Addr>() {
+        return Some(ip.to_string());
+    }
+    let ip: Ipv6Addr = text.parse().ok()?;
+    let groups = ip.segments().map(|group| format!("{group:X}"));
+    Some(groups.join(":"))
+}
+
+fn make_exports() -> Object {
+    let exports = Object::new();
+    exports.define_functions(&[
+        ("canonicalIp", 1, |call| {
+            let ip = canonical_ip(&js::to_string(call.borrowed(0))?.to_string());
+            Ok(ip.map_or(Value::Undefined, Value::from))
         }),
-        is_authority.into(),
-        public_key(key).unwrap_or(Value::Undefined),
-        bytes(Some(key.whole)),
-        optional((algorithm.whole == signed_algorithm.whole).then(|| {
-            let mut parts = algorithm.items();
-            parts
-                .next()
-                .map_or_else(String::new, |kind| dotted(kind.content))
-        })),
-        bytes(Some(signed.whole)),
-        bytes(Some(signature)),
-        bytes(extensions.own_key),
-        bytes(extensions.issuer_key),
-        (extensions.signs != Some(false)).into(),
-        list(extensions.plain_names.iter().map(|name| text(name))),
-    ]))
+        ("fromPem", 1, |call| {
+            let found = from_pem(&js::to_string(call.borrowed(0))?.to_string());
+            Ok(js::create_array_from_list(found.into_iter().map(buffer::create)).into())
+        }),
+        ("isIssuedBy", 2, |call| {
+            Ok(certificate(call.borrowed(0))?
+                .is_issued_by(certificate(call.borrowed(1))?)
+                .into())
+        }),
+        ("read", 1, |call| {
+            let own = js::with_bytes(call.borrowed(0), Certificate::read).flatten();
+            Ok(own.map_or(Value::Undefined, |own| {
+                js::host_object(&Value::Null, Box::new(own)).into()
+            }))
+        }),
+        ("toLegacy", 1, |call| {
+            Ok(certificate(call.borrowed(0))?.to_legacy().into())
+        }),
+        ("toPem", 1, |call| {
+            let pem = js::with_bytes(call.borrowed(0), to_pem);
+            Ok(pem.map_or(Value::Undefined, Value::from))
+        }),
+    ]);
+    exports
+}
+
+fn certificate(value: &Value) -> Completion<&Certificate> {
+    js::host_data(value).ok_or_else(|| js::type_error("Not a certificate"))
+}
+
+/// What `node:tls` needs of certificates.
+pub fn exports(_: &Call<'_>) -> Completion {
+    Ok(crate::exports!(make_exports()).into())
+}
+
+/// The whole key in a certificate in DER.
+#[cfg(feature = "asymmetric")]
+pub(crate) fn key_in(der: &[u8]) -> Option<Vec<u8>> {
+    let mut parts = Items(der).expect(SEQUENCE)?.items();
+    let mut parts = parts.expect(SEQUENCE)?.items();
+    parts.next_if(0xa0);
+    parts.expect(INTEGER)?;
+    // The algorithm, the issuer, the time and the subject.
+    let key = parts.nth(4)?;
+    (key.tag == SEQUENCE).then(|| key.whole.to_vec())
 }

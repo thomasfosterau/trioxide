@@ -32,13 +32,16 @@ pub(crate) fn required_part(name: &js::JsString, api: &str) -> Completion {
     Ok(part)
 }
 
-fn provide(call: &Call<'_>) -> Completion {
-    let name = js::to_string(call.borrowed(0))?;
-    let part = call.argument(1);
+/// Adds a part, or replaces it.
+pub(crate) fn provide_part(name: js::JsString, part: Value) {
     PARTS.with_borrow_mut(|parts| {
         parts.retain(|(own, _)| *own != name);
         parts.push((name, part));
     });
+}
+
+fn provide(call: &Call<'_>) -> Completion {
+    provide_part(js::to_string(call.borrowed(0))?, call.argument(1));
     Ok(Value::Undefined)
 }
 

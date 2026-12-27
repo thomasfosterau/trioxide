@@ -1826,18 +1826,20 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `process` is the runtime's own and only has what most programs read (`OWN_MEMBERS` in
   `library.rs`), unless something uses more of it: then it is the one of `node:process`, an
   emitter with `exit`, `beforeExit`, signals and unhandled errors.
-- `node:fs` describes each operation once (`lib/internal/fs/operations.js`): its arguments and the
-  function of `native:fs` that does it. The program waits for it, or Tokio does it on one of four
-  threads, as in libuv, and calls back or settles a promise. An operation of several steps, such
-  as `cp`, is a generator that yields the others, so all three forms share it.
-- `node:crypto` and the global `crypto` (`lib/internal/crypto`) use RustCrypto's crates. They have
+- `node:fs` is Rust (`trioxide_host`'s `fs/`) and describes each operation once (`prepare.rs`): it checks
+  the arguments and returns what does the work. The program waits for that, or Tokio does it on one of
+  four threads, as in libuv, and calls back or settles a promise. Only streams of files, watchers and
+  `openAsBlob` are still JavaScript.
+- `node:crypto` and the global `crypto` (`trioxide_host`'s `crypto/` and
+  `web_crypto/`, all but the streams in Rust) use RustCrypto's crates. They have
   the hashes of OpenSSL's that are still in use, HMAC, PBKDF2, HKDF, scrypt, and AES (ECB, CBC,
   CTR, GCM and key wrapping) and ChaCha20-Poly1305. Encrypting a chunk at a time with
   authentication isn't something the crates offer, so `ciphers.rs` puts GCM and
   ChaCha20-Poly1305 together from their ciphers and hashes. RSA, ECDSA and ECDH with P-256, P-384,
   P-521 and secp256k1, DSA, Ed25519, X25519, Ed448 and X448 are a part of their own
-  (`native:asymmetric`), in which a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo.
-  Primes and the Diffie-Hellman key exchange (`native:primes`) use the crates that RSA does, and do
+  (`asymmetric/`), in which a key is its bytes in PKCS#8 or SubjectPublicKeyInfo, kept with what they
+  mean once something needed it.
+  Primes and the Diffie-Hellman key exchange (`primes.rs`, `exchange.rs`) use the crates that RSA does, and do
   what OpenSSL does with parameters that aren't good. RSA's crate has the same hash function for the
   data and the mask of PSS, where keys can ask for two, so `pss.rs` encodes that itself. Missing are
   RSA keys below 1024 or above 8192 bits, and ciphers for keys other than AES in CBC mode. `crypto.subtle` says that it doesn't know the algorithms

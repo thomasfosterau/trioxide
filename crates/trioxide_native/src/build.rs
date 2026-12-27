@@ -662,6 +662,34 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/assert/error.rs"),
     ),
     (
+        "asymmetric/site.rs",
+        include_str!("../../trioxide_host/src/asymmetric/site.rs"),
+    ),
+    (
+        "asymmetric/site/ciphers.rs",
+        include_str!("../../trioxide_host/src/asymmetric/site/ciphers.rs"),
+    ),
+    (
+        "asymmetric/site/encodings.rs",
+        include_str!("../../trioxide_host/src/asymmetric/site/encodings.rs"),
+    ),
+    (
+        "asymmetric/site/exchange.rs",
+        include_str!("../../trioxide_host/src/asymmetric/site/exchange.rs"),
+    ),
+    (
+        "asymmetric/site/generate.rs",
+        include_str!("../../trioxide_host/src/asymmetric/site/generate.rs"),
+    ),
+    (
+        "asymmetric/site/jwk.rs",
+        include_str!("../../trioxide_host/src/asymmetric/site/jwk.rs"),
+    ),
+    (
+        "asymmetric/site/signatures.rs",
+        include_str!("../../trioxide_host/src/asymmetric/site/signatures.rs"),
+    ),
+    (
         "async_context.rs",
         include_str!("../../trioxide_host/src/async_context.rs"),
     ),
@@ -733,12 +761,44 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/crypto.rs"),
     ),
     (
+        "crypto/cipher.rs",
+        include_str!("../../trioxide_host/src/crypto/cipher.rs"),
+    ),
+    (
         "crypto/ciphers.rs",
         include_str!("../../trioxide_host/src/crypto/ciphers.rs"),
     ),
     (
+        "crypto/common.rs",
+        include_str!("../../trioxide_host/src/crypto/common.rs"),
+    ),
+    (
+        "crypto/derive.rs",
+        include_str!("../../trioxide_host/src/crypto/derive.rs"),
+    ),
+    (
         "crypto/digests.rs",
         include_str!("../../trioxide_host/src/crypto/digests.rs"),
+    ),
+    (
+        "crypto/hash.rs",
+        include_str!("../../trioxide_host/src/crypto/hash.rs"),
+    ),
+    (
+        "crypto/keys.rs",
+        include_str!("../../trioxide_host/src/crypto/keys.rs"),
+    ),
+    (
+        "crypto/random.rs",
+        include_str!("../../trioxide_host/src/crypto/random.rs"),
+    ),
+    (
+        "crypto/web.rs",
+        include_str!("../../trioxide_host/src/crypto/web.rs"),
+    ),
+    (
+        "crypto/web_key.rs",
+        include_str!("../../trioxide_host/src/crypto/web_key.rs"),
     ),
     (
         "decode.rs",
@@ -749,8 +809,64 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/errors.rs"),
     ),
     (
+        "exchange.rs",
+        include_str!("../../trioxide_host/src/exchange.rs"),
+    ),
+    (
         "file_url.rs",
         include_str!("../../trioxide_host/src/file_url.rs"),
+    ),
+    (
+        "fs/arguments.rs",
+        include_str!("../../trioxide_host/src/fs/arguments.rs"),
+    ),
+    (
+        "fs/copy.rs",
+        include_str!("../../trioxide_host/src/fs/copy.rs"),
+    ),
+    (
+        "fs/directory.rs",
+        include_str!("../../trioxide_host/src/fs/directory.rs"),
+    ),
+    (
+        "fs/entries.rs",
+        include_str!("../../trioxide_host/src/fs/entries.rs"),
+    ),
+    (
+        "fs/failure.rs",
+        include_str!("../../trioxide_host/src/fs/failure.rs"),
+    ),
+    (
+        "fs/files.rs",
+        include_str!("../../trioxide_host/src/fs/files.rs"),
+    ),
+    (
+        "fs/find.rs",
+        include_str!("../../trioxide_host/src/fs/find.rs"),
+    ),
+    (
+        "fs/handle.rs",
+        include_str!("../../trioxide_host/src/fs/handle.rs"),
+    ),
+    (
+        "fs/operation.rs",
+        include_str!("../../trioxide_host/src/fs/operation.rs"),
+    ),
+    (
+        "fs/path.rs",
+        include_str!("../../trioxide_host/src/fs/path.rs"),
+    ),
+    (
+        "fs/prepare.rs",
+        include_str!("../../trioxide_host/src/fs/prepare.rs"),
+    ),
+    (
+        "fs/promises.rs",
+        include_str!("../../trioxide_host/src/fs/promises.rs"),
+    ),
+    (
+        "fs/stats.rs",
+        include_str!("../../trioxide_host/src/fs/stats.rs"),
     ),
     ("glob.rs", include_str!("../../trioxide_host/src/glob.rs")),
     (
@@ -843,6 +959,22 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/warning.rs"),
     ),
     (
+        "web_crypto.rs",
+        include_str!("../../trioxide_host/src/web_crypto.rs"),
+    ),
+    (
+        "web_crypto/keys.rs",
+        include_str!("../../trioxide_host/src/web_crypto/keys.rs"),
+    ),
+    (
+        "web_crypto/symmetric.rs",
+        include_str!("../../trioxide_host/src/web_crypto/symmetric.rs"),
+    ),
+    (
+        "web_crypto/webidl.rs",
+        include_str!("../../trioxide_host/src/web_crypto/webidl.rs"),
+    ),
+    (
         "websocket.rs",
         include_str!("../../trioxide_host/src/websocket.rs"),
     ),
@@ -851,6 +983,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/workers.rs"),
     ),
     ("x509.rs", include_str!("../../trioxide_host/src/x509.rs")),
+    (
+        "x509/site.rs",
+        include_str!("../../trioxide_host/src/x509/site.rs"),
+    ),
     ("zlib.rs", include_str!("../../trioxide_host/src/zlib.rs")),
     ("zstd.rs", include_str!("../../trioxide_host/src/zstd.rs")),
     (

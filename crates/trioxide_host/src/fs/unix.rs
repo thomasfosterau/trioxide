@@ -21,7 +21,16 @@ use rustix::{
     io::Errno,
 };
 
-use super::Stats;
+use super::stats::Stats;
+
+pub const O_RDONLY: u32 = OFlags::RDONLY.bits();
+pub const O_WRONLY: u32 = OFlags::WRONLY.bits();
+pub const O_RDWR: u32 = OFlags::RDWR.bits();
+pub const O_CREAT: u32 = OFlags::CREATE.bits();
+pub const O_EXCL: u32 = OFlags::EXCL.bits();
+pub const O_TRUNC: u32 = OFlags::TRUNC.bits();
+pub const O_APPEND: u32 = OFlags::APPEND.bits();
+pub const O_SYNC: u32 = OFlags::SYNC.bits();
 
 macro_rules! codes {
     ($errno:expr, $($name:ident $code:literal)*) => {
@@ -84,7 +93,7 @@ pub fn standard_stream(descriptor: i32) -> io::Result<File> {
 
 pub fn open(path: &Path, flags: u32, mode: u32) -> io::Result<File> {
     let flags = OFlags::from_bits_retain(flags) | OFlags::CLOEXEC;
-    super::retry(|| Ok(rustix::fs::open(path, flags, mode_of(mode))?)).map(File::from)
+    super::files::retry(|| Ok(rustix::fs::open(path, flags, mode_of(mode))?)).map(File::from)
 }
 
 fn mode_of(mode: u32) -> Mode {
@@ -123,7 +132,7 @@ pub fn stats(metadata: &Metadata) -> Stats {
             time(metadata.atime(), metadata.atime_nsec()),
             time(metadata.mtime(), metadata.mtime_nsec()),
             time(metadata.ctime(), metadata.ctime_nsec()),
-            super::created(metadata),
+            super::stats::created(metadata),
         ],
     }
 }

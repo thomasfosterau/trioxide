@@ -434,17 +434,11 @@ fn promise_of(source: &Value) -> Completion {
     if is_promise(&promise)? {
         return Ok(promise);
     }
-    let received = errors::describe_received(&promise)?;
-    let received = received.strip_prefix(" Received").unwrap_or(&received);
-    let message = format!(
-        "Expected instance of Promise to be returned from the \"promiseFn\" function but \
-         got{received}."
-    );
-    Err(js::coded_error(
-        ErrorKind::Type,
-        "ERR_INVALID_RETURN_VALUE",
-        &message,
-    ))
+    Err(errors::invalid_return(
+        "instance of Promise",
+        "promiseFn",
+        &promise,
+    )?)
 }
 
 #[cold]

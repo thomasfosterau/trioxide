@@ -8,7 +8,7 @@ pub(crate) mod diff;
 mod mime;
 mod parse_args;
 mod parse_env;
-mod promises;
+pub(crate) mod promises;
 mod style;
 mod system_errors;
 pub(crate) mod types;

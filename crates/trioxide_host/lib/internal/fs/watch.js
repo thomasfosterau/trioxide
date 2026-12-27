@@ -2,6 +2,7 @@
 
 import { Buffer } from 'buffer';
 import { EventEmitter } from 'events';
+import { readdirSync, stat, statSync } from 'fs';
 import {
   AbortError,
   checkBoolean,
@@ -13,7 +14,7 @@ import {
   invalidArgumentType,
   invalidArgumentValue,
 } from 'internal/errors';
-import { checkOptions, checkPath, readdir, runCallback, runSync, stat } from 'internal/fs/operations';
+import { checkOptions, checkPath } from 'internal/fs/operations';
 import { emptyStats } from 'internal/fs/stats';
 import { provide } from 'internal/optional';
 import { reference, start, stop } from 'native:watch';
@@ -94,7 +95,7 @@ class RecursiveWatcher extends EventEmitter {
   [kStart](path) {
     this.#root = resolve(shown(checkPath(path)));
     try {
-      const found = runSync(stat(this.#root));
+      const found = statSync(this.#root);
       this.#isFile = found.isFile();
       this.#watch(this.#root, false);
       if (found.isDirectory()) this.#enter(this.#root);
@@ -109,7 +110,7 @@ class RecursiveWatcher extends EventEmitter {
   #enter(directory) {
     let entries;
     try {
-      entries = runSync(readdir(directory, { withFileTypes: true }));
+      entries = readdirSync(directory, { withFileTypes: true });
     } catch (error) {
       this.emit('error', error);
       return;
@@ -131,7 +132,7 @@ class RecursiveWatcher extends EventEmitter {
 
   #watch(path, isLink) {
     if (this.#isClosed || this.#entries.has(path)) return;
-    runSync(stat(path));
+    statSync(path);
     const watcher = new FSWatcher();
     watcher[kStart](path, this.#options);
     this.#entries.set(path, { isLink, watcher });
@@ -142,7 +143,7 @@ class RecursiveWatcher extends EventEmitter {
     if (!this.#entries.has(path)) return;
     let found;
     try {
-      found = runSync(stat(path));
+      found = statSync(path);
     } catch {
       this.#leave(path, true);
       this.emit('change', 'rename', relative(this.#root, path));
@@ -235,7 +236,7 @@ class StatWatcher extends EventEmitter {
 
   #look(interval) {
     const started = Date.now();
-    runCallback(stat(this.#path, { bigint: this.#isBigint }), (error, found) => {
+    stat(this.#path, { bigint: this.#isBigint }, (error, found) => {
       if (this.#isStopped) return;
       this.#timer = setTimeout(() => this.#look(interval), interval - ((Date.now() - started) % interval));
       if (this.#references === 0) this.#timer.unref();
