@@ -1030,7 +1030,7 @@ impl<'a> Lowerer<'_, 'a> {
         if current.ty == Type::Number {
             return self.update_number(&place, &current, it, is_used, code);
         }
-        let current = current.by_ref();
+        let current = current.passing();
         if !is_used {
             let put = self.put(&place, &Ex::value(format!("js::{function}({current})?")));
             return Ex::value(if code == "{ " && !put.starts_with("let ") {

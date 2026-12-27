@@ -2780,7 +2780,7 @@ impl Object {
         let old = std::mem::replace(own, value);
         // Freeing the old value can run into this object again.
         drop(properties);
-        drop(old);
+        drop(crate::passing(old));
         Ok(Ok(()))
     }
 

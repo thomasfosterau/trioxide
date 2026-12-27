@@ -186,6 +186,7 @@ pub use self::{
     },
     keeping::{Report, ReportNothing, Variable, keeping},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
+    lasting::Made,
     list::{
         Elements, List, ListIteration, ListKey, ListPart, OptionalBigInt, OptionalBoolean,
         OptionalInteger, OptionalNumber, OptionalString, added, array_length, is_at_least,
