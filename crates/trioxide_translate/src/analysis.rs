@@ -54,7 +54,9 @@ use crate::reads::Reads;
 use crate::{
     bigints::Width,
     bounds,
-    declared::{declared_class, declared_elements, declared_primitive, declared_result},
+    declared::{
+        DeclaredResult, declared_class, declared_elements, declared_primitive, declared_result,
+    },
     direct_evals,
     facts::Known,
     globals::{self, Pattern},
@@ -537,8 +539,8 @@ pub struct Direct {
     pub needs_object: bool,
     /// The type of what it returns.
     pub returns: Type,
-    /// The name of the class whose instances it is declared to return, `null` or `undefined`.
-    pub declared: Option<String>,
+    /// What it is declared to return.
+    pub declared: Option<DeclaredResult>,
     /// What it can return if that is an `i64`.
     pub range: Option<Range>,
     /// Whether it only ever returns texts that are literals in the program, or `undefined`.
@@ -2053,8 +2055,8 @@ impl<'a> Collector<'_, 'a> {
         }
     }
 
-    /// The class whose instances a function is declared to return.
-    fn declared_result(&self, function: NodeId) -> Option<String> {
+    /// What a function is declared to return.
+    fn declared_result(&self, function: NodeId) -> Option<DeclaredResult> {
         let body = match self.nodes.kind(function) {
             AstKind::Function(it) => it.body.as_ref()?,
             AstKind::ArrowFunctionExpression(it) => match &it.body {
@@ -4610,7 +4612,14 @@ impl Analysis {
                     };
                     let returns = function.return_statements.iter().map(ty);
                     let first = self.type_of_first(scoping, nodes, function);
-                    (*id, returns.fold(function.returns.join(first), Type::join))
+                    let ty = returns.fold(function.returns.join(first), Type::join);
+                    let ty = match function.declared {
+                        Some(DeclaredResult::Primitive(declared)) if ty == Type::Any => {
+                            optional(declared)
+                        }
+                        _ => ty,
+                    };
+                    (*id, ty)
                 })
                 .collect();
             for (id, ty) in results {

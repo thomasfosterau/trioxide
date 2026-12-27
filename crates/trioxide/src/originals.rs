@@ -14,7 +14,7 @@ use trioxide_common::ModuleId;
 use trioxide_project::Module;
 use trioxide_types::{OracleInput, SourceText, Type, TypeOracle, default_oracle};
 
-use crate::declared_names::trusted_variables;
+use crate::declared_names::trusted_names;
 
 /// TypeScript's errors that say that a value isn't of the type that something is declared to have,
 /// or can be `null` where the types say it can't.
@@ -33,8 +33,8 @@ struct Original {
     path: PathBuf,
     source: String,
     lines: Lines,
-    /// Where the names of the variables are whose types can be trusted.
-    variables: FxHashMap<u32, Span>,
+    /// Where the names are of the variables and functions whose types can be trusted.
+    names: FxHashMap<u32, Span>,
 }
 
 /// Where the names in a module that a bundler made come from.
@@ -90,7 +90,8 @@ impl Originals {
         Some(Self { oracle, bundles })
     }
 
-    /// The type that the variable whose name is at `span` in a bundled module is declared to have.
+    /// The type that the variable or function whose name is at `span` in a bundled module is
+    /// declared to have.
     pub fn symbol_type_at(&mut self, module: ModuleId, span: Span) -> Option<Type> {
         let (file, original) = *self.bundles.get(&module)?.0.get(&span.start)?;
         self.oracle.symbol_type_at(id(file), original)
@@ -133,14 +134,14 @@ impl Original {
         if !parsed.diagnostics.is_empty() || !has_types {
             return None;
         }
-        let variables = trusted_variables(program);
-        let variables = variables.into_iter().map(|it| (it.start, it)).collect();
+        let names = trusted_names(program);
+        let names = names.into_iter().map(|it| (it.start, it)).collect();
         let lines = Lines::of(&source);
         Some(Self {
             path,
             source,
             lines,
-            variables,
+            names,
         })
     }
 }
@@ -178,7 +179,7 @@ impl Bundle {
             let to = file
                 .lines
                 .offset(&file.source, token.get_src_line(), token.get_src_col())?;
-            let original = *file.variables.get(&to)?;
+            let original = *file.names.get(&to)?;
             let name = original.source_text(&file.source);
             let is_same = token
                 .get_name_id()
