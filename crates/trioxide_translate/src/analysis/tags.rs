@@ -24,7 +24,7 @@ pub(super) fn find(analyses: &mut [Analysis]) {
     let mut has_tags = false;
     let mut all = Rc::clone(&first.structs.all);
     for structure in Rc::make_mut(&mut all) {
-        let is_field = matches!(structure.form, Form::Class | Form::Object);
+        let is_field = matches!(structure.form, Form::Class | Form::Object | Form::Tuple);
         let is_item = matches!(
             structure.form,
             Form::List | Form::Map | Form::Set | Form::Record

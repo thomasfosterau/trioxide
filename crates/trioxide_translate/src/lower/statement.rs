@@ -907,9 +907,15 @@ impl<'a> Lowerer<'_, 'a> {
             }
         } else {
             let iteration = if is_text {
-                let text = self.expression(&it.right).string_owned();
+                let text = self.expression(&it.right);
+                let code = if text.ty == Type::OptionalString {
+                    let (text, name) = (text.operand(), quote(&self.describe(&it.right)));
+                    format!("js::Characters::of(&{text}, {name})?")
+                } else {
+                    format!("js::Characters::new({})", text.string_owned())
+                };
                 Some(Iteration {
-                    code: format!("js::Characters::new({text})"),
+                    code,
                     items: vec![Type::String],
                 })
             } else if let Some((object, variables)) = numbered {

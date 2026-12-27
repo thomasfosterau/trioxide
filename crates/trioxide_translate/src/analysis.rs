@@ -5433,6 +5433,7 @@ impl Analysis {
         match types {
             [Type::Unknown, _] | [Type::String | Type::Numbers(_), Type::Unknown] => Type::Unknown,
             [Type::String, Type::Number] => Type::OptionalString,
+            [Type::OptionalString, Type::Number] if !it.optional => Type::OptionalString,
             [Type::Numbers(elements), Type::Number] if elements.are_bigints() => {
                 Type::OptionalBigInt(Width::Unknown)
             }
@@ -5547,7 +5548,8 @@ impl Analysis {
         Some((list, element, object, variables))
     }
 
-    /// Whether a loop goes through the characters of a String, each for a variable of its own.
+    /// Whether a loop goes through the characters of a String, or perhaps `undefined`, each for a
+    /// variable of its own.
     pub fn iterates_text(&self, scoping: &Scoping, it: &ForOfStatement<'_>) -> bool {
         let ForStatementLeft::VariableDeclaration(left) = &it.left else {
             return false;
@@ -5560,7 +5562,10 @@ impl Analysis {
             && !it.r#await
             && !left.kind.is_using()
             && !self.changes.strings
-            && self.type_of(scoping, &it.right) == Type::String
+            && matches!(
+                self.type_of(scoping, &it.right),
+                Type::String | Type::OptionalString
+            )
     }
 
     /// The type of the items that an expression gives, unless they are arrays with a key and a

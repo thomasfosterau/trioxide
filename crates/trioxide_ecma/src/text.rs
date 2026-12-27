@@ -964,6 +964,15 @@ impl Characters {
     pub fn new(text: JsString) -> Self {
         Self { text, next: 0 }
     }
+
+    /// Those of the value of the expression `name` in a `for`-`of` loop.
+    #[inline]
+    pub fn of(text: &OptionalString, name: &str) -> Completion<Self> {
+        match text.text() {
+            Some(text) => Ok(Self::new(text.clone())),
+            None => Err(crate::list::undefined_not_iterable(name)),
+        }
+    }
 }
 
 impl Iterator for Characters {

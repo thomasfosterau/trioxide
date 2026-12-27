@@ -40,7 +40,10 @@ pub struct Coroutine(Rc<Channel>);
 #[derive(Default)]
 struct Channel {
     suspended_with: RefCell<Option<Suspension>>,
+    /// Unless it [goes on](Self::goes_on).
     resumed_with: RefCell<Option<StatementCompletion<Value>>>,
+    /// Whether the last time it was resumed was with `undefined`, as loops do.
+    goes_on: Cell<bool>,
     /// Whether the last time it was resumed was to return.
     is_returning: Cell<bool>,
     /// The body of an async function that the one that suspended called and awaits.
@@ -62,9 +65,21 @@ impl Channel {
     }
 
     fn resume_with(&self, with: StatementCompletion<Value>) {
+        self.goes_on.set(false);
         let is_returning = matches!(with, Err(Abrupt::Return(_)));
         self.is_returning.set(is_returning);
         *self.resumed_with.borrow_mut() = Some(with);
+    }
+
+    /// The same with `undefined`.
+    #[inline]
+    fn go_on(&self) {
+        self.goes_on.set(true);
+        self.is_returning.set(false);
+        let mut resumed_with = self.resumed_with.borrow_mut();
+        if resumed_with.is_some() {
+            *resumed_with = None;
+        }
     }
 }
 
@@ -266,12 +281,13 @@ impl Coroutine {
     }
 
     /// What the body was resumed with.
+    #[inline]
     pub(crate) fn resumed(&self) -> StatementCompletion<Value> {
-        self.0
-            .resumed_with
-            .borrow_mut()
-            .take()
-            .unwrap_or(Ok(Value::Undefined))
+        if self.0.goes_on.get() {
+            return Ok(Value::Undefined);
+        }
+        let resumed_with = self.0.resumed_with.borrow_mut().take();
+        resumed_with.unwrap_or(Ok(Value::Undefined))
     }
 
     /// One for bodies that never suspend.
@@ -384,8 +400,9 @@ impl Coroutine {
     }
 
     /// `Yield` in a generator. A `return` completion is what `generator.return()` resumes with.
-    pub async fn yield_value(&self, value: Value) -> StatementCompletion<Value> {
-        self.suspend(Suspension::Yield(value)).await
+    #[inline]
+    pub fn yield_value(&self, value: Value) -> impl Future<Output = StatementCompletion<Value>> {
+        self.suspend(Suspension::Yield(value))
     }
 
     /// `Yield` in an async generator.
@@ -413,9 +430,14 @@ impl Coroutine {
 
     /// `Yield` in a generator that only loops get values of, as [`Generation::step_into`] does. They
     /// are of the type that the program gives them.
-    pub async fn yield_into<T>(&self, yields: &Yields<T>, value: T) -> StatementCompletion<Value> {
+    #[inline]
+    pub fn yield_into<T>(
+        &self,
+        yields: &Yields<T>,
+        value: T,
+    ) -> impl Future<Output = StatementCompletion<Value>> + use<'_, T> {
         yields.0.set(Some(value));
-        self.suspend(Suspension::Turn).await
+        self.suspend(Suspension::Turn)
     }
 
     /// `Yield` in an async generator that only an [`AsyncGeneration`] goes through. The value can't be
@@ -914,8 +936,10 @@ impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
 
     /// The next value, or `None` when it is done.
     pub fn step_value(&mut self) -> Completion<Option<Value>> {
-        match self.resume(Ok(Value::Undefined))? {
-            None => Ok(None),
+        if !self.go_on()? {
+            return Ok(None);
+        }
+        match self.coroutine.0.suspended_with.take() {
             Some(Suspension::Yield(value)) => Ok(Some(value)),
             Some(Suspension::YieldResult(result)) => {
                 let is_done =
@@ -928,7 +952,7 @@ impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
                 self.is_done = value.is_err();
                 value.map(Some)
             }
-            Some(Suspension::Await(_) | Suspension::Turn | Suspension::Task(_)) => {
+            Some(Suspension::Await(_) | Suspension::Turn | Suspension::Task(_)) | None => {
                 unreachable!("generators can't await")
             }
         }
@@ -936,8 +960,7 @@ impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
 
     /// The next value of a generator that [yields into](Coroutine::yield_into) `yields`.
     pub fn step_into<T>(&mut self, yields: &Yields<T>) -> Completion<Option<T>> {
-        let suspended = self.resume(Ok(Value::Undefined))?;
-        Ok(suspended.and_then(|_| yields.0.take()))
+        Ok(if self.go_on()? { yields.0.take() } else { None })
     }
 
     /// The same as [`step_value`](Self::step_value) for a value that is only taken apart, as
@@ -947,31 +970,41 @@ impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
         value.map(|it| crate::take_elements(&it)).transpose()
     }
 
-    fn resume(&mut self, with: StatementCompletion<Value>) -> Completion<Option<Suspension>> {
+    /// Goes on with `undefined`. Whether it suspended again.
+    #[inline]
+    fn go_on(&mut self) -> Completion<bool> {
         if self.is_done {
-            return Ok(None);
+            return Ok(false);
         }
+        self.coroutine.0.go_on();
+        self.run()
+    }
+
+    #[inline]
+    fn run(&mut self) -> Completion<bool> {
         let _depth = Depth::enter()?;
-        let channel = &*self.coroutine.0;
-        channel.resume_with(with);
         // Until it suspends, for an error to leave it done.
         self.is_done = true;
-        let polled = self
-            .body
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()));
-        if let Poll::Ready(ended) = polled {
+        let body = self.body.as_mut();
+        if let Poll::Ready(ended) = body.poll(&mut Context::from_waker(Waker::noop())) {
             function_result(ended)?;
-            return Ok(None);
+            return Ok(false);
         }
         self.is_done = false;
-        Ok(channel.suspended_with.take())
+        Ok(true)
     }
 
     /// `IteratorClose` with a normal, `break` or `return` completion; nothing once it is done.
     pub fn close(&mut self) -> Completion<()> {
-        let result = self.resume(Err(Abrupt::Return(Value::Undefined)));
+        if self.is_done {
+            return Ok(());
+        }
+        let channel = &self.coroutine.0;
+        channel.resume_with(Err(Abrupt::Return(Value::Undefined)));
+        let result = self.run();
         self.is_done = true;
+        // What it yielded in a `finally` block.
+        channel.suspended_with.take();
         result.map(drop)
     }
 
