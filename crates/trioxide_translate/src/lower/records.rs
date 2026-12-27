@@ -31,6 +31,11 @@ impl<'a> Lowerer<'_, 'a> {
         matches!(key, Some(Type::Tag | Type::OptionalTag))
     }
 
+    /// Whether its names are `js::IndexKey`s.
+    fn is_numbered(&self, record: InstanceType) -> bool {
+        self.structure(record.of).0.is_numbered
+    }
+
     /// A name of a property of `record`, as a reference to what that takes for one.
     pub(super) fn record_key(&mut self, record: InstanceType, name: &Expression<'a>) -> String {
         let name = self.expression(name);
@@ -42,12 +47,18 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("&{tag}.or_name({})", super::tag_of("\"undefined\""))
             };
         }
-        match name.ty {
+        let is_numbered = self.is_numbered(record);
+        let text = match name.ty {
+            Type::Number if is_numbered => return format!("&js::IndexKey::from({})", name.code),
             Type::String => name.looked_ref(),
             Type::Number => Ex::number_text(&name.code).looked_ref(),
             Type::OptionalString => format!("&{}.name()", name.operand()),
             _ => format!("&{}", name.converted("to_string")),
+        };
+        if is_numbered {
+            return format!("&js::IndexKey::from({text})");
         }
+        text
     }
 
     /// The same for a name that is in the program.
@@ -55,7 +66,11 @@ impl<'a> Lowerer<'_, 'a> {
         if self.has_tags(record) {
             return format!("&{}", super::tag_of(&quote(name)));
         }
-        format!("&js::text!({})", quote(name))
+        let text = format!("&js::text!({})", quote(name));
+        if self.is_numbered(record) {
+            return format!("&js::IndexKey::from({text})");
+        }
+        text
     }
 
     /// The same as code that can be used more than once, before `later` is evaluated.
@@ -66,8 +81,8 @@ impl<'a> Lowerer<'_, 'a> {
         later: &[&Expression<'a>],
         out: &mut String,
     ) -> String {
-        let has_tags = self.has_tags(record);
-        if self.type_of(name) == Type::String && !has_tags {
+        let is_made = self.has_tags(record) || self.is_numbered(record);
+        if self.type_of(name) == Type::String && !is_made {
             let mut value = self.expression(name);
             self.keep(&mut value, later);
             if matches!(value.kind, Kind::Variable(_) | Kind::Reference) {
@@ -76,7 +91,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let code = self.record_key(record, name);
         let key = self.temporary("key");
-        let copy = if has_tags { "" } else { ".clone()" };
+        let copy = if is_made { "" } else { ".clone()" };
         let _ = write!(out, "let {key} = {}{copy};", code.trim_start_matches('&'));
         format!("&{key}")
     }
@@ -86,6 +101,9 @@ impl<'a> Lowerer<'_, 'a> {
         let record = self.module.analysis.record(&it.right);
         if record.is_some_and(|(record, _)| self.has_tags(record)) {
             return tag_as(Type::String, name.to_owned());
+        }
+        if record.is_some_and(|(record, _)| self.is_numbered(record)) {
+            return Ex::string(format!("{name}.text()")).pure();
         }
         Ex::string(format!("{name}.known_string()")).pure()
     }
@@ -214,6 +232,8 @@ impl<'a> Lowerer<'_, 'a> {
                     let from = self.expression(from);
                     let read = if self.has_tags(ty) {
                         "|key, value| (*key, value.clone())"
+                    } else if self.is_numbered(ty) {
+                        "|key, value| (key.clone(), value.clone())"
                     } else {
                         "|key, value| (key.known_text().clone(), value.clone())"
                     };
@@ -258,6 +278,8 @@ impl<'a> Lowerer<'_, 'a> {
         let entries = self.pairs(from, stored_element(key), stored_element(value?))?;
         let name = if self.has_tags(ty) {
             format!("key.or_name({})", super::tag_of("\"undefined\""))
+        } else if self.is_numbered(ty) {
+            "js::IndexKey::from(&key.or_undefined())".to_owned()
         } else {
             "key.or_undefined()".to_owned()
         };
@@ -539,7 +561,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             (format!("{record}.properties({read})"), "")
         };
-        let key = if self.has_tags(ty) {
+        let key = if self.has_tags(ty) || self.is_numbered(ty) {
             format!("&{name}")
         } else {
             format!("{name}.known_text()")
@@ -561,9 +583,18 @@ impl<'a> Lowerer<'_, 'a> {
             stored_element(key),
             stored_element(value.unwrap_or(Type::Any)),
         ];
+        let is_numbered = self.is_numbered(record);
         let (read, items) = match items {
+            Items::Entries if is_numbered => (
+                "|key, value| (js::OptionalString::from(key.text()), value.clone())",
+                types,
+            ),
             Items::Entries => ("|key, value| (key.clone(), value.clone())", types),
             Items::Values => ("|_, value| value.clone()", vec![types[1]]),
+            _ if is_numbered => (
+                "|key, _| js::OptionalString::from(key.text())",
+                vec![types[0]],
+            ),
             _ => ("|key, _| key.clone()", vec![types[0]]),
         };
         let object = self.expression(object);

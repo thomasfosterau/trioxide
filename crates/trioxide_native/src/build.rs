@@ -645,6 +645,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "string/utf8.rs",
         include_str!("../../trioxide_ecma/src/string/utf8.rs"),
     ),
+    (
+        "index_key.rs",
+        include_str!("../../trioxide_ecma/src/index_key.rs"),
+    ),
     ("tag.rs", include_str!("../../trioxide_ecma/src/tag.rs")),
     ("task.rs", include_str!("../../trioxide_ecma/src/task.rs")),
     ("text.rs", include_str!("../../trioxide_ecma/src/text.rs")),

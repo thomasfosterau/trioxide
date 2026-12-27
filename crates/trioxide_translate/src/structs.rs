@@ -210,6 +210,8 @@ pub struct Struct {
     /// The names that a literal gives a dictionary, in their order, if they are chosen among the
     /// texts of the program. Others can have been added or deleted.
     pub first_names: Vec<String>,
+    /// Whether some names of the properties of a dictionary are Numbers.
+    pub is_numbered: bool,
 }
 
 /// The number of [`Struct::primitives`] among the kinds, and where that is in the graph.
@@ -246,6 +248,7 @@ impl Struct {
             late: None,
             reassigned: Vec::new(),
             first_names: Vec::new(),
+            is_numbered: false,
         }
     }
 
@@ -3321,6 +3324,8 @@ struct Walker<'w, 'c, 'a> {
     texts: RefCell<FxHashSet<String>>,
     /// The dictionaries with names of properties that aren't among those.
     named: RefCell<FxHashSet<usize>>,
+    /// The dictionaries of which Numbers name properties, once the types are known.
+    numbered: RefCell<FxHashSet<usize>>,
     /// The slots that are given something this knows nothing of.
     doubtful: FxHashSet<Slot>,
     /// What something that nothing is known of flows to.
@@ -3586,6 +3591,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             first_names: Vec::new(),
             texts: RefCell::default(),
             named: RefCell::default(),
+            numbered: RefCell::default(),
             doubtful: FxHashSet::default(),
             unknown: Vec::new(),
             idle: Idle::default(),
@@ -5366,6 +5372,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             settles: false,
             is_adopting: false,
             first_names: Vec::new(),
+            is_numbered: false,
             reassigned: self
                 .reassigned
                 .iter()
@@ -5460,6 +5467,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .filter_map(reassigned)
                 .collect(),
             first_names: self.first_names(kind),
+            is_numbered: self.is_numbered(kind),
         }
     }
 

@@ -55,11 +55,14 @@ fn places(names: &[String]) -> String {
 impl<'a> Lowerer<'_, 'a> {
     /// Declares the struct for a kind of `Map` or `Set`.
     pub(super) fn collection_struct(&self, it: &Struct, public: &str, name: &str) -> String {
-        let types: Vec<_> = it
+        let mut types: Vec<_> = it
             .fields
             .iter()
             .map(|field| self.representation(stored_element(field.ty)))
             .collect();
+        if it.is_numbered {
+            types[0] = "js::IndexKey".to_owned();
+        }
         let (key, value) = (&types[0], types.get(1).map_or("()", |it| it));
         let mut out = String::new();
         let (header, header_value) = if it.is_cyclic {

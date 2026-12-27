@@ -44,6 +44,7 @@ mod heap;
 mod hooks;
 mod host;
 mod html_dda;
+mod index_key;
 mod inspect;
 mod instance;
 #[cfg(feature = "interpret")]
@@ -196,6 +197,7 @@ pub use self::{
         run_timer, set_event_source, set_exit_action, set_host_timer, set_immediate,
         set_process_events, write_standard,
     },
+    index_key::IndexKey,
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,
         set_inspect_defaults, set_inspect_function, string_width,

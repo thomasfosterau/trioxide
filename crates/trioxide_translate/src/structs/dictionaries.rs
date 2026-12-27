@@ -328,6 +328,12 @@ impl<'a> Walker<'_, '_, 'a> {
             .collect()
     }
 
+    /// See [`Struct::is_numbered`](super::Struct::is_numbered).
+    pub(super) fn is_numbered(&self, kind: usize) -> bool {
+        let numbered = self.numbered.borrow();
+        self.form(kind) == Form::Record && numbered.iter().any(|of| self.kind(*of) == kind)
+    }
+
     /// Has the literals of a kind be of the other one that they can be, and returns whether they
     /// can.
     pub(super) fn turn(&mut self, kind: usize) -> bool {
@@ -392,6 +398,9 @@ impl<'a> Walker<'_, '_, 'a> {
             self.text("undefined");
         } else if ty != Ty::default() && !ty.is_text() {
             self.named.borrow_mut().insert(record);
+        }
+        if self.is_checking && ty == Ty::NUMBER {
+            self.numbered.borrow_mut().insert(record);
         }
         self.is_name(name)
     }
