@@ -205,6 +205,7 @@ intrinsics! {
     functions {
         array_values,
         array,
+        date,
         eval,
         promise,
         regexp,

@@ -3,17 +3,17 @@
 use std::cell::{Cell, OnceCell};
 
 use jiff::{
-    Timestamp,
+    SignedDuration, Timestamp,
     civil::DateTime,
     tz::{AmbiguousOffset, TimeZone},
 };
 
 use crate::{
-    Attributes, Call, Completion, Hint, Object, Symbol, Value,
+    Attributes, Call, Completion, Hint, JsString, Object, Symbol, Value,
     builtins::Slots,
     builtins::create_from_constructor,
     error, function, key,
-    realm::{Intrinsics, intrinsics},
+    realm::{IntrinsicFunction, Intrinsics, intrinsics},
     to_number, to_primitive, to_string,
 };
 
@@ -35,15 +35,15 @@ const MONTHS: [&str; 12] = [
 
 /// A time value split into its parts.
 #[derive(Debug, Clone, Copy)]
-struct Fields {
-    year: f64,
-    month: usize,
-    day: f64,
-    hour: f64,
-    minute: f64,
-    second: f64,
-    millisecond: f64,
-    weekday: usize,
+pub(super) struct Fields {
+    pub(super) year: f64,
+    pub(super) month: usize,
+    pub(super) day: f64,
+    pub(super) hour: f64,
+    pub(super) minute: f64,
+    pub(super) second: f64,
+    pub(super) millisecond: f64,
+    pub(super) weekday: usize,
 }
 
 impl Fields {
@@ -77,11 +77,13 @@ impl Fields {
     clippy::cast_precision_loss,
     reason = "time values are integers under 2^53"
 )]
-fn fields(t: f64) -> Fields {
-    let days = (t / MS_PER_DAY).floor();
-    let ms = t - days * MS_PER_DAY;
+#[inline]
+pub(super) fn fields(t: f64) -> Fields {
+    let t = t as i64;
+    let days = t.div_euclid(86_400_000);
+    let ms = t.rem_euclid(86_400_000);
     // Days to a civil date: eras of 400 years from 1 March of year 0.
-    let z = days as i64 + 719_468;
+    let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z.rem_euclid(146_097);
     let year_of_era =
@@ -98,11 +100,11 @@ fn fields(t: f64) -> Fields {
         year: year as f64,
         month: month as usize,
         day: (day_of_year - (153 * shifted_month + 2) / 5 + 1) as f64,
-        hour: (ms / 3_600_000.0).floor(),
-        minute: (ms / 60_000.0).floor() % 60.0,
-        second: (ms / 1000.0).floor() % 60.0,
-        millisecond: ms % 1000.0,
-        weekday: (days as i64 + 4).rem_euclid(7) as usize,
+        hour: (ms / 3_600_000) as f64,
+        minute: (ms / 60_000 % 60) as f64,
+        second: (ms / 1000 % 60) as f64,
+        millisecond: (ms % 1000) as f64,
+        weekday: (days + 4).rem_euclid(7) as usize,
     }
 }
 
@@ -155,7 +157,7 @@ fn make_full_year(year: f64) -> f64 {
 }
 
 /// `TimeClip`.
-fn time_clip(time: f64) -> f64 {
+pub(super) fn time_clip(time: f64) -> f64 {
     if time.is_finite() && time.abs() <= 8.64e15 {
         time.trunc() + 0.0
     } else {
@@ -183,13 +185,73 @@ fn timestamp(t: f64) -> Timestamp {
     Timestamp::from_millisecond(ms).unwrap_or_default()
 }
 
+/// The offset of the local time zone between two of its changes, all in milliseconds.
+#[derive(Clone, Copy)]
+struct Period {
+    /// The first time value that has it.
+    start: f64,
+    /// The first after it that doesn't.
+    end: f64,
+    offset: f64,
+}
+
+thread_local! {
+    /// The one that was needed last, which most often is needed again.
+    static PERIOD: Cell<Period> = const {
+        Cell::new(Period { start: f64::NAN, end: f64::NAN, offset: 0.0 })
+    };
+}
+
 /// `GetNamedTimeZoneOffsetNanoseconds` of the local time zone, in milliseconds.
+#[inline]
 fn offset_at(t: f64) -> f64 {
-    with_zone(|zone| f64::from(zone.to_offset(timestamp(t)).seconds()) * 1000.0)
+    let period = PERIOD.get();
+    if t >= period.start && t < period.end {
+        return period.offset;
+    }
+    find_offset(t)
+}
+
+fn find_offset(t: f64) -> f64 {
+    let period = with_zone(|zone| Period::around(zone, t));
+    if t >= period.start && t < period.end {
+        PERIOD.set(period);
+    }
+    period.offset
+}
+
+impl Period {
+    /// The one that a time value is in, or the nearest that is known.
+    fn around(zone: &TimeZone, t: f64) -> Self {
+        #[expect(clippy::cast_precision_loss, reason = "under 2^53")]
+        let time_of = |it: Timestamp| it.as_millisecond() as f64;
+        let at = timestamp(t);
+        let next = zone.following(at).next();
+        let after = at.saturating_add(SignedDuration::from_nanos(1));
+        let last = after.ok().and_then(|it| zone.preceding(it).next());
+        Self {
+            // All before the first change that is known have the same, as have all after the last.
+            start: last.map_or(f64::NEG_INFINITY, |it| time_of(it.timestamp())),
+            end: next.map_or(f64::INFINITY, |it| time_of(it.timestamp())),
+            offset: f64::from(zone.to_offset(at).seconds()) * 1000.0,
+        }
+    }
+}
+
+/// `Date.prototype.getTimezoneOffset` of a time value.
+#[inline]
+pub(super) fn timezone_offset(t: f64) -> f64 {
+    // There is no -0.
+    if t.is_nan() {
+        t
+    } else {
+        0.0 - offset_at(t) / 60_000.0
+    }
 }
 
 /// `LocalTime`.
-fn local_time(t: f64) -> f64 {
+#[inline]
+pub(super) fn local_time(t: f64) -> f64 {
     t + offset_at(t)
 }
 
@@ -310,26 +372,39 @@ fn to_date_string(t: f64) -> String {
 const INVALID: &str = "Invalid Date";
 
 /// `Date.prototype.toISOString` of a valid time value.
-pub(crate) fn iso_string(t: f64) -> Option<String> {
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the parts of a date are small, and its year has at most six digits"
+)]
+pub(crate) fn iso_string(t: f64) -> Option<JsString> {
     if !t.is_finite() {
         return None;
     }
     let it = fields(t);
-    let year = if (0.0..=9999.0).contains(&it.year) {
-        format!("{:04}", it.year)
-    } else {
-        let sign = if it.year < 0.0 { '-' } else { '+' };
-        format!("{sign}{:06}", it.year.abs())
+    let mut text = *b"+000000-00-00T00:00:00.000Z";
+    let mut write = |end: usize, mut number: u32| {
+        let mut at = end;
+        while number > 0 {
+            at -= 1;
+            text[at] = b'0' + (number % 10) as u8;
+            number /= 10;
+        }
     };
-    Some(format!(
-        "{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        it.month + 1,
-        it.day,
-        it.hour,
-        it.minute,
-        it.second,
-        it.millisecond
-    ))
+    write(7, it.year.abs() as u32);
+    write(10, it.month as u32 + 1);
+    write(13, it.day as u32);
+    write(16, it.hour as u32);
+    write(19, it.minute as u32);
+    write(22, it.second as u32);
+    write(26, it.millisecond as u32);
+    if it.year < 0.0 {
+        text[0] = b'-';
+    }
+    let has_sign = !(0.0..=9999.0).contains(&it.year);
+    Some(JsString::from_latin1(&[
+        &text[if has_sign { 0 } else { 3 }..]
+    ]))
 }
 
 /// The date in the `en-US` locale, for programs without the `intl-dates` feature.
@@ -408,7 +483,8 @@ pub(super) fn now() -> f64 {
     ms
 }
 
-fn slot(value: &Value) -> Option<&Cell<f64>> {
+#[inline]
+pub(super) fn slot(value: &Value) -> Option<&Cell<f64>> {
     match value {
         Value::Object(object) if let Slots::Date(cell) = object.slots() => Some(cell),
         _ => None,
@@ -538,6 +614,7 @@ fn set_up_parts(prototype: &Object) {
 pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.date_prototype;
     let constructor = realm.constructor("Date", 7, prototype, construct);
+    realm.set_function(IntrinsicFunction::date, constructor.clone());
     constructor.methods(&[
         ("now", 0, |_| Ok(now().into())),
         ("parse", 1, |call| {
@@ -550,7 +627,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("getTime", 0, |call| Ok(this_time(call.this)?.into())),
         ("getTimezoneOffset", 0, |call| {
             let time = this_time(call.this)?;
-            Ok((-offset_at(time) / 60_000.0 + 0.0 * time).into())
+            Ok(timezone_offset(time).into())
         }),
         ("setYear", 1, |call| {
             let cell = this_slot(call.this)?;
@@ -951,4 +1028,41 @@ pub(crate) fn create(time: f64) -> Object {
         Some(intrinsics().date_prototype.clone()),
         Slots::Date(Cell::new(time)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_period_has_one_offset() {
+        const DAY: f64 = 86_400_000.0;
+        let zones = [
+            "AEST-10AEDT,M10.1.0,M4.1.0/3",
+            "EST5EDT,M3.2.0,M11.1.0",
+            "UTC0",
+        ];
+        for name in zones {
+            let zone = TimeZone::posix(name).expect("a valid rule");
+            let offset_of = |t| f64::from(zone.to_offset(timestamp(t)).seconds()) * 1000.0;
+            // Twice a day's length and a bit, so that the times of day vary.
+            let times = (-20_000..20_000).map(|it| f64::from(it) * 2.01 * DAY);
+            let mut changes = 0;
+            for t in times {
+                let period = Period::around(&zone, t);
+                assert!(period.start <= t && t < period.end, "{name} at {t}");
+                assert_eq!(period.offset, offset_of(t), "{name} at {t}");
+                if period.start.is_finite() {
+                    changes += 1;
+                    assert_eq!(offset_of(period.start), period.offset);
+                    assert_ne!(offset_of(period.start - 1.0), period.offset);
+                }
+                if period.end.is_finite() {
+                    assert_eq!(offset_of(period.end - 1.0), period.offset);
+                    assert_ne!(offset_of(period.end), period.offset);
+                }
+            }
+            assert_eq!(changes > 0, name != "UTC0");
+        }
+    }
 }

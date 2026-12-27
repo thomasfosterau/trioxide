@@ -1636,7 +1636,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Type::Mixed(of) => format!("js::Mixed<{}>", self.type_name(of)),
             Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
-            Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => {
+            Type::Any | Type::Numbers(_) | Type::BuiltIn(_) | Type::Unknown | Type::Undefined => {
                 "js::Value".to_owned()
             }
         }

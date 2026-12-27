@@ -29,8 +29,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
 use trioxide_translate::{
-    OBJECTS, any_receiver, instance_name, instance_result, letter_of, primitive_result,
-    typed_fields, typed_name, typed_property,
+    OBJECTS, any_receiver, instance_name, instance_result, letter_of, letter_of_class,
+    primitive_result, typed_fields, typed_name, typed_property,
 };
 use trioxide_types::{ClassId, Type, TypeOracle, is_primitive_property};
 
@@ -453,11 +453,18 @@ fn is_object(ty: &Type) -> bool {
 fn letter(ty: &Type) -> Option<char> {
     match ty {
         Type::TypedArray(kind) => letter_of(*kind),
+        Type::BuiltIn(class) => letter_of_class(*class),
         Type::Number(_) => Some('n'),
         Type::Boolean => Some('b'),
         Type::String => Some('s'),
         Type::Union(members) => {
-            let mut others = members.iter().filter(|it| !matches!(it, Type::Undefined));
+            // Objects of these classes can be missing in both ways.
+            let is_object = members.iter().any(|it| matches!(it, Type::BuiltIn(_)));
+            let mut others = members.iter().filter(|it| match it {
+                Type::Undefined => false,
+                Type::Null => !is_object,
+                _ => true,
+            });
             match (others.next(), others.next()) {
                 (Some(ty), None) if !matches!(ty, Type::TypedArray(_)) => letter(ty),
                 _ => None,

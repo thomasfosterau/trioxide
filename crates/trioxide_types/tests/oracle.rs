@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use trioxide_common::{ModuleId, NodeId, NodeRef, Severity, Span};
 use trioxide_types::{
-    Declaration, DeclaredPart, DeclaredType, Interval, NumberType, OracleInput, RebuildPolicy,
-    Shape, Signature, SourceText, TsrsOracle, Type, TypeOracle, TypedArrayKind,
+    BuiltInClass, Declaration, DeclaredPart, DeclaredType, Interval, NumberType, OracleInput,
+    RebuildPolicy, Shape, Signature, SourceText, TsrsOracle, Type, TypeOracle, TypedArrayKind,
 };
 
 const ROOT: &str = "/__trioxide_tests__/project";
@@ -153,7 +153,7 @@ fn arrays_tuples_typed_arrays_and_objects() {
         "const xs = [1, 2, 3];\ndeclare const ro: readonly string[];\n\
          const pair: [number, string] = [1, 'a'];\ndeclare const opt: [number, string?];\n\
          const fa = new Float64Array(4);\nconst u8 = new Uint8ClampedArray(2);\n\
-         const p = { x: 1, y: 'b' };\ndeclare const m: Map<string, number>;\n\
+         const p = { x: 1, y: 'b' };\nconst at = new Date();\ndeclare const m: Map<string, number>;\n\
          declare const rec: Record<string, number>;\n",
     )]);
     assert_eq!(
@@ -185,6 +185,7 @@ fn arrays_tuples_typed_arrays_and_objects() {
         f.type_of("u8", 0),
         Some(Type::TypedArray(TypedArrayKind::Uint8Clamped))
     );
+    assert_eq!(f.type_of("at", 0), Some(Type::BuiltIn(BuiltInClass::Date)));
     assert_eq!(
         f.type_of("p", 0),
         Some(Type::Object(std::sync::Arc::new(Shape {
