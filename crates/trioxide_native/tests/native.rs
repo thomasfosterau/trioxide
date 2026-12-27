@@ -104,6 +104,7 @@ fn translated_programs() {
         "list-methods",
         "built-ins",
         "callbacks",
+        "passed",
         "nested",
         "spread",
         "shared-loops",
@@ -324,7 +325,7 @@ fn functions_with_unknown_ones() {
         let (_, function) = text.split_once(&format!("fn {name}_direct(")).unwrap();
         let (parameters, _) = function.split_once('{').unwrap();
         assert!(
-            parameters.contains("fn_: &dyn Fn(&js::Instance<Sheet>)"),
+            parameters.contains("fn_: &impl Fn(&js::Instance<Sheet>)"),
             "{name} takes any function: {text}"
         );
     }

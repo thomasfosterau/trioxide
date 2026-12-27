@@ -1,0 +1,165 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod passed;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        passed::instantiate();
+        passed::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- passed.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+::std::thread_local! {
+    static CALLS : ::std::cell::Cell < i64 > = const { ::std::cell::Cell::new(0) };
+}
+struct Function {
+    captures: js::Captures,
+    code: fn(&js::Captures, f64) -> js::Completion<f64>,
+}
+impl Function {
+    fn closure(&self) -> impl Fn(f64) -> js::Completion<f64> + '_ {
+        |it_0: f64| (self.code)(&self.captures, it_0)
+    }
+    fn called<'a>(
+        it: &'a js::Nullable<Self>,
+        source: &'a str,
+    ) -> impl Fn(f64) -> js::Completion<f64> + 'a {
+        move |it_0: f64| {
+            let it = it.callable(source)?;
+            (it.code)(&it.captures, it_0)
+        }
+    }
+}
+struct Function_2 {
+    header: js::Header,
+    captures: js::Captures,
+    code: fn(&js::Captures, f64) -> js::Completion<f64>,
+}
+impl Function_2 {
+    fn closure(&self) -> impl Fn(f64) -> js::Completion<f64> + '_ {
+        |it_0: f64| (self.code)(&self.captures, it_0)
+    }
+    fn called<'a>(
+        it: &'a js::Nullable<Self>,
+        source: &'a str,
+    ) -> impl Fn(f64) -> js::Completion<f64> + 'a {
+        move |it_0: f64| {
+            let it = it.callable(source)?;
+            (it.code)(&it.captures, it_0)
+        }
+    }
+}
+impl js::Cyclic for Function_2 {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.captures(&self.captures);
+    }
+}
+fn times_direct(
+    count: i64,
+    run: &impl Fn(f64) -> js::Completion<f64>,
+) -> js::Completion<f64> {
+    let mut sum = 0.0;
+    {
+        let mut i = 0_i64;
+        while i < count {
+            {
+                sum += { run((i as f64))? };
+            }
+            i += 1;
+        }
+    }
+    return Ok(sum);
+}
+fn nested_direct(
+    depth: i64,
+    run: &dyn Fn(f64) -> js::Completion<f64>,
+) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        if depth == 0_i64 {
+            { run(0.0)? }
+        } else {
+            1.0
+                + self::nested_direct(
+                    js::rounded_integer(depth - 1_i64),
+                    &|inner: f64| -> js::Completion<f64> {
+                        let (run, depth): (&_, i64) = (run, depth);
+                        Ok(({ run((depth as f64))? }) + inner)
+                    },
+                )?
+        },
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    CALLS.set(0_i64);
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::number(
+                    self::times_direct(
+                        3_i64,
+                        &|index: f64| -> js::Completion<f64> { Ok(index * 2.0) },
+                    )?,
+                ),
+                js::Value::number(
+                    self::times_direct(
+                        4_i64,
+                        &|index: f64| -> js::Completion<f64> {
+                            Ok(
+                                (({
+                                    let assigned = js::rounded_integer(
+                                        CALLS.get() + js::known_integer(index),
+                                    );
+                                    CALLS.set(assigned);
+                                    assigned
+                                }) as f64),
+                            )
+                        },
+                    )?,
+                ),
+            ],
+            "console.log",
+        )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::number(
+                    self::nested_direct(
+                        3_i64,
+                        &|depth: f64| -> js::Completion<f64> {
+                            Ok(
+                                (js::rounded_integer(js::known_integer(depth) + CALLS.get())
+                                    as f64),
+                            )
+                        },
+                    )?,
+                ),
+                js::Value::number(
+                    self::nested_direct(
+                        2_i64,
+                        &|_: f64| -> js::Completion<f64> { Ok((CALLS.get() as f64)) },
+                    )?,
+                ),
+            ],
+            "console.log",
+        )?;
+    Ok(())
+}
