@@ -169,6 +169,20 @@ function repeat(times: any): Promise<any> {
   });
 }
 
+/** One among many variables that functions share. */
+function many(listener: any): any {
+  let a: any = 1, b: any = 2, c: any = 3, d: any = 4;
+  const remove: any = () => off("many", remove);
+  let e: any = 5, f: any = 6, g: any = 7, h: any = 8, i: any = 9;
+  const change: any = () => {
+    [a, b, c, d, e, f, g, h, i] = [b, c, d, e, f, g, h, i, a];
+    listener(change);
+    return [a, b, c, d, e, f, g, h, i].join("");
+  };
+  on("many", remove);
+  return [change(), remove(), remove(), change()];
+}
+
 /** Classes with methods that use the class, and functions in object literals. */
 function members(): any {
   const api: any = {
@@ -205,6 +219,7 @@ export async function main() {
   log(early(), replaced(), replacedDeclaration());
   log(hidden(), JSON.stringify(bound()), deep());
   log(members());
+  log(many(() => {}));
   log(JSON.stringify(evaluated()));
   log(JSON.stringify(await Promise.all([waiting(), repeat(3)])));
   return out;

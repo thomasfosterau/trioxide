@@ -3474,9 +3474,7 @@ impl Analysis {
             variable.is_some_and(|it| it.is_held() && it.stored() == Type::Any)
         });
         let itselves = self.find_itselves(&collector, &parts.passed);
-        self.slots = self.shared_slots(&collector);
-        self.slots
-            .retain(|symbol, _| !itselves.contains_key(symbol));
+        self.slots = self.shared_slots(&collector, &itselves);
         let mut frames = collector.frames;
         for name in &mut self.private_names {
             name.frame = home(&frames, name.frame);
@@ -3669,7 +3667,11 @@ impl Analysis {
 
     /// The places of the variables that share a binding with others of the same function. `var`s
     /// come first, as they start as `undefined`.
-    fn shared_slots(&self, collector: &Collector<'_, '_>) -> FxHashMap<SymbolId, usize> {
+    fn shared_slots(
+        &self,
+        collector: &Collector<'_, '_>,
+        itselves: &FxHashMap<SymbolId, FrameId>,
+    ) -> FxHashMap<SymbolId, usize> {
         let mapped: FxHashSet<SymbolId> = collector
             .frames
             .iter()
@@ -3681,6 +3683,7 @@ impl Analysis {
                 && variable.frame != PROGRAM
                 && !matches!(variable.ty, Type::Instance(_) | Type::Mixed(_))
                 && !mapped.contains(symbol)
+                && !itselves.contains_key(symbol)
                 && !collector.parameters.contains(symbol)
                 // Parameters use it, before the others exist.
                 && !collector.scoping.symbol_name(*symbol).starts_with(direct_evals::SCOPE)
