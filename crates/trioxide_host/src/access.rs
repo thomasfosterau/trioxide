@@ -18,12 +18,15 @@ macro_rules! is {
 #[cfg(any(
     feature = "child_process",
     feature = "cluster",
+    feature = "commonjs",
     feature = "credentials",
     feature = "duplexify",
+    feature = "fs_streams",
     feature = "http1",
     feature = "ipc",
     feature = "process",
     feature = "tls",
+    feature = "watch",
     feature = "web_transfer",
     feature = "worker_threads"
 ))]
@@ -45,12 +48,15 @@ macro_rules! call {
 #[cfg(any(
     feature = "child_process",
     feature = "cluster",
+    feature = "commonjs",
     feature = "credentials",
     feature = "duplexify",
+    feature = "fs_streams",
     feature = "http1",
     feature = "ipc",
     feature = "process",
     feature = "tls",
+    feature = "watch",
     feature = "web_transfer",
     feature = "worker_threads"
 ))]

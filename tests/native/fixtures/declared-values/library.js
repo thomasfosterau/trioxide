@@ -18,3 +18,9 @@ export class Store {
     Object.assign(this, values);
   }
 }
+
+export function table(count, how) {
+  const all = JSON.parse(JSON.stringify(Array.from({ length: count }, (_, id) => ({ id, name: `row ${id}`, tags: ['t'.repeat(id)] }))));
+  if (how === 'frozen') return Object.freeze(all);
+  return how === 'proxy' ? new Proxy(all, {}) : all;
+}

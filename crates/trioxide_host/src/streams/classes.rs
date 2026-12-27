@@ -163,19 +163,25 @@ fn start_readable_side(stream: &Value, options: &Value, is_duplex: bool) -> Comp
 }
 
 /// Does what the constructor of `Readable` does for a new stream.
-#[cfg(feature = "http1")]
+#[cfg(any(feature = "fs_streams", feature = "http1", feature = "test_runner"))]
 pub(crate) fn start_readable(stream: &Value, options: &Value) -> Completion<()> {
     start_readable_side(stream, options, false)
 }
 
 /// `Stream`.
-#[cfg(feature = "http1")]
+#[cfg(any(feature = "http1", feature = "test_runner"))]
 pub(crate) fn stream_class() -> Completion<Object> {
     Ok(classes()?.stream.constructor.clone())
 }
 
 /// `Readable`.
-#[cfg(any(feature = "http1", feature = "process_input", feature = "worker_stdio"))]
+#[cfg(any(
+    feature = "fs_streams",
+    feature = "http1",
+    feature = "process_input",
+    feature = "test_runner",
+    feature = "worker_stdio"
+))]
 pub(crate) fn readable_class() -> Completion<Object> {
     Ok(classes()?.readable.constructor.clone())
 }
@@ -214,13 +220,17 @@ fn start_writable(stream: &Value, options: &Value, is_duplex: bool) -> Completio
 }
 
 /// `Writable`.
-#[cfg(feature = "process_output")]
+#[cfg(any(
+    feature = "crypto_streams",
+    feature = "fs_streams",
+    feature = "process_output"
+))]
 pub(crate) fn writable_class() -> Completion<Object> {
     Ok(classes()?.writable.constructor.clone())
 }
 
 /// Does what the constructor of `Writable` does for a new stream.
-#[cfg(feature = "process_output")]
+#[cfg(any(feature = "fs_streams", feature = "process_output"))]
 pub(crate) fn start_writable_side(stream: &Value, options: &Value) -> Completion<()> {
     start_writable(stream, options, false)
 }
@@ -236,7 +246,11 @@ pub(crate) fn duplex() -> Completion<Object> {
 }
 
 /// `Transform`.
-#[cfg(feature = "compression")]
+#[cfg(any(
+    feature = "compression",
+    feature = "crypto_streams",
+    feature = "test_runner"
+))]
 pub(crate) fn transform() -> Completion<Object> {
     Ok(classes()?.transform.constructor.clone())
 }

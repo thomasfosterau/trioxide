@@ -70,7 +70,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping};
-use oxc_span::Span;
+use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::{
     node::NodeId,
     operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
@@ -1210,6 +1210,8 @@ pub struct Context<'c, 'a> {
     /// Whether classes stay as they are where the program has them as values, which [`find`] finds
     /// out.
     pub has_plain_classes: bool,
+    /// Whether the program uses `node:test`, whose mocks replace properties of its objects.
+    pub has_mocks: bool,
     /// The assignments to other properties than members of classes, which it finds too.
     pub named_writes: NamedWrites<'a>,
     /// What [`find`] finds out about the uses of private names.
@@ -1221,6 +1223,8 @@ pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
     /// See [`crate::module::Parsed::written`].
     pub written: &'c FxHashMap<Span, Written>,
+    /// See [`crate::declared::Said::lists`].
+    pub lists: &'c FxHashSet<Span>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
     /// Whether it is one of those that declares variables to be of a class. Then code that assigns
@@ -7069,6 +7073,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::CallExpression(it) => {
                 self.hand_out_result(it);
                 self.note_frozen(it);
+                self.note_mocked(it);
                 let outer = self.note_given(it);
                 self.walk_call(it);
                 self.named_function = outer;
@@ -7515,7 +7520,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         let Some((kind, object, items)) = self.iterated(from) else {
-            if self.form(target) != Form::List || !self.walk_generated_items(from, target) {
+            if self.form(target) != Form::List
+                || !self.walk_declared_list(from, target)
+                    && !self.walk_generated_items(from, target)
+            {
                 self.walk_unknown(from, target);
             }
             return;
@@ -7525,6 +7533,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         self.walk_entries(literal, object, (kind, items), to);
+    }
+
+    /// The same if only a declaration says that `from` is an array, for a list.
+    fn walk_declared_list(&mut self, from: &Expression<'a>, list: usize) -> bool {
+        let lists = self.context.modules[self.module].lists;
+        if !lists.contains(&from.span()) || !self.ty(from).is_value() {
+            return false;
+        }
+        self.join(Slot::Element(list), Ty::OTHER);
+        self.element_value(list, Assigned::Known(Type::Any));
+        self.visit_expression(from);
+        true
     }
 
     /// Something this knows nothing of, or that isn't what `to` can get items of.

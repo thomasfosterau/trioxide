@@ -22,11 +22,17 @@
 #[cfg(any(
     feature = "child_process",
     feature = "cluster",
+    feature = "commonjs",
     feature = "credentials",
+    feature = "fs",
     feature = "http1",
     feature = "ipc",
     feature = "messaging",
+    feature = "module",
     feature = "process",
+    feature = "source_map",
+    feature = "test_runner",
+    feature = "test_timers",
     feature = "tls",
     feature = "web_streams",
     feature = "worker_threads"
@@ -42,8 +48,14 @@ pub mod async_context;
 pub mod async_hooks;
 #[cfg(feature = "async_resource")]
 pub mod async_resource;
+#[cfg(feature = "blob")]
+pub mod blob;
 #[cfg(feature = "blocklist")]
 pub mod blocklist;
+#[cfg(feature = "fs_blob")]
+pub use blob::files as fs_blob;
+#[cfg(feature = "object_urls")]
+pub use blob::urls as object_urls;
 #[cfg(feature = "brotli")]
 pub mod brotli;
 pub mod buffer;
@@ -59,9 +71,11 @@ pub mod cluster;
 mod codec;
 #[cfg(any(
     feature = "async_hooks",
+    feature = "blob",
     feature = "blocklist",
     feature = "child_process",
     feature = "cluster",
+    feature = "commonjs",
     feature = "compression",
     feature = "console",
     feature = "credentials",
@@ -69,29 +83,40 @@ mod codec;
     feature = "diagnostics",
     feature = "ipc",
     feature = "messaging",
+    feature = "module",
     feature = "navigator",
     feature = "os",
     feature = "performance",
     feature = "process",
     feature = "readline",
+    feature = "source_map",
     feature = "sqlite",
     feature = "terminal",
+    feature = "test_runner",
+    feature = "test_timers",
     feature = "timers",
     feature = "trace_events",
+    feature = "url",
     feature = "usage",
     feature = "util",
     feature = "v8",
     feature = "x509"
 ))]
 mod common;
+#[cfg(feature = "commonjs")]
+pub mod commonjs;
 #[cfg(feature = "compression")]
 pub mod compression;
 #[cfg(feature = "console")]
 pub mod console;
+#[cfg(feature = "constants")]
+pub mod constants;
 #[cfg(feature = "credentials")]
 pub mod credentials;
 #[cfg(feature = "crypto")]
 pub mod crypto;
+#[cfg(feature = "crypto_streams")]
+pub use crypto::streams as crypto_streams;
 #[cfg(feature = "cursor")]
 mod cursor;
 #[cfg(feature = "decode")]
@@ -123,6 +148,10 @@ pub mod file_url;
 pub mod fs;
 #[cfg(any(feature = "events", feature = "streams", feature = "web_streams"))]
 mod functions;
+#[cfg(feature = "fs_promises")]
+pub use fs::promises as fs_promises;
+#[cfg(feature = "fs_streams")]
+pub use fs::streams as fs_streams;
 #[cfg(feature = "glob")]
 pub mod glob;
 #[cfg(feature = "global")]
@@ -137,7 +166,11 @@ pub mod held;
     feature = "ipc",
     feature = "messaging",
     feature = "net",
-    feature = "readline"
+    feature = "readline",
+    feature = "source_map",
+    feature = "test_runner",
+    feature = "test_timers",
+    feature = "watch"
 ))]
 mod hidden;
 #[cfg(feature = "histogram")]
@@ -158,6 +191,8 @@ pub mod http2_files;
 pub mod http2_secure;
 #[cfg(feature = "https")]
 pub mod https;
+#[cfg(feature = "inspector")]
+pub mod inspector;
 #[cfg(feature = "ipc")]
 pub mod ipc;
 #[cfg(feature = "ipc_handles")]
@@ -166,6 +201,8 @@ pub use ipc::handles as ipc_handles;
 mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+#[cfg(feature = "module")]
+pub mod module;
 #[cfg(feature = "navigator")]
 pub mod navigator;
 #[cfg(feature = "net")]
@@ -173,6 +210,8 @@ pub mod net;
 pub mod optional;
 #[cfg(all(feature = "os", not(target_family = "wasm")))]
 pub mod os;
+#[cfg(feature = "package_json")]
+pub mod package_json;
 #[cfg(feature = "path")]
 pub mod path;
 #[cfg(feature = "performance")]
@@ -201,6 +240,10 @@ mod reactor;
 pub mod readline;
 #[cfg(feature = "roots")]
 pub mod roots;
+#[cfg(feature = "sea")]
+pub mod sea;
+#[cfg(feature = "source_map")]
+pub mod source_map;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 #[cfg(feature = "stream_consumers")]
@@ -213,6 +256,12 @@ pub mod string_decoder;
 pub mod tcp;
 #[cfg(feature = "terminal")]
 pub mod terminal;
+#[cfg(feature = "test_reporters")]
+pub use test_runner::reporters as test_reporters;
+#[cfg(feature = "test_runner")]
+pub mod test_runner;
+#[cfg(feature = "test_timers")]
+pub mod test_timers;
 #[cfg(feature = "timers")]
 pub mod timers;
 #[cfg(feature = "tls")]
@@ -234,7 +283,7 @@ pub mod v8;
 #[cfg(feature = "warning")]
 pub mod warning;
 #[cfg(feature = "watch")]
-pub mod watch;
+pub use fs::watch;
 #[cfg(feature = "web_adapters")]
 pub mod web_adapters;
 #[cfg(feature = "web_classes")]

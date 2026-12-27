@@ -220,6 +220,23 @@ impl Stats {
         system::stats(metadata)
     }
 
+    /// What `fs.watchFile` says of a file that doesn't exist.
+    #[cfg(feature = "watch")]
+    pub fn none() -> Self {
+        Self {
+            numbers: [0; 10],
+            times: [(0, 0); 4],
+        }
+    }
+
+    /// Whether a file is as it was, but for having been read.
+    #[cfg(feature = "watch")]
+    pub fn is_unchanged(&self, before: &Self) -> bool {
+        // Links, blocks and the kind of a device don't count, as in Node.
+        let is_same = |at: usize| self.numbers[at] == before.numbers[at];
+        [0, 1, 3, 4, 7, 8].into_iter().all(is_same) && self.times[1..] == before.times[1..]
+    }
+
     pub fn mode(&self) -> u32 {
         u32::try_from(self.numbers[1]).unwrap_or(0)
     }
@@ -307,18 +324,8 @@ pub(super) fn constructors() -> [Object; 2] {
     classes(|it| [it.stats.clone(), it.dirent.clone()])
 }
 
-/// `emptyStats(isBigint)`: what `fs.watchFile` says of a file that doesn't exist.
-#[expect(clippy::unnecessary_wraps, reason = "the code of a function")]
-fn empty_stats(call: &Call<'_>) -> Completion {
-    let none = Stats {
-        numbers: [0; 10],
-        times: [(0, 0); 4],
-    };
-    Ok(none.into_value(js::to_boolean(call.borrowed(0))))
-}
-
 /// `fs.constants`.
-pub(super) fn constants() -> Object {
+pub(crate) fn constants() -> Object {
     crate::exports!({
         let constants = Object::create(None);
         let own = [("UV_FS_SYMLINK_DIR", 1), ("UV_FS_SYMLINK_JUNCTION", 2)];
@@ -345,7 +352,7 @@ pub fn exports(_: &Call<'_>) -> Completion {
         own.define_value("Stats", stats, Attributes::ALL);
         own.define_value("Dirent", dirent, Attributes::ALL);
         own.define_value("constants", constants(), Attributes::ALL);
-        own.define_functions(&[("emptyStats", 1, empty_stats)]);
+
         own
     });
     Ok(exports.into())
