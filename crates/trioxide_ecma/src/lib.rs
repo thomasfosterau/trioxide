@@ -196,8 +196,8 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     lasting::Made,
     library::{
-        ErrorKind, coded_error, error_object, native_class, native_method, prototype_for,
-        set_error_code, shared_symbol,
+        ErrorKind, coded_error, error_object, iterator_prototype, native_class, native_method,
+        prototype_for, set_error_code, shared_symbol,
     },
     list::{
         Elements, JoinedText, List, ListIteration, ListKey, ListPart, OptionalBigInt,

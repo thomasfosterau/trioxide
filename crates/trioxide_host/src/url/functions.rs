@@ -2,10 +2,10 @@
 
 use std::fmt::Write as _;
 
-use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, JsString, Object, Value};
+use trioxide_ecma::{self as js, Attributes, Call, Completion, JsString, Object, Value};
 use url::{Url, quirks};
 
-use super::{legacy, legacy_class};
+use super::{legacy, legacy_class, params, site};
 use crate::{
     buffer, errors,
     file_url::{check_file_url, path_of},
@@ -25,14 +25,7 @@ fn domain_to_unicode(domain: &JsString) -> Completion<JsString> {
 }
 
 fn domain_argument(call: &Call<'_>, name: &str) -> Completion<JsString> {
-    if call.arguments.is_empty() {
-        let message = format!("The \"{name}\" argument must be specified");
-        return Err(js::coded_error(
-            ErrorKind::Type,
-            "ERR_MISSING_ARGS",
-            &message,
-        ));
-    }
+    super::check_count(call, &[name])?;
     js::to_string(call.borrowed(0))
 }
 
@@ -221,10 +214,12 @@ fn url_to_http_options(call: &Call<'_>) -> Completion {
     Ok(options.into())
 }
 
-/// `functions()`: the exports of `node:url` but for its classes `URL` and `URLSearchParams`.
-pub fn functions(_: &Call<'_>) -> Completion {
-    let functions = crate::exports!({
+/// The exports of `node:url`.
+pub fn exports(_: &Call<'_>) -> Completion {
+    let exports = crate::exports!({
         let own = Object::new();
+        own.define_value("URL", site::make_class()?, Attributes::ALL);
+        own.define_value("URLSearchParams", params::make_class()?, Attributes::ALL);
         own.define_value("Url", legacy_class().0, Attributes::ALL);
         own.define_functions(&[
             ("parse", 3, legacy::parse),
@@ -246,5 +241,5 @@ pub fn functions(_: &Call<'_>) -> Completion {
         ]);
         own
     });
-    Ok(functions.into())
+    Ok(exports.into())
 }
