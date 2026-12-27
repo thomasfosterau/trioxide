@@ -1003,7 +1003,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   instance (`trioxide_ecma::face`): its properties are the public fields, which it reads and
   writes in the struct, and its prototype has the methods. An instance has one such object at a
   time. It is freed with its last use and made again when it is needed, unless it has something
-  that would be lost, such as an added property. All other code uses the struct. Public methods can then
+  that would be lost, such as an added property. Reading a field by a name that the program
+  calculates (`point[key]`) finds the field without such an object (`js::get_named`). All other code uses the struct. Public methods can then
   be called with any arguments, and public fields can be assigned wherever the program assigns a
   property of that name to an object it knows nothing of. A method with such a name can be replaced for one instance too, by a
   property of the object, so calls of it go through the object. That isn't so if the program only
@@ -1246,6 +1247,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that are async or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
+  Such a method can also be given a function without an object from anywhere else: what another
+  function returned (`sort(by('name'))`), a field or an element of a dictionary. The closure calls
+  that then, and what the list passes counts like what calls pass (`walk_given` in
+  `structs/functions.rs`). `reduce` keeps what it has so far in the type of the first parameter.
 - What only ever holds a few literals (`'asc' | 'desc'`), or tells the kinds of a union apart
   (`{ kind: 'num', … } | { kind: 'op', … }`), is a small number (`js::Tag`): fields, variables,
   parameters, results, elements of lists, and the keys and values of `Map`s, `Set`s and

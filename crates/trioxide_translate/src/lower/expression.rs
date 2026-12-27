@@ -815,8 +815,37 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// `instance[name]`, which finds the field when the program runs.
+    fn named_field(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let Type::Instance(of) = *analysis.structs.faced.get(&it.object.node_id())? else {
+            return None;
+        };
+        let structure = &analysis.structs.all[of.of.0];
+        let has_fields =
+            matches!(structure.form, Form::Class | Form::Object) && structure.kept().is_none();
+        let is_name = matches!(
+            self.type_of(&it.expression),
+            Type::String | Type::OptionalString | Type::Tag | Type::OptionalTag | Type::Any
+        );
+        if !has_fields || !is_name || it.optional {
+            return None;
+        }
+        let mut object = self.unfaced(&it.object)?;
+        self.keep(&mut object, &[&it.expression]);
+        let name = self.expression(&it.expression);
+        Some(Ex::value(format!(
+            "js::get_named({}, {})?",
+            object.by_ref(),
+            name.as_operand()
+        )))
+    }
+
     /// `object[property]` of a value, which is proven to be of type `ty`.
     fn element(&mut self, it: &ComputedMemberExpression<'a>, ty: Type) -> Ex {
+        if let Some(value) = self.named_field(it) {
+            return value.known(ty);
+        }
         let mut object = self.object_of(&it.object, it.optional);
         self.keep(&mut object, &[&it.expression]);
         let is_quiet = self.is_quiet(&it.expression) && !self.assigns(&it.expression, None);

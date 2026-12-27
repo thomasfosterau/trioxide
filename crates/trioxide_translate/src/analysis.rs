@@ -4513,6 +4513,17 @@ impl Analysis {
         (function.form == Form::Function).then(|| (kind, function.fields[0].ty))
     }
 
+    /// The function without an object that a call gives to a method of a list, unless it is written
+    /// there.
+    pub fn given_function<'e, 'a>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(Callback<'e, 'a>, InstanceType)> {
+        let callback = Callback::given(it)?;
+        let kind = *self.structs.types.get(&callback.function.node_id())?;
+        (self.structs.all[kind.of.0].form == Form::Function).then_some((callback, kind))
+    }
+
     /// The type of the keys of the `Map` or `Set` whose `forEach` calls a closure.
     fn key_of_callback(&self, nodes: &AstNodes<'_>, function: &Direct) -> Option<Type> {
         let AstKind::CallExpression(call) = nodes.kind(function.callback?.1) else {
@@ -4805,6 +4816,12 @@ impl Analysis {
                     ListMethod::Includes | ListMethod::Some | ListMethod::Every => Type::Boolean,
                     ListMethod::Join => Type::String,
                     ListMethod::ForEach | ListMethod::Map | ListMethod::FlatMap => Type::Any,
+                    ListMethod::Reduce | ListMethod::ReduceRight
+                        if let Some((_, kind)) = self.given_function(it) =>
+                    {
+                        let fields = &self.structs.all[kind.of.0].fields;
+                        fields[structs::parameter_field(0)].ty
+                    }
                     ListMethod::Reduce | ListMethod::ReduceRight => Callback::of(it)
                         .and_then(|it| self.direct.get(&it.function.node_id()))
                         .map_or(Type::Any, |function| function.returns),

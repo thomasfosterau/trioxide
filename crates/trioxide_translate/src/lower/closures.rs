@@ -10,12 +10,12 @@ use super::{
     expression::{argument_expression, returned},
     function::{Code, function_kind, length},
     quote,
-    structs::public,
+    structs::{lent, public},
 };
 use crate::{
     analysis::{Capture, Type, Variable},
     declared::untyped_name,
-    structs::{Field, Form, InstanceType, StructId, THIS, parameter_field},
+    structs::{Field, Form, InstanceType, Results, StructId, THIS, parameter_field},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -538,17 +538,7 @@ impl<'a> Lowerer<'_, 'a> {
         for (index, parameter) in parameters.iter().enumerate() {
             let undefined = Ex::undefined();
             let argument = operands.get(index).unwrap_or(&undefined);
-            let argument = match (parameter, argument.ty) {
-                (ty, _) if ty.is_copied() => argument.represented_as(*ty),
-                (Type::Instance(to), Type::Instance(from)) if *to == from => argument.by_ref(),
-                (Type::Mixed(to), Type::Mixed(from)) if *to == from => argument.by_ref(),
-                (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
-                    argument.string_ref()
-                }
-                (Type::Any, _) => argument.by_ref(),
-                (ty, _) => format!("&{}", argument.represented_as(*ty)),
-            };
-            passed.push(argument);
+            passed.push(passed_as(argument, *parameter));
         }
         let extra = operands.get(parameters.len()..).unwrap_or_default();
         let extra = extra.iter().filter(|it| !it.is_pure);
@@ -598,6 +588,70 @@ impl<'a> Lowerer<'_, 'a> {
             }
         };
         Some(code)
+    }
+
+    /// A Rust closure that calls the function of type `ty` that `function` holds, for a method of a
+    /// list. See [`Self::closure`].
+    pub(super) fn closure_of_kind(
+        &mut self,
+        function: &str,
+        ty: InstanceType,
+        given: &[Type],
+        is_lent: &dyn Fn(usize) -> bool,
+        whole: &Ex,
+        (results, returns): (Results, Type),
+    ) -> String {
+        let fields = &self.structure(ty.of).0.fields;
+        let result = fields[0].ty;
+        let parameters: Vec<Type> = fields[parameter_field(0)..]
+            .iter()
+            .map(|it| it.ty)
+            .collect();
+        let is_async = self.names.async_kinds.contains(&ty.of);
+        let mut signature = Vec::new();
+        let mut passed = vec![format!("&{function}.captures")];
+        for (index, ty) in given.iter().enumerate() {
+            let mut representation = self.representation(*ty);
+            if is_lent(index) {
+                representation.insert(0, '&');
+            }
+            let Some(parameter) = parameters.get(index) else {
+                signature.push(format!("_: {representation}"));
+                continue;
+            };
+            let name = self.temporary(&format!("argument_{index}"));
+            signature.push(format!("{name}: {representation}"));
+            let value = match ty {
+                ty if !is_lent(index) => returned(*ty, name),
+                ty if ty.is_copied() => returned(*ty, format!("(*{name})")),
+                ty => lent(*ty, name),
+            };
+            passed.push(passed_as(&value.simple(), *parameter));
+        }
+        for (index, parameter) in parameters.iter().enumerate().skip(given.len()) {
+            // `sort` doesn't pass its array.
+            let undefined = Ex::undefined();
+            let is_whole = index == given.len() && results != Results::Number;
+            passed.push(passed_as(
+                if is_whole { whole } else { &undefined },
+                *parameter,
+            ));
+        }
+        let mut code = format!("({function}.code)({}", passed.join(", "));
+        code.push_str(if is_async {
+            ", None)?.returned()?"
+        } else {
+            ")?"
+        });
+        let value = returned(result, code);
+        let value = match results {
+            Results::Condition => value.condition(),
+            Results::Nothing => format!("{{ let _ = {}; js::Value::Undefined }}", value.code),
+            Results::Value | Results::Number => value.represented_as(returns),
+        };
+        let returns = self.representation(returns);
+        let signature = signature.join(", ");
+        format!("|{signature}| -> js::Completion<{returns}> {{ Ok({value}) }}")
     }
 
     /// Evaluates the object of `object.method(…)`, whose function uses `this`, in `code`. Returns
@@ -682,5 +736,19 @@ fn started(code: &str, mut kept: String, borrowed: &[String], is_called: bool) -
         format!("{kept} Ok(js::Called::suspends(caller, {body}))")
     } else {
         format!("{kept} js::async_function_start({body})")
+    }
+}
+
+/// An argument for a parameter of type `ty` of a function that has no object.
+fn passed_as(argument: &Ex, ty: Type) -> String {
+    match (ty, argument.ty) {
+        (ty, _) if ty.is_copied() => argument.represented_as(ty),
+        (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
+        (Type::Mixed(to), Type::Mixed(from)) if to == from => argument.by_ref(),
+        (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
+            argument.string_ref()
+        }
+        (Type::Any, _) => argument.by_ref(),
+        (ty, _) => format!("&{}", argument.represented_as(ty)),
     }
 }

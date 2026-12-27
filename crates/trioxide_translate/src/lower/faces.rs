@@ -96,8 +96,8 @@ impl<'a> Lowerer<'_, 'a> {
             cases.collect()
         };
         let name = self.type_name(id);
-        let mut all = [(); 4].map(|()| String::new());
-        let [classes, reads, writes, assigned] = &mut all;
+        let mut all = [(); 5].map(|()| String::new());
+        let [classes, reads, writes, assigned, positions] = &mut all;
         for (case, objects, fields) in &mut cases {
             let _ = write!(classes, "{case} => &{objects},");
             fields.extend(structure.late.filter(|it| !fields.contains(it)));
@@ -106,6 +106,9 @@ impl<'a> Lowerer<'_, 'a> {
                 let value = access.get("this").handed().owned();
                 let _ = write!(reads, "({case}, {place}) => {value},");
                 let key = &access.key;
+                if key.starts_with('"') && key.is_ascii() && !key.contains('\\') {
+                    let _ = write!(positions, "({case}, b{key}) => {place},");
+                }
                 if access.is_fixed {
                     // The analysis found no code that could.
                     let _ = write!(
@@ -146,6 +149,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }}
                 fn read(this: &js::Instance<Self>, field: usize) -> js::Value {{
                     match ({this}, field) {{ {reads} _ => js::Value::Undefined }}
+                }}
+                fn position(&self, name: &[u8]) -> ::std::option::Option<usize> {{
+                    Some(match ({own}, name) {{ {positions} _ => return None }})
                 }}
                 fn write(this: &js::Instance<Self>, field: usize, value: js::Value) -> js::Completion<()> {{
                     match ({this}, field) {{ {writes} _ => {{}} }}

@@ -774,7 +774,7 @@ impl ListMethod {
 #[derive(Clone, Copy)]
 pub struct Callback<'e, 'a> {
     pub method: ListMethod,
-    /// An arrow function or a function expression.
+    /// An arrow function or a function expression, unless it is [given](Self::given).
     pub function: &'e Expression<'a>,
     /// What `reduce` starts with.
     pub initial: Option<&'e Expression<'a>>,
@@ -782,6 +782,23 @@ pub struct Callback<'e, 'a> {
 
 impl<'e, 'a> Callback<'e, 'a> {
     pub fn of(call: &'e CallExpression<'a>) -> Option<Self> {
+        Self::any(call).filter(Self::is_written)
+    }
+
+    /// The same for a function that isn't written there, which any expression can give.
+    pub fn given(call: &'e CallExpression<'a>) -> Option<Self> {
+        let it = Self::any(call).filter(|it| !it.is_written())?;
+        (it.method != ListMethod::FlatMap).then_some(it)
+    }
+
+    fn is_written(&self) -> bool {
+        matches!(
+            self.function,
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        )
+    }
+
+    fn any(call: &'e CallExpression<'a>) -> Option<Self> {
         let Expression::StaticMemberExpression(member) = &call.callee else {
             return None;
         };
@@ -795,11 +812,7 @@ impl<'e, 'a> Callback<'e, 'a> {
             _ => return None,
         };
         let function = function.as_expression()?;
-        let is_function = matches!(
-            function,
-            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
-        );
-        (!call.optional && is_function).then_some(Self {
+        (!call.optional).then_some(Self {
             method,
             function,
             initial,
@@ -2607,6 +2620,7 @@ impl<'a> Visit<'a> for Literals<'a> {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let is_map = Callback::of(it)
+            .or_else(|| Callback::given(it))
             .is_some_and(|it| matches!(it.method, ListMethod::Map | ListMethod::FlatMap));
         if is_map
             || split_call(it).is_some()
@@ -4903,7 +4917,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return Some((list, method));
         }
         if method.callback().is_some() {
-            return self.callback(it).map(|_| (list, method));
+            let is_called = self.callback(it).is_some() || self.given_function(it).is_some();
+            return is_called.then_some((list, method));
         }
         let items = method.items(&it.arguments);
         let has_right_items = items.iter().all(|it| match it {
@@ -5974,6 +5989,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Some((_, ListMethod::Map | ListMethod::FlatMap)) => {
                 return self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance);
+            }
+            Some((_, ListMethod::Reduce | ListMethod::ReduceRight))
+                if let Some((_, kind)) = self.given_function(it) =>
+            {
+                return kind.map_or(Ty::default(), |kind| {
+                    self.slot(Slot::Field(kind, parameter_field(0)))
+                });
             }
             Some((_, ListMethod::Reduce | ListMethod::ReduceRight)) => {
                 let function = self.callback(it).map(|it| it.function.node_id());
@@ -7179,6 +7201,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.walk_callback(it.node_id.get(), list, callback);
                 return;
             }
+            if let Some((callback, kind)) = self.given_function(it) {
+                self.walk_given(it.node_id.get(), list, callback, kind);
+                return;
+            }
             if method.is_sort() && self.is_checking {
                 // Instances have no text to sort by.
                 let element = self.slot(Slot::Element(list));
@@ -7329,16 +7355,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             self.check_fits(element, result, callback.initial.is_none());
         }
-        let given = match method {
-            method if method.is_sort() => vec![element, element],
-            method if method.is_reduction() => {
-                vec![self.slot(result), element, Ty::NUMBER, Ty::instance(list)]
-            }
-            method if method.visits_holes() => {
-                vec![element.join(Ty::UNDEFINED), Ty::NUMBER, Ty::instance(list)]
-            }
-            _ => vec![element, Ty::NUMBER, Ty::instance(list)],
-        };
+        let given = self.given_by(method, list, self.slot(result));
         self.give(function.node_id(), &given);
         self.enter_callback(function, method);
         let value = self.slot(result);
@@ -7379,6 +7396,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         } else if self.is_checking {
             self.drop_class(value.class);
+        }
+    }
+
+    /// What a method of a list passes to its function. `last` is what `reduce` has so far.
+    fn given_by(&self, method: ListMethod, list: usize, last: Ty) -> Vec<Ty> {
+        let element = self.slot(Slot::Element(list));
+        match method {
+            method if method.is_sort() => vec![element, element],
+            method if method.is_reduction() => {
+                vec![last, element, Ty::NUMBER, Ty::instance(list)]
+            }
+            method if method.visits_holes() => {
+                vec![element.join(Ty::UNDEFINED), Ty::NUMBER, Ty::instance(list)]
+            }
+            _ => vec![element, Ty::NUMBER, Ty::instance(list)],
         }
     }
 

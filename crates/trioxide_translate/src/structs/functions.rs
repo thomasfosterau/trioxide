@@ -12,8 +12,9 @@
 use oxc_ast::ast::{Argument, CallExpression, Expression};
 
 use oxc_ast_visit::Visit as _;
+use oxc_syntax::node::NodeId;
 
-use super::{Assigned, Form, Literals, Results, Slot, Ty, Walker};
+use super::{Assigned, Callback, Form, ListMethod, Literals, Results, Slot, Ty, Walker};
 use crate::analysis::{Direct, Type};
 
 /// Which field stands for what the functions return.
@@ -40,7 +41,7 @@ impl Literals<'_> {
     /// Numbers the functions of the module that could be values without objects.
     pub(super) fn add_functions<'d>(
         &mut self,
-        functions: impl Iterator<Item = (&'d oxc_syntax::node::NodeId, &'d Direct)>,
+        functions: impl Iterator<Item = (&'d NodeId, &'d Direct)>,
     ) {
         let functions = functions.filter(|(_, it)| it.is_value());
         let functions = functions.map(|(id, it)| (*id, it.count(), it.uses_this));
@@ -146,6 +147,99 @@ impl<'a> Walker<'_, '_, 'a> {
             self.join(Slot::Field(kind, field), Ty::UNDEFINED);
             self.value(kind, field, Assigned::Undefined);
         }
+    }
+
+    /// The function that a call gives to a method of arrays from somewhere else, and its kind, if
+    /// it is of one as far as is known.
+    pub(super) fn given_function<'e>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(Callback<'e, 'a>, Option<usize>)> {
+        let callback = Callback::given(it)?;
+        let ty = self.ty(callback.function);
+        if ty == Ty::default() {
+            return Some((callback, None));
+        }
+        let kind = ty.only().filter(|_| !ty.null && !ty.undefined)?;
+        let is_called = self.form(kind) == Form::Function
+            // The first is what the last call returned.
+            && (!callback.method.is_reduction() || self.parameter_count(kind) > 0);
+        is_called.then_some((callback, Some(kind)))
+    }
+
+    /// Goes through a call of a list's method that calls a kind of function.
+    pub(super) fn walk_given(
+        &mut self,
+        call: NodeId,
+        list: usize,
+        callback: Callback<'_, 'a>,
+        kind: Option<usize>,
+    ) {
+        let Callback {
+            method,
+            function,
+            initial,
+        } = callback;
+        self.walk(function);
+        let Some(kind) = kind else {
+            if let Some(initial) = initial {
+                self.visit_expression(initial);
+            }
+            if self.is_checking {
+                self.drop_class(Some(list));
+            }
+            return;
+        };
+        self.note_known_kind(kind);
+        if self.uses_this(kind) {
+            self.join(Slot::Field(self.kind(kind), THIS), Ty::OTHER);
+        }
+        let last = Slot::Field(kind, parameter_field(0));
+        if method.is_reduction() {
+            match initial {
+                Some(initial) => self.flow(initial, last),
+                None => self.pass_known(kind, 0, self.slot(Slot::Element(list))),
+            }
+            let result = self.slot(Slot::Field(self.kind(kind), RETURNS));
+            self.pass_known(kind, 0, result);
+        }
+        let given = self.given_by(method, list, Ty::default());
+        for index in 0..self.parameter_count(self.kind(kind)) {
+            match given.get(index) {
+                Some(_) if index == 0 && method.is_reduction() => {}
+                Some(ty) => self.pass_known(kind, index, *ty),
+                None => self.pass_known(kind, index, Ty::UNDEFINED),
+            }
+        }
+        if method != ListMethod::Map {
+            return;
+        }
+        let value = self.slot(Slot::Field(self.kind(kind), RETURNS));
+        if let Some(mapped) = self.made(call) {
+            self.widen(Slot::Element(mapped), value);
+            self.element_value(mapped, Assigned::Known(value.item_type()));
+            let mapped = self.kind(mapped);
+            self.check_fits(value, Slot::Element(mapped), true);
+            if self.is_checking {
+                self.check_items(mapped);
+            }
+        } else if self.is_checking {
+            self.drop_class(value.class);
+        }
+    }
+
+    /// Something of this type is passed to a kind of function.
+    fn pass_known(&mut self, kind: usize, index: usize, ty: Ty) {
+        let field = parameter_field(index);
+        let slot = Slot::Field(self.kind(kind), field);
+        self.join(slot, ty);
+        self.check_fits(ty, slot, true);
+        let value = if ty == Ty::UNDEFINED {
+            Assigned::Undefined
+        } else {
+            Assigned::Known(ty.item_type())
+        };
+        self.value(self.kind(kind), field, value);
     }
 
     /// Goes through a function that is of a kind.

@@ -8,11 +8,12 @@ use oxc_ast::ast::{ArrowFunctionBody, CallExpression, Expression, Statement};
 use super::{
     Body, Ex, Kind, Lender, Lowerer,
     expression::returned,
+    quote,
     structs::{lent, method_receiver, stored_element},
 };
 use crate::{
     analysis::Type,
-    structs::{Callback, InstanceType, ListMethod, Results},
+    structs::{Callback, InstanceType, ListMethod, Results, parameter_field},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -28,8 +29,21 @@ impl<'a> Lowerer<'_, 'a> {
             method,
             function,
             initial,
-        } = Callback::of(it)?;
-        let direct = self.module.analysis.direct.get(&function.node_id())?;
+        } = Callback::of(it).or_else(|| Callback::given(it))?;
+        let given_function = self.module.analysis.given_function(it).map(|it| it.1);
+        let result = match given_function {
+            Some(kind) if method.is_reduction() => {
+                self.structure(kind.of).0.fields[parameter_field(0)].ty
+            }
+            Some(_) => Type::Any,
+            None => {
+                self.module
+                    .analysis
+                    .direct
+                    .get(&function.node_id())?
+                    .returns
+            }
+        };
         let stored = stored_element(element);
         let mapped = self.module.analysis.structs.types.get(&it.node_id.get());
         let maps = matches!(method, ListMethod::Map | ListMethod::FlatMap);
@@ -40,7 +54,7 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Type::Any,
             },
             ListMethod::FlatMap => mapped.map_or(Type::Any, Type::Instance),
-            method if method.is_reduction() => direct.returns,
+            method if method.is_reduction() => result,
             method if method.is_sort() => Type::Number,
             ListMethod::ForEach => Type::Any,
             _ => Type::Boolean,
@@ -89,13 +103,30 @@ impl<'a> Lowerer<'_, 'a> {
         } else if is_lent && !method.is_sort() {
             list.push_str(".lent()");
         }
+        let called = given_function.map(|kind| {
+            let value = self.expression(function);
+            let name = self.temporary("function");
+            let _ = write!(code, "let {name} = {};", value.owned());
+            if matches!(value.ty, Type::Instance(ty) if ty.is_nullable) {
+                let source = quote(&self.describe(function));
+                let _ = write!(code, "let {name} = {name}.callable({source})?;");
+            }
+            (kind, name)
+        });
         let initial = initial.map(|initial| {
             let value = self.expression(initial).represented_as(returns);
             let name = self.temporary("initial");
             let _ = write!(code, "let {name} = {value};");
             name
         });
-        let closure = self.closure(function, &given, &is_lent_at, Some(&whole), returns);
+        let closure = match called {
+            Some((kind, name)) => {
+                let results = method.callback()?.1;
+                let returns = (results, returns);
+                self.closure_of_kind(&name, kind, &given, &is_lent_at, &whole, returns)
+            }
+            None => self.closure(function, &given, &is_lent_at, Some(&whole), returns),
+        };
         let list_type = InstanceType {
             is_nullable: false,
             ..ty
