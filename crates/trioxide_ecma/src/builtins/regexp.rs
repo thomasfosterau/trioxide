@@ -54,6 +54,8 @@ pub struct RegExp {
     /// The flags `g` and `y`.
     is_global: bool,
     is_sticky: bool,
+    /// Whether it has one of the flags `u` and `v`.
+    is_unicode: bool,
 }
 
 /// What can match a pattern at run time.
@@ -312,6 +314,7 @@ impl RegExp {
             source,
             is_global: flags.contains('g'),
             is_sticky: flags.contains('y'),
+            is_unicode: flags.contains(['u', 'v']),
             flags: String::from_iter(shown).into(),
             matcher,
             engines,
@@ -344,10 +347,6 @@ impl RegExp {
         self.flags
             .as_ascii()
             .is_some_and(|flags| flags.contains(flag))
-    }
-
-    fn is_unicode(&self) -> bool {
-        self.has('u') || self.has('v')
     }
 
     /// The parts of a text between the matches of one that isn't sticky, and what groups match.
@@ -542,7 +541,7 @@ impl RegExp {
     fn find(&self, text: &JsString, mut start: usize) -> Option<Found> {
         let mut found = self.find_from(text, start)?;
         // A reference to a group that matched half a pair can end in the middle of a character.
-        while self.is_unicode()
+        while self.is_unicode
             && found.end() > 0
             && let Some((0x10000.., 2)) = text.code_point_at(found.end() - 1)
         {
@@ -561,7 +560,7 @@ impl RegExp {
     fn find_from(&self, text: &JsString, mut start: usize) -> Option<Found> {
         // In the middle of a character, it starts with that.
         if start > 0
-            && self.is_unicode()
+            && self.is_unicode
             && let Some((0x10000.., 2)) = text.code_point_at(start - 1)
         {
             start -= 1;
@@ -685,7 +684,7 @@ impl RegExp {
             return;
         }
         let units = units_of(text);
-        if self.is_unicode() || text.as_ascii().is_some() {
+        if self.is_unicode || text.as_ascii().is_some() {
             each(regex.find_from_utf16(&units, start), take);
         } else {
             each(regex.find_from_ucs2(&units, start), take);
@@ -1889,7 +1888,7 @@ fn parts(regexp: &RegExp, text: &JsString, is_remembered: bool) -> Vec<OptionalS
     {
         let end = found.end();
         if end == start {
-            index = advance(text, found.start(), regexp.is_unicode());
+            index = advance(text, found.start(), regexp.is_unicode);
             last = Some(found);
             continue;
         }
@@ -1923,7 +1922,7 @@ fn next_match(object: &Object, text: &JsString, index: usize) -> Option<usize> {
     });
     Some(match found {
         Some(found) => found.start(),
-        None if regexp.is_unicode() => index,
+        None if regexp.is_unicode => index,
         None => text.len(),
     })
 }
