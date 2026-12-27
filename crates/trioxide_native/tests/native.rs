@@ -286,6 +286,17 @@ fn functions_with_unknown_ones() {
             });
         assert!(is_converted, "{name} takes any value: {text}");
     }
+    // Only code that knows nothing of the class runs what passes them, and one of them is dropped.
+    let source = dir.join("structs-functions-passed-on").join("input.ts");
+    let text = program_text(&compile(&source).unwrap());
+    for name in ["foot", "sheet_nested", "sheet_section"] {
+        let (_, function) = text.split_once(&format!("fn {name}_direct(")).unwrap();
+        let (parameters, _) = function.split_once('{').unwrap();
+        assert!(
+            parameters.contains("fn_: &dyn Fn(&js::Instance<Sheet>)"),
+            "{name} takes any function: {text}"
+        );
+    }
     let text = program_text(&compile(&dir.join("structs-options/input.ts")).unwrap());
     let constructor = "fn tree_new_2(argument_0: &js::Instance<";
     assert!(

@@ -1376,7 +1376,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   function that only returns such a call, as `() => next()` does, passes the body on.
   A parameter that a function only calls, or passes on to one that does, can also get functions
   that the program knows nothing of: those become such a struct, whose code calls the value
-  (`structs/foreign.rs`).
+  (`structs/foreign.rs`). That follows a function through calls of methods by their names, and a
+  function expression that goes to any value doesn't untype others of its kind. A call on what has
+  no value yet says nothing about its arguments until all that is opened is known (`Idle`): untyped
+  code may call the method that it is in.
 - `await f(…)` of an async function that can be called directly runs its body as part of the
   caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
   that the promise would take. So there is no promise and no second coroutine, and other code runs

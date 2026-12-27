@@ -3226,7 +3226,7 @@ fn find_structs<'a>(
     let mut candidates = Vec::new();
     let mut modules = Vec::new();
     let mut private_names = 0;
-    let mut only_called = only_called::find(drafts);
+    let mut only_called = only_called::find(drafts, graph);
     for (place, (draft, module)) in drafts.iter().zip(&graph.0).enumerate() {
         let Draft {
             collector,

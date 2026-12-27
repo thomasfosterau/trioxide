@@ -5,7 +5,7 @@
 //! the value. What isn't callable becomes `null` or `undefined`, for which a call throws the same
 //! error. Such a function returns any value, and is passed all arguments that a call has.
 
-use oxc_ast::ast::{CallExpression, Expression};
+use oxc_ast::ast::{Argument, CallExpression, Expression};
 
 use super::{Assigned, Form, Kinds, Slot, Ty, Variable, Walker, functions::parameter_field};
 use crate::analysis::Type;
@@ -71,7 +71,29 @@ impl<'a> Walker<'_, '_, 'a> {
             && let Some(variable) = self.symbol(id)
             && self.foreign().iter().any(|it| it.0 == variable)
         {
-            self.inexact.insert(variable);
+            if self.is_idle(expression) {
+                self.idle.parameters.push(variable);
+            } else {
+                self.inexact.insert(variable);
+            }
+        }
+    }
+
+    /// Whether this is an argument of a call that nothing is known to run.
+    pub(super) fn is_idle(&self, expression: &Expression<'a>) -> bool {
+        let node = (self.module, expression.node_id());
+        self.idle.arguments.contains(&node)
+    }
+
+    /// Notes the arguments of a call on something that has no value yet.
+    pub(super) fn note_idle(&mut self, it: &CallExpression<'a>) {
+        if self.is_checking
+            && let Expression::StaticMemberExpression(member) = &it.callee
+            && self.ty(&member.object) == Ty::default()
+        {
+            let arguments = it.arguments.iter().filter_map(Argument::as_expression);
+            let nodes = arguments.map(|it| (self.module, it.node_id()));
+            self.idle.arguments.extend(nodes);
         }
     }
 

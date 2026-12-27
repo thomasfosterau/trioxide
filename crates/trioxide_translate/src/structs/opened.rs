@@ -45,24 +45,58 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some(class) = ty.class else {
             return;
         };
-        let is_new = || {
-            class >= self.context.candidates.len()
-                && matches!(
-                    expression.get_inner_expression(),
-                    Expression::ObjectExpression(_)
-                        | Expression::ArrowFunctionExpression(_)
-                        | Expression::FunctionExpression(_)
-                )
-        };
-        self.note_loose(class);
-        if is_new() || !self.open(class) {
-            self.drop_class(Some(class));
-        } else if self.claimed(expression, self.own_ty(expression)).is_some() {
+        if self.drop_function(expression) {
+            return;
+        }
+        let is_new = class >= self.context.candidates.len()
+            && matches!(
+                expression.get_inner_expression(),
+                Expression::ObjectExpression(_)
+            );
+        if !self.is_opened(class) && self.is_idle(expression) {
+            self.idle.values.push((class, is_new));
+            return;
+        }
+        if !self.let_out(class, is_new) {
+            return;
+        }
+        if self.claimed(expression, self.own_ty(expression)).is_some() {
             // The object that it is already will do.
             self.unneeded.insert((self.module, expression.node_id()));
         } else if self.kept(ty).is_some() {
             self.faced.insert((self.module, expression.node_id()));
         }
+    }
+
+    /// Has the instances of a class or kind be objects for other code, or drops it.
+    pub(super) fn let_out(&mut self, class: usize, is_new: bool) -> bool {
+        self.note_loose(class);
+        let is_open = !is_new && self.open(class);
+        if !is_open {
+            self.drop_class(Some(class));
+        }
+        is_open
+    }
+
+    /// If this is a function expression, has it make an object. Others of its kind don't have to:
+    /// what they are used for doesn't change if this one is any value.
+    fn drop_function(&mut self, expression: &Expression<'a>) -> bool {
+        let it = expression.get_inner_expression();
+        let is_function = matches!(
+            it,
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        );
+        let place = (self.module, it.node_id());
+        let Some(literal) = self.literals.by_node.get(&place).filter(|_| is_function) else {
+            return false;
+        };
+        let literal = literal + self.context.candidates.len();
+        if self.is_idle(expression) {
+            self.idle.functions.push(literal);
+            return true;
+        }
+        self.has_dropped |= !std::mem::replace(&mut self.dropped[literal], true);
+        true
     }
 
     /// The same for a value that no expression has.
