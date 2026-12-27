@@ -148,6 +148,12 @@ impl Walker<'_, '_, '_> {
             let kind = self.kind(literal + self.context.candidates.len());
             all.entry(kind).or_default().push(*place);
         }
+        for settler in self.literals.settlers.values() {
+            // They settle a promise, whatever else is of the kind.
+            for literal in [settler.resolve, settler.reject] {
+                all.remove(&self.kind(literal + self.context.candidates.len()));
+            }
+        }
         let only = all
             .into_iter()
             .filter_map(|(kind, places)| match places[..] {

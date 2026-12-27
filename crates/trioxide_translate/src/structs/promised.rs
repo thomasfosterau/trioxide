@@ -249,7 +249,7 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// What awaiting something gives that is a promise for a value of type `ty`.
-    fn awaited_result(mut ty: Ty) -> Ty {
+    pub(super) fn awaited_result(mut ty: Ty) -> Ty {
         if ty.others.has(Kinds::UNKNOWN) {
             // Awaiting it can give something else.
             ty.others = Kinds::ANY;

@@ -250,6 +250,58 @@ impl<T: 'static> Settles for Promised<T> {
     }
 }
 
+impl<T: 'static> Promised<T> {
+    /// `new Promise(executor)`. `executor` gets the promise, and makes the functions that settle
+    /// it. If the collector has to see what it is for, `reports` lets it.
+    pub fn executed(
+        reports: Option<Reports<T>>,
+        executor: impl FnOnce(&Instance<Self>) -> Completion,
+    ) -> Instance<Self> {
+        let task = Task::of(State::default(), None);
+        task.0.reports.set(reports);
+        if let Err(throw) = executor(&task.0) {
+            task.0.reject(throw.into_value());
+        }
+        task.promise()
+    }
+
+    /// What `resolve` does with a value that has no method `then`.
+    pub fn resolve(&self, value: T) {
+        if self.settlement.is_pending() {
+            self.result.set(Some(value));
+            self.settlement.settle(Ok(Value::Undefined));
+        }
+    }
+
+    /// What `reject` does.
+    pub fn reject(&self, reason: Value) {
+        if self.settlement.is_pending() {
+            self.settlement.settle(Err(Throw::new(reason)));
+        }
+    }
+}
+
+impl Promised<Value> {
+    /// What `resolve` does with any value.
+    pub fn resolve_any(&self, value: Value) {
+        if !self.settlement.is_pending() {
+            return;
+        }
+        if !matches!(value, Value::Object(_)) {
+            return self.settlement.settle(Ok(value));
+        }
+        // Looking for its method `then` can run code that calls this again.
+        let promise = promise::new_promise();
+        let state = State::Promise(promise.clone());
+        if let State::Pending(reactions) = self.settlement.state.replace(state) {
+            for reaction in reactions {
+                promise::perform_then(&promise, *reaction);
+            }
+        }
+        promise::resolve_promise(&promise, value);
+    }
+}
+
 impl<T> std::fmt::Debug for Promised<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Promised").finish_non_exhaustive()

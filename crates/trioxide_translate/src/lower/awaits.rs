@@ -160,7 +160,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The type of what a kind of promise is for.
-    fn promised_type(&self, of: StructId) -> Type {
+    pub(super) fn promised_type(&self, of: StructId) -> Type {
         match self.module.analysis.structs.all[of.0].fields[0].ty {
             Type::Unknown | Type::Undefined => Type::Any,
             ty => ty,
@@ -323,12 +323,14 @@ impl<'a> Lowerer<'_, 'a> {
     /// Code after that for a `js::Task`, which lets the collector see what a result of type `ty`
     /// refers to.
     pub(super) fn tracing(&self, ty: Type) -> String {
-        match ty {
-            Type::Instance(_) | Type::Mixed(_) => {
-                format!(".tracing(js::reports!({}))", self.representation(ty))
-            }
-            _ => String::new(),
-        }
+        self.reports(ty)
+            .map_or_else(String::new, |it| format!(".tracing({it})"))
+    }
+
+    /// What lets the collector see such a value, if that can refer to others.
+    pub(super) fn reports(&self, ty: Type) -> Option<String> {
+        matches!(ty, Type::Instance(_) | Type::Mixed(_))
+            .then(|| format!("js::reports!({})", self.representation(ty)))
     }
 
     /// The type of what the `js::Task` is for that a function returns.
@@ -404,15 +406,15 @@ impl<'a> Lowerer<'_, 'a> {
             }
             let task = self.unique("task");
             let value = self.expression(element);
-            let is_joined = matches!(element, Expression::CallExpression(call)
-                if self.module.analysis.is_joined(call.node_id.get()));
+            let is_task = matches!(element, Expression::CallExpression(call)
+                if self.module.analysis.gives_task(call.node_id.get()));
             let kind = match value.ty {
-                Type::Instance(kind) if !is_joined => Some(kind),
+                Type::Instance(kind) if !is_task => Some(kind),
                 _ => None,
             };
             let promised = self.module.analysis.promised(value.ty);
             let (made, ty) = match value.ty {
-                ty if is_joined => (value.code, ty),
+                ty if is_task => (value.code, ty),
                 _ if let (Some(kind), Some(ty)) = (kind, promised) => {
                     let of = self.promised_type(kind.of);
                     parts.shared.push((task.clone(), kind.is_nullable, of));

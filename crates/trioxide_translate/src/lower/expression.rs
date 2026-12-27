@@ -1939,6 +1939,9 @@ impl<'a> Lowerer<'_, 'a> {
             if let Some(collection) = self.new_collection(it) {
                 return collection;
             }
+            if let Some(promise) = self.new_promise(it) {
+                return promise;
+            }
             return self.new_instance(it, ty);
         }
         if let Some(new) = self.direct_new(it) {

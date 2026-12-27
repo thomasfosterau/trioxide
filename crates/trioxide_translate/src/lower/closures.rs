@@ -694,6 +694,74 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::instance(code, ty))
     }
 
+    /// A function of the kind `of` that resolves or rejects a promise without an object, which the
+    /// variable `promise` refers to.
+    pub(super) fn settling_function(
+        &self,
+        of: StructId,
+        promised: StructId,
+        promise: &str,
+        is_reject: bool,
+    ) -> String {
+        let structure = self.structure(of).0;
+        let (types, _) = self.signature(of);
+        let ty = structure.fields[parameter_field(0)].ty;
+        let at = usize::from(Self::receiver_type(&structure.fields[THIS]).is_some());
+        let signature: Vec<String> = types
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                let name = if index == at { "value" } else { "_" };
+                format!("{name}: {ty}")
+            })
+            .collect();
+        let value = if ty.is_copied() {
+            returned(ty, "value".to_owned())
+        } else {
+            Ex {
+                ty,
+                ..Ex::reference("value".to_owned())
+            }
+        };
+        let to = self.promised_type(promised);
+        let settle = if is_reject {
+            format!("reject({})", value.handed().owned())
+        } else if to == Type::Any {
+            format!("resolve_any({})", value.handed().owned())
+        } else {
+            format!("resolve({})", value.represented_as(to))
+        };
+        let result = if self.gives_called(of) {
+            "js::Called::value(js::Value::Undefined)".to_owned()
+        } else {
+            Ex::undefined().represented_as(structure.fields[0].ty)
+        };
+        let mut header = String::new();
+        if structure.is_cyclic {
+            header.push_str("header: js::Header::new(),");
+        }
+        if structure.is_opened {
+            header.push_str(
+                "face: ::std::default::Default::default(),
+                about: const { &js::FunctionAbout {
+                    kind: js::FunctionKind::Method, name: || js::key!(\"\"), length: 1,
+                } },",
+            );
+        }
+        format!(
+            "js::Instance::new({} {{ {header}
+                captures: js::Captures::new([], [], [js::Kept::of_cyclic({promise}.as_nullable())]),
+                code: |call, {}| {{
+                    let [promise] = call.instances::<1>();
+                    promise.instance::<js::Promised<{}>>().{settle};
+                    Ok({result})
+                }} }})",
+            self.type_name(of),
+            signature.join(", "),
+            self.representation(to),
+        )
+    }
+
     /// A call of a function that has no object.
     pub(super) fn function_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let (ty, returns) = self.module.analysis.called_value(it)?;

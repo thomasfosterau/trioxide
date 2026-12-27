@@ -182,6 +182,15 @@ pub(crate) fn home(frames: &[Frame], mut frame: FrameId) -> FrameId {
     frame
 }
 
+/// Whether a function can wait for something.
+fn can_wait(nodes: &AstNodes<'_>, function: NodeId) -> bool {
+    match nodes.kind(function) {
+        AstKind::Function(it) => it.r#async || it.generator,
+        AstKind::ArrowFunctionExpression(it) => it.r#async,
+        _ => false,
+    }
+}
+
 /// The frame around that.
 fn parent(frames: &[Frame], frame: FrameId) -> Option<FrameId> {
     frames[frame.0].parent.map(|parent| home(frames, parent))
@@ -3854,6 +3863,12 @@ fn find_structs<'a>(
             (is_direct && !is_undefined).then_some(it)
         }));
         let names = math_names::find(collector.scoping, collector.nodes);
+        let waiting: FxHashSet<FrameId> = collector
+            .frame_of
+            .iter()
+            .filter(|(node, _)| can_wait(collector.nodes, **node))
+            .map(|(_, frame)| *frame)
+            .collect();
         modules.push(structs::ModuleContext {
             program: module.program,
             written: &module.said.written,
@@ -3897,6 +3912,12 @@ fn find_structs<'a>(
                 reads.only_reads(node)
             }),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
+            waits: Box::new(move |node| can_wait(collector.nodes, node)),
+            is_waiting: Box::new(move |symbol| {
+                variables
+                    .get(&symbol)
+                    .is_some_and(|it| waiting.contains(&home(&collector.frames, it.frame)))
+            }),
             captures: Box::new(move |node| capturing.contains(&collector.frame_of[&node])),
             itselves,
             takes_only_this: Box::new(move |node| {
@@ -5256,6 +5277,7 @@ impl Analysis {
                         .direct
                         .get(&function)
                         .map_or(Type::Any, |it| it.returns),
+                    structs::Assigned::Field(of, index) => self.structs.all[of.0].fields[index].ty,
                     structs::Assigned::Undefined => Type::Undefined,
                 });
                 let ty = ty.unless_found();

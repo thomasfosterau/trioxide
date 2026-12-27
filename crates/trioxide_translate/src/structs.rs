@@ -43,6 +43,7 @@ mod named_writes;
 mod narrowing;
 mod opened;
 mod promised;
+mod settlers;
 mod small;
 mod split;
 mod units;
@@ -96,6 +97,7 @@ pub use self::{
     },
     narrowing::Narrowing,
     promised::MadePromise,
+    settlers::Settler,
     split::{Splits, property_name},
 };
 use self::{
@@ -984,6 +986,8 @@ pub enum Assigned<'a> {
     Known(Type),
     /// What a function of the module returns.
     Result(NodeId),
+    /// What is in another field.
+    Field(StructId, usize),
     Undefined,
 }
 
@@ -1136,6 +1140,8 @@ pub struct Structs {
     pub settling: FxHashMap<NodeId, StructId>,
     /// The calls that make a promise without an object, with its kind.
     pub promises: FxHashMap<NodeId, StructId>,
+    /// What each `new Promise(…)` makes that needs no objects.
+    pub settlers: FxHashMap<NodeId, Settler>,
     /// Those whose promise is what a function of such a kind returns.
     pub forwarded: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
@@ -1255,6 +1261,9 @@ pub struct ModuleContext<'c, 'a> {
     pub is_shared: Box<dyn Fn(SymbolId) -> bool + 'c>,
     /// Whether they share the `this` of a function or field definition.
     pub shares_this: Box<dyn Fn(NodeId) -> bool + 'c>,
+    /// Whether a function can wait for something, or a variable is of one.
+    pub waits: Box<dyn Fn(NodeId) -> bool + 'c>,
+    pub is_waiting: Box<dyn Fn(SymbolId) -> bool + 'c>,
     /// Whether a function captures nothing besides the `this` of a field definition or of the
     /// constructor of a class that extends nothing.
     pub takes_only_this: Box<dyn Fn(NodeId) -> bool + 'c>,
@@ -2856,6 +2865,8 @@ struct Literals<'a> {
     promise_of: FxHashMap<usize, usize>,
     /// The same by the calls of functions of `Promise`.
     made_promises: FxHashMap<FunctionPlace, usize>,
+    /// What stands for what each `new Promise(…)` makes.
+    settlers: FxHashMap<FunctionPlace, Settler<usize>>,
     /// How the program can get methods to other objects, if it has functions that use `this`.
     borrows: borrowed::Borrows<'a>,
     /// What else each literal can be taken for.
@@ -3103,6 +3114,8 @@ impl<'a> Visit<'a> for Literals<'a> {
             && !self.are_collections_changed
         {
             self.add(it.node_id.get(), form);
+        } else {
+            self.add_settler(it);
         }
         walk::walk_new_expression(self, it);
     }
@@ -3497,6 +3510,8 @@ struct Walker<'w, 'c, 'a> {
     settling: Vec<(FunctionPlace, usize)>,
     /// The calls that make promises of a kind, with that.
     promised: Vec<(FunctionPlace, usize)>,
+    /// The `new Promise(…)`s that make no objects, with the kinds of what they make.
+    settlers: Vec<(FunctionPlace, Settler<usize>)>,
     /// Those that use `this`, with the kind of literal that it is.
     receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
@@ -3679,6 +3694,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             uncalled: Vec::new(),
             settling: Vec::new(),
             promised: Vec::new(),
+            settlers: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
@@ -4867,6 +4883,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 roots.push(root);
             }
         }
+        let has_promises = self.has_promises();
         let small = self.small(&roots);
         for &class in roots.iter().chain(&self.evaluated) {
             let id = StructId(all.len() + ids.len(), small.contains(&class));
@@ -5150,8 +5167,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             match slot {
                 Slot::Variable((module, symbol)) => {
                     use_in(*module, of, all);
-                    let is_shared = &self.context.modules[*module].is_shared;
-                    all[of.0].is_captured |= is_shared(*symbol);
+                    let context = &self.context.modules[*module];
+                    all[of.0].is_captured |= (context.is_shared)(*symbol)
+                        || has_promises && (context.is_waiting)(*symbol);
                     found[*module].0.variables.insert(*symbol, ty);
                 }
                 Slot::Result((module, function)) => {
@@ -5243,11 +5261,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.finish_settling(&ids, found);
         self.finish_promises(&ids, found);
+        self.finish_settlers(&ids, found);
         for &((module, function), of) in &self.receivers {
             let of = ids[&self.kind(of)];
             found[module].0.receivers.insert(function, of);
             all[of.0].is_shared |= all[of.0].module != module;
-            all[of.0].is_captured |= (self.context.modules[module].shares_this)(function);
+            let context = &self.context.modules[module];
+            all[of.0].is_captured |=
+                (context.shares_this)(function) || has_promises && (context.waits)(function);
         }
         for &(module, class, field, value) in &self.values {
             let index = self
@@ -5375,8 +5396,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .map(|it| it.1)
                 .collect(),
             is_captured: all.any(|it| {
-                let shares_this = &self.context.modules[it.module].shares_this;
-                it.frames().any(shares_this)
+                let context = &self.context.modules[it.module];
+                it.frames().any(|it| {
+                    (context.shares_this)(it) || self.has_promises() && (context.waits)(it)
+                })
             }),
         }
     }
@@ -6583,6 +6606,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .constructed(it)
                 .or_else(|| self.new_list(it))
                 .or_else(|| self.new_collection(it).map(|(kind, _)| kind))
+                .or_else(|| self.settler(it).map(|it| it.promise))
                 .map_or_else(|| self.ty_of_object(it), Ty::instance),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
@@ -8742,6 +8766,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             .is_some_and(Direct::is_callback)
         {
             return false;
+        }
+        if self.walk_settler(it) {
+            return true;
         }
         self.give(id, &[Ty::OTHER, Ty::OTHER]);
         self.enter_callback(callback.function, callback.method);
