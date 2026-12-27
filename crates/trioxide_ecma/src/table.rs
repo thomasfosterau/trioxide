@@ -455,13 +455,17 @@ impl<K: TableKey, V: TableValue> Table<K, V> {
     #[inline]
     pub(crate) fn get(&self, key: &K) -> Option<V> {
         let entries = self.entries.borrow();
+        if entries.count == 0 {
+            return None;
+        }
         let place = entries.find(key.hash(), key)?;
         entries.list[place].as_ref().map(|it| it.value.clone())
     }
 
     #[inline]
     pub(crate) fn has(&self, key: &K) -> bool {
-        self.entries.borrow().find(key.hash(), key).is_some()
+        let entries = self.entries.borrow();
+        entries.count > 0 && entries.find(key.hash(), key).is_some()
     }
 
     #[inline]

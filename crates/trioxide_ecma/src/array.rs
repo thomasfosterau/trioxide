@@ -3,9 +3,10 @@
 use std::cell::{Cell, RefCell};
 
 use crate::{
-    Completion, Object, PropertyKey, Value,
+    Completion, JsString, Object, PropertyKey, Value,
     builtins::Slots,
     error,
+    operations::number_to_string,
     realm::intrinsics,
     trace::{Trace, Tracer},
 };
@@ -170,6 +171,21 @@ impl Array {
         }
         elements.resize(length, None);
         true
+    }
+
+    /// The Strings of the indices of its elements, unless they are elsewhere.
+    pub(crate) fn index_names<T>(&self, of: impl Fn(JsString) -> T) -> Vec<T> {
+        let elements = self.elements.borrow();
+        let Elements::Dense(elements) = &*elements else {
+            return Vec::new();
+        };
+        let mut names = Vec::with_capacity(elements.len());
+        for (index, element) in (0_u32..).zip(elements) {
+            if element.is_some() {
+                names.push(of(number_to_string(index.into())));
+            }
+        }
+        names
     }
 
     /// The keys of the elements that are here.

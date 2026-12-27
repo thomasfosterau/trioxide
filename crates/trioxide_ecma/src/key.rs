@@ -27,6 +27,13 @@ pub enum PropertyKey {
 #[derive(Debug, Clone)]
 pub struct Atom(JsString);
 
+impl Atom {
+    #[inline]
+    pub(crate) fn text(&self) -> JsString {
+        self.0.clone()
+    }
+}
+
 impl PartialEq for Atom {
     #[inline]
     fn eq(&self, other: &Self) -> bool {

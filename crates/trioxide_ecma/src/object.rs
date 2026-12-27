@@ -831,12 +831,16 @@ impl Object {
         array.store(index, value)
     }
 
-    /// The names of the enumerable properties of an ordinary object, if none is an array index.
-    pub(crate) fn plain_names(&self) -> Option<Vec<Option<Value>>> {
-        if !matches!(self.slots(), Slots::Ordinary) {
-            return None;
+    /// What `Object.keys` gives for an ordinary object without array indices, or for an array with
+    /// nothing but its elements.
+    #[inline]
+    pub(crate) fn plain_names<T>(&self, of: impl Fn(JsString) -> T) -> Option<Vec<T>> {
+        let properties = self.0.properties.borrow();
+        match self.slots() {
+            Slots::Ordinary => properties.enumerable_names(of),
+            Slots::Array(array) if properties.is_empty() => Some(array.index_names(of)),
+            _ => None,
         }
-        self.0.properties.borrow().enumerable_names()
     }
 
     /// Whether it is an ordinary object or an array, and none of its keys is a Symbol. Only looks
@@ -844,13 +848,6 @@ impl Object {
     pub(crate) fn is_without_symbols(&self) -> bool {
         matches!(self.slots(), Slots::Ordinary | Slots::Array(_))
             && self.0.properties.borrow().has_no_symbols()
-    }
-
-    /// The keys of an array's elements, if it has no other properties than those and its length.
-    pub(crate) fn plain_indices(&self) -> Option<Vec<PropertyKey>> {
-        let array = self.as_array()?;
-        let is_plain = self.0.properties.borrow().is_empty();
-        is_plain.then(|| array.indices())
     }
 
     /// Stores a property without any checks.

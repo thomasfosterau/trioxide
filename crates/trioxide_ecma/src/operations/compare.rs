@@ -61,7 +61,11 @@ pub fn is_text(value: &Value, text: &'static str) -> bool {
 }
 
 /// `typeof value === name`, for a literal.
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "little is left of it where the name is known"
+)]
+#[inline(always)]
 pub fn is_type(value: &Value, name: &'static str) -> bool {
     match value {
         Value::Undefined => name == "undefined",

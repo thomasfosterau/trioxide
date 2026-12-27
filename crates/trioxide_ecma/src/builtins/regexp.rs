@@ -376,22 +376,30 @@ impl RegExp {
             it if it.as_callable().is_some() => JsString::empty(),
             it => to_string(it)?,
         };
-        if !is_remembered && replacement.as_callable().is_none() && !has_dollar(&template) {
-            return Ok(self.replace_plain(text, &template));
-        }
-        let matches = if self.is_global {
-            self.find_all(text)
+        let only = if self.is_global {
+            None
+        } else if let Some(found) = self.find(text, 0) {
+            Some(found)
         } else {
-            self.find(text, 0).into_iter().collect()
+            return Ok(text.clone());
         };
+        if !is_remembered && replacement.as_callable().is_none() && !has_dollar(&template) {
+            return Ok(self.replace_plain(text, only, &template));
+        }
+        let matches = only.map_or_else(|| self.find_all(text), |found| vec![found]);
         if is_remembered && let Some(last) = matches.last() {
             remember(text, last);
         }
         substitute(matches, text, replacement, &template)
     }
 
-    /// The same with a replacement that is only text.
-    fn replace_plain(&self, text: &JsString, replacement: &JsString) -> JsString {
+    /// The same with a replacement that is only text. `only` is the match if there can't be more.
+    fn replace_plain(
+        &self,
+        text: &JsString,
+        only: Option<Found>,
+        replacement: &JsString,
+    ) -> JsString {
         let mut out = StringBuilder::default();
         // Nothing is copied while the result is one part of the text.
         let mut kept = 0..0;
@@ -415,11 +423,16 @@ impl RegExp {
                 out.push(after);
             }
         };
-        self.find_each(text, 0, |found| {
+        let mut replace = |found: Found| {
             keep(&mut out, next..found.start(), Some(replacement));
             next = found.end();
-            self.is_global
-        });
+            true
+        };
+        if let Some(found) = only {
+            replace(found);
+        } else {
+            self.find_each(text, 0, replace);
+        }
         keep(&mut out, next..text.len(), None);
         if is_copied {
             out.finish()
