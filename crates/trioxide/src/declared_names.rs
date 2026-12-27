@@ -27,17 +27,20 @@ use oxc_syntax::{
     symbol::{SymbolFlags, SymbolId},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::ModuleId;
+use trioxide_analysis::{Facts, Trust};
+use trioxide_common::{ModuleId, NodeRef};
 use trioxide_project::Module;
 use trioxide_translate::{
-    OBJECTS, any_receiver, instance_name, instance_result, letter_of, letter_of_class,
-    primitive_result, typed_fields, typed_name, typed_property, written_key,
+    OBJECTS, any_receiver, declared_value, declared_value_as, instance_name, instance_result,
+    letter_of, letter_of_class, primitive_result, typed_fields, typed_name, typed_property,
+    written_key,
 };
 use trioxide_types::{ClassId, Type, TypeOracle, Written, is_primitive_property};
 
 use crate::{
     calculated_names::{self, Target},
     declared_properties::Doubts,
+    declared_values::{self, Value},
     originals::Originals,
 };
 
@@ -303,21 +306,29 @@ pub(crate) fn describe_variables(
     module: ModuleId,
     source: &str,
     source_type: SourceType,
+    facts: &Facts,
 ) -> Option<String> {
     if !source_type.is_typescript() {
         return None;
     }
     let oracle = RefCell::new(oracle);
+    let type_at = |at| match at {
+        At::Name(span) => oracle.borrow_mut().symbol_type_at(module, span),
+        At::Value(span) => oracle.borrow_mut().type_at(module, span),
+    };
     describe(
         source,
         source_type,
         classes,
         false,
-        &mut |at| match at {
-            At::Name(span) => oracle.borrow_mut().symbol_type_at(module, span),
-            At::Value(span) => oracle.borrow_mut().type_at(module, span),
-        },
+        &mut { type_at },
         &|target| oracle.borrow_mut().written_at(module, target.span),
+        &|it| is_unknown(facts, module, it),
+        &|it| {
+            let ty = oracle.borrow_mut().type_at(module, it.span)?;
+            it.can_trust(&classes.doubts, &ty, &mut { type_at })
+                .then_some(ty)
+        },
     )
 }
 
@@ -328,6 +339,7 @@ pub(crate) fn describe_bundled(
     module: ModuleId,
     source: &str,
     source_type: SourceType,
+    facts: &Facts,
 ) -> Option<String> {
     if !originals.has(module) {
         return None;
@@ -349,18 +361,58 @@ pub(crate) fn describe_bundled(
             At::Value(_) => None,
         },
         &|target| originals.borrow_mut().written_at(module, target),
+        &|it| is_unknown(facts, module, it),
+        &|it| {
+            originals
+                .borrow_mut()
+                .value_type(module, it, &classes.doubts)
+        },
     )
+}
+
+/// Whether nothing is proven of the value of an expression that a program makes no object for.
+fn is_unknown(facts: &Facts, module: ModuleId, it: &Expression<'_>) -> bool {
+    let at = |node| NodeRef { module, node };
+    if facts.ty(at(it.node_id())).trust == Trust::Proven {
+        return false;
+    }
+    let inner = match it {
+        Expression::LogicalExpression(it) => {
+            return is_unknown(facts, module, &it.left) || is_unknown(facts, module, &it.right);
+        }
+        Expression::ChainExpression(it) => it.expression.as_member_expression(),
+        it => it.as_member_expression(),
+    };
+    inner.is_none_or(|it| {
+        let sites = facts.points_to(at(it.object().node_id()));
+        sites.value.is_none_or(<[_]>::is_empty)
+    })
+}
+
+/// The expressions of a program that [`declared_values`] finds whose declared types can be trusted.
+pub(crate) fn trusted_values(program: &Program<'_>) -> Vec<Value> {
+    let semantic = SemanticBuilder::new().build(program).semantic;
+    let finder = Finder::of(program, semantic.scoping());
+    let mut found = Vec::new();
+    declared_values::find(program, &mut |it| {
+        found.extend(finder.value(it));
+    });
+    found
 }
 
 /// What has a type.
 #[derive(Debug, Clone, Copy)]
-enum At {
+pub(crate) enum At {
     /// What is named here.
     Name(Span),
     /// The expression here.
     Value(Span),
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what a module and a bundle do differently"
+)]
 fn describe(
     source: &str,
     source_type: SourceType,
@@ -368,10 +420,17 @@ fn describe(
     is_bundle: bool,
     type_at: &mut dyn FnMut(At) -> Option<Type>,
     written_at: &dyn Fn(&Target) -> Option<Written>,
+    is_unknown: &dyn Fn(&Expression<'_>) -> bool,
+    value_type: &dyn Fn(&Value) -> Option<Type>,
 ) -> Option<String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
-    let semantic = SemanticBuilder::new().build(&parsed.program).semantic;
+    // The nodes get the numbers that the analysis gave them.
+    let semantic = SemanticBuilder::new()
+        .with_enum_eval(true)
+        .with_build_nodes(true)
+        .build(&parsed.program)
+        .semantic;
     let scoping = semantic.scoping();
     let mut finder = Finder::of(&parsed.program, scoping);
     let Finder {
@@ -432,12 +491,17 @@ fn describe(
     let mut places = Vec::new();
     for (symbol, start) in &finder.properties {
         if let Some(typed) = names.remove(symbol) {
-            places.push((*start, String::new(), typed_property(&typed)));
+            places.push((*start, 0, String::new(), typed_property(&typed)));
         }
     }
     for &(start, symbol) in &finder.places {
         if let Some(typed) = names.get(&symbol) {
-            places.push((start, scoping.symbol_name(symbol).to_owned(), typed.clone()));
+            places.push((
+                start,
+                0,
+                scoping.symbol_name(symbol).to_owned(),
+                typed.clone(),
+            ));
         }
     }
     // `export const a = 1` becomes `const typed = 1; export { typed as a };`.
@@ -475,7 +539,7 @@ fn describe(
                 .map(|it| typed_name(name, it)),
         };
         if let Some(typed) = typed {
-            let typed = |start: &u32| (*start, format!("#{name}"), format!("#{typed}"));
+            let typed = |start: &u32| (*start, 0, format!("#{name}"), format!("#{typed}"));
             places.extend(field.places.iter().map(typed));
         }
     }
@@ -493,7 +557,7 @@ fn describe(
             let letter = letter(&ty).filter(|it| is_known && matches!(it, 'n' | 's' | 'b'));
             letter.map(primitive_result)
         };
-        places.extend(directive.map(|it| (result.start, String::new(), it)));
+        places.extend(directive.map(|it| (result.start, 0, String::new(), it)));
     }
     for (start, class, fields) in &finder.public_fields {
         if made_by_language(class) {
@@ -511,7 +575,7 @@ fn describe(
         });
         let typed: Vec<String> = typed.collect();
         if !typed.is_empty() {
-            places.push((*start, String::new(), typed_fields(&typed)));
+            places.push((*start, 0, String::new(), typed_fields(&typed)));
         }
     }
     // In a bundle, the original file says which types can be trusted.
@@ -519,29 +583,77 @@ fn describe(
         |it: &Expression<'_>, has_path: bool| is_bundle || finder.is_trusted(it, has_path, source);
     for target in calculated_names::find(&parsed.program, &is_trusted) {
         if let Some(call) = written_at(&target).as_ref().and_then(written_key) {
-            places.push((target.key.start, String::new(), call));
-            places.push((target.key.end, String::new(), ")".to_owned()));
+            let Span { start, end, .. } = target.key;
+            let (opens, closes) = nesting(target.key, true);
+            places.push((start, opens, String::new(), call));
+            places.push((end, closes, String::new(), ")".to_owned()));
         }
     }
+    declared_values::find(&parsed.program, &mut |it| {
+        let is_named = matches!(it, Expression::Identifier(id)
+            if finder.symbol(id).is_some_and(|it| names.contains_key(&it)));
+        // In a bundle, the original file says this too.
+        if is_named || !is_unknown(it) {
+            return;
+        }
+        let value = if is_bundle {
+            Some(Value::of(it, false))
+        } else {
+            finder.value(it)
+        };
+        let Some(ty) = value.and_then(|it| value_type(&it)) else {
+            return;
+        };
+        let letter = letter(&ty).filter(|it| matches!(it, 'n' | 's' | 'b'));
+        let Some(letter) = letter else {
+            return;
+        };
+        let is_optional = ty.members().contains(&Type::Undefined);
+        let (before, after) = if source_type.is_typescript() {
+            declared_value_as(letter, is_optional)
+        } else {
+            declared_value(letter)
+        };
+        let Span { start, end, .. } = it.span();
+        let is_short = finder.shorthands.contains(&start);
+        let name = if is_short {
+            it.span().source_text(source)
+        } else {
+            ""
+        };
+        let separator = if is_short { ": " } else { "" };
+        let (opens, closes) = nesting(it.span(), false);
+        let before = format!("{name}{separator}{before}");
+        places.push((start, opens, String::new(), before));
+        places.push((end, closes, String::new(), after));
+    });
     let marks = finder.any_receivers.iter();
-    places.extend(marks.map(|start| (*start, String::new(), any_receiver())));
+    places.extend(marks.map(|start| (*start, 0, String::new(), any_receiver())));
     places.sort_unstable();
     let mut out = String::new();
     let mut done = 0;
-    for (start, name, typed) in places {
+    for (start, _, name, typed) in places {
         out.push_str(&source[done..start as usize]);
         done = start as usize + name.len();
         // One with escapes.
         if source.get(start as usize..done) != Some(&name) {
             return None;
         }
-        if finder.shorthands.contains(&start) {
+        if finder.shorthands.contains(&start) && !name.is_empty() {
             out.push_str(&name);
             out.push_str(": ");
         }
         out.push_str(&typed);
     }
     (done > 0).then(|| out + &source[done..])
+}
+
+/// Of what goes before and after code, how early each goes among all that goes in the same place:
+/// first what ends there, the inner before the outer, and then what starts there, the outer first.
+/// `is_outer` is for one of two around the same code.
+fn nesting(code: Span, is_outer: bool) -> (i64, i64) {
+    let size = 2 * i64::from(code.size()) + i64::from(is_outer);
+    (-size, size - (1 << 40))
 }
 
 /// Where the variables and functions of a program are named first, of those whose declared types
@@ -620,7 +732,7 @@ fn is_object(ty: &Type) -> bool {
 }
 
 /// How a name says that its variable is of this type, or `undefined`.
-fn letter(ty: &Type) -> Option<char> {
+pub(crate) fn letter(ty: &Type) -> Option<char> {
     match ty {
         Type::TypedArray(kind) => letter_of(*kind),
         Type::BuiltIn(class) => letter_of_class(*class),
@@ -728,6 +840,8 @@ struct Finder<'s> {
     shorthands: FxHashSet<u32>,
     /// The variables that the program checks the type of itself, or whose type it only guesses.
     doubted: FxHashSet<SymbolId>,
+    /// Those of them whose type it only guesses.
+    guessed: FxHashSet<SymbolId>,
     /// The guesses that others get.
     guesses: FxHashMap<SymbolId, Guesses>,
     /// Those that it compares with `null`.
@@ -789,6 +903,7 @@ impl<'s> Finder<'s> {
             places: Vec::new(),
             shorthands: FxHashSet::default(),
             doubted: FxHashSet::default(),
+            guessed: FxHashSet::default(),
             guesses: FxHashMap::default(),
             compared: FxHashSet::default(),
             tested: FxHashSet::default(),
@@ -857,6 +972,60 @@ impl Finder<'_> {
                         !it.has_others && casts.all(|it| it.source_text(source) == "{}")
                     }))
         })
+    }
+
+    /// An expression whose type is one that the program declares, not one that it guesses.
+    fn value(&self, it: &Expression<'_>) -> Option<Value> {
+        let Expression::Identifier(id) = it.get_inner_expression() else {
+            return self.can_trust(it).then(|| Value::of(it, false));
+        };
+        let symbol = self.symbol(id);
+        let is_in = |all: &FxHashSet<SymbolId>| symbol.is_some_and(|it| all.contains(&it));
+        let has_guesses = symbol.is_some_and(|it| self.guesses.contains_key(&it));
+        if self.is_guessed(it) || has_guesses || is_in(&self.guessed) {
+            return None;
+        }
+        let is_checked = is_in(&self.doubted) || is_in(&self.compared) || is_in(&self.tested);
+        Some(Value::of(it, is_checked))
+    }
+
+    /// The same as a question. A program that checks a variable doubts it.
+    fn can_trust(&self, it: &Expression<'_>) -> bool {
+        if self.is_guessed(it) || self.is_timer(it) {
+            return false;
+        }
+        if let Expression::LogicalExpression(it) = it {
+            return [&it.left, &it.right].into_iter().all(|it| match it {
+                // It is compared, but that is what this does.
+                Expression::Identifier(id) => {
+                    let symbol = self.symbol(id);
+                    symbol.is_none_or(|it| !self.doubted.contains(&it))
+                }
+                it => self.can_trust(it),
+            });
+        }
+        let mut root = it.get_inner_expression();
+        if let Expression::Identifier(_) = root {
+            return self.value(root).is_some_and(|it| !it.is_checked);
+        }
+        loop {
+            root = match root {
+                Expression::ChainExpression(it) => match it.expression.as_member_expression() {
+                    Some(it) => it.object(),
+                    None => return true,
+                },
+                Expression::AwaitExpression(it) => &it.argument,
+                Expression::CallExpression(it) => &it.callee,
+                Expression::Identifier(id) => {
+                    return self.symbol(id).is_none_or(|it| !self.doubted.contains(&it));
+                }
+                it => match it.as_member_expression() {
+                    Some(it) => it.object(),
+                    None => return true,
+                },
+            }
+            .get_inner_expression();
+        }
     }
 
     fn doubt(&mut self, it: &Expression<'_>) {
@@ -1263,6 +1432,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                 id if is_timer || self.is_guessed(init) => {
                     for id in id.get_binding_identifiers() {
                         self.doubted.extend(id.symbol_id.get());
+                        self.guessed.extend(id.symbol_id.get());
                     }
                 }
                 _ => {}
@@ -1278,6 +1448,7 @@ impl<'a> Visit<'a> for Finder<'_> {
             for declarator in &left.declarations {
                 for id in declarator.id.get_binding_identifiers() {
                     self.doubted.extend(id.symbol_id.get());
+                    self.guessed.extend(id.symbol_id.get());
                 }
             }
         }
@@ -1290,6 +1461,7 @@ impl<'a> Visit<'a> for Finder<'_> {
         {
             if self.is_timer(&it.right) {
                 self.doubted.insert(symbol);
+                self.guessed.insert(symbol);
             }
             self.guess_variable(symbol, &it.right);
         }

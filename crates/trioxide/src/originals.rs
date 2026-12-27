@@ -18,8 +18,11 @@ use trioxide_types::{ClassId, OracleInput, SourceText, Type, TypeOracle, Written
 use crate::{
     calculated_names::Target,
     declared_names::{
-        Classes, classes_with_private_names, trusted_holders, trusted_names, trusted_targets,
+        At, Classes, classes_with_private_names, trusted_holders, trusted_names, trusted_targets,
+        trusted_values,
     },
+    declared_properties::Doubts,
+    declared_values::Value,
 };
 
 /// TypeScript's errors that say that a value isn't of the type that something is declared to have,
@@ -47,6 +50,8 @@ struct Original {
     classes: FxHashMap<u32, Span>,
     /// The assignments to properties whose names are calculated, by where they start.
     targets: FxHashMap<u32, Vec<Target>>,
+    /// The values whose types can be trusted, by where they start.
+    values: FxHashMap<u32, Vec<Value>>,
 }
 
 /// Where the names in a module that a bundler made come from.
@@ -57,6 +62,8 @@ struct Bundle {
     classes: Vec<(usize, Span, String)>,
     /// The same for what is assigned properties whose names are calculated.
     targets: FxHashMap<u32, (usize, Vec<Target>)>,
+    /// The same for values.
+    values: FxHashMap<u32, (usize, Vec<Value>)>,
 }
 
 impl Originals {
@@ -107,6 +114,7 @@ impl Originals {
             bundle.names.retain(|_, (file, _)| !is_wrong[*file]);
             bundle.holders.retain(|_, (file, _)| !is_wrong[*file]);
             bundle.targets.retain(|_, (file, _)| !is_wrong[*file]);
+            bundle.values.retain(|_, (file, _)| !is_wrong[*file]);
         }
         // Two bundles can both have a copy of a class.
         let mut names: FxHashMap<ClassId, Vec<String>> = FxHashMap::default();
@@ -162,6 +170,20 @@ impl Originals {
         self.oracle.written_at(id(*file), original.span)
     }
 
+    /// The type that the original declares for a value in a bundled module.
+    pub fn value_type(&mut self, module: ModuleId, value: &Value, doubts: &Doubts) -> Option<Type> {
+        let (file, originals) = self.bundles.get(&module)?.values.get(&value.span.start)?;
+        let original = originals.iter().find(|it| it.path == value.path)?;
+        let ty = self.oracle.type_at(id(*file), original.span)?;
+        let oracle = &mut self.oracle;
+        let mut type_at = |at| match at {
+            At::Name(span) => oracle.symbol_type_at(id(*file), span),
+            At::Value(span) => oracle.type_at(id(*file), span),
+        };
+        let can_trust = original.can_trust(doubts, &ty, &mut type_at);
+        can_trust.then_some(ty)
+    }
+
     /// Whether the module has original files.
     pub fn has(&self, module: ModuleId) -> bool {
         self.bundles.contains_key(&module)
@@ -209,6 +231,10 @@ impl Original {
         for target in trusted_targets(program) {
             targets.entry(target.span.start).or_default().push(target);
         }
+        let mut values: FxHashMap<u32, Vec<Value>> = FxHashMap::default();
+        for value in trusted_values(program) {
+            values.entry(value.span.start).or_default().push(value);
+        }
         let lines = Lines::of(&source);
         Some(Self {
             path,
@@ -218,6 +244,7 @@ impl Original {
             holders,
             classes,
             targets,
+            values,
         })
     }
 }
@@ -252,6 +279,7 @@ impl Bundle {
         let mut holders = FxHashMap::default();
         let mut classes = Vec::new();
         let mut targets = FxHashMap::default();
+        let mut values = FxHashMap::default();
         for token in map.get_tokens() {
             let Some((from, index, to)) = (|| {
                 let index = (*known.get(token.get_source_id()? as usize)?)?;
@@ -279,6 +307,9 @@ impl Bundle {
                 id.is_some_and(|id| map.get_name(id) == Some(name))
                     || is_renamed(name, &module.source[from as usize..])
             };
+            if let Some(found) = file.values.get(&to) {
+                values.insert(from, (index, found.clone()));
+            }
             if let Some(&original) = file.names.get(&to).filter(|it| is_same(it)) {
                 names.insert(from, (index, original));
             }
@@ -300,6 +331,7 @@ impl Bundle {
             holders,
             classes,
             targets,
+            values,
         })
     }
 }

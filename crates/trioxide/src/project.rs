@@ -643,6 +643,7 @@ impl Project {
                             id,
                             source,
                             source_type,
+                            &self.analysis.facts,
                         )?,
                     };
                     Some((it.path.clone(), source))
@@ -667,6 +668,7 @@ impl Project {
                         it.id,
                         &it.source,
                         it.source_type,
+                        &self.analysis.facts,
                     )?;
                     Some((it.path.clone(), source))
                 })

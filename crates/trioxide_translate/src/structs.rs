@@ -1198,7 +1198,8 @@ pub struct ModuleContext<'c, 'a> {
     pub private_id: Box<dyn Fn(NodeId) -> Option<usize> + 'c>,
     /// The first of these numbers in the module.
     pub first_private: usize,
-    /// What an expression always evaluates to, if that is known.
+    /// What an expression always evaluates to, if that is known, and whether it can be `undefined`
+    /// instead.
     pub primitive: Box<FindPrimitive<'c, 'a>>,
     /// Whether a call is one of a function of `Math` with the elements of an array.
     pub is_math_spread: Box<dyn Fn(&CallExpression<'a>) -> bool + 'c>,
@@ -1326,7 +1327,7 @@ struct FieldSource<'a> {
 }
 
 /// Finds what an expression always evaluates to.
-type FindPrimitive<'c, 'a> = dyn Fn(&Expression<'a>) -> Option<Primitive> + 'c;
+type FindPrimitive<'c, 'a> = dyn Fn(&Expression<'a>) -> Option<(Primitive, bool)> + 'c;
 
 /// A literal: its module, and its node there.
 type LiteralPlace = (usize, NodeId);
@@ -6252,10 +6253,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 return ty;
             }
             match (self.here().primitive)(expression) {
-                Some(Primitive::Number) => Ty::NUMBER,
-                Some(Primitive::Boolean) => Ty::BOOLEAN,
-                Some(Primitive::String) if ty.is_text() => Ty::TEXT,
-                Some(Primitive::String) => Ty::STRING,
+                Some((declared, true)) => Ty::declared(declared),
+                Some((Primitive::Number, _)) => Ty::NUMBER,
+                Some((Primitive::Boolean, _)) => Ty::BOOLEAN,
+                Some((Primitive::String, _)) if ty.is_text() => Ty::TEXT,
+                Some((Primitive::String, _)) => Ty::STRING,
                 None => ty,
             }
         };
