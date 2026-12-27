@@ -22,7 +22,7 @@ use crate::{
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
     complete, declared_names, function_texts, generics, groups, helpers, islands, json_types,
-    mixins, omitted, one_or_many,
+    mixins, named_keys, omitted, one_or_many,
     originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
@@ -549,7 +549,8 @@ impl Project {
         project.replace_sources(copies);
         project.analyse();
         let has_types = project.describe_types();
-        if project.copy_helpers() || has_types {
+        let has_helpers = project.copy_helpers();
+        if project.name_keys() || has_helpers || has_types {
             project.analyse();
         }
         for round in 0..NATIVE_ROUNDS {
@@ -598,6 +599,11 @@ impl Project {
             self.graph.set_source(&path, Some(source));
         }
         has_any
+    }
+
+    /// Copies functions for the names of properties that they get. Returns whether there are any.
+    fn name_keys(&mut self) -> bool {
+        named_keys::split(&mut self.graph)
     }
 
     /// Copies small functions into the modules that call them. Returns whether there are any.

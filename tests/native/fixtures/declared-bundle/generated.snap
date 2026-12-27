@@ -63,7 +63,16 @@ pub fn format_direct(
         )?,
     );
 }
-pub fn guessed_direct(value: &js::Value) -> js::Completion<js::JsString> {
+pub fn guessed_direct(value: i64) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let text = value;
+    return Ok(
+        js::concat(
+            &[js::Part::number((text as f64)), js::Part::number(((text + text) as f64))],
+        )?,
+    );
+}
+pub fn n02_guessed_direct(value: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let text = value;
     return Ok(
@@ -110,35 +119,84 @@ pub fn repeat_direct(
     }
     return Ok(if loud.is_true() { text.to_upper_case() } else { text.clone() });
 }
-pub fn cast_direct(value: &js::Value) -> js::Completion<js::JsString> {
+pub fn cast_direct(value: js::Tag) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let count = value;
-    let inner = js::get_v_at(value, js::site!("size"))?;
+    let inner = js::get_v_at(
+        &js::Value::String(value.text(&crate::TAGS).known_string()),
+        js::site!("size"),
+    )?;
     return Ok(
         js::concat(
             &[
-                js::Part::text(&js::owned_to_string(js::add(count, count)?)?),
+                js::Part::text(&count.text(&crate::TAGS).known_string()),
+                js::Part::text(&count.text(&crate::TAGS).known_string()),
                 js::Part::ascii(" "),
                 js::Part::text(&js::owned_to_string(js::add(&inner, &inner)?)?),
             ],
         )?,
     );
 }
-pub fn named_direct(key: &js::OptionalString) -> js::Completion<js::OptionalString> {
+pub fn n02_cast_direct(
+    value: &js::Instance<crate::input::Object_2>,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let count = value;
+    let inner = value.size;
+    return Ok(
+        js::concat(
+            &[
+                js::Part::text(
+                    &js::owned_to_string(
+                        js::add(
+                            &*js::passing(js::handed(count)),
+                            &*js::passing(js::handed(count)),
+                        )?,
+                    )?,
+                ),
+                js::Part::ascii(" "),
+                js::Part::text(&inner.text(&crate::TAGS).known_string()),
+                js::Part::text(&inner.text(&crate::TAGS).known_string()),
+            ],
+        )?,
+    );
+}
+fn named_direct(key: &js::OptionalString) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::OptionalString::declared(js::get_element(NAMES.lasting(), &*key.lent())?)?,
     );
 }
-pub fn search_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+pub fn named_key_0_a_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(js::get_v_at(NAMES.lasting(), js::site!("a"))?)?,
+    );
+}
+pub fn named_key_0_b_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(js::get_v_at(NAMES.lasting(), js::site!("b"))?)?,
+    );
+}
+pub fn named_key_0_c_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(js::get_v_at(NAMES.lasting(), js::site!("c"))?)?,
+    );
+}
+pub fn named_key_0_d_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(js::get_v_at(NAMES.lasting(), js::site!("d"))?)?,
+    );
+}
+pub fn search_key_0_a_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::OptionalString::declared(
             if ({
-                let left = js::get_element(
-                    NAMES.lasting(),
-                    &key.text(&crate::TAGS).known_string(),
-                )?;
+                let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
                 if left.is_nullish() { js::Value::Null } else { left }
             })
                 .is_null()
@@ -146,10 +204,27 @@ pub fn search_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
                 js::string!("nobody")
             } else {
                 {
-                    let left = js::get_element(
-                        NAMES.lasting(),
-                        &key.text(&crate::TAGS).known_string(),
-                    )?;
+                    let left = js::get_v_at(NAMES.lasting(), js::site!("a"))?;
+                    if left.is_nullish() { js::Value::Null } else { left }
+                }
+            },
+        )?,
+    );
+}
+pub fn search_key_0_e_direct(key: js::Tag) -> js::Completion<js::OptionalString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::OptionalString::declared(
+            if ({
+                let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
+                if left.is_nullish() { js::Value::Null } else { left }
+            })
+                .is_null()
+            {
+                js::string!("nobody")
+            } else {
+                {
+                    let left = js::get_v_at(NAMES.lasting(), js::site!("e"))?;
                     if left.is_nullish() { js::Value::Null } else { left }
                 }
             },
@@ -160,27 +235,82 @@ pub fn source_direct() -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     return Ok(js::concat(&[js::Part::text(&js::to_string(NAMED.lasting())?)])?);
 }
-pub fn plus_direct(default0: &js::Value, default1: &js::Value) -> js::Completion {
+pub fn plus_direct(default0: &js::Value, default1: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let left = js::to_number(
+        &if default0.is_undefined() { js::Value::number(1.0) } else { default0.clone() },
+    )?;
+    let right = js::to_number(
+        &if default1.is_undefined() { js::Value::number(left) } else { default1.clone() },
+    )?;
+    let mut sum = 0.0;
+    sum = left + right;
+    return Ok(sum + sum);
+}
+pub fn n02_plus_direct(default0: i64, default1: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let left = default0;
+    let right = js::to_number(
+        &if default1.is_undefined() {
+            js::Value::number((left as f64))
+        } else {
+            default1.clone()
+        },
+    )?;
+    let mut sum = 0.0;
+    sum = (left as f64) + right;
+    return Ok(sum + sum);
+}
+pub fn n03_plus_direct(default0: js::Tag, default1: js::Tag) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let left = js::Value::String(default0.text(&crate::TAGS).known_string());
+    let right = js::Value::String(default1.text(&crate::TAGS).known_string());
+    let mut sum = js::Value::number(0.0);
+    sum = js::add(&left, &right)?;
+    return Ok(js::add(&sum, &sum)?);
+}
+pub fn n04_plus_direct(default0: i64, default1: js::Tag) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let left = default0;
+    let right = js::Value::String(default1.text(&crate::TAGS).known_string());
+    let mut sum = js::Value::number(0.0);
+    sum = js::add((left as f64), &right)?;
+    return Ok(js::add(&sum, &sum)?);
+}
+pub fn n05_plus_direct(default0: &js::Value, default1: bool) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let left = if default0.is_undefined() {
         js::Value::number(1.0)
     } else {
         default0.clone()
     };
-    let right = if default1.is_undefined() { left.clone() } else { default1.clone() };
+    let right = js::Value::boolean(default1);
     let mut sum = js::Value::number(0.0);
     sum = js::add(&left, &right)?;
     return Ok(js::add(&sum, &sum)?);
 }
 pub fn welcome_direct(
-    user: &js::Instance<crate::input::Object_2>,
+    user: &js::Instance<crate::input::Object_3>,
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::concat(
             &[
-                js::Part::text(&self::greet_direct((&user.name))?),
-                js::Part::text(&self::greet_direct((&user.name))?),
+                js::Part::text(&self::greet_direct(user.name)?),
+                js::Part::text(&self::greet_direct(user.name)?),
+            ],
+        )?,
+    );
+}
+pub fn n02_welcome_direct(
+    user: &js::Instance<crate::input::Object_4>,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::concat(
+            &[
+                js::Part::text(&self::n02_greet_direct((&user.name))?),
+                js::Part::text(&self::n02_greet_direct((&user.name))?),
             ],
         )?,
     );
@@ -192,7 +322,18 @@ fn join_1_direct(
     let _depth = js::Depth::enter()?;
     Ok(js::concat(&[js::Part::text(left), js::Part::ascii(" "), js::Part::text(right)])?)
 }
-fn greet_direct(name: &js::Value) -> js::Completion<js::JsString> {
+fn greet_direct(name: js::Tag) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    Ok(
+        js::concat(
+            &[
+                js::Part::ascii("hello "),
+                js::Part::text(&name.text(&crate::TAGS).known_string()),
+            ],
+        )?,
+    )
+}
+fn n02_greet_direct(name: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     Ok(js::concat(&[js::Part::ascii("hello "), js::Part::text(&js::to_text(name)?)])?)
 }

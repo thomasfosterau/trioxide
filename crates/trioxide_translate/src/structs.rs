@@ -41,6 +41,7 @@ mod kept;
 mod named_writes;
 mod narrowing;
 mod opened;
+mod units;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -95,6 +96,7 @@ use self::{
     errors::can_give_error,
     families::{Target, super_call},
     narrowing::Allowed,
+    units::{Extent, Units},
 };
 pub use self::{kept::is_plain, named_writes::NamedWrites};
 use crate::{
@@ -2904,6 +2906,8 @@ struct Walker<'w, 'c, 'a> {
     /// The types of member expressions and calls, which chains of them ask for again and again,
     /// as long as what they depend on doesn't change.
     known: RefCell<FxHashMap<(usize, NodeId), Ty>>,
+    units: RefCell<Units>,
+    extent: Extent,
     /// The kinds of the literals that are evaluated, in order.
     evaluated: Vec<usize>,
     /// In what order the literals of each kind give their objects properties.
@@ -3014,6 +3018,8 @@ struct Walker<'w, 'c, 'a> {
     /// What stands for the calls of `toJSON` for instances of these families.
     json_calls: FxHashMap<usize, NodeId>,
     has_changed: bool,
+    /// Whether the type of a slot did.
+    has_widened: bool,
     /// Whether the types are final, and what uses them is checked.
     is_checking: bool,
     /// The candidate whose method or initialiser this is in.
@@ -3131,6 +3137,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             uses_this: RefCell::new(literals.uses_this.clone()),
             has_merged: Cell::new(false),
             known: RefCell::default(),
+            units: RefCell::default(),
+            extent: Extent::All,
             evaluated: Vec::new(),
             orders: Vec::new(),
             texts: RefCell::default(),
@@ -3186,6 +3194,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             writes_json: false,
             json_calls: FxHashMap::default(),
             has_changed: false,
+            has_widened: false,
             is_checking: false,
             this: None,
             receiver: None,
@@ -3241,12 +3250,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn solve(&mut self) {
         loop {
-            self.has_changed = false;
+            (self.has_changed, self.has_widened) = (false, false);
             self.pass();
             self.join_names();
             if self.has_merged.take() {
                 self.merge_slots();
-            } else if !self.has_changed && !self.fill_empty() && !self.settle_claims() {
+                self.extent = Extent::Stale;
+            } else if self.has_changed || self.has_widened {
+                self.extent = Extent::Stale;
+            } else if self.extent == Extent::Stale {
+                self.extent = Extent::All;
+            } else if self.fill_empty() {
+                self.extent = Extent::Stale;
+            } else if !self.settle_claims() {
                 break;
             }
         }
@@ -4099,10 +4115,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         }
-        if !self.has_changed && self.fills_functions {
+        if !self.has_changed && !self.has_widened && self.fills_functions {
             self.fill_functions();
         }
-        self.has_changed
+        self.has_changed || self.has_widened
     }
 
     /// The number that stands for a class or kind of literal.
@@ -4222,14 +4238,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Has the slots use the numbers that stand for kinds, after some became the same.
     fn merge_slots(&mut self) {
-        for (slot, ty) in std::mem::take(&mut self.slots) {
-            let slot = match slot {
+        for (old, ty) in std::mem::take(&mut self.slots) {
+            let slot = match old {
                 Slot::Element(list) => Slot::Element(self.kind(list)),
                 Slot::Key(kind) => Slot::Key(self.kind(kind)),
                 Slot::Field(class, field) => Slot::Field(self.kind(class), field),
                 Slot::Lacks(kind, name) => Slot::Lacks(self.kind(kind), name),
                 slot => slot,
             };
+            // Most stay as they are, and what reads them doesn't have to be gone through again.
+            if slot == old && !self.slots.contains_key(&slot) && self.canonical(ty) == ty {
+                self.slots.insert(slot, ty);
+                continue;
+            }
+            self.units.get_mut().note_change(old);
             self.widen_lacking(slot, ty);
         }
     }
@@ -4237,7 +4259,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn pass(&mut self) {
         for &module in self.modules {
             self.module = module;
-            self.visit_program(self.here().program);
+            self.walk_program(self.here().program);
         }
         let mut index = 0;
         while let Some(&class) = self.used.get(index) {
@@ -4270,7 +4292,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut index = 0;
         while let Some(&(class, method)) = self.called.get(index) {
             index += 1;
-            self.run(class, method);
+            self.module = self.context.candidates[class].module;
+            self.walk_unit(method.node_id.get(), |walker| walker.run(class, method));
         }
         self.expose();
         self.walk_foreign();
@@ -5235,6 +5258,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The type of the values that go to a slot, before that converts them.
     fn unconverted(&self, slot: Slot) -> Ty {
+        if !self.is_checking {
+            self.units.borrow_mut().note_read(slot);
+        }
         self.canonical(self.slots.get(&slot).copied().unwrap_or_default())
     }
 
@@ -5395,8 +5421,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             joined = joined.join(Ty::OTHER);
         }
         if joined != current {
-            self.has_changed = true;
+            self.has_widened = true;
             self.slots.insert(slot, joined);
+            self.units.get_mut().note_change(slot);
             self.note_foreign(slot, joined);
             self.known.borrow_mut().clear();
         }

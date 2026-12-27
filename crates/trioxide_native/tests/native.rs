@@ -362,6 +362,30 @@ fn bundled_code() {
     }
 }
 
+/// Functions that get the name of a property read it like any other, which no output shows.
+#[test]
+fn names_of_properties() {
+    let dir = repo().join("tests/native/fixtures/structs-named-keys-typed");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    let (_, code) = text.split_once("fn main_direct").unwrap();
+    assert!(code.contains(".city"), "{code}");
+    assert!(!code.contains("js::get_element("), "{code}");
+}
+
+/// Helpers without types have a copy for each type they are used with, which no output shows.
+#[test]
+fn copies_of_untyped_functions() {
+    let dir = repo().join("tests/native/fixtures/structs-untyped-copies");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    let copies = |name: &str| {
+        let lines = text.lines().filter(|it| it.contains("fn "));
+        lines.filter(|it| it.contains(name)).count()
+    };
+    for name in ["lasts_direct(", "chunk_direct(", "twice_direct("] {
+        assert!(copies(name) > 1, "one {name} in {text}");
+    }
+}
+
 /// Classes that extend `Map` and `Set` are structs, and those that extend `Array` leave others alone,
 /// which no output shows.
 #[test]
