@@ -58,7 +58,7 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn walk_program(&mut self, program: &Program<'a>) {
         for statement in &program.body {
             self.walk_unit(statement.node_id(), |walker| {
-                walker.visit_statement(statement)
+                walker.visit_statement(statement);
             });
         }
     }
