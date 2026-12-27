@@ -55,7 +55,6 @@ use crate::{
     integers::{Range, Source},
     intrinsics::Changes,
     module::{Graph, Links, Module},
-    named_callbacks,
     names::Names,
     slices, stack,
     statics::is_member,
@@ -2165,8 +2164,8 @@ impl<'a> Collector<'_, 'a> {
             return;
         };
         let most = method.callback().map_or(0, |(count, _)| count);
-        let is_relay = named_callbacks::relayed(function, most).is_some();
-        if params.items.len() > most + usize::from(is_relay) {
+        // The last can be the array.
+        if params.items.len() > most + usize::from(!method.is_sort()) {
             return;
         }
         let Some((frame, direct)) = self.describe(id, params, body) else {
@@ -4306,6 +4305,9 @@ impl Analysis {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
+                            AstKind::ForOfStatement(of) if self.numbered_loop(of).is_some() => {
+                                Type::Number
+                            }
                             AstKind::ForOfStatement(of) => match self.type_of_items(&of.right) {
                                 Some(ty) => ty,
                                 None if self.iterates_text(scoping, of) => Type::String,
@@ -4317,6 +4319,15 @@ impl Analysis {
                             _ => Type::Any,
                         },
                         Assigned::Entry(node, is_key) => match nodes.kind(*node) {
+                            AstKind::ForOfStatement(of)
+                                if let Some((_, element, ..)) = self.numbered_loop(of) =>
+                            {
+                                if *is_key {
+                                    Type::Number
+                                } else {
+                                    element.plain()
+                                }
+                            }
                             AstKind::ForOfStatement(of)
                                 if let Some((_, _, Items::Entries)) = self.iterated(&of.right) =>
                             {
@@ -4472,15 +4483,16 @@ impl Analysis {
             (ListMethod::ForEach, 1) if let Some(key) = self.key_of_callback(nodes, function) => {
                 key
             }
-            (ListMethod::Reduce, 0) => function.returns,
+            (method, 0) if method.is_reduction() => function.returns,
+            (method, _) if method.callback().is_some_and(|(most, _)| index == most) => self
+                .list_of_callback(nodes, function)
+                .map_or(Type::Any, Type::Instance),
             // They go through holes too.
-            (ListMethod::Find | ListMethod::FindIndex, 0)
-                if element.or_undefined() != Type::Any =>
-            {
+            (method, 0) if method.visits_holes() && element.or_undefined() != Type::Any => {
                 element.or_undefined()
             }
-
-            (ListMethod::Reduce | ListMethod::Sort, 1) | (_, 0) => element,
+            (method, 1) if method.is_reduction() || method.is_sort() => element,
+            (_, 0) => element,
             _ => Type::Number,
         }
     }
@@ -4516,7 +4528,7 @@ impl Analysis {
     /// The type of what the first call of a closure for `reduce` is given as the last result.
     fn type_of_first(&self, scoping: &Scoping, nodes: &AstNodes<'_>, function: &Direct) -> Type {
         match self.callback(nodes, function) {
-            Some((ListMethod::Reduce, element, initial)) => {
+            Some((method, element, initial)) if method.is_reduction() => {
                 initial.map_or(element, |it| self.type_of(scoping, it))
             }
             _ => Type::Unknown,
@@ -4787,11 +4799,13 @@ impl Analysis {
                     ListMethod::Push
                     | ListMethod::Unshift
                     | ListMethod::IndexOf
-                    | ListMethod::FindIndex => Type::Number,
+                    | ListMethod::LastIndexOf
+                    | ListMethod::FindIndex
+                    | ListMethod::FindLastIndex => Type::Number,
                     ListMethod::Includes | ListMethod::Some | ListMethod::Every => Type::Boolean,
                     ListMethod::Join => Type::String,
-                    ListMethod::ForEach | ListMethod::Map => Type::Any,
-                    ListMethod::Reduce => Callback::of(it)
+                    ListMethod::ForEach | ListMethod::Map | ListMethod::FlatMap => Type::Any,
+                    ListMethod::Reduce | ListMethod::ReduceRight => Callback::of(it)
                         .and_then(|it| self.direct.get(&it.function.node_id()))
                         .map_or(Type::Any, |function| function.returns),
                     // Instances and lists have a type of their own.
@@ -5119,6 +5133,17 @@ impl Analysis {
         Some((ty, object, Items::named(name, form(ty))?))
     }
 
+    /// The list that a loop goes through with `list.entries()` or `list.keys()`, the type of its
+    /// elements, and what the loop gives its variables.
+    pub fn numbered_loop<'e, 'a>(
+        &self,
+        it: &'e ForOfStatement<'a>,
+    ) -> Option<(InstanceType, Type, &'e Expression<'a>, LoopVariables)> {
+        let (object, variables) = structs::numbered_loop(it)?;
+        let (list, element) = self.list(object)?;
+        Some((list, element, object, variables))
+    }
+
     /// Whether a loop goes through the characters of a String, each for a variable of its own.
     pub fn iterates_text(&self, scoping: &Scoping, it: &ForOfStatement<'_>) -> bool {
         let ForStatementLeft::VariableDeclaration(left) = &it.left else {
@@ -5242,6 +5267,11 @@ impl Analysis {
         let (Some(taken), Some(init)) = (taken, &it.init) else {
             return Type::Any;
         };
+        if taken.rest.is_some() {
+            return self
+                .list(init)
+                .map_or(Type::Any, |(list, _)| Type::Instance(list));
+        }
         let ty = match (self.struct_field(init, taken.name), self.list(init)) {
             (Some((_, field)), _) => field.ty,
             (_, Some((_, element))) if matches!(it.id, BindingPattern::ArrayPattern(_)) => {

@@ -32,20 +32,22 @@ impl<'a> Lowerer<'_, 'a> {
         let direct = self.module.analysis.direct.get(&function.node_id())?;
         let stored = stored_element(element);
         let mapped = self.module.analysis.structs.types.get(&it.node_id.get());
-        let mapped = mapped.copied().filter(|_| method == ListMethod::Map);
+        let maps = matches!(method, ListMethod::Map | ListMethod::FlatMap);
+        let mapped = mapped.copied().filter(|_| maps);
         let returns = match method {
             ListMethod::Map => match mapped {
                 Some(list) => stored_element(self.element_type(list)?),
                 None => Type::Any,
             },
-            ListMethod::Reduce => direct.returns,
-            ListMethod::Sort => Type::Number,
+            ListMethod::FlatMap => mapped.map_or(Type::Any, Type::Instance),
+            method if method.is_reduction() => direct.returns,
+            method if method.is_sort() => Type::Number,
             ListMethod::ForEach => Type::Any,
             _ => Type::Boolean,
         };
         let given = match method {
-            ListMethod::Sort => vec![stored, stored],
-            ListMethod::Reduce => vec![returns, stored, Type::Number],
+            method if method.is_sort() => vec![stored, stored],
+            method if method.is_reduction() => vec![returns, stored, Type::Number],
             _ => vec![stored, Type::Number],
         };
 
@@ -53,8 +55,8 @@ impl<'a> Lowerer<'_, 'a> {
         let is_lent =
             !stored.is_copied() && self.module.analysis.unchanged.contains(&it.node_id.get());
         let is_lent_at = |index: usize| match method {
-            ListMethod::Sort => true,
-            ListMethod::Reduce => is_lent && index == 1,
+            method if method.is_sort() => true,
+            method if method.is_reduction() => is_lent && index == 1,
             _ => is_lent && index == 0,
         };
 
@@ -75,8 +77,16 @@ impl<'a> Lowerer<'_, 'a> {
         let Expression::StaticMemberExpression(member) = &it.callee else {
             return None;
         };
-        let mut list = method_receiver(&list, &member.property.name);
-        if is_lent && method != ListMethod::Sort {
+        let receiver = method_receiver(&list, &member.property.name);
+        let whole = InstanceType {
+            is_nullable: false,
+            ..ty
+        };
+        let whole = Ex::instance(format!("{receiver}.clone()"), whole);
+        let mut list = receiver;
+        if method == ListMethod::ToSorted {
+            list.push_str(".without_holes()");
+        } else if is_lent && !method.is_sort() {
             list.push_str(".lent()");
         }
         let initial = initial.map(|initial| {
@@ -85,7 +95,7 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(code, "let {name} = {value};");
             name
         });
-        let closure = self.closure(function, &given, &is_lent_at, returns);
+        let closure = self.closure(function, &given, &is_lent_at, Some(&whole), returns);
         let list_type = InstanceType {
             is_nullable: false,
             ..ty
@@ -99,16 +109,28 @@ impl<'a> Lowerer<'_, 'a> {
             ListMethod::Every => format!("every({closure})"),
             ListMethod::Find => format!("find({closure})"),
             ListMethod::FindIndex => format!("find_index({closure})"),
+            ListMethod::FindLast => format!("find_last({closure})"),
+            ListMethod::FindLastIndex => format!("find_last_index({closure})"),
+            ListMethod::FlatMap if let Some(mapped) = mapped => {
+                let name = self.type_name(mapped.of);
+                format!("flat_map::<{name}>({closure})")
+            }
+            ListMethod::FlatMap => format!("flat_map_to_values({closure})"),
             ListMethod::Map if let Some(mapped) = mapped => {
                 let name = self.type_name(mapped.of);
                 format!("map::<{name}>({closure})")
             }
             ListMethod::Map => format!("map_to_values({closure})"),
             ListMethod::Filter => format!("filter({closure})"),
-            ListMethod::Sort => format!("sort({closure})"),
+            method if method.is_sort() => format!("sort({closure})"),
             _ => {
+                let name = if method == ListMethod::Reduce {
+                    "reduce"
+                } else {
+                    "reduce_right"
+                };
                 if let Some(initial) = initial {
-                    format!("reduce({initial}, {closure})")
+                    format!("{name}({initial}, {closure})")
                 } else {
                     let first = if is_lent {
                         lent(stored, "first".to_owned())
@@ -116,16 +138,16 @@ impl<'a> Lowerer<'_, 'a> {
                         returned(stored, "first".to_owned())
                     };
                     let first = first.represented_as(returns);
-                    format!("reduce_all(|first| {first}, {closure})")
+                    format!("{name}_all(|first| {first}, {closure})")
                 }
             }
         };
         let ty = match method {
             ListMethod::Some | ListMethod::Every => Type::Boolean,
-            ListMethod::Find => stored,
-            ListMethod::FindIndex => Type::Number,
-            ListMethod::Map => mapped.map_or(Type::Any, Type::Instance),
-            ListMethod::Reduce => returns,
+            ListMethod::Find | ListMethod::FindLast => stored,
+            ListMethod::FindIndex | ListMethod::FindLastIndex => Type::Number,
+            ListMethod::Map | ListMethod::FlatMap => mapped.map_or(Type::Any, Type::Instance),
+            method if method.is_reduction() => returns,
             _ => Type::Instance(list_type),
         };
         let _ = write!(code, "{list}.{call}? }}");
@@ -133,12 +155,13 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// A Rust closure that takes parameters of the types `given`, of which some are references to
-    /// where the values are stored.
+    /// where the values are stored. A parameter after those gets `whole`.
     pub(super) fn closure(
         &mut self,
         function: &Expression<'a>,
         given: &[Type],
         is_lent: &dyn Fn(usize) -> bool,
+        whole: Option<&Ex>,
         returns: Type,
     ) -> String {
         let direct = &self.module.analysis.direct[&function.node_id()];
@@ -179,6 +202,12 @@ impl<'a> Lowerer<'_, 'a> {
             };
             self.declare_early(symbol, &mut out);
             self.declare(symbol, &value.simple(), &mut out);
+        }
+        let last = direct.parameters().get(given.len()).copied();
+        let last = last.filter(|it| !self.module.scoping.symbol_is_unused(*it));
+        if let (Some(symbol), Some(whole)) = (last, whole) {
+            self.declare_early(symbol, &mut out);
+            self.declare(symbol, whole, &mut out);
         }
         match function {
             Expression::ArrowFunctionExpression(it) => match &it.body {

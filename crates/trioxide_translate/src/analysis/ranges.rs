@@ -23,7 +23,7 @@ use super::{Analysis, Assigned, Parts, Storage, Type, update_results};
 use crate::{
     bigints::Width,
     integers::{EXACT, LARGEST, Range, Source, bitwise, is_literal},
-    structs::{self, Form, ListMethod, StructId},
+    structs::{self, Form, StructId},
 };
 
 /// How often a range can grow before it grows to the next of these at once.
@@ -416,10 +416,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                 let Expression::StaticMemberExpression(member) = &it.callee else {
                     return None;
                 };
-                let is_element = matches!(
-                    method,
-                    ListMethod::At | ListMethod::Pop | ListMethod::Shift | ListMethod::Find
-                );
+                let is_element = method.gives_element();
                 is_element.then(|| element(&member.object)).flatten()
             }
             _ if analysis.type_of(scoping, expression) == Type::Undefined => Some(Range::EMPTY),
@@ -850,7 +847,9 @@ impl Analysis {
                 AstKind::VariableDeclarator(it) => {
                     let taken = structs::taken_apart(&it.id).unwrap_or_default();
                     let mut taken = taken.iter();
-                    let taken = taken.find(|it| it.symbol == symbol && it.default.is_none());
+                    let taken = taken.find(|it| {
+                        it.symbol == symbol && it.default.is_none() && it.rest.is_none()
+                    });
                     let field = taken.zip(it.init.as_ref());
                     let field = field.and_then(|(it, init)| self.field_place(init, it.name));
                     field.map_or(How::Unknown, |(of, index)| {
@@ -865,6 +864,12 @@ impl Analysis {
                 return;
             }
             Assigned::Callback(index, function) => self.given_by_list(nodes, *function, *index),
+            Assigned::Element(node) | Assigned::Entry(node, true) => match nodes.kind(*node) {
+                AstKind::ForOfStatement(it) if self.numbered_loop(it).is_some() => {
+                    How::Within(Range::U32)
+                }
+                _ => How::Unknown,
+            },
             Assigned::Undefined => How::Undefined,
             _ => How::Unknown,
         });
@@ -879,10 +884,14 @@ impl Analysis {
     ) -> How<'r, 'a> {
         let direct = &self.direct[&function];
         match self.callback(nodes, direct) {
-            Some((ListMethod::Reduce, ..)) if index == 0 => How::Unknown,
             Some((method, ..))
-                if index == 0
-                    || index == 1 && matches!(method, ListMethod::Reduce | ListMethod::Sort) =>
+                if method.is_reduction() && index == 0
+                    || method.callback().is_some_and(|(most, _)| index >= most) =>
+            {
+                How::Unknown
+            }
+            Some((method, ..))
+                if index == 0 || index == 1 && (method.is_reduction() || method.is_sort()) =>
             {
                 self.list_of_callback(nodes, direct)
                     .map_or(How::Unknown, |list| How::Copy(Place::Field(list.of.0, 0)))

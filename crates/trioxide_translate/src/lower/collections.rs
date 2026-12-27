@@ -16,8 +16,8 @@ use super::{
 use crate::{
     analysis::Type,
     structs::{
-        self, Callback, Form, InstanceType, Items, MapMethod, Struct, StructId, array_from,
-        first_call, iterator_call, map_entries,
+        self, Callback, Form, InstanceType, Items, LoopVariables, MapMethod, Struct, StructId,
+        array_from, first_call, iterator_call, map_entries,
     },
 };
 
@@ -143,16 +143,44 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
+    /// An iterator over the indexes of a list, with its elements unless the loop has no variables
+    /// for those.
+    pub(super) fn numbered_iteration(
+        &mut self,
+        object: &Expression<'a>,
+        variables: LoopVariables,
+    ) -> Option<Iteration> {
+        let (_, element) = self.module.analysis.list(object)?;
+        let list = self.object_of(object, false);
+        let (name, pair) = match variables {
+            LoopVariables::Item(_) => ("keys", "|(_, index)| f64::from(index)"),
+            LoopVariables::Entry(_) => ("entries", "|(it, index)| (f64::from(index), it)"),
+        };
+        let list = method_receiver(&list, name);
+        Some(Iteration {
+            code: format!("{list}.clone().iterate().zip(0_u32..).map({pair})"),
+            items: match variables {
+                LoopVariables::Item(_) => vec![Type::Number],
+                LoopVariables::Entry(_) => vec![Type::Number, stored_element(element)],
+            },
+        })
+    }
+
     /// The list that a loop goes through, if it can use the elements where they are, and how to
     /// check that there is one.
     pub(super) fn lent_list(&mut self, it: &ForOfStatement<'a>) -> Option<(Iteration, String)> {
         let analysis = &self.module.analysis;
-        let (_, element) = analysis.list(&it.right)?;
+        let numbered = analysis.numbered_loop(it);
+        if matches!(numbered, Some((.., LoopVariables::Item(_)))) {
+            return None;
+        }
+        let of = numbered.map_or(&it.right, |(_, _, object, _)| object);
+        let (_, element) = analysis.list(of)?;
         let element = stored_element(element);
         if element.is_copied() || !analysis.unchanged.contains(&it.node_id.get()) {
             return None;
         }
-        let list = self.expression(&it.right);
+        let list = self.expression(of);
         let code = match list.kind {
             Kind::Variable(Some(symbol)) if !self.module.scoping.symbol_is_mutated(symbol) => {
                 list.by_ref()
@@ -161,6 +189,9 @@ impl<'a> Lowerer<'_, 'a> {
             _ => list.owned(),
         };
         let check = match list.ty {
+            Type::Instance(ty) if ty.is_nullable && numbered.is_some() => {
+                format!(".reading({})?", quote("entries"))
+            }
             Type::Instance(ty) if ty.is_nullable => {
                 format!(".iterated_list({})?", quote(&self.describe(&it.right)))
             }
@@ -462,7 +493,7 @@ impl<'a> Lowerer<'_, 'a> {
                 .analysis
                 .collection(&member.object)
                 .is_some_and(|(_, _, value)| value.is_none());
-            let closure = self.closure(function, &[value, key], &|_| false, Type::Any);
+            let closure = self.closure(function, &[value, key], &|_| false, None, Type::Any);
             let visit = if is_set {
                 "visit_elements"
             } else {
