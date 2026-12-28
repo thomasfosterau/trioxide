@@ -13,7 +13,8 @@
 //!   of the heap, which the heap's thread looks at when it needs memory.
 //! - When a thread ends, its heap waits for the next thread that starts.
 //!
-//! Pages are never returned to the system, only used again.
+//! Pages are used again, and what a program is done with goes back to the system: once all pages of
+//! a [`Region`] are empty and there are many more empty ones than the program is likely to need soon.
 //!
 //! On Linux, chunks and large blocks ask the system for [large pages](prefer_large_pages), as
 //! programs follow references all over their memory.
@@ -49,10 +50,43 @@ const CHUNK_ALIGN: usize = if cfg!(target_os = "linux") {
 const LARGEST_CHUNK: usize = 8 * CHUNK;
 /// The size of the system's large pages.
 const LARGE_PAGE: usize = 2 * 1024 * 1024;
+/// What memory goes back to the system in.
+const REGION: usize = if cfg!(target_os = "linux") {
+    LARGE_PAGE
+} else {
+    CHUNK
+};
+const REGION_PAGES: usize = REGION / PAGE;
+/// How many empty pages all threads keep at least, and which part of those in use. Getting memory
+/// from the system again takes a while, and many programs free much and soon need as much again.
+const LEAST_KEPT: usize = 8 * 1024 * 1024 / PAGE;
+const KEPT_PART: usize = 2;
 /// Blocks of this size have at least one large page in them.
 const LARGE_BLOCK: usize = 2 * LARGE_PAGE;
 /// How many empty pages a heap keeps for itself.
 const KEPT_PAGES: usize = 16;
+
+/// Gives a region back to the system, which has it filled with zeros when something next uses it.
+/// Returns whether that worked.
+fn release(start: *mut u8) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::{c_int, c_void};
+
+        unsafe extern "C" {
+            fn madvise(start: *mut c_void, size: usize, advice: c_int) -> c_int;
+        }
+        const MADV_DONTNEED: c_int = 4;
+
+        // SAFETY: the region is aligned to the system's pages, and nothing in it is in use.
+        unsafe { madvise(start.cast(), REGION, MADV_DONTNEED) == 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = start;
+        false
+    }
+}
 
 /// Asks Linux for large pages where whole ones fit in a block. The processor remembers the addresses
 /// of only so many pages, and looking up others takes about as long as reading memory does. If
@@ -130,6 +164,55 @@ struct Page {
     freed_elsewhere: AtomicPtr<Block>,
     /// Shared: the next of the heap's `pages_freed_elsewhere`.
     next_freed_elsewhere: Cell<*mut Page>,
+    /// Constant.
+    region: *mut Region,
+}
+
+/// A part of a chunk. It isn't in the memory that it is about, so that can go back to the system.
+struct Region {
+    start: *mut u8,
+    /// Its pages in the pool.
+    pages: *mut Page,
+    len: usize,
+    next: *mut Region,
+    previous: *mut Region,
+}
+
+/// Regions that have the same state.
+struct RegionList(*mut Region);
+
+impl RegionList {
+    /// # Safety
+    ///
+    /// The region is on no list, and no one else's.
+    unsafe fn push(&mut self, region: *mut Region) {
+        // SAFETY: the pool has all regions, and they are never freed.
+        unsafe {
+            (*region).previous = ptr::null_mut();
+            (*region).next = self.0;
+            if let Some(next) = self.0.as_mut() {
+                next.previous = region;
+            }
+        }
+        self.0 = region;
+    }
+
+    /// # Safety
+    ///
+    /// The region is on this list.
+    unsafe fn remove(&mut self, region: *mut Region) {
+        // SAFETY: as in `push`.
+        unsafe {
+            let (previous, next) = ((*region).previous, (*region).next);
+            match previous.as_mut() {
+                Some(previous) => previous.next = next,
+                None => self.0 = next,
+            }
+            if let Some(next) = next.as_mut() {
+                next.previous = previous;
+            }
+        }
+    }
 }
 
 /// Where a page's blocks start. That is where the processor's cache lines do too, so blocks of 64
@@ -168,7 +251,7 @@ struct NoPage(Page);
 // SAFETY: nothing writes to it, as nothing is allocated from it.
 unsafe impl Sync for NoPage {}
 
-static NO_PAGE: NoPage = NoPage(Page::new());
+static NO_PAGE: NoPage = NoPage(Page::new(ptr::null_mut()));
 
 const fn no_page() -> *mut Page {
     (&raw const NO_PAGE.0).cast_mut()
@@ -181,11 +264,18 @@ struct Shared {
 }
 
 struct Pool {
-    /// Empty pages.
-    pages: *mut Page,
-    /// The part of the last chunk that hasn't been made into pages.
-    chunk: *mut u8,
-    chunk_len: usize,
+    /// Regions with empty pages, but not only such.
+    partial: RegionList,
+    /// Regions of which all pages are empty.
+    empty: RegionList,
+    /// Regions that are as the system gives them, which take no memory.
+    untouched: RegionList,
+    /// The region that is being made into pages, and how many of them are left.
+    current: *mut Region,
+    current_len: usize,
+    /// How many pages there are, and how many of those the pool has.
+    pages: usize,
+    empty_pages: usize,
     first_chunk: *mut u8,
     /// The size of all chunks.
     taken: usize,
@@ -199,9 +289,13 @@ unsafe impl Sync for Shared {}
 static SHARED: Shared = Shared {
     is_locked: AtomicBool::new(false),
     pool: UnsafeCell::new(Pool {
-        pages: ptr::null_mut(),
-        chunk: ptr::null_mut(),
-        chunk_len: 0,
+        partial: RegionList(ptr::null_mut()),
+        empty: RegionList(ptr::null_mut()),
+        untouched: RegionList(ptr::null_mut()),
+        current: ptr::null_mut(),
+        current_len: 0,
+        pages: 0,
+        empty_pages: 0,
         first_chunk: ptr::null_mut(),
         taken: 0,
         heaps: ptr::null_mut(),
@@ -253,48 +347,140 @@ impl Shared {
 impl Pool {
     /// Memory for a page, or null if the system has none.
     fn take_page(&mut self) -> *mut Page {
-        if !self.pages.is_null() {
-            let page = self.pages;
-            // SAFETY: pages in the pool are no one else's.
-            self.pages = unsafe { (*page).next.get() };
-            return page;
-        }
-        if self.chunk_len == 0 {
-            // Always a power of two.
-            let size = self.taken.clamp(CHUNK, LARGEST_CHUNK);
-            let Ok(layout) = Layout::from_size_align(size, CHUNK_ALIGN) else {
-                return ptr::null_mut();
+        // SAFETY: regions are never freed, and only the pool uses them. Pages in the pool are no one
+        // else's.
+        unsafe {
+            // Those that are all empty come last, so that they stay that way.
+            let is_partial = !self.partial.0.is_null();
+            let region = if is_partial {
+                self.partial.0
+            } else {
+                self.empty.0
             };
-            // SAFETY: the size isn't zero.
-            self.chunk = unsafe { System.alloc(layout) };
-            if self.chunk.is_null() {
-                return ptr::null_mut();
+            if let Some(from) = region.as_mut() {
+                let page = from.pages;
+                from.pages = (*page).next.get();
+                from.len -= 1;
+                self.empty_pages -= 1;
+                if !is_partial {
+                    self.empty.remove(region);
+                    self.partial.push(region);
+                } else if from.len == 0 {
+                    self.partial.remove(region);
+                }
+                return page;
+            }
+            if self.current_len == 0 {
+                if self.untouched.0.is_null() && !self.add_chunk() {
+                    return ptr::null_mut();
+                }
+                self.current = self.untouched.0;
+                self.untouched.remove(self.current);
+                self.current_len = REGION_PAGES;
+            }
+            let start = (*self.current).start;
+            let page = start.add((REGION_PAGES - self.current_len) * PAGE).cast();
+            self.current_len -= 1;
+            self.pages += 1;
+            // The memory is no one else's, large enough, and aligned to `PAGE`.
+            ptr::write(page, Page::new(self.current));
+            page
+        }
+    }
+
+    /// Gets memory from the system, if it has any.
+    fn add_chunk(&mut self) -> bool {
+        // Always a power of two.
+        let size = self.taken.clamp(CHUNK, LARGEST_CHUNK);
+        let count = size / REGION;
+        let (Ok(layout), Ok(regions_layout)) = (
+            Layout::from_size_align(size, CHUNK_ALIGN),
+            Layout::array::<Region>(count),
+        ) else {
+            return false;
+        };
+        // SAFETY: the sizes aren't zero, and a chunk is a multiple of `REGION`.
+        unsafe {
+            let regions: *mut Region = System.alloc(regions_layout).cast();
+            if regions.is_null() {
+                return false;
+            }
+            let chunk = System.alloc(layout);
+            if chunk.is_null() {
+                System.dealloc(regions.cast(), regions_layout);
+                return false;
             }
             // Clearing large pages takes a while, so programs that need only one chunk get none.
             if self.taken == 0 {
-                self.first_chunk = self.chunk;
+                self.first_chunk = chunk;
             } else {
                 if self.taken == CHUNK {
                     prefer_large_pages(self.first_chunk, CHUNK, true);
                 }
-                prefer_large_pages(self.chunk, size, false);
+                prefer_large_pages(chunk, size, false);
             }
-            self.chunk_len = size;
             self.taken += size;
+            // The first is used first.
+            for index in (0..count).rev() {
+                let region = regions.add(index);
+                region.write(Region {
+                    start: chunk.add(index * REGION),
+                    pages: ptr::null_mut(),
+                    len: 0,
+                    next: ptr::null_mut(),
+                    previous: ptr::null_mut(),
+                });
+                self.untouched.push(region);
+            }
         }
-        let page = self.chunk;
-        // SAFETY: a chunk is a multiple of `PAGE`, and at least one is left.
-        self.chunk = unsafe { page.add(PAGE) };
-        self.chunk_len -= PAGE;
-        let page = page.cast();
-        // SAFETY: the memory is no one else's, large enough, and aligned to `PAGE`.
-        unsafe { ptr::write(page, Page::new()) };
-        page
+        true
+    }
+
+    /// Takes an empty page back.
+    ///
+    /// # Safety
+    ///
+    /// The caller has the page, which is on no list, and gives it up.
+    unsafe fn put_page(&mut self, page: *mut Page) {
+        // SAFETY: as in `take_page`.
+        unsafe {
+            let region = (*page).region;
+            let to = &mut *region;
+            (*page).next.set(to.pages);
+            to.pages = page;
+            to.len += 1;
+            self.empty_pages += 1;
+            if to.len == 1 {
+                self.partial.push(region);
+            }
+            if to.len < REGION_PAGES {
+                return;
+            }
+            self.partial.remove(region);
+            self.empty.push(region);
+            loop {
+                let used = self.pages - self.empty_pages;
+                let kept = (used / KEPT_PART).max(LEAST_KEPT);
+                let region = self.empty.0;
+                if region.is_null()
+                    || self.empty_pages < kept + REGION_PAGES
+                    || !release((*region).start)
+                {
+                    return;
+                }
+                self.empty.remove(region);
+                (*region).pages = ptr::null_mut();
+                (*region).len = 0;
+                self.pages -= REGION_PAGES;
+                self.empty_pages -= REGION_PAGES;
+                self.untouched.push(region);
+            }
+        }
     }
 }
 
 impl Page {
-    const fn new() -> Self {
+    const fn new(region: *mut Region) -> Self {
         Self {
             free: Cell::new(ptr::null_mut()),
             used: Cell::new(0),
@@ -306,6 +492,7 @@ impl Page {
             previous: Cell::new(ptr::null_mut()),
             freed_elsewhere: AtomicPtr::new(ptr::null_mut()),
             next_freed_elsewhere: Cell::new(ptr::null_mut()),
+            region,
         }
     }
 
@@ -561,20 +748,32 @@ impl Heap {
         }
     }
 
-    /// Keeps an empty page, or gives it to every thread.
+    /// Keeps an empty page. If there are enough, it gives all of them to every thread, as the ones it
+    /// kept first may be all that is left of their regions.
     fn keep(&self, page: &Page) {
         let pages = &self.pages[page.class.get()];
         pages.set(pages.get() - 1);
-        let this = ptr::from_ref(page).cast_mut();
-        if self.empty_len.get() < KEPT_PAGES {
-            page.next.set(self.empty.replace(this));
-            self.empty_len.set(self.empty_len.get() + 1);
-        } else {
-            SHARED.with(|pool| {
-                page.next.set(pool.pages);
-                pool.pages = this;
-            });
+        if self.empty_len.get() == KEPT_PAGES {
+            self.give_empty_pages();
         }
+        let this = ptr::from_ref(page).cast_mut();
+        page.next.set(self.empty.replace(this));
+        self.empty_len.set(self.empty_len.get() + 1);
+    }
+
+    fn give_empty_pages(&self) {
+        self.empty_len.set(0);
+        let mut page = self.empty.replace(ptr::null_mut());
+        SHARED.with(|pool| {
+            // SAFETY: the pages are this heap's, and on no list anymore.
+            unsafe {
+                while let Some(current) = page.as_ref() {
+                    let next = current.next.get();
+                    pool.put_page(page);
+                    page = next;
+                }
+            }
+        });
     }
 
     /// Adds an empty page to a list that has none, unless the system has no memory.
@@ -635,15 +834,8 @@ impl Heap {
                 self.keep(page);
             }
         }
-        self.empty_len.set(0);
-        let mut page = self.empty.replace(ptr::null_mut());
+        self.give_empty_pages();
         SHARED.with(|pool| {
-            // SAFETY: the pages are this heap's.
-            while let Some(current) = unsafe { page.as_ref() } {
-                let next = current.next.replace(pool.pages);
-                pool.pages = page;
-                page = next;
-            }
             self.next.set(pool.heaps);
             pool.heaps = ptr::from_ref(self).cast_mut();
         });
@@ -868,6 +1060,7 @@ mod tests {
 
     #[test]
     fn blocks_never_overlap() {
+        let _alone = PAGES.lock();
         for size in [1, 16, 17, 40, 500, LARGEST, LARGEST + 1, 100_000] {
             for align in [1, 8, 16, 64] {
                 let mut fill = 0_u8;
@@ -889,6 +1082,7 @@ mod tests {
 
     #[test]
     fn resized_blocks_keep_their_bytes() {
+        let _alone = PAGES.lock();
         let mut block = Filled::new(1, 1, 7);
         let large = [LARGE_BLOCK, 2 * LARGE_BLOCK, LARGE_PAGE];
         let small = [16, 17, 900, LARGEST, LARGEST + 1, 50_000, 60_000];
@@ -899,6 +1093,7 @@ mod tests {
 
     #[test]
     fn zeroed_blocks_are_zero() {
+        let _alone = PAGES.lock();
         drop(Filled::new(200, 8, 0xFF));
         let layout = Layout::from_size_align(200, 8).expect("a layout");
         // SAFETY: the block has 200 bytes, and is freed with its layout.
@@ -911,6 +1106,7 @@ mod tests {
 
     #[test]
     fn memory_in_use_is_counted() {
+        let _alone = PAGES.lock();
         // On a thread of its own, with a heap that no ended thread has left blocks in.
         let measure = || {
             HEAP.set(Box::leak(Box::new(Heap::new())));
@@ -938,8 +1134,34 @@ mod tests {
         drop(blocks);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn freed_memory_goes_back_to_the_system() {
+        const MEBIBYTE: usize = 1024 * 1024;
+        // How much memory of its own the process has, in small pages.
+        let resident = || {
+            let numbers = std::fs::read_to_string("/proc/self/statm").expect("Linux has it");
+            let mut numbers = numbers.split(' ').skip(1);
+            let mut next = || numbers.next()?.parse::<usize>().ok();
+            let (all, shared) = (next().expect("a number"), next().expect("a number"));
+            (all - shared) * 4096
+        };
+        let _alone = PAGES.lock();
+        // Twice, as what went back can be used again.
+        for _ in 0..2 {
+            let blocks: Vec<Filled> = (0..128 * MEBIBYTE / 1000)
+                .map(|_| Filled::new(1000, 8, 3))
+                .collect();
+            let before = resident();
+            drop(blocks);
+            let after = resident();
+            assert!(after + 64 * MEBIBYTE < before, "{after} of {before}");
+        }
+    }
+
     #[test]
     fn threads_free_each_others_blocks() {
+        let _alone = PAGES.lock();
         thread::scope(|scope| {
             for fill in 0..4 {
                 let (sender, receiver) = mpsc::channel();

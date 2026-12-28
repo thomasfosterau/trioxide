@@ -157,6 +157,8 @@ struct Parser<'t, U> {
 /// A code unit of JSON text.
 trait Unit: Copy + Into<u16> {
     fn text(units: &[Self]) -> JsString;
+    /// The same for a string that others in the text may repeat.
+    fn data(units: &[Self]) -> JsString;
     /// Whether these are the units of a text.
     fn are(units: &[Self], text: Units<'_>) -> bool;
     fn as_units(units: &[Self]) -> Units<'_>;
@@ -166,6 +168,11 @@ impl Unit for u8 {
     #[inline]
     fn text(units: &[Self]) -> JsString {
         JsString::from_latin1(&[units])
+    }
+
+    #[inline]
+    fn data(units: &[Self]) -> JsString {
+        JsString::of_data(units)
     }
 
     #[inline]
@@ -182,6 +189,11 @@ impl Unit for u8 {
 impl Unit for u16 {
     fn text(units: &[Self]) -> JsString {
         JsString::from_utf16(units)
+    }
+
+    #[inline]
+    fn data(units: &[Self]) -> JsString {
+        JsString::of_wide_data(units)
     }
 
     fn are(units: &[Self], text: Units<'_>) -> bool {
@@ -595,7 +607,7 @@ impl<'t, U: Unit> Parser<'t, U> {
                 0x22 => {
                     let string = match text {
                         Some(text) => text.finish(),
-                        None => U::text(&self.units[start..self.position]),
+                        None => U::data(&self.units[start..self.position]),
                     };
                     self.position += 1;
                     return Ok(string);

@@ -605,7 +605,7 @@ impl JsonSource for TextReader<'_> {
     #[inline]
     fn string(&mut self) -> Completion<JsString> {
         if let Some(text) = self.plain() {
-            return Ok(JsString::from_latin1(&[text]));
+            return Ok(JsString::of_data(text));
         }
         if self.next() != Some(b'"') {
             return other();

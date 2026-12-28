@@ -1563,6 +1563,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A `Part` of a concatenation borrows its text, so `a + b.slice(i, j) + 'c'` makes one string. `text += …` appends in
   place if nothing else holds the string (`trioxide_ecma::text`). `toFixed` works on integers where the exact
   result fits (`builtins/number.rs`).
+- Strings of up to 32 bytes that `JSON.parse` makes share memory with one of the last 256 different ones, if they are the
+  same (`trioxide_ecma/src/string/repeated.rs`), as many values in rows of data are. Where strings of a length turn
+  out to be new each time, as dates are, it stops looking for those.
 - A String literal of ASCII characters is a pointer to a static with its text and hash (`js::text!`), told apart from
   a counted string by the lowest bit, so copying, comparing and dropping one touches no counter.
   So are the empty string and those of one code unit up to U+00FF.
@@ -1676,6 +1679,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - On Linux, the allocator asks for pages of 2 MiB, as programs follow references all over their
   memory and the processor remembers the addresses of few pages. The first 4 MiB have small pages
   until a program needs more, because clearing large ones takes longer than a small program does.
+- Memory that a program is done with goes back to the system in regions of 2 MiB, on Linux. All threads together
+  keep as many empty pages as half of what is in use, and at least 8 MiB, as many programs soon need them again.
 - A class field whose initialiser is a literal is defined from its value. Others are methods, as in
   the specification, called for every instance. Fields of the first kind that come before
   any other are part of the shape instances are made with, in one step.

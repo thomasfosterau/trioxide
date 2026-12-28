@@ -16,6 +16,7 @@ pub(crate) use self::block::Piece;
 pub use self::block::{StackText, StringBuilder};
 
 mod block;
+mod repeated;
 mod utf8;
 
 /// A JavaScript string.
