@@ -22,8 +22,8 @@ use crate::{
     Options, OverrideTarget, Report, Result, ServerThreads, World,
     analysis::{self, FactRefresher, analysis_inputs},
     called_and_passed, called_functions, complete, declared_names, function_texts, function_values,
-    generics, groups, helpers, islands, iterated, iterator_methods, json_types, mixins, named_keys,
-    omitted, one_or_many,
+    generics, given_generators, groups, helpers, islands, iterated, iterator_methods, json_types,
+    mixins, named_keys, omitted, one_or_many,
     originals::Originals,
     own_iterators, own_prototypes,
     pipeline::{ModuleCompiler, ModuleSource},
@@ -606,8 +606,10 @@ impl Project {
         if has_texts {
             return has_named;
         }
+        let given = given_generators::declare(self.graph.modules());
+        let has_given = self.replace_sources(given);
         let split = called_and_passed::declare(self.graph.modules());
-        self.replace_sources(split) || has_named
+        self.replace_sources(split) || has_given || has_named
     }
 
     /// Gives the modules at some places other sources. Returns whether there are any.

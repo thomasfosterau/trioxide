@@ -12,17 +12,18 @@
 //! the JS passes, which look at one module at a time, can put it where it is called.
 //!
 //! A copy can't be told from the original: the module only calls it, it uses nothing of the module
-//! that it comes from, and it is smaller than [`MOST_NODES`].
+//! that it comes from, and it is smaller than [`MOST_NODES`] or [`MOST_NODES_OF_LOOPS`].
 
 use oxc_allocator::Allocator;
 use oxc_ast::{
     AstKind,
     ast::{
         ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, CallExpression, Class,
-        Declaration, ExportSpecifier, Expression, Function, IdentifierReference, ImportDeclaration,
-        ImportDeclarationSpecifier, ImportExpression, ImportMeta, NewTarget, Statement, Super,
-        TSThisParameter, TSTypeAnnotation, TSTypeParameterDeclaration, TaggedTemplateExpression,
-        ThisExpression, VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
+        Declaration, ExportSpecifier, Expression, FormalParameters, Function, IdentifierReference,
+        ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, ImportMeta, NewTarget,
+        Statement, Super, TSThisParameter, TSType, TSTypeAnnotation, TSTypeParameterDeclaration,
+        TaggedTemplateExpression, ThisExpression, VariableDeclaration, VariableDeclarationKind,
+        VariableDeclarator,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -36,6 +37,10 @@ use trioxide_project::{ImportKind, ImportTarget, Module};
 
 /// How large such a function can be. The passes inline functions of up to 40 nodes.
 const MOST_NODES: usize = 40;
+
+/// The same for a generator, or a function that goes through one. In the module that calls them,
+/// their loops can be parts of each other.
+const MOST_NODES_OF_LOOPS: usize = 150;
 
 /// How many modules can export a function of another one, each from the next.
 const MOST_STEPS: usize = 8;
@@ -67,7 +72,9 @@ pub(crate) fn copy(modules: &[Module]) -> Vec<(usize, String)> {
                 continue;
             }
             edits.push(import.specifier);
-            copies.push_str("\nfunction ");
+            copies.push('\n');
+            copies.push_str(helper.keywords);
+            copies.push(' ');
             copies.push_str(&import.local);
             copies.push_str(&helper.code);
         }
@@ -121,6 +128,8 @@ pub(crate) fn reaches(
 struct Helper {
     /// All that follows its name.
     code: String,
+    /// What comes before its name.
+    keywords: &'static str,
     has_types: bool,
     is_constant: bool,
     /// The names of the globals that it uses.
@@ -366,7 +375,9 @@ impl<'a> Reader<'_, 'a> {
         }
         let mut check = Check::default();
         check.visit_arrow_function_expression(it);
-        self.helper(&check, it.span, code, true)
+        let mut helper = self.helper(&check, it.span, code, MOST_NODES)?;
+        helper.is_constant = true;
+        Some(helper)
     }
 
     fn function(&self, read: &mut Read, it: &Function<'a>) {
@@ -382,7 +393,14 @@ impl<'a> Reader<'_, 'a> {
         };
         let is_known = scoping.symbol_redeclarations(symbol).is_empty()
             && !self.semantic.symbol_references(symbol).any(is_in_itself);
-        if it.r#async || it.generator || it.this_param.is_some() || !is_known {
+        let most_nodes = if it.generator || takes_iterable(&it.params) {
+            MOST_NODES_OF_LOOPS
+        } else if it.r#async {
+            return;
+        } else {
+            MOST_NODES
+        };
+        if it.this_param.is_some() || !is_known {
             return;
         }
         let mut check = Check::default();
@@ -390,14 +408,20 @@ impl<'a> Reader<'_, 'a> {
         check.visit_formal_parameters(&it.params);
         check.has_types |= it.return_type.is_some() || it.type_parameters.is_some();
         let code = Span::new(name.span.end, it.span.end).source_text(&self.module.source);
-        if let Some(helper) = self.helper(&check, it.span, code.to_owned(), false) {
+        if let Some(mut helper) = self.helper(&check, it.span, code.to_owned(), most_nodes) {
+            helper.keywords = match (it.r#async, it.generator) {
+                (false, false) => "function",
+                (false, true) => "function*",
+                (true, false) => "async function",
+                (true, true) => "async function*",
+            };
             read.helpers.insert(name.name.to_string(), helper);
         }
     }
 
     /// What is at `span`, if it uses nothing around it.
-    fn helper(&self, check: &Check, span: Span, code: String, is_constant: bool) -> Option<Helper> {
-        if check.is_bound || check.nodes > MOST_NODES {
+    fn helper(&self, check: &Check, span: Span, code: String, most_nodes: usize) -> Option<Helper> {
+        if check.is_bound || check.nodes > most_nodes {
             return None;
         }
         let scoping = self.semantic.scoping();
@@ -419,11 +443,28 @@ impl<'a> Reader<'_, 'a> {
         }
         Some(Helper {
             code,
+            keywords: "function",
             has_types: check.has_types,
-            is_constant,
+            is_constant: false,
             globals,
         })
     }
+}
+
+/// Whether a parameter is declared to be something that a loop goes through.
+fn takes_iterable(parameters: &FormalParameters<'_>) -> bool {
+    let mut types = parameters.items.iter().filter_map(|it| {
+        let TSType::TSTypeReference(ty) = &it.type_annotation.as_ref()?.type_annotation else {
+            return None;
+        };
+        ty.type_name.get_identifier_reference()
+    });
+    types.any(|it| {
+        matches!(
+            it.name.as_str(),
+            "Iterable" | "AsyncIterable" | "Generator" | "AsyncGenerator"
+        )
+    })
 }
 
 /// Finds what keeps a function where it is, and how large it is.

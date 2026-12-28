@@ -36,6 +36,7 @@ mod error;
 mod function_texts;
 mod function_values;
 mod generics;
+mod given_generators;
 mod groups;
 mod helpers;
 mod islands;
