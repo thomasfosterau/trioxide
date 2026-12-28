@@ -1060,6 +1060,7 @@ mod tests {
 
     #[test]
     fn blocks_never_overlap() {
+        let _alone = PAGES.lock();
         for size in [1, 16, 17, 40, 500, LARGEST, LARGEST + 1, 100_000] {
             for align in [1, 8, 16, 64] {
                 let mut fill = 0_u8;
@@ -1081,6 +1082,7 @@ mod tests {
 
     #[test]
     fn resized_blocks_keep_their_bytes() {
+        let _alone = PAGES.lock();
         let mut block = Filled::new(1, 1, 7);
         let large = [LARGE_BLOCK, 2 * LARGE_BLOCK, LARGE_PAGE];
         let small = [16, 17, 900, LARGEST, LARGEST + 1, 50_000, 60_000];
@@ -1091,6 +1093,7 @@ mod tests {
 
     #[test]
     fn zeroed_blocks_are_zero() {
+        let _alone = PAGES.lock();
         drop(Filled::new(200, 8, 0xFF));
         let layout = Layout::from_size_align(200, 8).expect("a layout");
         // SAFETY: the block has 200 bytes, and is freed with its layout.
@@ -1103,6 +1106,7 @@ mod tests {
 
     #[test]
     fn memory_in_use_is_counted() {
+        let _alone = PAGES.lock();
         // On a thread of its own, with a heap that no ended thread has left blocks in.
         let measure = || {
             HEAP.set(Box::leak(Box::new(Heap::new())));
@@ -1157,6 +1161,7 @@ mod tests {
 
     #[test]
     fn threads_free_each_others_blocks() {
+        let _alone = PAGES.lock();
         thread::scope(|scope| {
             for fill in 0..4 {
                 let (sender, receiver) = mpsc::channel();
