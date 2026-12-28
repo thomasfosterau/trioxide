@@ -21,10 +21,9 @@ type Own = Instance<Connection>;
 
 /// Whether a server or a socket has listeners for an event.
 macro_rules! listens {
-    ($emitter:expr, $name:literal) => {{
-        let count = call!($emitter, "listenerCount", js::string!($name));
-        js::is_greater_than(&count, 0.0)?
-    }};
+    ($emitter:expr, $name:literal) => {
+        $crate::events::has_listener($emitter, js::site!($name), $name)?
+    };
 }
 
 /// A number that a program can set to anything. What isn't one is 0.
@@ -185,13 +184,7 @@ fn on_head(own: &Own, server: &Value, socket: &Value, head: RequestHead) -> Comp
         call!(socket, "setTimeout", timeout);
     }
     let class = &classes.incoming;
-    let request = create(
-        &get!(server, "_IncomingMessage"),
-        &class.constructor,
-        &class.prototype,
-        |made| incoming::start(made, socket),
-        || vec![socket.clone()],
-    )?;
+    let incoming_class = get!(server, "_IncomingMessage");
     let RequestHead {
         method,
         mut headers,
@@ -219,15 +212,40 @@ fn on_head(own: &Own, server: &Value, socket: &Value, head: RequestHead) -> Comp
         js::string!("1.0")
     };
     let is_upgrade = head.is_upgrade || is_connect;
-    put!(&request, "httpVersionMajor", 1);
-    put!(&request, "httpVersionMinor", u32::from(minor));
-    put!(&request, "httpVersion", version);
     let joins = get!(server, "joinDuplicateHeaders");
-    put!(&request, "joinDuplicateHeaders", joins);
-    put!(&request, "url", head.url);
-    put!(&request, "method", method);
-    put!(&request, "rawHeaders", js::create_array_from_list(headers));
-    put!(&request, "upgrade", is_upgrade);
+    let raw_headers = js::create_array_from_list(headers).into();
+    let request = if incoming_class.as_object() == Some(&class.constructor) {
+        let made = Object::create(Some(class.prototype.clone())).into();
+        incoming::start_request(
+            &made,
+            socket,
+            incoming::RequestFields {
+                minor,
+                version,
+                joins,
+                url: head.url.into(),
+                method: method.into(),
+                raw_headers,
+                is_upgrade,
+            },
+        )?;
+        made
+    } else {
+        let request = js::evaluate_new(
+            &incoming_class,
+            std::slice::from_ref(socket),
+            "server._IncomingMessage",
+        )?;
+        put!(&request, "httpVersionMajor", 1);
+        put!(&request, "httpVersionMinor", u32::from(minor));
+        put!(&request, "httpVersion", version);
+        put!(&request, "joinDuplicateHeaders", joins);
+        put!(&request, "url", head.url);
+        put!(&request, "method", method);
+        put!(&request, "rawHeaders", raw_headers);
+        put!(&request, "upgrade", is_upgrade);
+        request
+    };
     own.link_value(|it| &it.incoming, request.clone());
     if is_upgrade {
         return Ok(());

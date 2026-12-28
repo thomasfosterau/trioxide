@@ -510,6 +510,26 @@ impl ReadableState {
         }
         Ok(own)
     }
+
+    /// `new ReadableState({ highWaterMark: mark }, false)` without allocating an options object.
+    #[cfg(feature = "http1")]
+    pub(super) fn create_with_mark(mark: &Value) -> Completion<Instance<Self>> {
+        let high_water_mark = checked_mark(mark, "options.highWaterMark", false)?;
+        Ok(Instance::new(Self {
+            object_mode: Cell::new(false),
+            constructed: Cell::new(true),
+            sync: Cell::new(true),
+            emit_close: Cell::new(true),
+            auto_destroy: Cell::new(true),
+            readable: Cell::new(true),
+            high_water_mark: Cell::new(high_water_mark),
+            errored: ValueLink::new(Value::Null),
+            await_drain_writers: ValueLink::new(Value::Null),
+            decoder: ValueLink::new(Value::Null),
+            encoding: ValueLink::new(Value::Null),
+            ..Self::default()
+        }))
+    }
 }
 
 state! {

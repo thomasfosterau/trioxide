@@ -22,19 +22,79 @@ fn construct(call: &Call<'_>) -> Completion {
     constructed_by(call, &classes()?.incoming, start)
 }
 
+/// Header and version metadata for initializing an unpatched `IncomingMessage` in one pass.
+pub(super) struct RequestFields {
+    pub minor: u8,
+    pub version: Value,
+    pub joins: Value,
+    pub url: Value,
+    pub method: Value,
+    pub raw_headers: Value,
+    pub is_upgrade: bool,
+}
+
 /// Does what the constructor does for a new message.
 pub(super) fn start(message: &Value, socket: &Value) -> Completion<()> {
-    let options = if js::to_boolean(socket) {
-        let mark = get!(socket, "readableHighWaterMark");
-        js::object_literal(js::literal![js::key!("highWaterMark")], [mark]).into()
+    let empty = || Value::from(js::create_array_from_list([]));
+    start_with(
+        message,
+        socket,
+        [
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            empty(),
+            false.into(),
+            Value::Null,
+            js::string!(""),
+            Value::Null,
+        ],
+    )
+}
+
+/// Initializes an unpatched request `IncomingMessage` with its parsed head fields in a single pass,
+/// avoiding a throwaway empty `rawHeaders` array and duplicate property writes.
+pub(super) fn start_request(
+    message: &Value,
+    socket: &Value,
+    fields: RequestFields,
+) -> Completion<()> {
+    start_with(
+        message,
+        socket,
+        [
+            1.into(),
+            u32::from(fields.minor).into(),
+            fields.version,
+            fields.raw_headers,
+            fields.joins,
+            fields.is_upgrade.into(),
+            fields.url,
+            fields.method,
+        ],
+    )
+}
+
+fn start_with(message: &Value, socket: &Value, head: [Value; 8]) -> Completion<()> {
+    let mark = if js::to_boolean(socket) {
+        get!(socket, "readableHighWaterMark")
     } else {
         Value::Undefined
     };
-    streams::start_readable(message, &options)?;
+    streams::start_readable_with_mark(message, &mark)?;
     if let Some(state) = readable_of!(message) {
         state.reading_more.set(true);
     }
-    let empty = || Value::from(js::create_array_from_list([]));
+    let [
+        major,
+        minor,
+        version,
+        raw_headers,
+        joins,
+        upgrade,
+        url,
+        method,
+    ] = head;
     js::put_values_at(
         message,
         js::run!(
@@ -57,17 +117,17 @@ pub(super) fn start(message: &Value, socket: &Value) -> Completion<()> {
         ),
         [
             socket.clone(),
-            Value::Null,
-            Value::Null,
-            Value::Null,
+            major,
+            minor,
+            version,
             false.into(),
-            empty(),
-            empty(),
+            raw_headers,
+            js::create_array_from_list([]).into(),
+            joins,
             false.into(),
-            false.into(),
-            Value::Null,
-            js::string!(""),
-            Value::Null,
+            upgrade,
+            url,
+            method,
             Value::Null,
             Value::Null,
             false.into(),
@@ -115,12 +175,21 @@ fn joined(raw: &Value, joins_all: bool) -> Completion<Object> {
         Text(Value),
         Cookies(Vec<Value>),
     }
-    let mut all: Vec<(JsString, Joined)> = Vec::new();
-    for (name, value) in pairs(raw)? {
-        let existing = all.iter_mut().find(|(own, _)| *own == name);
+    let pairs = pairs(raw)?;
+    let mut index: Option<std::collections::HashMap<JsString, usize>> =
+        (pairs.len() > 8).then(|| std::collections::HashMap::with_capacity(pairs.len()));
+    let mut all: Vec<(JsString, Joined)> = Vec::with_capacity(pairs.len());
+    for (name, value) in pairs {
+        let existing = match &index {
+            Some(map) => map.get(&name).map(|&slot| &mut all[slot].1),
+            None => all
+                .iter_mut()
+                .find(|(own, _)| *own == name)
+                .map(|it| &mut it.1),
+        };
         match existing {
-            Some((_, Joined::Cookies(cookies))) => cookies.push(value),
-            Some((_, Joined::Text(text))) => {
+            Some(Joined::Cookies(cookies)) => cookies.push(value),
+            Some(Joined::Text(text)) => {
                 let known = name.as_ascii().unwrap_or_default();
                 let separator = match known {
                     "cookie" => "; ",
@@ -135,11 +204,21 @@ fn joined(raw: &Value, joins_all: bool) -> Completion<Object> {
                 *text = both[0].concat(&both[1]).concat(&both[2]).into();
             }
             None if name.as_ascii() == Some("set-cookie") => {
+                let slot = all.len();
+                if let Some(map) = &mut index {
+                    map.insert(name.clone(), slot);
+                }
                 all.push((name, Joined::Cookies(vec![value])));
             }
             // As an assignment, which this name is special for.
             None if name.as_ascii() == Some("__proto__") => {}
-            None => all.push((name, Joined::Text(value))),
+            None => {
+                let slot = all.len();
+                if let Some(map) = &mut index {
+                    map.insert(name.clone(), slot);
+                }
+                all.push((name, Joined::Text(value)));
+            }
         }
     }
     let headers = Object::new();
@@ -311,4 +390,64 @@ pub(super) fn make_class() -> Completion<Class> {
         constructor,
         prototype,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joined_handles_duplicates_cookies_proto_and_many_headers() {
+        let raw = js::create_array_from_list([
+            "Host".into(),
+            "first.test".into(),
+            "host".into(),
+            "second.test".into(),
+            "Cookie".into(),
+            "a=1".into(),
+            "cookie".into(),
+            "b=2".into(),
+            "Set-Cookie".into(),
+            "s=1".into(),
+            "set-cookie".into(),
+            "s=2".into(),
+            "__proto__".into(),
+            "ignored".into(),
+            "X-Dup".into(),
+            "one".into(),
+            "x-dup".into(),
+            "two".into(),
+            "X-1".into(),
+            "1".into(),
+            "X-2".into(),
+            "2".into(),
+            "X-3".into(),
+            "3".into(),
+            "X-4".into(),
+            "4".into(),
+            "X-5".into(),
+            "5".into(),
+            "X-6".into(),
+            "6".into(),
+        ])
+        .into();
+
+        let headers: Value = joined(&raw, false).unwrap().into();
+        let header = |name| js::get_v_at(&headers, name).unwrap();
+        assert!(js::is_text(&header(js::site!("host")), "first.test"));
+        assert!(js::is_text(&header(js::site!("cookie")), "a=1; b=2"));
+        assert!(js::is_text(&header(js::site!("x-dup")), "one, two"));
+        assert!(js::is_text(&header(js::site!("x-6")), "6"));
+        let set_cookie = header(js::site!("set-cookie"));
+        let list = js::create_list_from_array_like(&set_cookie).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(js::is_text(&list[0], "s=1"));
+        assert!(js::is_text(&list[1], "s=2"));
+        let own = headers.as_object().unwrap();
+        assert!(
+            own.get_own_property(&js::key!("__proto__"))
+                .unwrap()
+                .is_none()
+        );
+    }
 }

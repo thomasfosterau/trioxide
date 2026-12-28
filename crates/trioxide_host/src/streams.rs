@@ -31,6 +31,8 @@ use trioxide_ecma::{
 pub(crate) use self::classes::readable_class;
 #[cfg(any(feature = "fs_streams", feature = "http1", feature = "test_runner"))]
 pub(crate) use self::classes::start_readable;
+#[cfg(feature = "http1")]
+pub(crate) use self::classes::start_readable_with_mark;
 #[cfg(any(feature = "compression", feature = "test_runner"))]
 pub(crate) use self::classes::start_transform;
 #[cfg(any(feature = "fs_streams", feature = "process_output"))]
