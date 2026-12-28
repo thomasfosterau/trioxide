@@ -435,7 +435,7 @@ pub(crate) fn outside<T>(create: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore {
         births: BIRTHS.replace(0),
-        immortal: IMMORTAL.replace(true),
+        immortal: IMMORTAL.replace(!crate::lasting::is_remembering()),
     };
     create()
 }

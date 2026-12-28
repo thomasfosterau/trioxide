@@ -37,6 +37,13 @@ pub(crate) fn remember() {
     KEPT.set(Some(Lasting(Vec::new())));
 }
 
+/// Whether this thread remembers lasting allocations to free them when it ends (true on worker
+/// threads, false on the main thread).
+#[inline]
+pub(crate) fn is_remembering() -> bool {
+    KEPT.with_borrow(Option::is_some)
+}
+
 /// Keeps a value for as long as the thread lives.
 ///
 /// Only for values whose `Drop` doesn't need the thread they are from: they can be freed on

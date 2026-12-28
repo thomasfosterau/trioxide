@@ -49,7 +49,10 @@ pub(crate) use self::symbol::symbol_for;
 
 use std::{
     any::Any,
-    cell::{Cell, RefCell},
+    cell::{Cell, RefCell, UnsafeCell},
+    fmt,
+    mem::MaybeUninit,
+    ptr::NonNull,
     rc::Rc,
 };
 
@@ -67,17 +70,46 @@ use crate::{
     function::{BoundFunction, Function, get_prototype_from_constructor},
     object::Namespace,
     promise::Promise,
+    properties::Slot,
     proxy::Proxy,
     realm::Intrinsics,
     trace::{Trace, Tracer},
 };
+
+/// Number of property slots stored inside `Slots::Ordinary` without extra allocation.
+pub(crate) const INLINE_SLOTS: usize = 3;
+
+/// Inline property slot storage owned by an ordinary object's `Slots::Ordinary`.
+/// Wrapped in `UnsafeCell` so forming `&Slots` never aliases mutable slot memory.
+pub(crate) struct InlineSlots(UnsafeCell<[MaybeUninit<Slot>; INLINE_SLOTS]>);
+
+impl InlineSlots {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self(UnsafeCell::new(
+            [const { MaybeUninit::uninit() }; INLINE_SLOTS],
+        ))
+    }
+
+    #[inline]
+    pub(crate) const fn as_mut_ptr(&self) -> NonNull<Slot> {
+        // SAFETY: `UnsafeCell::get` returns a non-null pointer to the inline array.
+        unsafe { NonNull::new_unchecked(self.0.get().cast::<Slot>()) }
+    }
+}
+
+impl fmt::Debug for InlineSlots {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InlineSlots")
+    }
+}
 
 /// An object's internal slots, which also say what kind of object it is.
 #[derive(Debug)]
 pub(crate) enum Slots {
     /// An `AbortController`'s signal.
     AbortController(Object),
-    Ordinary,
+    Ordinary(InlineSlots),
     /// The `arguments` of a function.
     Arguments(Box<Arguments>),
     Array(Array),
@@ -211,13 +243,19 @@ impl Trace for Slots {
     #[inline]
     fn trace(&self, tracer: &mut Tracer<'_>) {
         // Most objects.
-        if !matches!(self, Self::Ordinary) {
+        if !matches!(self, Self::Ordinary(_)) {
             self.trace_others(tracer);
         }
     }
 }
 
 impl Slots {
+    /// Creates ordinary object internal slots with inline property slot storage.
+    #[inline]
+    pub(crate) const fn ordinary() -> Self {
+        Self::Ordinary(InlineSlots::new())
+    }
+
     fn trace_others(&self, tracer: &mut Tracer<'_>) {
         match self {
             Self::AbortController(signal) => signal.trace(tracer),
@@ -249,7 +287,7 @@ impl Slots {
             // Weak references aren't counted.
             Self::Host(_)
             | Self::WeakRef(_)
-            | Self::Ordinary
+            | Self::Ordinary(_)
             | Self::ArrayBuffer(_)
             | Self::BigInt(_)
             | Self::Boolean(_)

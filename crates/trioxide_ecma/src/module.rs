@@ -740,7 +740,7 @@ pub fn import_meta(cell: &'static LocalKey<Binding>, path: &str) -> Value {
                 url.push_str(&format!("%{byte:02X}"));
             }
         }
-        let meta = Object::with_slots(None, Slots::Ordinary);
+        let meta = Object::with_slots(None, Slots::ordinary());
         let directory = file.parent().unwrap_or(&file).to_string_lossy();
         for (name, value) in [
             ("dirname", directory.as_ref()),

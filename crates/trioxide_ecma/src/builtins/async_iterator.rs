@@ -32,7 +32,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
 pub(crate) fn create_async_from_sync_iterator(sync: &Iterator) -> Value {
     let object = Object::with_slots(
         Some(intrinsics().async_from_sync_iterator_prototype.clone()),
-        Slots::Ordinary,
+        Slots::ordinary(),
     );
     let define = |name: &str, function: Object| {
         object.define(name, function.into(), crate::Attributes::HIDDEN);

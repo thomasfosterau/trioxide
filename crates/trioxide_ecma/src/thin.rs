@@ -5,7 +5,7 @@ use std::{
     marker::PhantomData,
     mem::{self, ManuallyDrop},
     ops::{Deref, DerefMut},
-    ptr::NonNull,
+    ptr::{self, NonNull},
     slice,
 };
 
@@ -18,6 +18,9 @@ pub(crate) struct ThinVec<T> {
 }
 
 impl<T> ThinVec<T> {
+    const INLINE: u32 = 1 << 31;
+    const CAPACITY_MASK: u32 = !Self::INLINE;
+
     #[inline]
     pub(crate) const fn new() -> Self {
         Self {
@@ -28,16 +31,56 @@ impl<T> ThinVec<T> {
         }
     }
 
+    /// Creates a `ThinVec` backed by caller-owned inline storage of `capacity` elements, of which
+    /// the first `len` are already initialized.
+    ///
+    /// # Safety
+    ///
+    /// `start` must remain valid, aligned, and exclusively owned by this `ThinVec` until it is
+    /// spilled or dropped. The first `len` elements must be initialized.
+    #[inline]
+    pub(crate) unsafe fn inline(start: NonNull<T>, len: usize, capacity: usize) -> Self {
+        assert!(len <= capacity, "inline length exceeds capacity");
+        let capacity = u32::try_from(capacity).expect("fewer than 2^31 inline elements");
+        assert!(
+            capacity <= Self::CAPACITY_MASK,
+            "fewer than 2^31 inline elements"
+        );
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "len <= capacity <= CAPACITY_MASK < u32::MAX"
+        )]
+        let len = len as u32;
+        Self {
+            start,
+            len,
+            capacity: capacity | Self::INLINE,
+            owns: PhantomData,
+        }
+    }
+
+    /// Whether the elements live in caller-owned inline storage rather than a heap `Vec`.
+    #[inline]
+    pub(crate) const fn is_inline(&self) -> bool {
+        self.capacity & Self::INLINE != 0
+    }
+
     /// How many elements there is room for.
     #[inline]
     pub(crate) const fn capacity(&self) -> usize {
-        self.capacity as usize
+        (self.capacity & Self::CAPACITY_MASK) as usize
     }
 
     #[inline]
     pub(crate) fn push(&mut self, element: T) {
-        if self.len == self.capacity {
-            self.change(|elements| elements.push(element));
+        if self.len == (self.capacity & Self::CAPACITY_MASK) {
+            if self.is_inline() {
+                let mut elements = self.spill_to_vec((self.len as usize).max(1));
+                elements.push(element);
+                self.set_empty(elements.into());
+            } else {
+                self.change(|elements| elements.push(element));
+            }
             return;
         }
         // SAFETY: there is room for one more, which nothing refers to.
@@ -65,20 +108,91 @@ impl<T> ThinVec<T> {
         }
     }
 
+    /// Removes and returns the element at `index`, shifting trailing elements left in place.
+    pub(crate) fn remove(&mut self, index: usize) -> T {
+        let len = self.len as usize;
+        assert!(index < len, "index out of bounds");
+        // SAFETY: `index < len`, so `slot` points to an initialized element, and `tail` elements
+        // follow it within the same allocation.
+        let value = unsafe {
+            let slot = self.start.as_ptr().add(index);
+            let value = slot.read();
+            let tail = len - index - 1;
+            if tail > 0 {
+                ptr::copy(slot.add(1), slot, tail);
+            }
+            value
+        };
+        self.len -= 1;
+        value
+    }
+
+    /// Ensures room for at least `additional` more elements, spilling inline storage to the heap
+    /// if needed.
+    #[inline]
+    pub(crate) fn reserve_exact(&mut self, additional: usize) {
+        if self.capacity == 0 {
+            self.set_empty(Vec::with_capacity(additional).into());
+        } else if self.is_inline() {
+            let vec = self.spill_to_vec(additional);
+            self.set_empty(vec.into());
+        } else {
+            self.change(|elements| elements.reserve_exact(additional));
+        }
+    }
+
+    /// Moves elements out of inline storage into a heap `Vec` (or resets to empty when `len == 0`).
+    pub(crate) fn spill_inline(&mut self) {
+        if !self.is_inline() {
+            return;
+        }
+        if self.len == 0 {
+            self.set_empty(Self::new());
+            return;
+        }
+        let vec = self.spill_to_vec(0);
+        self.set_empty(vec.into());
+    }
+
+    /// Moves initialized elements out of inline storage into a fresh `Vec` with `extra` spare
+    /// slots, resetting `self` to empty so the inline elements are not dropped twice.
+    #[cold]
+    #[inline(never)]
+    fn spill_to_vec(&mut self, extra: usize) -> Vec<T> {
+        debug_assert!(self.is_inline());
+        let len = self.len as usize;
+        let mut elements = Vec::with_capacity(len.saturating_add(extra));
+        if len > 0 {
+            // SAFETY: `self.start` has `len` initialized elements and `elements` has capacity for
+            // at least `len` elements without overlapping `self.start`.
+            unsafe {
+                ptr::copy_nonoverlapping(self.start.as_ptr(), elements.as_mut_ptr(), len);
+                elements.set_len(len);
+            }
+        }
+        self.set_empty(Self::new());
+        elements
+    }
+
     /// Does what only a `Vec` can.
     #[inline]
     pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
-        // SAFETY: from here on the parts are only the `Vec`'s, and this has none.
-        let mut elements = unsafe { self.to_vec_once() };
-        self.set_empty(Self::new());
+        let mut elements = if self.is_inline() {
+            self.spill_to_vec(0)
+        } else {
+            // SAFETY: from here on the parts are only the `Vec`'s, and this has none.
+            let elements = unsafe { self.to_vec_once() };
+            self.set_empty(Self::new());
+            elements
+        };
         let result = change(&mut elements);
         self.set_empty(elements.into());
         result
     }
 
-    /// Replaces a list that has no capacity, so there is nothing to free.
+    /// Replaces a list that has no owned heap storage, so there is nothing to free.
     #[inline]
-    pub(crate) fn set_empty(&mut self, with: Self) {
+    fn set_empty(&mut self, with: Self) {
         mem::forget(mem::replace(self, with));
     }
 
@@ -86,9 +200,11 @@ impl<T> ThinVec<T> {
     ///
     /// # Safety
     ///
-    /// Either it or this may be used or dropped after that.
+    /// Caller must ensure this `ThinVec` is not inline-backed. Either the returned `Vec` or this
+    /// `ThinVec` may be used or dropped after that.
     #[inline]
     unsafe fn to_vec_once(&self) -> Vec<T> {
+        debug_assert!(!self.is_inline());
         // SAFETY: these are the parts of a `Vec`.
         unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.len(), self.capacity()) }
     }
@@ -98,7 +214,11 @@ impl<T> From<Vec<T>> for ThinVec<T> {
     #[inline]
     fn from(elements: Vec<T>) -> Self {
         let mut elements = ManuallyDrop::new(elements);
-        let part = |size: usize| u32::try_from(size).expect("fewer than 2^32 elements");
+        let part = |size: usize| {
+            let value = u32::try_from(size).expect("fewer than 2^31 elements");
+            assert!(value <= Self::CAPACITY_MASK, "fewer than 2^31 elements");
+            value
+        };
         let (len, capacity) = (part(elements.len()), part(elements.capacity()));
         Self {
             // SAFETY: a `Vec`'s address is never null.
@@ -120,7 +240,18 @@ impl<T> Default for ThinVec<T> {
 impl<T> Drop for ThinVec<T> {
     #[inline]
     fn drop(&mut self) {
-        if self.capacity > 0 {
+        if self.is_inline() {
+            if self.len > 0 {
+                // SAFETY: `self` exclusively owns `self.len` initialized elements in inline
+                // storage, which must be dropped without freeing `self.start`.
+                unsafe {
+                    ptr::drop_in_place(ptr::slice_from_raw_parts_mut(
+                        self.start.as_ptr(),
+                        self.len as usize,
+                    ));
+                }
+            }
+        } else if self.capacity > 0 {
             // SAFETY: nothing uses this after it.
             drop(unsafe { self.to_vec_once() });
         }
@@ -349,5 +480,114 @@ mod tests {
         assert_eq!(Rc::strong_count(&counted), 2);
         drop(either);
         assert_eq!(Rc::strong_count(&counted), 1);
+    }
+
+    #[test]
+    fn inline_list_stays_inline_removes_spills_and_drops() {
+        use std::mem::MaybeUninit;
+        use std::ptr::NonNull;
+
+        let element = Rc::new(42);
+        let mut backing: [MaybeUninit<Rc<i32>>; 3] = [const { MaybeUninit::uninit() }; 3];
+        // SAFETY: `backing` outlives `list` and nothing else accesses it while `list` is live.
+        let mut list = unsafe {
+            ThinVec::inline(
+                NonNull::from(&mut backing).cast::<Rc<i32>>(),
+                0,
+                backing.len(),
+            )
+        };
+        assert!(list.is_inline());
+        assert_eq!((list.len(), list.capacity()), (0, 3));
+
+        // Empty inline list resets without allocating.
+        list.spill_inline();
+        assert!(!list.is_inline());
+        assert_eq!((list.len(), list.capacity()), (0, 0));
+
+        // Push up to capacity stays inline, remove shifts in place and stays inline.
+        // SAFETY: `backing` outlives `list` and is exclusively owned by `list`.
+        let mut list = unsafe {
+            ThinVec::inline(
+                NonNull::from(&mut backing).cast::<Rc<i32>>(),
+                0,
+                backing.len(),
+            )
+        };
+        list.push(Rc::clone(&element));
+        list.push_all([Rc::clone(&element), Rc::clone(&element)]);
+        assert!(list.is_inline());
+        assert_eq!((list.len(), list.capacity()), (3, 3));
+        assert_eq!(Rc::strong_count(&element), 4);
+
+        let removed = list.remove(1);
+        assert_eq!(*removed, 42);
+        drop(removed);
+        assert!(list.is_inline());
+        assert_eq!((list.len(), list.capacity()), (2, 3));
+        assert_eq!(Rc::strong_count(&element), 3);
+
+        // Push 3rd element stays inline, 4th spills to heap.
+        list.push(Rc::clone(&element));
+        assert!(list.is_inline());
+        list.push(Rc::clone(&element));
+        assert!(!list.is_inline());
+        assert_eq!(list.len(), 4);
+        assert_eq!(Rc::strong_count(&element), 5);
+        drop(list);
+        assert_eq!(Rc::strong_count(&element), 1);
+
+        // Drop inline list directly without spilling.
+        let mut backing: [MaybeUninit<Rc<i32>>; 3] = [const { MaybeUninit::uninit() }; 3];
+        // SAFETY: `backing` outlives `list` and is exclusively owned by `list`.
+        let mut list = unsafe {
+            ThinVec::inline(
+                NonNull::from(&mut backing).cast::<Rc<i32>>(),
+                0,
+                backing.len(),
+            )
+        };
+        list.push(Rc::clone(&element));
+        list.push(Rc::clone(&element));
+        assert!(list.is_inline());
+        assert_eq!(Rc::strong_count(&element), 3);
+        drop(list);
+        assert_eq!(Rc::strong_count(&element), 1);
+
+        // reserve_exact spills inline storage preserving elements.
+        let mut backing: [MaybeUninit<Rc<i32>>; 3] = [const { MaybeUninit::uninit() }; 3];
+        // SAFETY: `backing` outlives `list` and is exclusively owned by `list`.
+        let mut list = unsafe {
+            ThinVec::inline(
+                NonNull::from(&mut backing).cast::<Rc<i32>>(),
+                0,
+                backing.len(),
+            )
+        };
+        list.push(Rc::clone(&element));
+        list.reserve_exact(4);
+        assert!(!list.is_inline());
+        assert_eq!(list.len(), 1);
+        assert!(list.capacity() >= 5);
+        assert_eq!(Rc::strong_count(&element), 2);
+        drop(list);
+        assert_eq!(Rc::strong_count(&element), 1);
+
+        // spill_inline moves live elements to heap without double drop.
+        let mut backing: [MaybeUninit<Rc<i32>>; 3] = [const { MaybeUninit::uninit() }; 3];
+        // SAFETY: `backing` outlives `list` and is exclusively owned by `list`.
+        let mut list = unsafe {
+            ThinVec::inline(
+                NonNull::from(&mut backing).cast::<Rc<i32>>(),
+                0,
+                backing.len(),
+            )
+        };
+        list.push_all([Rc::clone(&element), Rc::clone(&element)]);
+        list.spill_inline();
+        assert!(!list.is_inline());
+        assert_eq!((list.len(), Rc::strong_count(&element)), (2, 3));
+        drop(list);
+        assert_eq!(Rc::strong_count(&element), 1);
     }
 }

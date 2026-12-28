@@ -903,7 +903,7 @@ fn adopted<T: Adopting>(value: &Value) -> Completion<Instance<T>> {
         )
     };
     let object = value.as_object().ok_or_else(unknown)?;
-    if !matches!(object.slots(), Slots::Ordinary) || !object.is_extensible()? {
+    if !matches!(object.slots(), Slots::Ordinary(_)) || !object.is_extensible()? {
         return Err(unknown());
     }
     let instance = T::adopt(&|key| object.own_plain(key))?.ok_or_else(unknown)?;

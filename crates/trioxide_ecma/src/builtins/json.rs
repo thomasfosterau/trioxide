@@ -480,7 +480,7 @@ impl<'t, U: Unit> Parser<'t, U> {
             let value = self.value()?;
             if let Some(record) = self.record.take() {
                 let name = match (&name, &made) {
-                    (None, Made::Shaped(shape)) => shape.entries().last().map(|(key, _)| key),
+                    (None, Made::Shaped(shape)) => shape.entries().last().map(|entry| &entry.key),
                     (name, _) => name.as_ref(),
                 };
                 records.insert(name.expect("one or the other").clone(), record);
@@ -511,7 +511,10 @@ impl<'t, U: Unit> Parser<'t, U> {
     /// are where that one was found.
     #[inline]
     fn is_name_of(&mut self, shape: &'static Shape) -> bool {
-        let Some((PropertyKey::String(key), _)) = shape.entries().last() else {
+        let Some(entry) = shape.entries().last() else {
+            return false;
+        };
+        let PropertyKey::String(key) = &entry.key else {
             return false;
         };
         let start = self.position + 1;
@@ -865,16 +868,16 @@ impl Serializer {
         } else if self.allowed.is_none()
             && let Some(shape) = object.plain_shape()
         {
-            for (position, (key, attributes)) in shape.entries().iter().enumerate() {
-                if !attributes.enumerable || key.is_symbol() {
+            for (position, entry) in shape.entries().iter().enumerate() {
+                if !entry.attributes.enumerable || entry.key.is_symbol() {
                     continue;
                 }
                 let element = match object.value_in_shape(shape, position) {
                     Some(element) => element,
                     // Something that this called changed the object.
-                    None => object.get(key, value)?,
+                    None => object.get(&entry.key, value)?,
                 };
-                self.member(object, key, element, &mut empty)?;
+                self.member(object, &entry.key, element, &mut empty)?;
             }
         } else {
             let keys = match &self.allowed {
