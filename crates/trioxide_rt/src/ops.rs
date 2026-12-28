@@ -6,7 +6,7 @@
 //! - `+ - * /` on numbers: IEEE 754 double arithmetic, round to nearest even.
 //! - `%` on numbers: Rust's `f64 % f64` is C's `fmod`, which is exactly JavaScript's `%`
 //!   (sign of the dividend, NaN for `x % 0` and `±Infinity % y`, `x % ±Infinity = x`).
-//!   [`rem`] exists so generated code can spell it uniformly.
+//!   [`rem`] adds a fast path for whole numbers up to `2^53`, falling back to `%` otherwise.
 //! - `< <= > >= == !=` (and `===`, `!==` on numbers): IEEE comparisons, so every comparison
 //!   with NaN is false except `!=`, and `-0 == 0`. Never rewrite `!(a < b)` as `a >= b`.
 //! - unary `-`: flips the sign, so `-0` exists. An `i32` local can't hold `-0`: lower
@@ -19,9 +19,46 @@
 
 use crate::conv::{to_int32, to_uint32};
 
-/// `a % b` on numbers.
+/// `a % b` on numbers. Rust's `%` is exact, but slow on wasm32 even for the whole numbers that
+/// nearly every program uses it with.
+#[inline]
 pub fn rem(a: f64, b: f64) -> f64 {
-    a % b
+    // A negative dividend, -0 too, can give -0.
+    if a.is_sign_positive() {
+        whole_remainder(a, b).unwrap_or(a % b)
+    } else {
+        remainder_of_negative(a, b)
+    }
+}
+
+#[inline(never)]
+fn remainder_of_negative(x: f64, y: f64) -> f64 {
+    // The sign is that of the dividend.
+    whole_remainder(-x, y).map_or(x % y, |it| -it)
+}
+
+/// The remainder of two numbers that aren't negative, if they are whole and not too large.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "only used where the conversions are exact"
+)]
+#[inline(always)]
+fn whole_remainder(x: f64, y: f64) -> Option<f64> {
+    const LIMIT: f64 = (1_u64 << 53) as f64;
+    if !(x <= LIMIT && (1.0..=LIMIT).contains(&y)) {
+        return None;
+    }
+    // SAFETY: both are between 0 and 2^53.
+    let (dividend, divisor) = unsafe { (x.to_int_unchecked::<i64>(), y.to_int_unchecked::<i64>()) };
+    let is_whole = dividend as f64 == x && divisor as f64 == y;
+    is_whole.then(|| {
+        let (dividend, divisor) = (dividend.cast_unsigned(), divisor.cast_unsigned());
+        // Processors divide 32 bits sooner than 64.
+        match (u32::try_from(dividend), u32::try_from(divisor)) {
+            (Ok(dividend), Ok(divisor)) => f64::from(dividend % divisor),
+            _ => (dividend % divisor) as f64,
+        }
+    })
 }
 
 /// `a % b` on int32 operands. The result is a number, not an int32: `x % 0` is NaN and a
@@ -114,6 +151,49 @@ mod tests {
         assert!(rem_i32(-4, 2).is_sign_negative() && rem_i32(-4, 2) == 0.0);
         assert!(rem_i32(1, 0).is_nan());
         assert_eq!(rem_i32(-7, 3), -1.0);
+    }
+
+    #[test]
+    fn float_remainder_matches_ieee() {
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            2.0,
+            3.0,
+            -4.0,
+            7.0,
+            -7.0,
+            0.5,
+            1.5,
+            -5.5,
+            f64::from(u32::MAX),
+            f64::from(u32::MAX) + 1.0,
+            9_007_199_254_740_992.0,
+            -9_007_199_254_740_992.0,
+            9_007_199_254_740_994.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for &a in &values {
+            for &b in &values {
+                let got = rem(a, b);
+                let expected = a % b;
+                if expected.is_nan() {
+                    assert!(got.is_nan(), "{a} % {b}: got {got}, expected NaN");
+                } else {
+                    assert_eq!(
+                        got.to_bits(),
+                        expected.to_bits(),
+                        "{a} % {b}: got {got} ({:#x}), expected {expected} ({:#x})",
+                        got.to_bits(),
+                        expected.to_bits()
+                    );
+                }
+            }
+        }
     }
 
     #[test]

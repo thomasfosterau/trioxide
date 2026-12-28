@@ -260,7 +260,7 @@ fn runs_wasm_opt_when_present() {
         let log = bin.path().join("wasm-opt.log");
         let script = bin.path().join("wasm-opt");
         let action = if succeed {
-            "cp \"$2\" \"$4\""
+            "cp \"$3\" \"$5\""
         } else {
             "exit 1"
         };
@@ -283,7 +283,7 @@ fn runs_wasm_opt_when_present() {
 
         let artifact = builder(shared_cache(), Some(path)).build(&island).unwrap();
         let args = std::fs::read_to_string(&log).unwrap();
-        assert!(args.starts_with("-O3 "), "{args}");
+        assert!(args.starts_with("-O3 --enable-simd "), "{args}");
         assert_eq!(
             !artifact.warnings.is_empty(),
             expect_warning,
