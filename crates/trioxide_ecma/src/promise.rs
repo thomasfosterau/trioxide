@@ -472,6 +472,7 @@ pub(crate) fn run_jobs() {
             Job::Reaction(reaction, outcome) => {
                 let promise = reaction.capability.as_ref().map(|own| own.promise.clone());
                 hooks::within_promise(promise.as_ref(), || run_reaction(*reaction, outcome));
+                context::clear();
             }
             Job::GoOn(waiting, context, outcome) => {
                 run_in(context, || waiting.go_on_in_job(outcome));
@@ -479,9 +480,11 @@ pub(crate) fn run_jobs() {
             Job::Follow(follower, outcome) => {
                 run_in(Value::Undefined, || follower.settle(outcome));
             }
-            Job::Other(job) => job(),
+            Job::Other(job) => {
+                job();
+                context::clear();
+            }
         }
-        context::clear();
     }
 }
 
@@ -826,12 +829,18 @@ pub(crate) fn go_on(waiting: Waiting, value: Value) {
 
 /// Runs a handler of the runtime in a job of its own.
 pub(crate) fn enqueue_handler(handler: Handler, outcome: Completion) {
-    let reaction = Reaction {
-        capability: None,
-        handler,
-        context: async_context(),
-    };
-    enqueue_reaction(Box::new(reaction), outcome);
+    match handler {
+        Handler::Object(object) => object.settle(outcome),
+        Handler::Await(waiting) => enqueue(Job::GoOn(waiting, async_context(), outcome)),
+        handler => {
+            let reaction = Reaction {
+                capability: None,
+                handler,
+                context: async_context(),
+            };
+            enqueue_reaction(Box::new(reaction), outcome);
+        }
+    }
 }
 
 pub(crate) fn enqueue_reaction(reaction: Box<Reaction>, outcome: Completion) {
