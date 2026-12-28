@@ -266,10 +266,13 @@ pub(crate) fn intrinsics() -> &'static Intrinsics {
 /// `InitializeHostDefinedRealm`. The realm lives as long as its thread.
 #[cold]
 fn initialize() -> &'static Intrinsics {
-    let intrinsics: &'static Intrinsics = Box::leak(Box::new(Intrinsics::create(None)));
-    REALM.set(Some(intrinsics));
-    FIRST.set(Some(intrinsics));
-    intrinsics.set_up();
+    let intrinsics = crate::heap::outside(|| {
+        let intrinsics: &'static Intrinsics = Box::leak(Box::new(Intrinsics::create(None)));
+        REALM.set(Some(intrinsics));
+        FIRST.set(Some(intrinsics));
+        intrinsics.set_up();
+        intrinsics
+    });
     crate::heap::start();
     intrinsics
 }
