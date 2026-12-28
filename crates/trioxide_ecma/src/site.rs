@@ -28,8 +28,10 @@ const PROMOTED: u8 = 32;
 const SHARED: usize = 512;
 
 /// One place in the program that reads or writes the property under a fixed key.
+#[repr(C)]
 #[derive(Debug)]
 pub struct Site {
+    first: Entry,
     pub(crate) key: PropertyKey,
     pub(crate) is_length: bool,
     pub(crate) is_byte_length: bool,
@@ -37,7 +39,6 @@ pub struct Site {
     pub(crate) special: Special,
     /// Whether the program computes the key, so that there may be many like it.
     pub(crate) is_computed: bool,
-    first: Entry,
     /// What it found in objects of other kinds than the first.
     more: OnceCell<Box<[Entry; MORE]>>,
     /// Which of `more` is the next to go.
@@ -68,24 +69,31 @@ thread_local! {
 
 /// The layout of an object's own properties, and where an access found its property then: a
 /// [`Place`] whose parts can be read one by one.
+#[repr(C)]
 #[derive(Debug)]
 struct Entry {
-    layout: Cell<Option<Layout>>,
     /// The address of the shape if the layout is that of one, and the property the object's own.
     /// Otherwise 0, which no address is.
     own: Cell<usize>,
+    position: Cell<usize>,
     /// The same if the property can be assigned too.
     writable: Cell<usize>,
     /// The same if an object in the prototype chain has the property instead.
     inherited: Cell<usize>,
+    holder: Cell<*const Data>,
+    chain: Cell<Chain>,
     /// The same if the assignment adds the property.
     added: Cell<usize>,
-    kind: Cell<Kind>,
-    position: Cell<usize>,
-    chain: Cell<Chain>,
-    holder: Cell<*const Data>,
     shape: Cell<Option<&'static Shape>>,
+    layout: Cell<Option<Layout>>,
+    kind: Cell<Kind>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(Site, first) == 0);
+    assert!(std::mem::offset_of!(Entry, shape) <= 64);
+};
 
 /// The variants of a [`Place`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +281,7 @@ pub(crate) enum Known {
 }
 
 /// What a prototype chain was like.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Chain {
     /// The object's prototype, as a number that no other has while this one lives.
@@ -746,6 +755,136 @@ macro_rules! run {
     }};
 }
 
+/// One cached shape and slot-index tuple for a [`ReadRun`].
+#[derive(Debug)]
+struct ReadEntry<const N: usize> {
+    shape: Cell<usize>,
+    positions: Cell<[usize; N]>,
+}
+
+impl<const N: usize> Default for ReadEntry<N> {
+    fn default() -> Self {
+        Self {
+            shape: Cell::new(0),
+            positions: Cell::new([0; N]),
+        }
+    }
+}
+
+/// Reads in a row of properties of one object, cached as a single shape check and slot positions.
+#[derive(Debug)]
+pub struct ReadRun<const N: usize> {
+    sites: [&'static Site; N],
+    special: Special,
+    entries: [ReadEntry<N>; 2],
+    next: Cell<u8>,
+    failures: Cell<u8>,
+}
+
+impl<const N: usize> ReadRun<N> {
+    /// Creates a cached read run for the fixed property names `names`. For [`read_run!`](crate::read_run!).
+    pub fn new(names: [&str; N]) -> &'static Self {
+        let sites = names.map(Site::new);
+        let mut special = Special::NONE;
+        for site in &sites {
+            special = special.union(site.special);
+        }
+        crate::lasting::keep(Self {
+            sites,
+            special,
+            entries: std::array::from_fn(|_| ReadEntry::default()),
+            next: Cell::new(0),
+            failures: Cell::new(0),
+        })
+    }
+
+    /// The individual property sites in source order.
+    pub const fn sites(&self) -> &[&'static Site; N] {
+        &self.sites
+    }
+
+    pub(crate) const fn special(&self) -> Special {
+        self.special
+    }
+
+    /// Returns the cached shape address and slot positions if `properties` matches an entry, or
+    /// attempts to resolve and cache them.
+    #[inline]
+    pub(crate) fn positions_in(&self, properties: &Properties) -> Option<(usize, [usize; N])> {
+        for entry in &self.entries {
+            let shape = entry.shape.get();
+            if shape != 0 && properties.is_in(shape) {
+                return Some((shape, entry.positions.get()));
+            }
+        }
+        self.look(properties)
+    }
+
+    #[inline(never)]
+    fn look(&self, properties: &Properties) -> Option<(usize, [usize; N])> {
+        let failures = self.failures.get();
+        self.failures.set(failures.wrapping_add(1));
+        if failures >= CROWDED && !failures.is_multiple_of(64) {
+            return None;
+        }
+        let shape = properties.shape()?;
+        let mut positions = [0; N];
+        for (slot, site) in positions.iter_mut().zip(&self.sites) {
+            let position = shape.position(&site.key)?;
+            if !matches!(properties.slot_at(position), Some(Slot::Data(_))) {
+                return None;
+            }
+            *slot = position;
+        }
+        let address = std::ptr::from_ref(shape) as usize;
+        let next = usize::from(self.next.get());
+        self.next.set(u8::from(next == 0));
+        self.failures.set(0);
+        self.entries[next].shape.set(address);
+        self.entries[next].positions.set(positions);
+        Some((address, positions))
+    }
+}
+
+/// The [`ReadRun`] of batched property reads in a row.
+#[macro_export]
+macro_rules! read_run {
+    ($($name:literal),+) => {{
+        ::std::thread_local!(
+            static RUN: $crate::Made<$crate::ReadRun<{ [$($name),+].len() }>> =
+                const { $crate::Made::new() }
+        );
+        RUN.with(|run| run.get_or(|run| run.set($crate::ReadRun::new([$($name),+]))))
+    }};
+}
+
+/// Reads several fixed properties at once when all are own plain data properties of a cached
+/// shape, otherwise reads them sequentially in source order.
+#[inline]
+pub fn get_values_at<const N: usize>(
+    value: &Value,
+    run: &'static ReadRun<N>,
+) -> Completion<[Value; N]> {
+    if let Value::Object(object) = value
+        && let Some(values) = object.read_all(run)
+    {
+        return Ok(values);
+    }
+    get_values_each(value, run)
+}
+
+#[inline(never)]
+fn get_values_each<const N: usize>(
+    value: &Value,
+    run: &'static ReadRun<N>,
+) -> Completion<[Value; N]> {
+    let mut values: [Value; N] = std::array::from_fn(|_| Value::Undefined);
+    for (out, site) in values.iter_mut().zip(run.sites()) {
+        *out = get_v_at(value, site)?;
+    }
+    Ok(values)
+}
+
 /// One `instanceof` in the program: how it reads the function on its right.
 #[derive(Debug)]
 pub struct InstanceSite {
@@ -1035,5 +1174,210 @@ mod tests {
         assert!(put_value_at(&frozen, site, 3.0.into()).is_err());
         assert_eq!(read(site, &open), "2");
         assert_eq!(read(site, &frozen), "null");
+    }
+
+    #[test]
+    fn get_values_at_batches_shapes_and_preserves_semantics() {
+        use super::{ReadRun, get_values_at};
+        use crate::{PropertyDescriptor, is_strictly_equal, native_closure};
+
+        crate::heap::start();
+        let run = ReadRun::new(["a", "b"]);
+        let text = |v: &Value| match v {
+            Value::String(s) => s.to_string(),
+            other => format!("{other:?}"),
+        };
+        let make = |pairs: &[(&str, &str)]| -> Value {
+            let obj = Object::create(None);
+            for (k, v) in pairs {
+                obj.store(
+                    &(*k).into(),
+                    Property::data(Value::String((*v).into()), Attributes::ALL),
+                );
+            }
+            obj.into()
+        };
+
+        // Monomorphic, bimorphic, and third shape with extra leading property.
+        let s1 = make(&[("a", "a1"), ("b", "b1")]);
+        let s2 = make(&[("b", "b2"), ("a", "a2")]);
+        let s3 = make(&[("c", "c3"), ("a", "a3"), ("b", "b3")]);
+        for _ in 0..3 {
+            let [a, b] = get_values_at(&s1, run).unwrap();
+            assert_eq!((text(&a), text(&b)), ("a1".into(), "b1".into()));
+            let [a, b] = get_values_at(&s2, run).unwrap();
+            assert_eq!((text(&a), text(&b)), ("a2".into(), "b2".into()));
+            let [a, b] = get_values_at(&s3, run).unwrap();
+            assert_eq!((text(&a), text(&b)), ("a3".into(), "b3".into()));
+        }
+
+        // Missing and inherited properties fall back cleanly.
+        let missing = make(&[("a", "only-a")]);
+        let [a, b] = get_values_at(&missing, run).unwrap();
+        assert_eq!((text(&a), text(&b)), ("only-a".into(), "undefined".into()));
+        let parent = make(&[("b", "from-parent")]);
+        let child = Object::create(Some(parent.as_object().cloned().unwrap()));
+        child.store(
+            &"a".into(),
+            Property::data(Value::String("own-a".into()), Attributes::ALL),
+        );
+        let [a, b] = get_values_at(&child.into(), run).unwrap();
+        assert_eq!((text(&a), text(&b)), ("own-a".into(), "from-parent".into()));
+
+        // Getter on `a` mutating `b` must be observed when `b` is read next.
+        let mutating = make(&[("a", "unused"), ("b", "before")]);
+        let target = mutating.clone();
+        let getter = native_closure("getA", move |_| {
+            put_value(&target, &"b".into(), Value::String("after".into()))?;
+            Ok(Value::String("from-getter".into()))
+        });
+        mutating
+            .as_object()
+            .unwrap()
+            .define_own_property(
+                &"a".into(),
+                PropertyDescriptor {
+                    get: Some(getter),
+                    enumerable: Some(true),
+                    configurable: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let [a, b] = get_values_at(&mutating, run).unwrap();
+        assert_eq!((text(&a), text(&b)), ("from-getter".into(), "after".into()));
+
+        // Replacing `a` in place on a cached shape with an accessor must invoke the getter.
+        let replaced = make(&[("a", "data-a"), ("b", "data-b")]);
+        let _ = get_values_at(&replaced, run).unwrap();
+        let replacement_getter = native_closure("getA2", |_| Ok(Value::String("acc-a".into())));
+        replaced
+            .as_object()
+            .unwrap()
+            .define_own_property(
+                &"a".into(),
+                PropertyDescriptor {
+                    get: Some(replacement_getter),
+                    enumerable: Some(true),
+                    configurable: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let [a, b] = get_values_at(&replaced, run).unwrap();
+        assert_eq!((text(&a), text(&b)), ("acc-a".into(), "data-b".into()));
+
+        // Frozen / non-extensible plain object still reads both values cleanly.
+        let frozen = make(&[("a", "fa"), ("b", "fb")]);
+        frozen.as_object().unwrap().prevent_extensions().unwrap();
+        for _ in 0..2 {
+            let [a, b] = get_values_at(&frozen, run).unwrap();
+            assert_eq!((text(&a), text(&b)), ("fa".into(), "fb".into()));
+        }
+
+        // Array with `length` falls back cleanly.
+        let len_run = ReadRun::new(["length", "tag"]);
+        let array = crate::create_array_from_list([Value::String("x".into())]);
+        array.store(
+            &"tag".into(),
+            Property::data(Value::String("ok".into()), Attributes::ALL),
+        );
+        let [len, tag] = get_values_at(&array.into(), len_run).unwrap();
+        assert!(is_strictly_equal(&len, 1.0));
+        assert_eq!(text(&tag), "ok");
+
+        // Undefined throws TypeError referencing the first key.
+        let err = get_values_at(&Value::Undefined, run).unwrap_err();
+        let message = get_v_at(&err.into_value(), Site::new("message")).unwrap();
+        assert!(text(&message).contains('a'), "got: {}", text(&message));
+    }
+
+    #[test]
+    fn call_method_fast_path_for_primitives() {
+        use crate::{PropertyDescriptor, call_method, is_strictly_equal, native_closure};
+
+        crate::heap::start();
+        let _ = intrinsics();
+
+        let text = Value::String("hello".into());
+        let slice_site = Site::new("slice");
+        let slice_source = "s.slice";
+        for _ in 0..3 {
+            let out = call_method(&text, slice_site, &[1.0.into()], &slice_source).unwrap();
+            assert!(matches!(out, Value::String(s) if s.to_string() == "ello"));
+        }
+
+        let has_own_site = Site::new("hasOwnProperty");
+        let has_own_source = "s.hasOwnProperty";
+        for _ in 0..3 {
+            let out = call_method(
+                &text,
+                has_own_site,
+                &[Value::String("0".into())],
+                &has_own_source,
+            )
+            .unwrap();
+            assert!(is_strictly_equal(&out, true));
+        }
+
+        let number = Value::number(1.5);
+        let to_fixed_site = Site::new("toFixed");
+        let to_fixed_source = "n.toFixed";
+        for _ in 0..3 {
+            let out = call_method(&number, to_fixed_site, &[1.0.into()], &to_fixed_source).unwrap();
+            assert!(matches!(out, Value::String(s) if s.to_string() == "1.5"));
+        }
+
+        // Calling a non-callable property (`"hello".length()`) throws TypeError.
+        let len_site = Site::new("length");
+        let len_source = "s.length";
+        assert!(call_method(&text, len_site, &[], &len_source).is_err());
+
+        // Accessor getter on String.prototype runs with primitive `this`.
+        let proto = &intrinsics().string_prototype;
+        let getter_key: crate::PropertyKey = "__trioxide_test_custom_getter".into();
+        let getter_site = Site::new("__trioxide_test_custom_getter");
+        let getter_source = "s.__trioxide_test_custom_getter";
+        let getter = native_closure("getCustom", |call| {
+            assert!(matches!(call.this, Value::String(s) if s == "hello"));
+            Ok(native_closure("returned", |_| Ok(7.0.into())))
+        });
+        proto
+            .define_own_property(
+                &getter_key,
+                PropertyDescriptor {
+                    get: Some(getter),
+                    enumerable: Some(false),
+                    configurable: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let out = call_method(&text, getter_site, &[], &getter_source).unwrap();
+            assert!(is_strictly_equal(&out, 7.0));
+        }
+        proto.delete(&getter_key).unwrap();
+
+        // Replacing and deleting a custom method on String.prototype is immediately observed.
+        let method_key: crate::PropertyKey = "__trioxide_test_custom_method".into();
+        let method_site = Site::new("__trioxide_test_custom_method");
+        let method_source = "s.__trioxide_test_custom_method";
+        proto.store(
+            &method_key,
+            Property::data(native_closure("v1", |_| Ok(1.0.into())), Attributes::ALL),
+        );
+        for _ in 0..2 {
+            let out = call_method(&text, method_site, &[], &method_source).unwrap();
+            assert!(is_strictly_equal(&out, 1.0));
+        }
+        proto.store(
+            &method_key,
+            Property::data(native_closure("v2", |_| Ok(2.0.into())), Attributes::ALL),
+        );
+        let out = call_method(&text, method_site, &[], &method_source).unwrap();
+        assert!(is_strictly_equal(&out, 2.0));
+        proto.delete(&method_key).unwrap();
+        assert!(call_method(&text, method_site, &[], &method_source).is_err());
     }
 }

@@ -771,6 +771,15 @@ impl Properties {
         self.keys.shared_address() == shape
     }
 
+    /// All slots if the object shares its keys and `shape` is the address of its shape.
+    #[inline]
+    pub(crate) fn slots_in(&self, shape: usize) -> Option<&[Slot]> {
+        if self.keys.shared_address() != shape {
+            return None;
+        }
+        Some(&self.slots)
+    }
+
     /// A copy with room for more, if the object shares its keys, all are data and no key is a
     /// Symbol.
     #[inline]

@@ -682,14 +682,24 @@ pub fn call_method(
     arguments: &[Value],
     source: &&str,
 ) -> Completion {
-    if let Value::Object(object) = value
-        && let Some(method) = object
-            .known_method(site)
-            .or_else(|| object.own_method(site))
-    {
-        // The call may replace the method.
-        let method = method.clone();
-        return method.evaluate_call(value, arguments, source);
+    match value {
+        Value::Object(object) => {
+            if let Some(method) = object
+                .known_method(site)
+                .or_else(|| object.own_method(site))
+            {
+                // The call may replace the method.
+                let method = method.clone();
+                return method.evaluate_call(value, arguments, source);
+            }
+        }
+        Value::String(_) if !site.is_length => {
+            if let Some(method) = intrinsics().string_prototype.own_method_or_inherited(site) {
+                let method = method.clone();
+                return method.evaluate_call(value, arguments, source);
+            }
+        }
+        _ => {}
     }
     call_other_method(value, site, arguments, source)
 }
@@ -704,6 +714,13 @@ fn call_other_method(
 ) -> Completion {
     if let Value::Object(object) = value
         && let Some(method) = object.known_method_of_class(site)
+    {
+        let method = method.clone();
+        return method.evaluate_call(value, arguments, source);
+    }
+    if !site.is_length
+        && let Some(prototype) = prototype_of_primitive(value)
+        && let Some(method) = prototype.own_method_or_inherited(site)
     {
         let method = method.clone();
         return method.evaluate_call(value, arguments, source);
