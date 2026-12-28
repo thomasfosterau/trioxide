@@ -60,13 +60,14 @@ pub(crate) enum Reactions {
     Await(Waiting, Value),
     /// Something of the runtime settles, in no async context.
     Follow(Box<dyn Follow>),
+    /// Another promise of `%Promise%` adopts this promise's outcome in no async context.
+    Adopt(Object),
     One(Box<Reaction>),
     #[expect(
         clippy::box_collection,
-        reason = "a reaction moves on to its job without a copy or an allocation, and promises \
-                  stay small"
+        reason = "keeps Promise and object Data small while avoiding per-reaction heap boxes"
     )]
-    Many(Box<Vec<Box<Reaction>>>),
+    Many(Box<Vec<Reaction>>),
 }
 
 impl Reactions {
@@ -88,18 +89,30 @@ impl Reactions {
                     context: Value::Undefined,
                 },
             ) => Self::Follow(follower),
+            (
+                Self::None,
+                Reaction {
+                    capability: None,
+                    handler: Handler::Adopt(promise),
+                    context: Value::Undefined,
+                },
+            ) => Self::Adopt(promise),
             (Self::None, reaction) => Self::One(Box::new(reaction)),
             (Self::Await(waiting, context), reaction) => {
                 let first = Reaction::new(Handler::Await(waiting), context);
-                Self::Many(Box::new(vec![Box::new(first), Box::new(reaction)]))
+                Self::Many(Box::new(vec![first, reaction]))
             }
             (Self::Follow(follower), reaction) => {
                 let first = Reaction::new(Handler::Job(follower), Value::Undefined);
-                Self::Many(Box::new(vec![Box::new(first), Box::new(reaction)]))
+                Self::Many(Box::new(vec![first, reaction]))
             }
-            (Self::One(first), reaction) => Self::Many(Box::new(vec![first, Box::new(reaction)])),
+            (Self::Adopt(promise), reaction) => {
+                let first = Reaction::new(Handler::Adopt(promise), Value::Undefined);
+                Self::Many(Box::new(vec![first, reaction]))
+            }
+            (Self::One(first), reaction) => Self::Many(Box::new(vec![*first, reaction])),
             (Self::Many(mut all), reaction) => {
-                all.push(Box::new(reaction));
+                all.push(reaction);
                 Self::Many(all)
             }
         };
@@ -111,7 +124,13 @@ impl Reactions {
             Self::None => {}
             Self::Await(waiting, context) => enqueue(Job::GoOn(waiting, context, outcome)),
             Self::Follow(follower) => enqueue_follower(follower, outcome),
-            Self::One(reaction) => enqueue_reaction(reaction, outcome),
+            Self::Adopt(promise) => {
+                enqueue_reaction(
+                    Reaction::new(Handler::Adopt(promise), Value::Undefined),
+                    outcome,
+                );
+            }
+            Self::One(reaction) => enqueue_reaction(*reaction, outcome),
             Self::Many(all) => {
                 for reaction in *all {
                     enqueue_reaction(reaction, outcome.clone());
@@ -122,22 +141,25 @@ impl Reactions {
 }
 
 impl IntoIterator for Reactions {
-    type Item = Box<Reaction>;
-    type IntoIter =
-        std::iter::Chain<std::option::IntoIter<Box<Reaction>>, std::vec::IntoIter<Box<Reaction>>>;
+    type Item = Reaction;
+    type IntoIter = std::iter::Chain<std::option::IntoIter<Reaction>, std::vec::IntoIter<Reaction>>;
 
     fn into_iter(self) -> Self::IntoIter {
         let (one, many) = match self {
             Self::None => (None, Vec::new()),
             Self::Await(waiting, context) => {
                 let reaction = Reaction::new(Handler::Await(waiting), context);
-                (Some(Box::new(reaction)), Vec::new())
+                (Some(reaction), Vec::new())
             }
             Self::Follow(follower) => {
                 let reaction = Reaction::new(Handler::Job(follower), Value::Undefined);
-                (Some(Box::new(reaction)), Vec::new())
+                (Some(reaction), Vec::new())
             }
-            Self::One(reaction) => (Some(reaction), Vec::new()),
+            Self::Adopt(promise) => {
+                let reaction = Reaction::new(Handler::Adopt(promise), Value::Undefined);
+                (Some(reaction), Vec::new())
+            }
+            Self::One(reaction) => (Some(*reaction), Vec::new()),
             Self::Many(all) => (None, *all),
         };
         one.into_iter().chain(many)
@@ -397,6 +419,7 @@ impl Trace for Reactions {
                 context.trace(tracer);
             }
             Self::Follow(follower) => follower.trace(tracer),
+            Self::Adopt(promise) => promise.trace(tracer),
             Self::One(reaction) => reaction.trace(tracer),
             Self::Many(all) => all.trace(tracer),
         }
@@ -435,7 +458,7 @@ impl Trace for Reaction {
 
 enum Job {
     /// `NewPromiseReactionJob`.
-    Reaction(Box<Reaction>, Completion),
+    Reaction(Reaction, Completion),
     /// The same for an `await`, with the async context to go on in.
     GoOn(Waiting, Value, Completion),
     /// The same for something of the runtime, in no async context.
@@ -445,6 +468,8 @@ enum Job {
 
 thread_local! {
     static JOBS: RefCell<VecDeque<Job>> = RefCell::default();
+    /// Mirrors `JOBS.len()` so `is_idle` avoids borrowing the queue on every `await`.
+    static JOB_COUNT: Cell<usize> = const { Cell::new(0) };
     /// With the contexts that they were rejected in.
     static UNHANDLED: RefCell<VecDeque<(Object, Value)>> = RefCell::default();
     /// Those that got a handler after the program heard that they had none.
@@ -457,6 +482,7 @@ pub(crate) fn enqueue_job(job: impl FnOnce() + 'static) {
 }
 
 fn enqueue(job: Job) {
+    JOB_COUNT.set(JOB_COUNT.get() + 1);
     JOBS.with_borrow_mut(|jobs| jobs.push_back(job));
 }
 
@@ -467,11 +493,19 @@ pub(crate) fn enqueue_follower(follower: Box<dyn Follow>, outcome: Completion) {
 
 /// Runs jobs until there are none.
 pub(crate) fn run_jobs() {
+    if JOB_COUNT.get() == 0 {
+        return;
+    }
     while let Some(job) = JOBS.with_borrow_mut(VecDeque::pop_front) {
+        JOB_COUNT.set(JOB_COUNT.get() - 1);
         match job {
             Job::Reaction(reaction, outcome) => {
-                let promise = reaction.capability.as_ref().map(|own| own.promise.clone());
-                hooks::within_promise(promise.as_ref(), || run_reaction(*reaction, outcome));
+                if hooks::hears_promises() {
+                    let promise = reaction.capability.as_ref().map(|own| own.promise.clone());
+                    hooks::within_promise(promise.as_ref(), || run_reaction(reaction, outcome));
+                } else {
+                    run_reaction(reaction, outcome);
+                }
                 context::clear();
             }
             Job::GoOn(waiting, context, outcome) => {
@@ -491,11 +525,12 @@ pub(crate) fn run_jobs() {
 /// Whether no job waits, so that the next one enqueued would be the next to run.
 #[inline]
 pub(crate) fn is_idle() -> bool {
-    JOBS.with_borrow(VecDeque::is_empty)
+    JOB_COUNT.get() == 0
 }
 
 /// Forgets every job and rejection, for a program that ends.
 pub(crate) fn clear_jobs() {
+    JOB_COUNT.set(0);
     drop(JOBS.take());
     drop(UNHANDLED.take());
     drop(HANDLED_LATE.take());
@@ -733,23 +768,26 @@ pub(crate) fn promise_resolve(constructor: &Object, value: &Value) -> Completion
 pub(crate) fn perform_then(promise: &Object, reaction: Reaction) {
     let slots = slots(promise);
     let can_be_traced = !matches!(reaction.handler, Handler::Native(_));
-    if can_be_traced && is_pending(promise) {
-        promise.add_candidate();
-    }
-    let outcome = match &mut *slots.state.borrow_mut() {
+    let mut state = slots.state.borrow_mut();
+    let outcome = match &mut *state {
         State::Pending(reactions) => {
             reactions.push(reaction);
             slots.handled.set(true);
+            drop(state);
+            if can_be_traced {
+                promise.add_candidate();
+            }
             return;
         }
         State::Fulfilled(value) => Ok(value.clone()),
         State::Rejected(reason) => Err(Throw::new(reason.clone())),
     };
+    drop(state);
     slots.handled.set(true);
     if slots.is_told.take() {
         HANDLED_LATE.with_borrow_mut(|late| late.push(promise.clone()));
     }
-    enqueue_reaction(Box::new(reaction), outcome);
+    enqueue_reaction(reaction, outcome);
 }
 
 /// `PerformPromiseThen`.
@@ -797,15 +835,7 @@ pub(crate) fn then_handle(promise: &Object, handler: Handler) {
 
 /// `Await` of a promise.
 pub(crate) fn then_go_on(promise: &Object, waiting: Waiting) {
-    let slots = slots(promise);
-    let outcome = match &*slots.state.borrow() {
-        State::Fulfilled(value) if !hooks::hears_promises() => Some(value.clone()),
-        _ => None,
-    };
-    match outcome {
-        Some(value) => go_on(waiting, value),
-        None => then_handle(promise, Handler::Await(waiting)),
-    }
+    then_handle(promise, Handler::Await(waiting));
 }
 
 /// What awaiting a value gives, if that is known already and takes only one job to find out.
@@ -829,25 +859,30 @@ pub(crate) fn go_on(waiting: Waiting, value: Value) {
 
 /// Runs a handler of the runtime in a job of its own.
 pub(crate) fn enqueue_handler(handler: Handler, outcome: Completion) {
-    match handler {
-        Handler::Object(object) => object.settle(outcome),
-        Handler::Await(waiting) => enqueue(Job::GoOn(waiting, async_context(), outcome)),
-        handler => {
-            let reaction = Reaction {
-                capability: None,
-                handler,
-                context: async_context(),
-            };
-            enqueue_reaction(Box::new(reaction), outcome);
-        }
+    if let Handler::Object(object) = handler {
+        object.settle(outcome);
+        return;
     }
+    enqueue_reaction(Reaction::new(handler, async_context()), outcome);
 }
 
-pub(crate) fn enqueue_reaction(reaction: Box<Reaction>, outcome: Completion) {
-    if let Handler::Object(object) = reaction.handler {
-        object.settle(outcome);
-    } else {
-        enqueue(Job::Reaction(reaction, outcome));
+pub(crate) fn enqueue_reaction(reaction: Reaction, outcome: Completion) {
+    match reaction {
+        Reaction {
+            handler: Handler::Object(object),
+            ..
+        } => object.settle(outcome),
+        Reaction {
+            capability: None,
+            handler: Handler::Await(waiting),
+            context,
+        } => enqueue(Job::GoOn(waiting, context, outcome)),
+        Reaction {
+            capability: None,
+            handler: Handler::Job(follower),
+            context: Value::Undefined,
+        } => enqueue(Job::Follow(follower, outcome)),
+        reaction => enqueue(Job::Reaction(reaction, outcome)),
     }
 }
 
@@ -1015,11 +1050,11 @@ fn run_finally(capability: &Capability, handler: &Callback, context: Value, outc
         // The value's `then` is read twice.
         let given = new_promise();
         let give = Reaction::new(Handler::Adopt(given.clone()), context);
-        enqueue_reaction(Box::new(give), outcome);
+        enqueue_reaction(give, outcome);
         return resolve_promise(own, given.into());
     }
     let settle = Reaction::new(Handler::Adopt(own.clone()), context);
-    enqueue_job(move || enqueue_reaction(Box::new(settle), outcome));
+    enqueue_job(move || enqueue_reaction(settle, outcome));
 }
 
 /// The `Promise` constructor.
@@ -1112,5 +1147,123 @@ pub fn set_handled(promise: &Value) {
         && is_promise(promise)
     {
         mark_handled(object);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    #[test]
+    fn job_count_tracks_idle_run_and_clear() {
+        clear_jobs();
+        assert!(is_idle());
+        let ran = Rc::new(Cell::new(false));
+        let flag = ran.clone();
+        enqueue_job(move || flag.set(true));
+        assert!(!is_idle());
+        run_jobs();
+        assert!(ran.get());
+        assert!(is_idle());
+
+        let skipped = Rc::new(Cell::new(false));
+        let flag = skipped.clone();
+        enqueue_job(move || flag.set(true));
+        assert!(!is_idle());
+        clear_jobs();
+        assert!(is_idle());
+        run_jobs();
+        assert!(!skipped.get());
+    }
+
+    #[test]
+    fn reactions_preserve_order_across_inline_and_many_transitions() {
+        clear_jobs();
+        heap::start();
+        let _ = intrinsics();
+
+        // Adopt -> Many transition resolves the adopted promise and keeps FIFO order.
+        let source = new_promise();
+        let adopted = new_promise();
+        let order: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+
+        let order_adopted = order.clone();
+        then_native(&adopted, move |outcome| {
+            assert!(crate::is_strictly_equal(&outcome.unwrap(), 42.0));
+            order_adopted.borrow_mut().push("adopted");
+        });
+        then_handle(&source, Handler::Adopt(adopted));
+        let order_second = order.clone();
+        then_native(&source, move |outcome| {
+            assert!(crate::is_strictly_equal(&outcome.unwrap(), 42.0));
+            order_second.borrow_mut().push("second");
+        });
+        fulfill_promise(&source, 42.0.into());
+        run_jobs();
+        assert_eq!(order.borrow().as_slice(), ["second", "adopted"]);
+
+        // One -> Many transition runs both handlers in FIFO order.
+        let other = new_promise();
+        let seen: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let seen_first = seen.clone();
+        let first_fn = crate::native_closure("first", move |call| {
+            assert!(crate::is_strictly_equal(call.borrowed(0), 7.0));
+            seen_first.borrow_mut().push("first");
+            Ok(Value::Undefined)
+        });
+        perform_promise_then(&other, first_fn, Value::Undefined, None);
+        let seen_second = seen.clone();
+        then_native(&other, move |outcome| {
+            assert!(crate::is_strictly_equal(&outcome.unwrap(), 7.0));
+            seen_second.borrow_mut().push("second");
+        });
+        fulfill_promise(&other, 7.0.into());
+        run_jobs();
+        assert_eq!(seen.borrow().as_slice(), ["first", "second"]);
+    }
+
+    #[test]
+    fn settled_promise_perform_then_and_late_handling() {
+        clear_jobs();
+        heap::start();
+        let _ = intrinsics();
+
+        let fulfilled = new_promise();
+        fulfill_promise(&fulfilled, 9.0.into());
+        let order: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let o1 = order.clone();
+        then_native(&fulfilled, move |outcome| {
+            assert!(crate::is_strictly_equal(&outcome.unwrap(), 9.0));
+            o1.borrow_mut().push(1);
+        });
+        let o2 = order.clone();
+        then_native(&fulfilled, move |outcome| {
+            assert!(crate::is_strictly_equal(&outcome.unwrap(), 9.0));
+            o2.borrow_mut().push(2);
+        });
+        assert!(!is_idle());
+        run_jobs();
+        assert_eq!(order.borrow().as_slice(), [1, 2]);
+
+        let rejected = new_promise();
+        reject_promise(&rejected, Value::String("oops".into()));
+        let (unhandled, throw, _) = take_unhandled_rejection().expect("unhandled rejection");
+        assert_eq!(unhandled, rejected);
+        assert!(matches!(throw.value(), Value::String(s) if s == "oops"));
+
+        let saw_reason = Rc::new(Cell::new(false));
+        let flag = saw_reason.clone();
+        then_native(&rejected, move |outcome| {
+            let err = outcome.unwrap_err();
+            assert!(matches!(err.value(), Value::String(s) if s == "oops"));
+            flag.set(true);
+        });
+        let late = take_handled_late();
+        assert_eq!(late, [rejected]);
+        run_jobs();
+        assert!(saw_reason.get());
+        assert!(is_idle());
     }
 }
