@@ -375,6 +375,7 @@ thread_local! {
     /// What is left to free, while something frees it.
     static FREEING: RefCell<Option<Vec<Freed>>> = const { RefCell::new(None) };
     static BIRTHS: Cell<u64> = const { Cell::new(0) };
+    static IMMORTAL: Cell<bool> = const { Cell::new(false) };
     static HEAP: Heap = const {
         Heap {
             young: RefCell::new(Vec::new()),
@@ -403,6 +404,12 @@ pub(crate) fn is_started() -> bool {
     BIRTHS.get() > 0
 }
 
+/// Whether objects created right now live for the rest of the program and skip refcount writes.
+#[inline]
+pub(crate) fn is_immortal() -> bool {
+    IMMORTAL.get()
+}
+
 /// Starts numbering nodes, once the realm is set up. What was created before is never freed.
 pub(crate) fn start() {
     BIRTHS.set(BETWEEN_BIRTHS);
@@ -416,10 +423,21 @@ pub(crate) fn start() {
 
 /// Creates nodes that are never freed, as those of a realm are.
 pub(crate) fn outside<T>(create: impl FnOnce() -> T) -> T {
-    let births = BIRTHS.replace(0);
-    let created = create();
-    BIRTHS.set(births);
-    created
+    struct Restore {
+        births: u64,
+        immortal: bool,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BIRTHS.set(self.births);
+            IMMORTAL.set(self.immortal);
+        }
+    }
+    let _restore = Restore {
+        births: BIRTHS.replace(0),
+        immortal: IMMORTAL.replace(true),
+    };
+    create()
 }
 
 fn set_limit(limit: usize) {

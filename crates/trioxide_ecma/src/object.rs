@@ -7,7 +7,8 @@ use std::{
     cell::{Cell, OnceCell, RefCell, UnsafeCell},
     fmt,
     mem::ManuallyDrop,
-    rc::{Rc, Weak},
+    ops::Deref,
+    ptr::NonNull,
     thread::LocalKey,
 };
 
@@ -32,9 +33,146 @@ use crate::{
     value::{Number, length_to_number},
 };
 
+/// Sentinel strong refcount for realm intrinsics that live for the rest of the program.
+const IMMORTAL: u32 = u32::MAX;
+
+/// Heap allocation backing an [`Object`] with `u32` strong/weak counts and cache-line-0 header,
+/// properties, and prototype.
+#[repr(C)]
+struct ObjectBox {
+    strong: Cell<u32>,
+    weak: Cell<u32>,
+    data: ManuallyDrop<Data>,
+}
+
+/// Single-threaded reference-counted pointer to [`ObjectBox`] with zero-write clones and drops for
+/// [`IMMORTAL`] realm intrinsics.
+struct ObjectRc(NonNull<ObjectBox>);
+
+impl ObjectRc {
+    #[inline]
+    fn new(data: Data) -> Self {
+        let strong = if heap::is_immortal() { IMMORTAL } else { 1 };
+        let boxed = Box::new(ObjectBox {
+            strong: Cell::new(strong),
+            weak: Cell::new(1),
+            data: ManuallyDrop::new(data),
+        });
+        Self(Box::into_non_null(boxed))
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *const Data {
+        // SAFETY: `self.0` points to a live `ObjectBox` whose `data` is initialized while any
+        // strong reference exists; `&raw const` avoids forming a shared reference over `data`.
+        unsafe { (&raw const (*self.0.as_ptr()).data).cast::<Data>() }
+    }
+
+    #[inline]
+    fn ptr_eq(this: &Self, other: &Self) -> bool {
+        this.0 == other.0
+    }
+
+    #[inline]
+    fn strong_count(&self) -> usize {
+        // SAFETY: `self.0` points to a live `ObjectBox`.
+        unsafe { (*self.0.as_ptr()).strong.get() as usize }
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn is_immortal(&self) -> bool {
+        // SAFETY: `self.0` points to a live `ObjectBox`.
+        unsafe { (*self.0.as_ptr()).strong.get() == IMMORTAL }
+    }
+
+    #[inline]
+    fn downgrade(&self) -> WeakObject {
+        // SAFETY: `self.0` points to a live `ObjectBox`.
+        let boxed = unsafe { &*self.0.as_ptr() };
+        if boxed.strong.get() != IMMORTAL {
+            let weak = boxed.weak.get();
+            assert!(weak < u32::MAX, "weak reference count overflow");
+            boxed.weak.set(weak + 1);
+        }
+        WeakObject(self.0)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drop_slow(&mut self) {
+        // SAFETY: strong count just dropped to 0, so no other strong reference exists. Drop `Data`
+        // in place via a raw pointer without creating `&mut ObjectBox` because `Data::drop` may
+        // inspect weak references (and the implicit weak ref keeps `ObjectBox` allocated).
+        unsafe {
+            std::ptr::drop_in_place((&raw mut (*self.0.as_ptr()).data).cast::<Data>());
+            drop_weak(self.0);
+        }
+    }
+}
+
+impl Deref for ObjectRc {
+    type Target = Data;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        // SAFETY: `self` owns a strong reference, so `data` is initialized and valid for `&self`.
+        unsafe { &*self.as_ptr() }
+    }
+}
+
+impl Clone for ObjectRc {
+    #[inline]
+    fn clone(&self) -> Self {
+        // SAFETY: `self.0` points to a live `ObjectBox`.
+        let strong = unsafe { &(*self.0.as_ptr()).strong };
+        let count = strong.get();
+        if count != IMMORTAL {
+            // Saturating to IMMORTAL avoids wrapping to 0 and keeps the allocation live safely.
+            strong.set(count.saturating_add(1));
+        }
+        Self(self.0)
+    }
+}
+
+impl Drop for ObjectRc {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: `self.0` points to a live `ObjectBox`.
+        let strong = unsafe { &(*self.0.as_ptr()).strong };
+        let count = strong.get();
+        if count == IMMORTAL {
+            return;
+        }
+        let next = count - 1;
+        strong.set(next);
+        if next == 0 {
+            self.drop_slow();
+        }
+    }
+}
+
+/// Releases one weak reference to a non-immortal `ObjectBox`, freeing the allocation when the
+/// weak count reaches zero.
+///
+/// # Safety
+///
+/// Caller must own one weak reference to a live, non-immortal `ObjectBox`.
+unsafe fn drop_weak(ptr: NonNull<ObjectBox>) {
+    // SAFETY: caller guarantees `ptr` is valid and `weak >= 1`.
+    let weak = unsafe { &(*ptr.as_ptr()).weak };
+    let next = weak.get() - 1;
+    weak.set(next);
+    if next == 0 {
+        // SAFETY: last weak reference dropped after `Data` was already dropped in place;
+        // `ManuallyDrop<Data>` prevents double drop.
+        drop(unsafe { Box::from_raw(ptr.as_ptr()) });
+    }
+}
+
 /// An object. Clones refer to the same object.
 #[derive(Clone)]
-pub struct Object(Rc<Data>);
+pub struct Object(ObjectRc);
 
 thread_local! {
     /// How often something changed that an access may have found in a prototype chain.
@@ -118,9 +256,9 @@ fn forget_chains() {
 pub(crate) struct Data {
     header: Header,
     properties: RefCell<Properties>,
-    slots: Kept,
     /// `[[Prototype]]`.
     prototype: Prototype,
+    slots: Kept,
     rare: OnceCell<Box<RefCell<Rare>>>,
 }
 
@@ -150,10 +288,13 @@ impl Data {
     }
 }
 
-/// Objects are the most common allocation, so what every one has should stay small: 128 bytes with
-/// the reference counts.
+/// Objects are the most common allocation, so what every one has should stay small (<= 128 bytes)
+/// and keep its refcounts, header, properties, and prototype in the first 64-byte cache line.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Data>() + size_of::<[usize; 2]>() <= 128);
+const _: () = {
+    assert!(size_of::<ObjectBox>() <= 128);
+    assert!(std::mem::offset_of!(ObjectBox, data) + std::mem::offset_of!(Data, slots) <= 64);
+};
 
 /// What an object inherits from. No reference to it leaves here, so that takes no space to count
 /// them.
@@ -328,25 +469,66 @@ impl Trace for Rare {
 }
 
 /// A reference that doesn't keep its object alive.
-#[derive(Debug, Clone)]
-pub(crate) struct WeakObject(Weak<Data>);
+pub(crate) struct WeakObject(NonNull<ObjectBox>);
 
 impl WeakObject {
     pub(crate) fn upgrade(&self) -> Option<Object> {
-        self.0.upgrade().map(Object)
+        // SAFETY: `self` owns a weak reference, so `ObjectBox` remains allocated.
+        let strong = unsafe { &(*self.0.as_ptr()).strong };
+        let count = strong.get();
+        if count == 0 {
+            return None;
+        }
+        if count != IMMORTAL {
+            strong.set(count.saturating_add(1));
+        }
+        Some(Object(ObjectRc(self.0)))
+    }
+}
+
+impl Clone for WeakObject {
+    #[inline]
+    fn clone(&self) -> Self {
+        // SAFETY: `self` owns a weak reference, so `ObjectBox` remains allocated.
+        let boxed = unsafe { &*self.0.as_ptr() };
+        if boxed.strong.get() != IMMORTAL {
+            let weak = boxed.weak.get();
+            assert!(weak < u32::MAX, "weak reference count overflow");
+            boxed.weak.set(weak + 1);
+        }
+        Self(self.0)
+    }
+}
+
+impl Drop for WeakObject {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: `self` owns a weak reference, so `ObjectBox` remains allocated.
+        let strong = unsafe { (*self.0.as_ptr()).strong.get() };
+        if strong == IMMORTAL {
+            return;
+        }
+        // SAFETY: `self` owns one weak reference to this non-immortal `ObjectBox`.
+        unsafe { drop_weak(self.0) };
+    }
+}
+
+impl fmt::Debug for WeakObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "WeakObject({:p})", self.0)
     }
 }
 
 impl fmt::Debug for Object {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Object({:p})", Rc::as_ptr(&self.0))
+        write!(f, "Object({:p})", ObjectRc::as_ptr(&self.0))
     }
 }
 
 /// Object identity.
 impl PartialEq for Object {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        ObjectRc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -559,7 +741,7 @@ impl Object {
         if special.is_apart() {
             properties.set_apart(true);
         }
-        Self(Rc::new(Data {
+        Self(ObjectRc::new(Data {
             header: Header::of_object(special),
             prototype: Prototype::new(prototype),
             properties: RefCell::new(properties),
@@ -570,7 +752,7 @@ impl Object {
 
     /// `OrdinaryObjectCreate`.
     pub fn create(prototype: Option<Self>) -> Self {
-        Self(Rc::new(Data {
+        Self(ObjectRc::new(Data {
             header: Header::new(),
             prototype: Prototype::new(prototype),
             properties: RefCell::new(Properties::new()),
@@ -587,7 +769,7 @@ impl Object {
     /// An object literal's object with the properties of `shape`, which are plain values.
     #[inline]
     pub(crate) fn with_shape<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
-        Self(Rc::new(Data {
+        Self(ObjectRc::new(Data {
             header: Header::new(),
             prototype: Prototype::new(Some(intrinsics().object_prototype.clone())),
             properties: RefCell::new(Properties::with_shape(shape, values)),
@@ -612,7 +794,7 @@ impl Object {
         if let Some(start) = Shape::start()
             && let Some(shape) = run.find(Layout::of(start), chain)
         {
-            return Ok(Self(Rc::new(Data {
+            return Ok(Self(ObjectRc::new(Data {
                 header: Header::new(),
                 prototype,
                 properties: RefCell::new(Properties::starting(shape, values)),
@@ -662,7 +844,7 @@ impl Object {
         }
         // The object has to be newer than what it holds.
         let values = shape.list_of(values);
-        Self(Rc::new(Data {
+        Self(ObjectRc::new(Data {
             header: Header::new(),
             prototype: Prototype::new(Some(prototype)),
             properties: RefCell::new(Properties::with_values(shape, values)),
@@ -848,17 +1030,23 @@ impl Object {
     }
 
     pub(crate) fn downgrade(&self) -> WeakObject {
-        WeakObject(Rc::downgrade(&self.0))
+        ObjectRc::downgrade(&self.0)
     }
 
     /// The object's address, unique while it lives.
     pub fn address(&self) -> usize {
-        Rc::as_ptr(&self.0).addr()
+        ObjectRc::as_ptr(&self.0).addr()
     }
 
     /// How many counted references there are to the object.
     pub(crate) fn strong_count(&self) -> usize {
-        Rc::strong_count(&self.0)
+        ObjectRc::strong_count(&self.0)
+    }
+
+    /// Whether this object is an immortal realm intrinsic with no refcount writes.
+    #[cfg(test)]
+    pub(crate) fn is_immortal(&self) -> bool {
+        self.0.is_immortal()
     }
 
     /// Traces what the object refers to.
@@ -1666,7 +1854,7 @@ impl Object {
         };
         // `Function.prototype` can't lose or change its method. Functions of other realms take the long
         // way.
-        if holder != Rc::as_ptr(&intrinsics().function_prototype.0) {
+        if holder != ObjectRc::as_ptr(&intrinsics().function_prototype.0) {
             return None;
         }
         let Slot::Data(Value::Object(prototype)) = properties.slot_at(position)? else {
@@ -2703,7 +2891,7 @@ impl Object {
             },
         };
         let base = &intrinsics().typed_array_prototype;
-        if Rc::as_ptr(&base.0) != holder || !base.is_as_set_up() {
+        if ObjectRc::as_ptr(&base.0) != holder || !base.is_as_set_up() {
             return None;
         }
         let size = if site.is_length {
@@ -2785,7 +2973,7 @@ impl Object {
             }
             object.0.header.is_watched.set(true);
             if let Some(position) = object.0.properties.borrow().position(&site.key) {
-                found = Some((Rc::as_ptr(&object.0), position));
+                found = Some((ObjectRc::as_ptr(&object.0), position));
                 break;
             }
             // SAFETY: as above.
@@ -3719,4 +3907,97 @@ pub(crate) fn create_arguments_object(
             initial: RefCell::new(Some((arguments.into(), callee))),
         })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn realm_intrinsics_are_immortal() {
+        let realm = intrinsics();
+        let push = realm
+            .array_prototype
+            .get_own_property(&key!("push"))
+            .unwrap()
+            .unwrap();
+        let push_object = match push.value {
+            PropertyValue::Data(Value::Object(object)) => object,
+            other => panic!("expected Array.prototype.push object, got {other:?}"),
+        };
+        for intrinsic in [
+            &realm.object_prototype,
+            &realm.array_prototype,
+            &realm.string_prototype,
+            &push_object,
+        ] {
+            assert!(intrinsic.is_immortal());
+            assert_eq!(intrinsic.strong_count(), IMMORTAL as usize);
+            let cloned = intrinsic.clone();
+            assert_eq!(intrinsic.strong_count(), IMMORTAL as usize);
+            let weak = intrinsic.downgrade();
+            let weak_clone = weak.clone();
+            let upgraded = weak_clone.upgrade().expect("immortal stays alive");
+            assert!(upgraded.is_immortal());
+            assert_eq!(intrinsic.strong_count(), IMMORTAL as usize);
+            drop(upgraded);
+            drop(weak_clone);
+            assert!(weak.upgrade().is_some());
+            drop(weak);
+            drop(cloned);
+            assert_eq!(intrinsic.strong_count(), IMMORTAL as usize);
+        }
+    }
+
+    #[test]
+    fn ordinary_objects_track_strong_and_weak_counts() {
+        struct DropGuard {
+            weak: WeakObject,
+            dropped: std::rc::Rc<Cell<bool>>,
+        }
+
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                assert!(
+                    self.weak.upgrade().is_none(),
+                    "weak must not upgrade during Data::drop"
+                );
+                self.dropped.set(true);
+            }
+        }
+
+        let _ = intrinsics();
+        heap::start();
+
+        let plain = Object::new();
+        assert!(!plain.is_immortal());
+        assert_eq!(plain.strong_count(), 1);
+        let cloned = plain.clone();
+        assert_eq!(plain.strong_count(), 2);
+        drop(cloned);
+        assert_eq!(plain.strong_count(), 1);
+        let weak_plain = plain.downgrade();
+        let upgraded = weak_plain.upgrade().expect("strong ref alive");
+        assert_eq!(plain.strong_count(), 2);
+        drop(upgraded);
+        assert_eq!(plain.strong_count(), 1);
+        drop(plain);
+        assert!(weak_plain.upgrade().is_none());
+        drop(weak_plain);
+
+        // Verify Data::drop runs when strong count hits 0 and weak cannot upgrade inside Drop.
+        let dropped = std::rc::Rc::new(Cell::new(false));
+        let guarded = Object::create(None);
+        let weak = guarded.downgrade();
+        let weak_clone = weak.clone();
+        guarded.0.slots.fill(Slots::Host(Box::new(DropGuard {
+            weak: weak_clone,
+            dropped: dropped.clone(),
+        })));
+        assert!(!dropped.get());
+        drop(guarded);
+        assert!(dropped.get());
+        assert!(weak.upgrade().is_none());
+        drop(weak);
+    }
 }
