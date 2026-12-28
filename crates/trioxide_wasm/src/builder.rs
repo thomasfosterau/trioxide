@@ -13,7 +13,8 @@
 //! 3. **One** `cargo build --release --target wasm32-unknown-unknown --keep-going` builds
 //!    every miss in parallel, sharing the target directory, so `trioxide_rt` and `libm`
 //!    compile once. A file lock serialises concurrent builds of the same cache.
-//! 4. `wasm-opt -O3` runs when enabled and on `PATH`; then the module goes into the cache.
+//! 4. `wasm-opt -O3 --enable-simd` runs when enabled and on `PATH`; then the module goes into the
+//!    cache.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -35,6 +36,9 @@ use crate::{
 /// The `libm` requirement of `trioxide_rt`, repeated in the runtime manifest the builder
 /// writes. A test checks it matches `crates/trioxide_rt/Cargo.toml`.
 pub const RT_LIBM_REQUIREMENT: &str = "=0.2.16";
+
+/// Target features enabled for every compiled island module.
+const WASM_TARGET_FEATURES: &str = "+simd128";
 
 /// The runtime's sources, embedded so installed trioxide binaries can build islands without
 /// a checkout. A test checks the list matches `crates/trioxide_rt/src`.
@@ -218,7 +222,7 @@ pub struct BuilderOptions {
     /// Holds the staging workspace (`build/`) and finished modules (`wasm/`). Keep it inside
     /// the project so the project's `rust-toolchain.toml`, if any, applies.
     pub cache_dir: PathBuf,
-    /// Run `wasm-opt -O3` when it is on `PATH`.
+    /// Run `wasm-opt -O3 --enable-simd` when it is on `PATH`.
     pub wasm_opt: bool,
     /// How to generate glue.
     pub glue: GlueOptions,
@@ -324,6 +328,7 @@ impl CargoIslandBuilder {
         feed(WORKSPACE_MANIFEST.as_bytes());
         feed(island_manifest("", "").as_bytes());
         feed(WASM_TARGET.as_bytes());
+        feed(WASM_TARGET_FEATURES.as_bytes());
         feed(rustc.program.version.as_bytes());
         feed(
             self.wasm_opt()
@@ -421,6 +426,10 @@ impl CargoIslandBuilder {
                 command.env_remove(name);
             }
         }
+        command.env(
+            "CARGO_ENCODED_RUSTFLAGS",
+            format!("-C\x1ftarget-feature={WASM_TARGET_FEATURES}"),
+        );
         self.cargo_runs.fetch_add(1, Ordering::Relaxed);
         let output = command
             .output()
@@ -465,6 +474,7 @@ impl CargoIslandBuilder {
                 .probe()
                 .command(&tool.path)
                 .arg("-O3")
+                .arg("--enable-simd")
                 .arg(built)
                 .arg("-o")
                 .arg(&optimised)
