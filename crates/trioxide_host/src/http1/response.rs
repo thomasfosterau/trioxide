@@ -37,6 +37,9 @@ fn construct(call: &Call<'_>) -> Completion {
 
 /// What the performance timeline is told of, if something observes this kind.
 pub(crate) fn timeline(kind: &str) -> Completion<Option<Value>> {
+    if !optional::has_timeline_observers() {
+        return Ok(None);
+    }
     let timeline = optional::part(&js::text!("timeline"));
     if timeline.is_undefined() {
         return Ok(None);

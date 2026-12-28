@@ -399,7 +399,7 @@ impl Resolver {
         let reactor = reactor();
         reactor.pending.update(|count| count + 1);
         let own = self.clone();
-        let task = reactor.tasks.spawn_local(async move {
+        let task = reactor.spawn(async move {
             let answer = query::ask(&name, kind, &asking).await;
             if let Some(pending) = own.take(id) {
                 pending.finish(&self::reactor(), answer);

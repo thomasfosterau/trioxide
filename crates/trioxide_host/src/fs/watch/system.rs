@@ -60,7 +60,7 @@ mod linux {
             // SAFETY: the descriptor is the instance's own, which has no other until it closes.
             let own = unsafe { AsyncFd::register_with_interest(own, Interest::READABLE) }?;
             let instance = Rc::new(own);
-            reactor.tasks.spawn_local(listen(instance.clone()));
+            reactor.spawn(listen(instance.clone()));
             *self.instance.borrow_mut() = Some(instance.clone());
             Ok(instance)
         }

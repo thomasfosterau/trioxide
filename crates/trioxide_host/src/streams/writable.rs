@@ -161,10 +161,7 @@ fn start(
     );
     let result = write(done.into());
     // Most writes are over by now, so that the collector never has to know of these.
-    let outstanding = state.outstanding.borrow();
-    let callbacks = outstanding.callbacks().to_vec();
-    drop(outstanding);
-    for callback in &callbacks {
+    for callback in state.outstanding.borrow().callbacks() {
         state.note(callback);
     }
     result?;

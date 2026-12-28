@@ -40,7 +40,12 @@ use trioxide_ecma::{self as js, Call, Completion, Value};
 pub(crate) use passing::{expect_descriptors, send_with};
 pub(crate) use passing::{hold, hold_bound, hold_path, listen_held, open_held};
 
-use crate::{buffer, failure::failure, held, reactor::reactor};
+use crate::{
+    buffer,
+    failure::failure,
+    held,
+    reactor::{Reactor, reactor},
+};
 
 /// Bytes read at once at most, as in Node.
 const READ_SIZE: usize = 1 << 16;
@@ -261,9 +266,7 @@ fn leave() {
     }
     let reactor = reactor();
     // Drops the tasks that were stopped, and what they have.
-    reactor
-        .runtime
-        .block_on(reactor.tasks.run_until(yield_now()));
+    reactor.yield_once();
 }
 
 fn serve(listener: Listener, place: Arc<Place>, connected: Value) -> u32 {
@@ -272,7 +275,7 @@ fn serve(listener: Listener, place: Arc<Place>, connected: Value) -> u32 {
     let connected = js::bind_async_operation(connected, "TCPSERVERWRAP", false);
     let listener = Rc::new(listener);
     let task = accept(listener.clone(), connected);
-    let task = reactor().tasks.spawn_local(task);
+    let task = reactor().spawn(task);
     let kind = Kind::Listener {
         listener,
         place,
@@ -385,7 +388,7 @@ fn begin(
     let sockets = sockets();
     let id = sockets.next_id();
     reactor.pending.update(|count| count + 1);
-    let task = reactor.tasks.spawn_local(async move {
+    let task = reactor.spawn(async move {
         let result = connecting.await;
         let sockets = self::sockets();
         if sockets.attempts.borrow_mut().remove(&id).is_none() {
@@ -411,7 +414,7 @@ pub(crate) fn lookup(host: String, found: Value) {
     let found = js::bind_async_operation(found, "GETADDRINFOREQWRAP", true);
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
-    reactor.tasks.spawn_local(async move {
+    reactor.spawn(async move {
         let result = tokio::net::lookup_host((host, 0)).await;
         let reactor = self::reactor();
         reactor.pending.update(|count| count - 1);
@@ -463,7 +466,7 @@ pub(crate) fn start_reading(stream: u32, callback: impl FnOnce() -> Value) {
         return;
     }
     let callback = js::bind_async_operation(callback(), "TCPWRAP", false);
-    let task = reactor().tasks.spawn_local(read(stream.clone(), callback));
+    let task = reactor().spawn(read(stream.clone(), callback));
     stream.reader.set(Some(task.abort_handle()));
 }
 
@@ -561,6 +564,58 @@ pub(crate) fn send(stream: u32, bytes: Vec<u8>, callback: impl FnOnce() -> Value
     submit(stream, bytes, None, false, callback)
 }
 
+/// Attempts to write `bytes` directly without allocating unless the socket would block or is
+/// already queued behind an earlier write.
+#[cfg(feature = "net")]
+pub(crate) fn send_slice(stream: u32, bytes: &[u8], callback: impl FnOnce() -> Value) -> bool {
+    let reactor = reactor();
+    let callback = || js::bind_async_operation(callback(), "WRITEWRAP", true);
+    let Some(stream) = sockets().stream(stream) else {
+        reactor.emit(&callback(), || vec![failure(&ErrorKind::BrokenPipe.into())]);
+        return false;
+    };
+    let mut written = 0;
+    if stream.writes.borrow().is_empty() {
+        while written < bytes.len() {
+            match stream.socket.try_write(&bytes[written..]) {
+                Ok(n) => written += n,
+                Err(error) if is_retried(&error) => break,
+                Err(error) => {
+                    reactor.emit(&callback(), move || vec![failure(&error)]);
+                    return false;
+                }
+            }
+        }
+        if written == bytes.len() {
+            return true;
+        }
+    }
+    queue_write(
+        &reactor,
+        &stream,
+        Write {
+            bytes: bytes[written..].to_vec(),
+            written: 0,
+            is_end: false,
+            descriptor: None,
+            callback: callback(),
+        },
+    );
+    false
+}
+
+fn queue_write(reactor: &Rc<Reactor>, stream: &Rc<Stream>, write: Write) {
+    stream.writes.borrow_mut().push_back(write);
+    let writer = stream.writer.take();
+    let is_running = writer.as_ref().is_some_and(|writer| !writer.is_finished());
+    stream.writer.set(if is_running {
+        writer
+    } else {
+        let task = reactor.spawn(write_queued(stream.clone()));
+        Some(task.abort_handle())
+    });
+}
+
 fn chunks(chunks: &Value) -> Completion<Vec<u8>> {
     let chunks = js::create_list_from_array_like(chunks)?;
     let size = |data: &Value| match data {
@@ -612,15 +667,7 @@ fn submit(
         }
     }
     write.callback = callback();
-    stream.writes.borrow_mut().push_back(write);
-    let writer = stream.writer.take();
-    let is_running = writer.as_ref().is_some_and(|writer| !writer.is_finished());
-    stream.writer.set(if is_running {
-        writer
-    } else {
-        let task = reactor.tasks.spawn_local(write_queued(stream.clone()));
-        Some(task.abort_handle())
-    });
+    queue_write(&reactor, &stream, write);
     false
 }
 
@@ -707,7 +754,7 @@ pub(crate) fn close_handle(handle: u32, closed: Value) {
     if closed.as_callable().is_some() {
         reactor.pending.update(|count| count + 1);
         // The tasks it stopped are dropped before this one runs, and their sockets with them.
-        reactor.tasks.spawn_local(async move {
+        reactor.spawn(async move {
             let reactor = self::reactor();
             reactor.pending.update(|count| count - 1);
             reactor.emit(&closed, Vec::new);
