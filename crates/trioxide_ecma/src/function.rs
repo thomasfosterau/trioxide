@@ -507,6 +507,7 @@ impl<const N: usize, const M: usize, const K: usize> AllCaptured<'_, N, M, K> {
 impl<const N: usize, const M: usize, const K: usize> Capturing for AllCaptured<'_, N, M, K> {
     fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
         FunctionSlots(Box::new(Function {
+            entry: rest.entry,
             behaviour: rest.behaviour,
             home_object: rest.home_object,
             class: rest.class,
@@ -527,6 +528,7 @@ impl<const N: usize, const M: usize, const K: usize> Capturing for AllCaptured<'
 impl Capturing for Box<[Binding]> {
     fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
         FunctionSlots(Box::new(Function {
+            entry: rest.entry,
             behaviour: rest.behaviour,
             home_object: rest.home_object,
             class: rest.class,
@@ -566,6 +568,7 @@ struct CopiedCaptures {
 impl Capturing for CopiedCaptures {
     fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
         FunctionSlots(Box::new(Function {
+            entry: rest.entry,
             behaviour: rest.behaviour,
             home_object: rest.home_object,
             class: rest.class,
@@ -623,6 +626,9 @@ impl<const N: usize, const M: usize, const K: usize> AnyCaptured for Captured<N,
 
 /// A function's internal slots.
 pub(crate) struct Function<C: ?Sized = dyn AnyCaptured> {
+    /// Entry point for `[[Call]]` in the first realm, bypassing `Behaviour` dispatch for
+    /// compiled functions and built-ins.
+    entry: Code,
     behaviour: Behaviour,
     pub(crate) home_object: RefCell<Option<Object>>,
     /// `[[Fields]]` and `[[PrivateMethods]]`.
@@ -698,10 +704,44 @@ fn initial_name(key: &PropertyKey) -> JsString {
     }
 }
 
+const fn entry_of(behaviour: &Behaviour) -> Code {
+    match behaviour {
+        Behaviour::Compiled(
+            FunctionKind::Normal
+            | FunctionKind::Sloppy
+            | FunctionKind::Method
+            | FunctionKind::Async
+            | FunctionKind::Generator
+            | FunctionKind::AsyncGenerator
+            | FunctionKind::Maker,
+            code,
+        )
+        | Behaviour::Builtin { code, .. } => *code,
+        Behaviour::Compiled(
+            FunctionKind::Class | FunctionKind::DerivedClass | FunctionKind::MakerClass,
+            _,
+        )
+        | Behaviour::Closure(_)
+        | Behaviour::Shared(_)
+        | Behaviour::Faced(_)
+        | Behaviour::Settling { .. }
+        | Behaviour::Elsewhere(_) => call_other,
+    }
+}
+
+#[inline(never)]
+fn call_other(call: &Call<'_>) -> Completion {
+    let Slots::Function(function) = call.function.slots() else {
+        unreachable!("`Function::entry` is only called on a function object");
+    };
+    function.run_other(&function.behaviour, call)
+}
+
 impl Function<Captured<0, 0, 0>> {
     /// One that captures nothing.
     const fn new(behaviour: Behaviour, name: PropertyKey, length: u32) -> Self {
         Self {
+            entry: entry_of(&behaviour),
             behaviour,
             home_object: RefCell::new(None),
             class: RefCell::new(None),
@@ -807,11 +847,18 @@ impl Function {
         }
     }
 
+    #[inline]
     pub(crate) fn call(&self, call: &Call<'_>) -> Completion {
         if heap::is_stack_full() {
-            return self.call_from_elsewhere(call);
+            return self.call_from_elsewhere(
+                call,
+                #[cfg(feature = "callers")]
+                true,
+            );
         }
-        self.run(&self.behaviour, call)
+        #[cfg(feature = "callers")]
+        let _activation = Activation::enter(call);
+        (self.entry)(call)
     }
 
     /// The code of a built-in function, if nothing else is needed to call it.
@@ -830,25 +877,34 @@ impl Function {
     /// Calls the function while a function of another realm than the first runs, or throws
     /// because the stack is full.
     #[cold]
-    fn call_from_elsewhere(&self, call: &Call<'_>) -> Completion {
+    fn call_from_elsewhere(
+        &self,
+        call: &Call<'_>,
+        #[cfg(feature = "callers")] enter_activation: bool,
+    ) -> Completion {
         let _depth = Depth::enter()?;
         let _entered = Entered::new(self.behaviour.realm());
-        self.run(self.behaviour.own(), call)
+        #[cfg(feature = "callers")]
+        let _activation = enter_activation.then(|| Activation::enter(call));
+        self.run_in_realm(self.behaviour.own(), call)
     }
 
+    /// Calls a function inside its own realm after entering it; never dispatches via `self.entry`
+    /// so `Behaviour::Elsewhere` cannot recurse.
     #[inline]
-    fn run(&self, behaviour: &Behaviour, call: &Call<'_>) -> Completion {
-        #[cfg(feature = "callers")]
-        let _activation = Activation::enter(call);
+    fn run_in_realm(&self, behaviour: &Behaviour, call: &Call<'_>) -> Completion {
         match behaviour {
-            Behaviour::Compiled(kind, code)
-                if !matches!(
-                    kind,
-                    FunctionKind::Class | FunctionKind::DerivedClass | FunctionKind::MakerClass
-                ) =>
-            {
-                code(call)
-            }
+            Behaviour::Compiled(
+                FunctionKind::Normal
+                | FunctionKind::Sloppy
+                | FunctionKind::Method
+                | FunctionKind::Async
+                | FunctionKind::Generator
+                | FunctionKind::AsyncGenerator
+                | FunctionKind::Maker,
+                code,
+            )
+            | Behaviour::Builtin { code, .. } => code(call),
             _ => self.run_other(behaviour, call),
         }
     }
@@ -884,7 +940,11 @@ impl Function {
                 }
                 Ok(Value::Undefined)
             }
-            Behaviour::Elsewhere(_) => self.call_from_elsewhere(call),
+            Behaviour::Elsewhere(_) => self.call_from_elsewhere(
+                call,
+                #[cfg(feature = "callers")]
+                false,
+            ),
         }
     }
 
@@ -1496,4 +1556,60 @@ pub(crate) fn throw_type_error(place: Option<Place>) -> Slots {
         constructor: false,
     };
     Slots::Function(Box::new(Function::new(behaviour.at(place), "".into(), 0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::realm::Realm;
+
+    #[expect(clippy::unnecessary_wraps, reason = "matches Code signature")]
+    fn echo(call: &Call<'_>) -> Completion {
+        Ok(call.argument(0))
+    }
+
+    #[test]
+    fn entry_dispatches_compiled_and_builtin_directly() {
+        let compiled = function_create(FunctionKind::Normal, &"f".into(), 1, [], echo);
+        let built_in = builtin("b", 1, echo);
+        let class = function_create(FunctionKind::Class, &"C".into(), 0, [], echo);
+
+        for object in [&compiled, &built_in] {
+            let Slots::Function(slots) = object.slots() else {
+                unreachable!("expected function");
+            };
+            assert!(std::ptr::fn_addr_eq(slots.entry, echo as Code));
+            let result = object.call(&Value::Undefined, &[Value::from(7)]).unwrap();
+            assert!(crate::is_strictly_equal(&result, 7.0));
+        }
+
+        let Slots::Function(class_slots) = class.slots() else {
+            unreachable!("expected function");
+        };
+        assert!(std::ptr::fn_addr_eq(class_slots.entry, call_other as Code));
+        assert!(class.call(&Value::Undefined, &[]).is_err());
+    }
+
+    #[test]
+    fn elsewhere_builtin_and_compiled_do_not_recurse() {
+        heap::set_stack_start();
+        let other = Realm::new();
+        let (other_builtin, other_compiled) = other.run(|| {
+            let other_builtin = builtin("ob", 0, |_| Ok(intrinsics().is_first().into()));
+            let other_compiled =
+                function_create_here(FunctionKind::Method, &"oc".into(), 0, [], |_| {
+                    Ok(intrinsics().is_first().into())
+                });
+            (other_builtin, other_compiled)
+        });
+
+        for object in [&other_builtin, &other_compiled] {
+            let Slots::Function(slots) = object.slots() else {
+                unreachable!("expected function");
+            };
+            assert!(std::ptr::fn_addr_eq(slots.entry, call_other as Code));
+            let result = object.call(&Value::Undefined, &[]).unwrap();
+            assert!(crate::is_strictly_equal(&result, false));
+        }
+    }
 }

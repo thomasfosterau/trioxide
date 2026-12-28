@@ -11,19 +11,25 @@ use crate::{Completion, Value, call, function::closure};
 
 thread_local! {
     static CURRENT: RefCell<Value> = const { RefCell::new(Value::Undefined) };
+    static HAS_CONTEXT: Cell<bool> = const { Cell::new(false) };
     /// The context that the last function of [`bind_async_context`] threw in, if it had one.
     static THREW_IN: RefCell<Value> = const { RefCell::new(Value::Undefined) };
+    static HAS_THROWER: Cell<bool> = const { Cell::new(false) };
     /// Whether code ever changed the context for what comes after it, and not just for a call.
     static WAS_ENTERED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The current context, or `undefined`.
 pub fn async_context() -> Value {
+    if !has_context() {
+        return Value::Undefined;
+    }
     CURRENT.with_borrow(Clone::clone)
 }
 
 /// Makes another context the current one, and returns the one before.
 pub fn set_async_context(context: Value) -> Value {
+    HAS_CONTEXT.set(!context.is_undefined());
     CURRENT.replace(context)
 }
 
@@ -57,6 +63,9 @@ pub(crate) fn restore(context: Value) {
 
 /// Goes back to the context that an error nothing caught comes from.
 pub(crate) fn enter_thrower() {
+    if !HAS_THROWER.replace(false) {
+        return;
+    }
     let context = THREW_IN.take();
     if !context.is_undefined() {
         drop(set_async_context(context));
@@ -64,14 +73,16 @@ pub(crate) fn enter_thrower() {
 }
 
 #[inline]
-fn has_context() -> bool {
-    CURRENT.with_borrow(|context| !context.is_undefined())
+pub(crate) fn has_context() -> bool {
+    HAS_CONTEXT.get()
 }
 
 /// Forgets where an error came from that something did catch.
 #[inline]
 pub(crate) fn forget_thrower() {
-    drop(THREW_IN.take());
+    if HAS_THROWER.replace(false) {
+        drop(THREW_IN.take());
+    }
 }
 
 /// Runs code in a context.
@@ -121,8 +132,44 @@ pub(crate) fn within(context: &Value, run: impl FnOnce() -> Completion) -> Compl
     run_in(context.clone(), || {
         let result = run();
         if result.is_err() {
-            THREW_IN.set(async_context());
+            let current = async_context();
+            HAS_THROWER.set(!current.is_undefined());
+            THREW_IN.set(current);
         }
         result
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error;
+
+    #[test]
+    fn context_and_thrower_flags_track_state() {
+        clear();
+        forget_thrower();
+        assert!(!has_context());
+        assert!(async_context().is_undefined());
+
+        let before = set_async_context(Value::from(42));
+        assert!(before.is_undefined());
+        assert!(has_context());
+        assert!(crate::is_strictly_equal(&async_context(), 42.0));
+
+        clear();
+        assert!(!has_context());
+        assert!(async_context().is_undefined());
+
+        let result = within(&Value::from(7), || Err(error::type_error("boom")));
+        assert!(result.is_err());
+        assert!(!has_context());
+        assert!(HAS_THROWER.get());
+        enter_thrower();
+        assert!(!HAS_THROWER.get());
+        assert!(crate::is_strictly_equal(&async_context(), 7.0));
+
+        clear();
+        assert!(!has_context());
+    }
 }
