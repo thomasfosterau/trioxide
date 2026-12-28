@@ -27,7 +27,7 @@ use crate::{
     properties::{Extended, Layout, Names, Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
-    site::{Chain, InstanceSite, Known, Place, Run, Site},
+    site::{Chain, InstanceSite, Known, Place, ReadRun, Run, Site},
     trace::{Reference, Trace, Tracer},
     value::{Number, length_to_number},
 };
@@ -91,6 +91,11 @@ impl Special {
         let length = if is_length { Self::LENGTH.0 } else { 0 };
         let numeric = if is_numeric { Self::NUMERIC.0 } else { 0 };
         Self(Self::ANY.0 | length | numeric)
+    }
+
+    /// The special key classes covered by either mask.
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
 }
 
@@ -2826,6 +2831,55 @@ impl Object {
     #[inline]
     pub(crate) fn own_method(&self, site: &Site) -> Option<&Self> {
         self.peek_own(site)?.as_object()
+    }
+
+    /// Reads an own or inherited data method cached at `site` on a prototype object such as
+    /// `String.prototype` (which may use own dictionary keys).
+    #[inline]
+    pub(crate) fn own_method_or_inherited(&self, site: &Site) -> Option<&Self> {
+        if self.is_special(site) {
+            return None;
+        }
+        // SAFETY: as in `known_value`.
+        let properties = unsafe { self.0.properties_now() };
+        let layout = properties.layout();
+        let slot = if let Some(position) = site.first_own(layout) {
+            properties.slot_at(position)?
+        } else if let Some((holder, position)) = site.first_inherited(layout, || self.chain()) {
+            // SAFETY: the chain is as it was, so it still holds the object.
+            let holder = unsafe { &*holder };
+            // SAFETY: as in `known_value`.
+            let properties = unsafe { holder.properties_now() };
+            properties.slot_at(position)?
+        } else {
+            return None;
+        };
+        match slot {
+            Slot::Data(Value::Object(method)) => Some(method),
+            _ => None,
+        }
+    }
+
+    /// Reads all properties of `run` in one shape check when every slot is an own plain data
+    /// property on a non-special object.
+    #[inline]
+    pub(crate) fn read_all<const N: usize>(&self, run: &ReadRun<N>) -> Option<[Value; N]> {
+        if self.0.header.special.get().0 & run.special().0 != 0 {
+            return None;
+        }
+        // SAFETY: as in `known_value`.
+        let properties = unsafe { self.0.properties_now() };
+        let (shape, positions) = run.positions_in(properties)?;
+        let slots = properties.slots_in(shape)?;
+        for &position in &positions {
+            if !matches!(slots.get(position), Some(Slot::Data(_))) {
+                return None;
+            }
+        }
+        Some(positions.map(|position| match &slots[position] {
+            Slot::Data(value) => value.clone(),
+            Slot::Accessor(_) => unreachable!("checked above"),
+        }))
     }
 
     /// Whether the property is the object's own.

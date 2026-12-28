@@ -1237,10 +1237,46 @@ impl<'a> Lowerer<'_, 'a> {
                 let source = self.object_source(value, first, out);
                 let has_rest = it.rest.is_some();
                 let mut keys = Vec::new();
-                for property in &it.properties {
-                    let value =
-                        self.property_value(&source, &property.key, has_rest, &mut keys, out);
-                    self.bind(&property.value, &value, out);
+                let mut index = 0;
+                while index < it.properties.len() {
+                    let mut run_names = Vec::new();
+                    let mut end = index;
+                    while end < it.properties.len() && run_names.len() < 16 {
+                        let property = &it.properties[end];
+                        let Some(name) = batchable_key(Self::static_key(&property.key)) else {
+                            break;
+                        };
+                        run_names.push(name);
+                        end += 1;
+                        if !matches!(property.value, BindingPattern::BindingIdentifier(_)) {
+                            break;
+                        }
+                    }
+                    if run_names.len() >= 2 {
+                        if has_rest {
+                            for name in &run_names {
+                                keys.push(format!("js::key!({name})"));
+                            }
+                        }
+                        let names: Vec<String> =
+                            (0..run_names.len()).map(|_| self.unique("value")).collect();
+                        let _ = writeln!(
+                            out,
+                            "let [{}] = js::get_values_at({source}, js::read_run!({}))?;",
+                            names.join(", "),
+                            run_names.join(", ")
+                        );
+                        for (property, name) in it.properties[index..end].iter().zip(names) {
+                            self.bind(&property.value, &Ex::value(name), out);
+                        }
+                        index = end;
+                    } else {
+                        let property = &it.properties[index];
+                        let value =
+                            self.property_value(&source, &property.key, has_rest, &mut keys, out);
+                        self.bind(&property.value, &value, out);
+                        index += 1;
+                    }
                 }
                 if let Some(rest) = &it.rest {
                     let value = rest_value(&source, &keys);
@@ -1526,6 +1562,21 @@ impl<'a> Lowerer<'_, 'a> {
             target => self.assign_target(target.to_assignment_target(), value, out),
         }
     }
+}
+
+/// The quoted string literal of a static, non-numeric key suitable for `js::read_run!`.
+fn batchable_key(key: Option<String>) -> Option<String> {
+    let key = key?;
+    let name = key
+        .strip_prefix("js::key!(")
+        .and_then(|name| name.strip_suffix(')'))?;
+    if name
+        .trim_start_matches('"')
+        .starts_with(|it: char| it.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(name.to_owned())
 }
 
 /// The value that a pattern takes from `source`. An access to a fixed name remembers where the
