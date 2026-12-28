@@ -15,7 +15,7 @@ function busy(turns: number): number {
 const server = createServer(async (req, res) => {
   requests++;
   if (req.url === '/busy') {
-    res.end(`${busy(40000000) >= 0}`);
+    res.end(`${busy(400000000) >= 0}`);
     return;
   }
   // Those that wait together are on one thread.
