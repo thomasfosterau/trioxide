@@ -4370,4 +4370,34 @@ mod tests {
             .join()
             .expect("deep inline chain drop succeeded");
     }
+
+    #[test]
+    fn worker_realm_intrinsics_are_not_immortal_and_free_on_teardown() {
+        std::thread::spawn(|| {
+            assert!(intrinsics().object_prototype.0.is_immortal());
+        })
+        .join()
+        .expect("main-style thread keeps immortal intrinsics");
+
+        std::thread::spawn(|| {
+            crate::lasting::remember();
+            let realm = intrinsics();
+            assert!(!realm.object_prototype.0.is_immortal());
+            let property = realm
+                .object_prototype
+                .get_own_property(&key!("toString"))
+                .expect("object prototype is ordinary")
+                .expect("Object.prototype.toString exists");
+            let PropertyValue::Data(Value::Object(builtin)) = property.value else {
+                panic!("expected Object.prototype.toString to be a function object");
+            };
+            assert!(!builtin.0.is_immortal());
+            let weak = builtin.downgrade();
+            drop(builtin);
+            crate::realm::tear_down();
+            assert!(weak.upgrade().is_none());
+        })
+        .join()
+        .expect("worker thread frees realm built-ins on teardown");
+    }
 }
