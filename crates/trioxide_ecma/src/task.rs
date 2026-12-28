@@ -82,10 +82,10 @@ impl Settlement {
         match &mut *state {
             State::Pending(reactions) => reactions.push(reaction),
             State::Fulfilled(value) => {
-                promise::enqueue_reaction(Box::new(reaction), Ok(value.clone()));
+                promise::enqueue_reaction(reaction, Ok(value.clone()));
             }
             State::Rejected(reason) => {
-                promise::enqueue_reaction(Box::new(reaction), Err(Throw::new(reason.clone())));
+                promise::enqueue_reaction(reaction, Err(Throw::new(reason.clone())));
             }
             State::Promise(promise) => {
                 let promise = promise.clone();
@@ -158,7 +158,7 @@ impl Settlement {
                     Err(throw) => promise::reject_promise(&promise, throw.into_value()),
                 }
                 for reaction in reactions {
-                    promise::perform_then(&promise, *reaction);
+                    promise::perform_then(&promise, reaction);
                 }
                 self.state.replace(State::Promise(promise));
                 return;
@@ -323,7 +323,7 @@ impl Promised<Value> {
         let state = State::Promise(promise.clone());
         if let State::Pending(reactions) = self.settlement.state.replace(state) {
             for reaction in reactions {
-                promise::perform_then(&promise, *reaction);
+                promise::perform_then(&promise, reaction);
             }
         }
         promise::resolve_promise(&promise, value);
