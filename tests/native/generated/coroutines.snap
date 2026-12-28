@@ -95,11 +95,12 @@ impl js::Cyclic for Function_6 {
 }
 type Promise = js::Promised<f64>;
 type Promise_2 = js::Promised<f64>;
-type Promise_3 = js::Promised<js::OptionalString>;
+type Promise_3 = js::Promised<f64>;
 type Promise_4 = js::Promised<js::OptionalString>;
 type Promise_5 = js::Promised<js::OptionalString>;
-type Promise_6 = js::Promised<js::Instance<List>>;
-type Promise_7 = js::Promised<f64>;
+type Promise_6 = js::Promised<js::OptionalString>;
+type Promise_7 = js::Promised<js::Instance<List>>;
+type Promise_8 = js::Promised<f64>;
 struct List {
     elements: js::Elements<js::OptionalNumber>,
 }
@@ -293,34 +294,43 @@ fn count_direct_start(argument_0: i64) -> js::Completion {
         Ok(self::count_direct(&coroutine, argument_0).await?)
     })
 }
+fn count_direct_each<'c>(
+    coroutine: &'c js::Coroutine,
+    argument_0: i64,
+) -> js::Completion<
+    impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>,
+> {
+    let _depth = js::Depth::enter()?;
+    Ok(async move { self::count_direct(coroutine, argument_0).await })
+}
 async fn delayed_direct(
     coroutine: &js::Coroutine,
     values: &js::Value,
 ) -> js::StatementCompletion<js::Value> {
     {
         let mut iterator = js::get_iterator(values, "values")?;
-        while let Some(value_2) = iterator.step_value()? {
+        while let Some(value) = iterator.step_value()? {
             match iterator
                 .close_after(
                     async {
-                        let value = js::OptionalNumber::declared(&value_2)?;
                         js::keeping(
                                 &coroutine,
                                 coroutine
                                     .async_yield_value(
                                         js::Value::number({
                                             let task = js::Task::of_promise(
-                                                js::Task::settled(value.number() * 2.0).promise(),
+                                                js::Task::settled(js::number_operand(&value)? * 2.0)
+                                                    .promise(),
                                             );
                                             js::keeping(
                                                     &coroutine,
                                                     coroutine.task(&task),
-                                                    js::variables![task, iterator, values],
+                                                    js::variables![task, iterator, values, value],
                                                 )
                                                 .await?
                                         }),
                                     ),
-                                js::variables![iterator, values],
+                                js::variables![iterator, values, value],
                             )
                             .await?;
                         Ok::<(), js::Abrupt>(())
@@ -353,15 +363,66 @@ fn delayed_direct_start(argument_0: &js::Value) -> js::Completion {
         )
     })
 }
-fn delayed_direct_each<'c>(
+async fn delayed_of0_direct(
+    coroutine: &js::Coroutine,
+    of1_limit: i64,
+) -> js::StatementCompletion<js::Value> {
+    {
+        let channel = js::Coroutine::default();
+        let generator = ::std::pin::pin!(
+            self::count_direct_each(& channel, of1_limit) ?
+        );
+        let mut iterator = js::Generation::suspending(&channel, generator);
+        while let Some(value_2) = iterator.step_value()? {
+            match iterator
+                .close_after(
+                    async {
+                        let value = js::OptionalNumber::declared(&value_2)?;
+                        coroutine
+                            .async_yield_value(
+                                js::Value::number({
+                                    let task = js::Task::of_promise(
+                                        js::Task::settled(value.number() * 2.0).promise(),
+                                    );
+                                    js::keeping(
+                                            &coroutine,
+                                            coroutine.task(&task),
+                                            js::variables![task],
+                                        )
+                                        .await?
+                                }),
+                            )
+                            .await?;
+                        Ok::<(), js::Abrupt>(())
+                    }
+                        .await,
+                )
+            {
+                Ok(()) => {}
+                Err(js::Abrupt::Throw(error)) => return Err(js::Throw::new(error).into()),
+                Err(js::Abrupt::Return(result)) => {
+                    return Ok(result);
+                }
+                Err(_) => unreachable!(),
+            }
+        }
+    }
+    Ok(js::Value::Undefined)
+}
+fn delayed_of0_direct_start(argument_0: i64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::async_generator(move |coroutine| async move {
+        Ok(self::delayed_of0_direct(&coroutine, argument_0).await?)
+    })
+}
+fn delayed_of0_direct_each<'c>(
     coroutine: &'c js::Coroutine,
-    argument_0: &js::Value,
+    argument_0: i64,
 ) -> js::Completion<
     impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>,
 > {
     let _depth = js::Depth::enter()?;
-    let argument_0 = argument_0.clone();
-    Ok(async move { self::delayed_direct(coroutine, &argument_0).await })
+    Ok(async move { self::delayed_of0_direct(coroutine, argument_0).await })
 }
 async fn half_direct(coroutine: &js::Coroutine, value: i64) -> js::Completion<f64> {
     coroutine.await_value(js::Value::Null).await?;
@@ -670,7 +731,7 @@ fn boxes_direct_start() -> js::Completion {
         Ok(js::Value::number(self::boxes_direct(&coroutine).await?))
     })
 }
-fn waits_direct(delay: f64) -> js::Completion<js::Instance<Promise_2>> {
+fn waits_direct(delay: f64) -> js::Completion<js::Instance<Promise_3>> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::Promised::<
@@ -767,7 +828,7 @@ fn function_code_3(call: &Function_6) -> js::Completion<f64> {
 fn named_direct(
     value: i64,
     names: &js::Instance<List_8>,
-) -> js::Completion<js::Instance<Promise_3>> {
+) -> js::Completion<js::Instance<Promise_4>> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::Task::of_promise(
@@ -987,8 +1048,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                         let all = self::list_new([]);
                         {
                             let generator = ::std::pin::pin!(
-                                self::delayed_direct_each(& coroutine, &
-                                self::count_direct_start(3_i64) ?) ?
+                                self::delayed_of0_direct_each(& coroutine, 3_i64) ?
                             );
                             let mut iterator = js::AsyncGeneration::new(
                                 &coroutine,
