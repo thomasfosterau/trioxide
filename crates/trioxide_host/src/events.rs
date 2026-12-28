@@ -28,8 +28,8 @@ thread_local! {
     static MOST: Cell<f64> = const { Cell::new(10.0) };
     static ALL_CAPTURE: Cell<bool> = const { Cell::new(false) };
     static ORIGINAL_INIT: OnceCell<Object> = const { OnceCell::new() };
-    #[cfg(feature = "http1")]
     static ORIGINAL_LISTENER_COUNT: OnceCell<Object> = const { OnceCell::new() };
+    static ORIGINAL_EMIT: OnceCell<Object> = const { OnceCell::new() };
     /// What [`init`] assigns.
     static STARTING: &'static js::Run<5> = js::Run::of([
         js::key!("_events"),
@@ -152,7 +152,6 @@ pub(crate) fn start(emitter: &Value, options: &Value) -> Completion<()> {
 
 /// Checks whether `emitter` has at least one listener for `name`, reading `_events` directly when
 /// `listenerCount` has not been replaced.
-#[cfg(feature = "http1")]
 pub(crate) fn has_listener(
     emitter: &Value,
     site: &'static js::Site,
@@ -271,6 +270,75 @@ fn unhandled(error: &Value) -> Throw {
     thrown().unwrap_or_else(|error| error)
 }
 
+/// Invokes a listener or snapshot of listeners, lazily materializing `kind` only if rejection
+/// capture is needed.
+fn invoke_listeners(
+    emitter: &Value,
+    list: &Value,
+    kind: impl FnOnce() -> Value,
+    arguments: &[Value],
+) -> Completion {
+    let mut kind = Some(kind);
+    let mut resolved: Option<Value> = None;
+    let mut run = |listener: &Value| {
+        let result = js::call(listener, emitter, arguments)?;
+        // Only an object can be a promise.
+        if result.as_object().is_some() && js::to_boolean(&js::get_element(emitter, &captures())?) {
+            let name = resolved.get_or_insert_with(|| (kind.take().expect("called once"))());
+            capture(emitter, &result, name, arguments)?;
+        }
+        Ok(())
+    };
+    if is_function(list) {
+        run(list)?;
+        return Ok(true.into());
+    }
+    // They can change it while they run.
+    for listener in js::create_list_from_array_like(list)? {
+        run(&listener)?;
+    }
+    Ok(true.into())
+}
+
+/// Emits a statically named event using an inline-cached `_events` lookup when `emit` has not been
+/// replaced.
+pub(crate) fn emit_at(
+    emitter: &Value,
+    site: &'static js::Site,
+    name: &str,
+    arguments: &[Value],
+) -> Completion {
+    let method = js::get_v_at(emitter, js::site!("emit"))?;
+    let is_original = ORIGINAL_EMIT.with(|cell| method.as_object() == cell.get());
+    if !is_original {
+        let mut given = Vec::with_capacity(arguments.len() + 1);
+        given.push(Value::String(name.into()));
+        given.extend_from_slice(arguments);
+        return js::Method::of(method, emitter).call(&given, "stream.emit");
+    }
+    let events = events_of!(emitter);
+    if name == "error" {
+        let monitor = ERROR_MONITOR.with(Clone::clone);
+        if !events.is_undefined() && !js::get_element(&events, &monitor)?.is_undefined() {
+            let mut given = Vec::with_capacity(arguments.len() + 1);
+            given.push(monitor);
+            given.extend_from_slice(arguments);
+            js::Method::member(emitter, js::site!("emit"))?.call(&given, "this.emit")?;
+        }
+        if events.is_undefined() || js::get_v_at(&events, site)?.is_undefined() {
+            return Err(unhandled(arguments.first().unwrap_or(&Value::Undefined)));
+        }
+    }
+    if events.is_undefined() {
+        return Ok(false.into());
+    }
+    let list = js::get_v_at(&events, site)?;
+    if list.is_undefined() {
+        return Ok(false.into());
+    }
+    invoke_listeners(emitter, &list, || Value::String(name.into()), arguments)
+}
+
 /// `emit(type, ...args)`.
 fn emit(call: &Call<'_>) -> Completion {
     let kind = call.borrowed(0);
@@ -295,24 +363,7 @@ fn emit(call: &Call<'_>) -> Completion {
     if list.is_undefined() {
         return Ok(false.into());
     }
-    let run = |listener: &Value| {
-        let result = js::call(listener, call.this, arguments)?;
-        // Only an object can be a promise.
-        if result.as_object().is_some() && js::to_boolean(&js::get_element(call.this, &captures())?)
-        {
-            capture(call.this, &result, kind, arguments)?;
-        }
-        Ok(())
-    };
-    if is_function(&list) {
-        run(&list)?;
-        return Ok(true.into());
-    }
-    // They can change it while they run.
-    for listener in js::create_list_from_array_like(&list)? {
-        run(&listener)?;
-    }
-    Ok(true.into())
+    invoke_listeners(call.this, &list, || kind.clone(), arguments)
 }
 
 /// Has an emitter hear of the rejection of what a listener returned.
@@ -779,11 +830,17 @@ fn make_class() -> Completion<Object> {
         // `on` and `off` are the same functions as what comes before them.
         if name == own_name {
             last = js::native_method(*own_name, *length, *code);
-            #[cfg(feature = "http1")]
             if *name == "listenerCount"
                 && let Some(object) = last.as_object()
             {
                 ORIGINAL_LISTENER_COUNT.with(|cell| {
+                    let _ = cell.set(object.clone());
+                });
+            }
+            if *name == "emit"
+                && let Some(object) = last.as_object()
+            {
+                ORIGINAL_EMIT.with(|cell| {
                     let _ = cell.set(object.clone());
                 });
             }
@@ -880,7 +937,6 @@ mod tests {
         class_obj.define_value("init", saved_init, Attributes::ALL);
     }
 
-    #[cfg(feature = "http1")]
     #[test]
     fn has_listener_handles_unpatched_and_patched_listener_count() {
         let class_obj = class().unwrap();
@@ -907,5 +963,129 @@ mod tests {
         js::put_value_at(&emitter, js::site!("listenerCount"), patched).unwrap();
         assert!(!has_listener(&emitter, site, "upgrade").unwrap());
         let _ = first;
+    }
+
+    #[test]
+    fn emit_at_fast_path_and_patched_override() {
+        use std::rc::Rc;
+
+        let class_obj = class().unwrap();
+        let emitter: Value = js::evaluate_new(&class_obj.into(), &[], "EventEmitter").unwrap();
+        let data_site = js::site!("data");
+        assert!(!js::to_boolean(
+            &emit_at(&emitter, data_site, "data", &[]).unwrap()
+        ));
+
+        let seen: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+        let seen_one = seen.clone();
+        let emitter_for_one = emitter.clone();
+        let first = js::native_closure("first", move |call| {
+            assert!(js::is_strictly_equal(call.this, &emitter_for_one));
+            seen_one
+                .borrow_mut()
+                .push(format!("1:{}", js::inspect(call.borrowed(0))));
+            Ok(Value::Undefined)
+        });
+        js::Method::member(&emitter, js::site!("on"))
+            .unwrap()
+            .call(&[js::string!("data"), first.clone()], "emitter.on")
+            .unwrap();
+        assert!(js::to_boolean(
+            &emit_at(&emitter, data_site, "data", &[42.into()]).unwrap()
+        ));
+        assert_eq!(seen.borrow().as_slice(), ["1:42"]);
+
+        // Two listeners where the first removes the second during emit: both still run once.
+        let second_holder: Rc<std::cell::RefCell<Value>> = Rc::default();
+        let seen_two = seen.clone();
+        let second = js::native_closure("second", move |call| {
+            seen_two
+                .borrow_mut()
+                .push(format!("2:{}", js::inspect(call.borrowed(0))));
+            Ok(Value::Undefined)
+        });
+        *second_holder.borrow_mut() = second.clone();
+
+        let seen_remover = seen.clone();
+        let emitter_for_remover = emitter.clone();
+        let remover = js::native_closure("remover", move |call| {
+            seen_remover
+                .borrow_mut()
+                .push(format!("r:{}", js::inspect(call.borrowed(0))));
+            let target = second_holder.borrow().clone();
+            js::Method::member(&emitter_for_remover, js::site!("removeListener"))?
+                .call(&[js::string!("data"), target], "emitter.removeListener")?;
+            Ok(Value::Undefined)
+        });
+        js::Method::member(&emitter, js::site!("off"))
+            .unwrap()
+            .call(&[js::string!("data"), first], "emitter.off")
+            .unwrap();
+        js::Method::member(&emitter, js::site!("on"))
+            .unwrap()
+            .call(&[js::string!("data"), remover], "emitter.on")
+            .unwrap();
+        js::Method::member(&emitter, js::site!("on"))
+            .unwrap()
+            .call(&[js::string!("data"), second], "emitter.on")
+            .unwrap();
+        seen.borrow_mut().clear();
+        assert!(js::to_boolean(
+            &emit_at(&emitter, data_site, "data", &[7.into()]).unwrap()
+        ));
+        assert_eq!(seen.borrow().as_slice(), ["r:7", "2:7"]);
+        seen.borrow_mut().clear();
+        assert!(js::to_boolean(
+            &emit_at(&emitter, data_site, "data", &[8.into()]).unwrap()
+        ));
+        assert_eq!(seen.borrow().as_slice(), ["r:8"]);
+
+        // Error without listener throws ERR_UNHANDLED_ERROR; errorMonitor runs before error listener.
+        let error_site = js::site!("error");
+        let err = emit_at(&emitter, error_site, "error", &[js::string!("boom")]).unwrap_err();
+        let code = js::get_v_at(&err.into_value(), js::site!("code")).unwrap();
+        assert!(js::is_text(&code, "ERR_UNHANDLED_ERROR"));
+
+        let order: Rc<std::cell::RefCell<Vec<&'static str>>> = Rc::default();
+        let order_monitor = order.clone();
+        let monitor_fn = js::native_closure("monitor", move |_| {
+            order_monitor.borrow_mut().push("monitor");
+            Ok(Value::Undefined)
+        });
+        let monitor_sym = ERROR_MONITOR.with(Clone::clone);
+        js::Method::member(&emitter, js::site!("on"))
+            .unwrap()
+            .call(&[monitor_sym, monitor_fn], "emitter.on")
+            .unwrap();
+        let order_err = order.clone();
+        let err_fn = js::native_closure("err", move |_| {
+            order_err.borrow_mut().push("error");
+            Ok(Value::Undefined)
+        });
+        js::Method::member(&emitter, js::site!("on"))
+            .unwrap()
+            .call(&[js::string!("error"), err_fn], "emitter.on")
+            .unwrap();
+        assert!(js::to_boolean(
+            &emit_at(&emitter, error_site, "error", &[js::string!("boom")]).unwrap()
+        ));
+        assert_eq!(order.borrow().as_slice(), ["monitor", "error"]);
+
+        // Overriding emit on the instance delegates with [name, ...args].
+        let got: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+        let got_inner = got.clone();
+        let patched = js::native_closure("emit", move |call| {
+            got_inner.borrow_mut().push(format!(
+                "{}:{}",
+                js::inspect(call.borrowed(0)),
+                js::inspect(call.borrowed(1))
+            ));
+            Ok(false.into())
+        });
+        js::put_value_at(&emitter, js::site!("emit"), patched).unwrap();
+        assert!(!js::to_boolean(
+            &emit_at(&emitter, data_site, "data", &[99.into()]).unwrap()
+        ));
+        assert_eq!(got.borrow().as_slice(), ["'data':99"]);
     }
 }

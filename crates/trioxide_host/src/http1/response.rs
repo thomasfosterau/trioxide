@@ -2,13 +2,13 @@
 
 use std::fmt::Write as _;
 
-use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Value};
+use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Instance, Value};
 
 use super::{
     STATUS_CODES, classes, entries,
     head::{Given, check_name, check_value, has_word, store_head},
-    outgoing::{all_headers, flush, headers_sent, start_with, write_raw},
-    state::own_outgoing,
+    outgoing::{all_headers, flush, headers_sent, start_response, write_raw},
+    state::{OutgoingState, own_outgoing},
 };
 use crate::{
     access::{call, get, is, put},
@@ -47,29 +47,69 @@ pub(crate) fn timeline(kind: &str) -> Completion<Option<Value>> {
 
 /// Does what the constructor does for a new response.
 pub(super) fn start(response: &Value, request: &Value, high_water_mark: f64) -> Completion<()> {
-    let state = start_with(response, high_water_mark)?;
-    if js::is_text(&get!(request, "method"), "HEAD") {
-        state.is_bodyless.set(true);
-    }
-    put!(response, "req", request.clone());
-    put!(response, "sendDate", true);
+    let is_bodyless = js::is_text(&get!(request, "method"), "HEAD");
     let [major, minor] = [
         get!(request, "httpVersionMajor"),
         get!(request, "httpVersionMinor"),
     ];
-    if js::is_less_than(&major, 1.0)? || js::is_less_than(&minor, 1.0)? {
-        let mut coding = get!(&get!(request, "headers"), "te");
-        if coding.is_nullish() {
-            coding = js::string!("");
-        }
-        let takes_chunks = has_word(&coding, "chunked")?;
-        put!(response, "useChunkedEncodingByDefault", takes_chunks);
-        put!(response, "shouldKeepAlive", false);
+    let (should_keep_alive, use_chunked_by_default) =
+        if js::is_less_than(&major, 1.0)? || js::is_less_than(&minor, 1.0)? {
+            let mut coding = get!(&get!(request, "headers"), "te");
+            if coding.is_nullish() {
+                coding = js::string!("");
+            }
+            (false, has_word(&coding, "chunked")?)
+        } else {
+            (true, true)
+        };
+    let state = start_response(
+        response,
+        high_water_mark,
+        request.clone(),
+        should_keep_alive,
+        use_chunked_by_default,
+    )?;
+    if is_bodyless {
+        state.is_bodyless.set(true);
     }
     if timeline("http")?.is_some() {
         state.started_at.set(Some(js::now()));
     }
     Ok(())
+}
+
+/// Initializes a `ServerResponse` for an incoming request when `_ServerResponse` is unpatched.
+pub(super) fn start_request(
+    response: &Value,
+    request: &Value,
+    high_water_mark: f64,
+    is_head: bool,
+    minor: u8,
+    stays_open: bool,
+) -> Completion<Instance<OutgoingState>> {
+    let takes_chunks = if minor < 1 {
+        let mut coding = get!(&get!(request, "headers"), "te");
+        if coding.is_nullish() {
+            coding = js::string!("");
+        }
+        has_word(&coding, "chunked")?
+    } else {
+        true
+    };
+    let state = start_response(
+        response,
+        high_water_mark,
+        request.clone(),
+        stays_open,
+        takes_chunks,
+    )?;
+    if is_head {
+        state.is_bodyless.set(true);
+    }
+    if timeline("http")?.is_some() {
+        state.started_at.set(Some(js::now()));
+    }
+    Ok(state)
 }
 
 /// `assignSocket(socket)`.

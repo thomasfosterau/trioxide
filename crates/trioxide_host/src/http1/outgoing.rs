@@ -89,6 +89,55 @@ pub(super) fn start_with(message: &Value, high_water_mark: f64) -> Completion<St
     Ok(state)
 }
 
+/// Initializes a `ServerResponse` with all initial fields and request state in one shape
+/// transition.
+pub(super) fn start_response(
+    message: &Value,
+    high_water_mark: f64,
+    request: Value,
+    should_keep_alive: bool,
+    use_chunked_by_default: bool,
+) -> Completion<State> {
+    events::start(message, &Value::Undefined)?;
+    let state = OutgoingState::default();
+    state.high_water_mark.set(high_water_mark);
+    let state = state.put_into(message);
+    js::put_values_at(
+        message,
+        js::run!(
+            "outputSize",
+            "writable",
+            "destroyed",
+            "chunkedEncoding",
+            "shouldKeepAlive",
+            "maxRequestsOnConnectionReached",
+            "useChunkedEncodingByDefault",
+            "sendDate",
+            "strictContentLength",
+            "finished",
+            "socket",
+            "_header",
+            "req"
+        ),
+        [
+            0.into(),
+            true.into(),
+            false.into(),
+            false.into(),
+            should_keep_alive.into(),
+            false.into(),
+            use_chunked_by_default.into(),
+            true.into(),
+            false.into(),
+            false.into(),
+            Value::Null,
+            Value::Null,
+            request,
+        ],
+    )?;
+    Ok(state)
+}
+
 fn error(code: &str, message: &str) -> Throw {
     js::coded_error(ErrorKind::Error, code, message)
 }

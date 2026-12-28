@@ -331,7 +331,7 @@ impl Session {
                 payload,
             } => {
                 let payload = buffer::create(payload.to_vec());
-                self.tell(move |session| session.on_ping(payload))?;
+                self.tell(move |session| session.on_ping(&payload))?;
             }
             Event::Ping {
                 is_ack: true,

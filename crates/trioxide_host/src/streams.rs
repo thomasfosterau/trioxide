@@ -93,25 +93,32 @@ macro_rules! writable_of {
 
 /// `stream.emit(name, …)`.
 macro_rules! emit {
-    ($stream:expr, $name:literal $(, $argument:expr)*) => {
-        js::Method::member($stream, js::site!("emit"))?
-            .call(&[js::string!($name) $(, $argument)*], "stream.emit")
+    ($stream:expr, $name:literal) => {
+        $crate::events::emit_at($stream, js::site!($name), $name, &[])
+    };
+    ($stream:expr, $name:literal, $argument:expr $(,)?) => {
+        $crate::events::emit_at(
+            $stream,
+            js::site!($name),
+            $name,
+            ::std::slice::from_ref(&$argument),
+        )
+    };
+    ($stream:expr, $name:literal $(, $argument:expr)+ $(,)?) => {
+        $crate::events::emit_at(
+            $stream,
+            js::site!($name),
+            $name,
+            &[$($argument),+],
+        )
     };
 }
 
 /// Whether `stream.listenerCount(name)` is more than 0.
 macro_rules! has_listeners {
-    ($stream:expr, $name:literal) => {{
-        let count = js::get_v_at($stream, js::site!("listenerCount"))?;
-        if js::is_strictly_equal(&count, &$crate::streams::classes::classes()?.listener_count) {
-            let events = js::get_v_at($stream, js::site!("_events"))?;
-            // An emitter has no empty lists.
-            !events.is_undefined() && !js::get_v_at(&events, js::site!($name))?.is_undefined()
-        } else {
-            let count = js::call(&count, $stream, &[js::string!($name)])?;
-            js::is_greater_than(&count, 0.0)?
-        }
-    }};
+    ($stream:expr, $name:literal) => {
+        $crate::events::has_listener($stream, js::site!($name), $name)?
+    };
 }
 
 /// `stream.on(event, listener)`, or another method that adds one.
@@ -231,19 +238,19 @@ fn fail(stream: &Value, error: Value, is_sync: bool) -> Completion<()> {
     if is_sync {
         let stream = stream.clone();
         js::next_tick(move || {
-            emit_error(&stream, readable.as_ref(), writable.as_ref(), error)?;
+            emit_error(&stream, readable.as_ref(), writable.as_ref(), &error)?;
             Ok(Value::Undefined)
         });
         return Ok(());
     }
-    emit_error(stream, r, w, error)
+    emit_error(stream, r, w, &error)
 }
 
 fn emit_error(
     stream: &Value,
     readable: Option<&Readable>,
     writable: Option<&Writable>,
-    error: Value,
+    error: &Value,
 ) -> Completion<()> {
     let is_emitted = readable.is_some_and(|it| it.error_emitted.get())
         || writable.is_some_and(|it| it.error_emitted.get());
@@ -256,7 +263,12 @@ fn emit_error(
     if let Some(state) = writable {
         state.error_emitted.set(true);
     }
-    emit!(stream, "error", error)?;
+    crate::events::emit_at(
+        stream,
+        js::site!("error"),
+        "error",
+        std::slice::from_ref(error),
+    )?;
     Ok(())
 }
 
@@ -393,7 +405,7 @@ fn on_destroy(
     js::next_tick(move || {
         let (r, w) = (readable.as_ref(), writable.as_ref());
         if let Some(failure) = failure {
-            emit_error(&stream, r, w, failure)?;
+            emit_error(&stream, r, w, &failure)?;
         }
         emit_close(&stream, r, w)?;
         Ok(Value::Undefined)

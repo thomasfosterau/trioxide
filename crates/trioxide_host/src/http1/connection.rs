@@ -157,22 +157,6 @@ fn handle(own: &Own, server: &Value, socket: &Value, events: Vec<Event>) -> Comp
     Ok(())
 }
 
-/// Makes a message with a class that a program can have replaced or extended.
-fn create(
-    class: &Value,
-    known: &Object,
-    prototype: &Object,
-    start: impl FnOnce(&Value) -> Completion<()>,
-    arguments: impl FnOnce() -> Vec<Value>,
-) -> Completion {
-    if class.as_object() == Some(known) {
-        let made = Object::create(Some(prototype.clone())).into();
-        start(&made)?;
-        return Ok(made);
-    }
-    js::evaluate_new(class, &arguments(), "server._ServerResponse")
-}
-
 fn on_head(own: &Own, server: &Value, socket: &Value, head: RequestHead) -> Completion<()> {
     let classes = classes()?;
     own.is_head_complete.set(true);
@@ -193,6 +177,7 @@ fn on_head(own: &Own, server: &Value, socket: &Value, head: RequestHead) -> Comp
         ..
     } = head;
     let is_connect = method.as_ascii() == Some("CONNECT");
+    let is_head = method.as_ascii() == Some("HEAD");
     let most = get!(server, "maxHeadersCount");
     if !most.is_nullish() && js::is_greater_than(&most, 0.0)? {
         #[expect(
@@ -255,27 +240,39 @@ fn on_head(own: &Own, server: &Value, socket: &Value, head: RequestHead) -> Comp
 
     let mark = get!(socket, "writableHighWaterMark");
     let class = &classes.response;
-    let response = create(
-        &get!(server, "_ServerResponse"),
-        &class.constructor,
-        &class.prototype,
-        |made| response::start(made, &request, js::to_number(&mark)?),
-        || {
-            let keys = js::literal![js::key!("highWaterMark")];
-            vec![
-                request.clone(),
-                js::object_literal(keys, [mark.clone()]).into(),
-            ]
-        },
-    )?;
-    if let Some(state) = outgoing_of!(&response) {
+    let response_class = get!(server, "_ServerResponse");
+    let response = if response_class.as_object() == Some(&class.constructor) {
+        let made: Value = Object::create(Some(class.prototype.clone())).into();
+        let state = response::start_request(
+            &made,
+            &request,
+            js::to_number(&mark)?,
+            is_head,
+            minor,
+            head.stays_open,
+        )?;
         let timeout = number(&get!(server, "keepAliveTimeout"))?;
         state.keep_alive_timeout.set(timeout);
         let most = number(&get!(server, "maxRequestsPerSocket"))?;
         state.max_requests.set(most);
-    }
-    let keeps_alive = head.stays_open && (minor == 0 || is!(&response, "shouldKeepAlive"));
-    put!(&response, "shouldKeepAlive", keeps_alive);
+        made
+    } else {
+        let keys = js::literal![js::key!("highWaterMark")];
+        let arguments = [
+            request.clone(),
+            js::object_literal(keys, [mark.clone()]).into(),
+        ];
+        let response = js::evaluate_new(&response_class, &arguments, "server._ServerResponse")?;
+        if let Some(state) = outgoing_of!(&response) {
+            let timeout = number(&get!(server, "keepAliveTimeout"))?;
+            state.keep_alive_timeout.set(timeout);
+            let most = number(&get!(server, "maxRequestsPerSocket"))?;
+            state.max_requests.set(most);
+        }
+        let keeps_alive = head.stays_open && (minor == 0 || is!(&response, "shouldKeepAlive"));
+        put!(&response, "shouldKeepAlive", keeps_alive);
+        response
+    };
     if message_of(socket)?.is_some() {
         own.note(&response);
         own.waiting.borrow_mut().push_back(response.clone());
