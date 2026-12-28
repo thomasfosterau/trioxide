@@ -37,8 +37,6 @@ pub(crate) struct Classes {
     transform: Class,
     pub(super) pass_through: Class,
     duplex_side: Class,
-    /// `EventEmitter.prototype.listenerCount`
-    pub(super) listener_count: Value,
     /// The listener of transforms for `prefinish`.
     on_prefinish: Value,
     /// What transforms finish with, unless a program replaces it.
@@ -1025,9 +1023,7 @@ fn make_classes() -> Completion<Classes> {
     let pass_through = make_class("PassThrough", parent, construct_pass_through)?;
     let side = |call: &Call<'_>| constructed_by(call, &classes()?.duplex_side, start_duplex);
     let duplex_side = make_class("DuplexSide", &duplex.constructor, side)?;
-    let parent = js::get_v_at(&(&emitter).into(), js::site!("prototype"))?;
     let made = Classes {
-        listener_count: js::get_v_at(&parent, js::site!("listenerCount"))?,
         on_prefinish: js::native_method("prefinish", 0, on_prefinish),
         finish_transform: js::native_method("final", 1, finish_transform),
         stream,

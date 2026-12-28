@@ -183,9 +183,14 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn on_ping(&self, payload: Value) -> Completion<()> {
+    pub(super) fn on_ping(&self, payload: &Value) -> Completion<()> {
         if self.is_alive() {
-            emit!(&self.object, "ping", payload)?;
+            events::emit_at(
+                &self.object,
+                js::site!("ping"),
+                "ping",
+                std::slice::from_ref(payload),
+            )?;
         }
         Ok(())
     }
