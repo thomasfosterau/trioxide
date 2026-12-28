@@ -224,7 +224,7 @@ pub fn async_iterable_of(iterator: Value) -> Completion {
 }
 
 fn with_iterator(symbol: Symbol, iterator: Value) -> Value {
-    let object = Object::with_slots(None, Slots::Ordinary);
+    let object = Object::with_slots(None, Slots::ordinary());
     let method = native_closure("", move |_| Ok(iterator.clone()));
     object.define(symbol, method, Attributes::HIDDEN);
     object.into()
@@ -888,21 +888,21 @@ impl PropertyEnumerator {
         loop {
             let key = match &mut self.keys {
                 Keys::Shared(shape, next) => {
-                    let Some((key, attributes)) = shape.entries().get(*next) else {
+                    let Some(entry) = shape.entries().get(*next) else {
                         return Ok(None);
                     };
                     *next += 1;
-                    if key.is_symbol() {
+                    if entry.key.is_symbol() {
                         continue;
                     }
                     let now = self.object.as_ref().and_then(Object::plain_shape);
                     if now.is_some_and(|now| std::ptr::eq(now, *shape)) {
-                        if attributes.enumerable {
-                            return Ok(Some(key.to_value()));
+                        if entry.attributes.enumerable {
+                            return Ok(Some(entry.key.to_value()));
                         }
                         continue;
                     }
-                    key.clone()
+                    entry.key.clone()
                 }
                 Keys::Listed(keys, layout) => {
                     let Some(key) = keys.next() else {

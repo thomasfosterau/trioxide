@@ -129,7 +129,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.shadow_realm_prototype;
     realm.constructor("ShadowRealm", 0, prototype, |call| {
         let default = &crate::realm::intrinsics().shadow_realm_prototype;
-        let object = create_from_constructor(call, "ShadowRealm", default, Slots::Ordinary)?;
+        let object = create_from_constructor(call, "ShadowRealm", default, Slots::ordinary())?;
         let slots = Slots::Host(Box::new(Realm::new()));
         Ok(Object::with_slots(object.get_prototype_of()?, slots).into())
     });

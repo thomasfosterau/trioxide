@@ -257,7 +257,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     let encoder = &realm.text_encoder_prototype;
     realm.constructor("TextEncoder", 0, encoder, |call| {
         let prototype = &intrinsics().text_encoder_prototype;
-        Ok(create_from_constructor(call, "TextEncoder", prototype, Slots::Ordinary)?.into())
+        Ok(create_from_constructor(call, "TextEncoder", prototype, Slots::ordinary())?.into())
     });
     encoder.methods(&[
         ("encode", 0, |call| {

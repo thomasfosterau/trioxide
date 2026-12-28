@@ -564,7 +564,7 @@ fn cannot_write(value: &Value, hooks: &dyn WireHooks) -> Throw {
 /// Whether an object is written as its properties.
 fn is_plain(object: &Object, slots: &Slots) -> bool {
     match slots {
-        Slots::Ordinary => *object != intrinsics().global,
+        Slots::Ordinary(_) => *object != intrinsics().global,
         Slots::Boxed(_)
         | Slots::Instance(_)
         | Slots::Event(_)

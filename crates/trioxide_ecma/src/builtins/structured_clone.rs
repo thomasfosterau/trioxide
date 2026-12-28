@@ -266,7 +266,7 @@ impl Cloner {
                     _ => unreachable!("a buffer's copy is one"),
                 }
             }
-            Slots::Ordinary
+            Slots::Ordinary(_)
             | Slots::Boxed(_)
             | Slots::Instance(_)
             | Slots::Event(_)
@@ -301,7 +301,7 @@ impl Cloner {
                     copy.define("cause", cause, Attributes::HIDDEN);
                 }
             }
-            (Slots::Array(_), _) | (_, Slots::Ordinary) => {
+            (Slots::Array(_), _) | (_, Slots::Ordinary(_)) => {
                 self.copy_properties(object, value, copy)?;
             }
             _ => {}

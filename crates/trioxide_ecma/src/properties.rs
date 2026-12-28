@@ -51,16 +51,38 @@ const MAX_SEARCH: usize = 8;
 
 type Index = FxHashMap<PropertyKey, usize>;
 
+/// One key entry stored inside a [`Shape`] or [`OwnKeys`], packing the accessor discriminant into
+/// the padding bytes of `(PropertyKey, Attributes)`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct KeyEntry {
+    pub(crate) key: PropertyKey,
+    pub(crate) attributes: Attributes,
+    pub(crate) is_accessor: bool,
+}
+
+impl KeyEntry {
+    #[inline]
+    const fn new(key: PropertyKey, attributes: Attributes, is_accessor: bool) -> Self {
+        Self {
+            key,
+            attributes,
+            is_accessor,
+        }
+    }
+}
+
+const _: () = assert!(size_of::<KeyEntry>() == size_of::<(PropertyKey, Attributes)>());
+
 /// The position of a key among a few.
 #[inline]
-fn search(keys: &[(PropertyKey, Attributes)], key: &PropertyKey) -> Option<usize> {
+fn search(keys: &[KeyEntry], key: &PropertyKey) -> Option<usize> {
     let mut keys = keys.iter();
     match key {
         // The usual case, which is one comparison of addresses each.
         PropertyKey::String(key) => {
-            keys.position(|(own, _)| matches!(own, PropertyKey::String(own) if own == key))
+            keys.position(|entry| matches!(&entry.key, PropertyKey::String(own) if own == key))
         }
-        key => keys.position(|(own, _)| own == key),
+        key => keys.position(|entry| entry.key == *key),
     }
 }
 
@@ -68,13 +90,13 @@ fn search(keys: &[(PropertyKey, Attributes)], key: &PropertyKey) -> Option<usize
 #[derive(Debug, Default)]
 #[repr(align(8))]
 pub(crate) struct Shape {
-    keys: Vec<(PropertyKey, Attributes)>,
-    /// Whether one is a Symbol, or has other attributes than what an assignment adds. All others
-    /// are data.
+    keys: Vec<KeyEntry>,
+    /// Whether one is a Symbol, an accessor, or has other attributes than what an assignment adds.
+    /// All others are plain data.
     is_special: bool,
     /// Positions in `keys`, once there are too many to search.
     index: OnceCell<Index>,
-    next: RefCell<FxHashMap<(PropertyKey, Attributes), &'static Self>>,
+    next: RefCell<FxHashMap<KeyEntry, &'static Self>>,
     /// The one that this is one of the `next` of, so what it is without its last key.
     before: Option<&'static Self>,
     /// The one of `next` that was used last, which is often the one needed.
@@ -118,7 +140,7 @@ impl Shape {
             return search(&self.keys, key);
         }
         self.index
-            .get_or_init(|| index(self.keys.iter().map(|(key, _)| key)))
+            .get_or_init(|| index(self.keys.iter().map(|entry| &entry.key)))
             .get(key)
             .copied()
     }
@@ -127,8 +149,8 @@ impl Shape {
         self.keys.len()
     }
 
-    /// The keys and their attributes, in the order of creation. None is an array index.
-    pub(crate) fn entries(&self) -> &[(PropertyKey, Attributes)] {
+    /// The keys, attributes, and accessor bits in creation order. None is an array index.
+    pub(crate) fn entries(&self) -> &[KeyEntry] {
         &self.keys
     }
 
@@ -144,13 +166,23 @@ impl Shape {
         self.latest.get().filter(|it| !it.is_special)
     }
 
-    /// The shape with one more property, unless it isn't worth sharing.
+    /// The shape with one more data property, unless it isn't worth sharing.
     pub(crate) fn with(
         &'static self,
         key: &PropertyKey,
         attributes: Attributes,
     ) -> Option<&'static Self> {
-        self.next(key, attributes, false)
+        self.next(key, attributes, false, false)
+    }
+
+    /// The shape with one more property (data or accessor), unless it isn't worth sharing.
+    pub(crate) fn with_slot(
+        &'static self,
+        key: &PropertyKey,
+        attributes: Attributes,
+        is_accessor: bool,
+    ) -> Option<&'static Self> {
+        self.next(key, attributes, is_accessor, false)
     }
 
     /// [`with`](Self::with) a key that is in the program's code, so there are only so many.
@@ -159,7 +191,7 @@ impl Shape {
         key: &PropertyKey,
         attributes: Attributes,
     ) -> Option<&'static Self> {
-        self.next(key, attributes, true)
+        self.next(key, attributes, false, true)
     }
 
     /// The shape with these keys, which are in the program's code, all with plain values. `None`
@@ -184,7 +216,9 @@ impl Shape {
             return None;
         }
         SHAPES.set(SHAPES.get() + 1);
-        let keys = keys.iter().map(|key| (key.clone(), Attributes::ALL));
+        let keys = keys
+            .iter()
+            .map(|key| KeyEntry::new(key.clone(), Attributes::ALL, false));
         Some(lasting::keep(Self {
             keys: keys.collect(),
             index: index.into(),
@@ -202,7 +236,7 @@ impl Shape {
             if shape.position(key).is_some() {
                 return None;
             }
-            shape = shape.next(key, Attributes::ALL, is_fixed)?;
+            shape = shape.next(key, Attributes::ALL, false, is_fixed)?;
         }
         Some(shape)
     }
@@ -211,18 +245,22 @@ impl Shape {
         &'static self,
         key: &PropertyKey,
         attributes: Attributes,
+        is_accessor: bool,
         is_fixed: bool,
     ) -> Option<&'static Self> {
         if matches!(key, PropertyKey::Index(_)) {
             return None;
         }
         if let Some(shape) = self.latest.get()
-            && matches!(shape.keys.last(), Some((own, with)) if own == key && *with == attributes)
+            && matches!(
+                shape.keys.last(),
+                Some(own) if own.key == *key && own.attributes == attributes && own.is_accessor == is_accessor
+            )
         {
             return Some(shape);
         }
         let mut next = self.next.borrow_mut();
-        let entry = (key.clone(), attributes);
+        let entry = KeyEntry::new(key.clone(), attributes, is_accessor);
         if let Some(shape) = next.get(&entry) {
             self.latest.set(Some(shape));
             return Some(shape);
@@ -245,6 +283,7 @@ impl Shape {
         let shape: &'static Self = lasting::keep(Self {
             keys,
             is_special: self.is_special
+                || is_accessor
                 || attributes != Attributes::ALL
                 || !matches!(key, PropertyKey::String(_)),
             before: Some(self),
@@ -262,8 +301,12 @@ impl Shape {
             return Some(shape);
         }
         let mut keys = self.keys.iter();
-        let shape = keys.try_fold(Self::empty(), |shape, (key, attributes)| {
-            shape.with(key, restricted(*attributes, frozen))
+        let shape = keys.try_fold(Self::empty(), |shape, entry| {
+            shape.with_slot(
+                &entry.key,
+                restricted(entry.attributes, frozen),
+                entry.is_accessor,
+            )
         })?;
         if frozen {
             self.frozen.set(Some(shape));
@@ -279,7 +322,7 @@ impl Shape {
     }
 
     /// How many more properties objects of this shape are likely to get.
-    fn likely_more(&self) -> usize {
+    pub(crate) fn likely_more(&self) -> usize {
         std::iter::successors(self.latest.get(), |shape| shape.latest.get())
             .take(MAX_SEARCH)
             .count()
@@ -288,15 +331,15 @@ impl Shape {
 
 /// The enumerable keys of a shape that are Strings.
 #[derive(Debug)]
-pub(crate) struct Names(std::slice::Iter<'static, (PropertyKey, Attributes)>);
+pub(crate) struct Names(std::slice::Iter<'static, KeyEntry>);
 
 impl Iterator for Names {
     type Item = JsString;
 
     #[inline]
     fn next(&mut self) -> Option<JsString> {
-        self.0.find_map(|(key, attributes)| match key {
-            PropertyKey::String(name) if attributes.enumerable => Some(name.text()),
+        self.0.find_map(|entry| match &entry.key {
+            PropertyKey::String(name) if entry.attributes.enumerable => Some(name.text()),
             _ => None,
         })
     }
@@ -475,7 +518,7 @@ type Keys = SharedOrOwn<Shape, OwnKeys>;
 #[derive(Debug, Default)]
 #[repr(align(8))]
 struct OwnKeys {
-    keys: Vec<(PropertyKey, Attributes)>,
+    keys: Vec<KeyEntry>,
     /// Positions in `keys`, once there are too many to search.
     index: Option<Index>,
     /// Where they are, once an access asked. Changing them clears it.
@@ -487,11 +530,11 @@ struct OwnKeys {
 }
 
 impl OwnKeys {
-    fn new(keys: Vec<(PropertyKey, Attributes)>, shares_left: u8) -> Self {
+    fn new(keys: Vec<KeyEntry>, shares_left: u8) -> Self {
         Self {
             reads: Cell::new(0),
             shares_left,
-            index: (keys.len() > MAX_SEARCH).then(|| index(keys.iter().map(|(key, _)| key))),
+            index: (keys.len() > MAX_SEARCH).then(|| index(keys.iter().map(|entry| &entry.key))),
             keys,
             layout: Cell::new(None),
         }
@@ -513,20 +556,20 @@ impl OwnKeys {
         }
     }
 
-    fn push(&mut self, key: PropertyKey, attributes: Attributes) {
+    fn push(&mut self, key: PropertyKey, attributes: Attributes, is_accessor: bool) {
         if let Some(index) = &mut self.index {
             index.insert(key.clone(), self.keys.len());
         }
-        self.keys.push((key, attributes));
+        self.keys.push(KeyEntry::new(key, attributes, is_accessor));
         if self.index.is_none() && self.keys.len() > MAX_SEARCH {
-            self.index = Some(index(self.keys.iter().map(|(key, _)| key)));
+            self.index = Some(index(self.keys.iter().map(|entry| &entry.key)));
         }
     }
 
     fn remove(&mut self, position: usize) {
-        let (key, _) = self.keys.remove(position);
+        let entry = self.keys.remove(position);
         if let Some(index) = &mut self.index {
-            index.remove(&key);
+            index.remove(&entry.key);
             if position < self.keys.len() {
                 for at in index.values_mut().filter(|at| **at > position) {
                     *at -= 1;
@@ -598,6 +641,59 @@ impl Properties {
         }
     }
 
+    /// Empty slot storage tagged with `shape`, used before attaching inline slot storage.
+    #[inline]
+    pub(crate) fn with_shape_empty(shape: &'static Shape) -> Self {
+        Self {
+            keys: Keys::shared(shape, false),
+            slots: ThinVec::new(),
+        }
+    }
+
+    /// Attaches caller-owned inline storage to empty properties with no existing capacity.
+    ///
+    /// # Safety
+    ///
+    /// `start` must remain valid, aligned, and exclusively owned by this `Properties` until
+    /// spilled or dropped. The first `len` slots must be initialized.
+    #[inline]
+    pub(crate) unsafe fn attach_inline(
+        &mut self,
+        start: NonNull<Slot>,
+        len: usize,
+        capacity: usize,
+    ) {
+        debug_assert!(self.slots.is_empty() && self.slots.capacity() == 0);
+        // SAFETY: caller guarantees inline storage validity and initialization.
+        self.slots = unsafe { ThinVec::inline(start, len, capacity) };
+    }
+
+    /// Appends data values matching `shape` into already-attached storage, then assigns `shape`.
+    #[inline]
+    pub(crate) fn push_values_for_shape(
+        &mut self,
+        shape: &'static Shape,
+        values: impl Iterator<Item = Value>,
+    ) {
+        for value in values {
+            self.slots.push(Slot::Data(value));
+        }
+        debug_assert_eq!(self.slots.len(), shape.len());
+        self.keys.replace(Keys::shared(shape, false));
+    }
+
+    /// Populates empty properties with `shape` and `values`, staying inline when they fit.
+    #[inline]
+    pub(crate) fn fill_shape<const N: usize>(&mut self, shape: &'static Shape, values: [Value; N]) {
+        debug_assert!(self.slots.is_empty());
+        debug_assert_eq!(shape.len(), N);
+        if self.slots.capacity() < N {
+            self.slots.reserve_exact(N);
+        }
+        self.slots.push_all(values.map(Slot::Data));
+        self.keys.replace(Keys::shared(shape, false));
+    }
+
     /// The same with room for those that such objects are likely to get.
     #[inline]
     pub(crate) fn starting<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
@@ -610,6 +706,26 @@ impl Properties {
         }
     }
 
+    /// How many slots there is currently room for (inline or heap).
+    #[inline]
+    pub(crate) const fn capacity(&self) -> usize {
+        self.slots.capacity()
+    }
+
+    /// Whether the slots live in inline object storage.
+    #[cfg(test)]
+    #[inline]
+    pub(crate) const fn is_inline(&self) -> bool {
+        self.slots.is_inline()
+    }
+
+    /// Moves any inline slots to the heap so the owning `Slots::Ordinary` can be overwritten or
+    /// `Properties` can be moved out of the object.
+    #[inline]
+    pub(crate) fn spill_inline(&mut self) {
+        self.slots.spill_inline();
+    }
+
     /// Whether there is one property only, one that can be assigned and holds a Number.
     pub(crate) fn is_one_writable_number(&self) -> bool {
         matches!(&*self.slots, [Slot::Data(Value::Number(_))]) && self.is_writable(0)
@@ -618,7 +734,7 @@ impl Properties {
     /// Whether the property `key` is enumerable, if there is one.
     pub(crate) fn is_enumerable(&self, key: &PropertyKey) -> Option<bool> {
         let position = self.position(key)?;
-        Some(self.entries()[position].1.enumerable)
+        Some(self.entries()[position].attributes.enumerable)
     }
 
     /// The enumerable keys that are Strings, in the order of `Reflect.ownKeys`. `None` if any is an
@@ -627,10 +743,10 @@ impl Properties {
     pub(crate) fn enumerable_names<T>(&self, of: impl Fn(JsString) -> T) -> Option<Vec<T>> {
         let entries = self.entries();
         let mut names = Vec::with_capacity(entries.len());
-        for (key, attributes) in entries {
-            match key {
+        for entry in entries {
+            match &entry.key {
                 PropertyKey::Index(_) => return None,
-                PropertyKey::String(name) if attributes.enumerable => {
+                PropertyKey::String(name) if entry.attributes.enumerable => {
                     names.push(of(name.text()));
                 }
                 PropertyKey::String(_) | PropertyKey::Symbol(_) => {}
@@ -645,27 +761,27 @@ impl Properties {
         let Either::Shared(shape) = self.keys.get() else {
             return None;
         };
-        let is_index = |(key, _): &(PropertyKey, Attributes)| matches!(key, PropertyKey::Index(_));
+        let is_index = |entry: &KeyEntry| matches!(entry.key, PropertyKey::Index(_));
         (!shape.keys.iter().any(is_index)).then(|| Names(shape.keys.iter()))
     }
 
     /// How many enumerable keys are Strings or array indices.
     pub(crate) fn count_enumerable_names(&self) -> Option<u32> {
         let entries = self.entries().iter();
-        let names = entries.filter(|(key, attributes)| attributes.enumerable && !key.is_symbol());
+        let names = entries.filter(|entry| entry.attributes.enumerable && !entry.key.is_symbol());
         u32::try_from(names.count()).ok()
     }
 
     /// Whether there are few properties and no key is a Symbol.
     pub(crate) fn has_no_symbols(&self) -> bool {
         let entries = self.entries();
-        entries.len() <= 2 * MAX_SEARCH && !entries.iter().any(|(key, _)| key.is_symbol())
+        entries.len() <= 2 * MAX_SEARCH && !entries.iter().any(|entry| entry.key.is_symbol())
     }
 
     /// Whether a property is enumerable and has a String as its key.
     pub(crate) fn has_enumerable(&self) -> bool {
         let mut entries = self.entries().iter();
-        entries.any(|(key, attributes)| attributes.enumerable && !key.is_symbol())
+        entries.any(|entry| entry.attributes.enumerable && !entry.key.is_symbol())
     }
 
     /// The Number that the first property holds, which isn't an accessor's.
@@ -704,7 +820,7 @@ impl Properties {
         }
     }
 
-    pub(crate) fn entries(&self) -> &[(PropertyKey, Attributes)] {
+    pub(crate) fn entries(&self) -> &[KeyEntry] {
         match self.keys.get() {
             Either::Shared(shape) => &shape.keys,
             Either::Own(own) => &own.keys,
@@ -713,7 +829,7 @@ impl Properties {
 
     pub(crate) fn get(&self, key: &PropertyKey) -> Option<Property> {
         let position = self.position(key)?;
-        Some(self.slots[position].to_property(self.entries()[position].1))
+        Some(self.slots[position].to_property(self.entries()[position].attributes))
     }
 
     /// The shape, if the object shares its keys.
@@ -736,8 +852,8 @@ impl Properties {
     pub(crate) fn copied(&self) -> Option<(&'static Shape, Vec<Value>)> {
         let shape = self.shape()?;
         let slots = shape.keys.iter().zip(&*self.slots);
-        let is_plain = |(entry, slot): (&(PropertyKey, Attributes), &Slot)| {
-            matches!((&entry.0, slot), (PropertyKey::String(_), Slot::Data(_)))
+        let is_plain = |(entry, slot): (&KeyEntry, &Slot)| {
+            matches!((&entry.key, slot), (PropertyKey::String(_), Slot::Data(_)))
         };
         if !slots.clone().all(is_plain) {
             return None;
@@ -780,22 +896,29 @@ impl Properties {
         Some(&self.slots)
     }
 
-    /// A copy with room for more, if the object shares its keys, all are data and no key is a
-    /// Symbol.
+    /// Returns the shared shape if all properties are plain data String properties.
     #[inline]
-    pub(crate) fn duplicate(&self) -> Option<Self> {
-        let shape = self.shape().filter(|it| !it.is_special)?;
-        let mut slots = Vec::with_capacity(self.slots.len() + shape.likely_more());
-        for slot in &*self.slots {
-            let Slot::Data(value) = slot else {
-                return None;
-            };
-            slots.push(Slot::Data(value.clone()));
+    pub(crate) fn plain_copy_shape(&self) -> Option<&'static Shape> {
+        self.shape().filter(|it| !it.is_special)
+    }
+
+    /// Copies plain data properties from `source` into empty `self`, keeping inline storage when
+    /// possible.
+    #[inline]
+    pub(crate) fn copy_from_plain(&mut self, shape: &'static Shape, source: &Self) {
+        debug_assert!(self.slots.is_empty());
+        debug_assert_eq!(shape.len(), source.len());
+        let needed = source.len();
+        if needed > self.slots.capacity() {
+            self.slots.reserve_exact(needed + shape.likely_more());
         }
-        Some(Self {
-            keys: Keys::shared(shape, false),
-            slots: slots.into(),
-        })
+        for slot in &*source.slots {
+            let Slot::Data(value) = slot else {
+                unreachable!("plain shape has only data properties");
+            };
+            self.slots.push(Slot::Data(value.clone()));
+        }
+        self.keys.replace(Keys::shared(shape, false));
     }
 
     /// Copies the properties of an object that is spread after these, if what they become is
@@ -822,7 +945,7 @@ impl Properties {
         if source.is_special || found >= MOST_MERGED {
             return;
         }
-        let keys: Vec<PropertyKey> = source.keys.iter().map(|(key, _)| key.clone()).collect();
+        let keys: Vec<PropertyKey> = source.keys.iter().map(|entry| entry.key.clone()).collect();
         if let Some(shape) = self.shape()
             && let Some(extended) = Extended::find(before, shape, &keys)
         {
@@ -861,7 +984,13 @@ impl Properties {
 
     /// Whether the property at a position can be assigned.
     pub(crate) fn is_writable(&self, position: usize) -> bool {
-        self.entries()[position].1.writable
+        self.entries()[position].attributes.writable
+    }
+
+    /// Whether the property at a position is an accessor property.
+    #[inline]
+    pub(crate) fn is_accessor(&self, position: usize) -> bool {
+        self.entries()[position].is_accessor
     }
 
     /// The value at a position, if it is that of a data property, to change it. Doesn't check
@@ -895,7 +1024,7 @@ impl Properties {
     /// The value at a position of the layout, if it is that of a writable data property.
     #[inline]
     pub(crate) fn writable_at(&mut self, position: usize) -> Option<&mut Value> {
-        if !self.entries()[position].1.writable {
+        if !self.entries()[position].attributes.writable {
             return None;
         }
         self.keys.set_flag();
@@ -953,8 +1082,15 @@ impl Properties {
             return;
         }
         SINGLE.set(all);
+        let keys = std::mem::take(&mut own.keys);
+        let is_special = keys.iter().any(|entry| {
+            entry.is_accessor
+                || entry.attributes != Attributes::ALL
+                || !matches!(entry.key, PropertyKey::String(_))
+        });
         let shape = lasting::keep(Shape {
-            keys: std::mem::take(&mut own.keys),
+            keys,
+            is_special,
             index: own.index.take().map_or_else(OnceCell::new, OnceCell::from),
             shares_left,
             ..Shape::default()
@@ -984,10 +1120,14 @@ impl Properties {
     /// Adds or replaces a property. Returns what it held.
     pub(crate) fn insert(&mut self, key: &PropertyKey, property: Property) -> Option<Slot> {
         let Property { value, attributes } = property;
+        let is_accessor = matches!(value, PropertyValue::Accessor(..));
         self.keys.set_flag();
         if let Some(position) = self.position(key) {
-            if self.entries()[position].1 != attributes {
-                self.own_keys().keys[position].1 = attributes;
+            let entry = &self.entries()[position];
+            if entry.attributes != attributes || entry.is_accessor != is_accessor {
+                let own = &mut self.own_keys().keys[position];
+                own.attributes = attributes;
+                own.is_accessor = is_accessor;
             }
             return Some(std::mem::replace(&mut self.slots[position], value.into()));
         }
@@ -997,14 +1137,15 @@ impl Properties {
 
     /// Adds a property that isn't there.
     pub(crate) fn append(&mut self, key: &PropertyKey, attributes: Attributes, slot: Slot) {
+        let is_accessor = matches!(slot, Slot::Accessor(_));
         self.keys.set_flag();
         let next = match self.keys.get() {
-            Either::Shared(shape) => shape.with(key, attributes),
+            Either::Shared(shape) => shape.with_slot(key, attributes, is_accessor),
             Either::Own(_) => None,
         };
         match next {
             Some(shape) => self.keys.replace(Keys::shared(shape, true)),
-            None => self.own_keys().push(key.clone(), attributes),
+            None => self.own_keys().push(key.clone(), attributes, is_accessor),
         }
         self.push(slot);
     }
@@ -1031,14 +1172,13 @@ impl Properties {
     /// Makes room for the values of `more` properties.
     #[inline]
     fn make_room(&mut self, more: usize) {
-        if self.slots.capacity() == 0 {
-            // This takes fewer steps than making a list larger.
-            self.slots.set_empty(Vec::with_capacity(more).into());
+        let additional = if self.slots.capacity() == 0 {
+            more
         } else {
             // At least doubling keeps adding properties linear.
-            self.slots
-                .change(|slots| slots.reserve_exact(more.max(slots.len())));
-        }
+            more.max(self.slots.len())
+        };
+        self.slots.reserve_exact(additional);
     }
 
     #[inline(never)]
@@ -1070,13 +1210,13 @@ impl Properties {
         } else {
             self.own_keys().remove(position);
         }
-        Some(self.slots.change(|slots| slots.remove(position)))
+        Some(self.slots.remove(position))
     }
 
     /// Whether all are as freezing, or else sealing, leaves them.
     pub(crate) fn is_restricted(&self, frozen: bool) -> bool {
         let mut entries = self.entries().iter();
-        entries.all(|(_, attributes)| *attributes == restricted(*attributes, frozen))
+        entries.all(|entry| entry.attributes == restricted(entry.attributes, frozen))
     }
 
     /// Freezes all, or else seals them.
@@ -1091,28 +1231,33 @@ impl Properties {
             self.keys.replace(Keys::shared(shape, true));
             return;
         }
-        for (_, attributes) in &mut self.own_keys().keys {
-            *attributes = restricted(*attributes, frozen);
+        for entry in &mut self.own_keys().keys {
+            entry.attributes = restricted(entry.attributes, frozen);
         }
     }
 
     /// `OrdinaryOwnPropertyKeys`: array indices ascending, then strings and then symbols in
     /// creation order.
     pub(crate) fn keys(&self) -> Vec<PropertyKey> {
-        in_order(self.entries().iter().map(|(key, _)| key.clone()).collect())
+        in_order(
+            self.entries()
+                .iter()
+                .map(|entry| entry.key.clone())
+                .collect(),
+        )
     }
 
     /// Those of enumerable properties, without symbols.
     pub(crate) fn enumerable_keys(&self) -> Vec<PropertyKey> {
         let entries = self.entries().iter();
-        let entries = entries.filter(|(key, it)| it.enumerable && !key.is_symbol());
-        in_order(entries.map(|(key, _)| key.clone()).collect())
+        let entries = entries.filter(|entry| entry.attributes.enumerable && !entry.key.is_symbol());
+        in_order(entries.map(|entry| entry.key.clone()).collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Either, MAX_SHARES, MIN_READS, Properties, Slot};
+    use super::{Either, KeyEntry, MAX_SHARES, MIN_READS, Properties, Slot};
     use crate::{Attributes, Property, PropertyKey, PropertyValue, Value};
 
     fn with(names: &[&str]) -> Properties {
@@ -1145,7 +1290,9 @@ mod tests {
     fn keys_of_one_object_become_a_shape_a_few_times() {
         for count in [3, 70] {
             let mut all: Vec<String> = (0..count).map(|index| format!("k{index}")).collect();
-            let keys = all.iter().map(|key| (key.as_str().into(), Attributes::ALL));
+            let keys = all
+                .iter()
+                .map(|key| KeyEntry::new(key.as_str().into(), Attributes::ALL, false));
             let mut properties = Properties {
                 keys: super::Keys::own(
                     Box::new(super::OwnKeys::new(keys.collect(), MAX_SHARES)),
@@ -1206,6 +1353,53 @@ mod tests {
         let mut hidden = with(&["a"]);
         insert(&mut hidden, "b", Attributes::HIDDEN);
         assert_ne!(shape(&with(&["a", "b"])), shape(&hidden));
+    }
+
+    #[test]
+    fn accessor_bit_transitions_shape_and_layout() {
+        let accessor_attrs = Attributes {
+            writable: false,
+            ..Attributes::ALL
+        };
+        let mut data_obj = Properties::default();
+        data_obj.insert(
+            &"prop".into(),
+            Property::data(Value::Undefined, accessor_attrs),
+        );
+        let data_layout = data_obj.layout();
+        assert!(!data_obj.is_accessor(0));
+
+        let mut acc_obj = Properties::default();
+        acc_obj.insert(
+            &"prop".into(),
+            Property {
+                value: PropertyValue::Accessor(Value::Undefined, Value::Undefined),
+                attributes: accessor_attrs,
+            },
+        );
+        assert!(acc_obj.is_accessor(0));
+        assert_ne!(acc_obj.layout(), data_layout);
+        assert!(acc_obj.plain_copy_shape().is_none());
+
+        // Converting a data property to an accessor with identical attributes changes layout.
+        data_obj.insert(
+            &"prop".into(),
+            Property {
+                value: PropertyValue::Accessor(Value::Undefined, Value::Undefined),
+                attributes: accessor_attrs,
+            },
+        );
+        assert!(data_obj.is_accessor(0));
+        assert_ne!(data_obj.layout(), data_layout);
+
+        // Converting back to data clears the accessor bit and changes layout again.
+        let acc_layout = data_obj.layout();
+        data_obj.insert(
+            &"prop".into(),
+            Property::data(Value::Undefined, accessor_attrs),
+        );
+        assert!(!data_obj.is_accessor(0));
+        assert_ne!(data_obj.layout(), acc_layout);
     }
 
     #[test]

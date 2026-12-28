@@ -8,7 +8,7 @@ use std::{
     fmt,
     mem::ManuallyDrop,
     ops::Deref,
-    ptr::NonNull,
+    ptr::{self, NonNull},
     thread::LocalKey,
 };
 
@@ -18,7 +18,7 @@ use crate::{
     Attributes, Binding, Call, Completion, JsString, Literal, ModuleRecord, Property, PropertyKey,
     PropertyValue, Symbol, Throw, Value,
     array::{Array, Elements},
-    builtins::{Slots, typed_array},
+    builtins::{INLINE_SLOTS, Slots, typed_array},
     class::{ClassElements, PrivateElement, PrivateName},
     error,
     face::FacedInstance,
@@ -35,9 +35,23 @@ use crate::{
 
 /// Sentinel strong refcount for realm intrinsics that live for the rest of the program.
 const IMMORTAL: u32 = u32::MAX;
+/// Lower 24 bits of `ObjectBox::weak` store the weak reference count.
+const WEAK_MASK: u32 = 0x00FF_FFFF;
+/// Top 8 bits of `ObjectBox::weak` store the number of trailing inline property slots.
+const TRAILING_SHIFT: u32 = 24;
+/// Maximum trailing slots so `size_of::<ObjectBox>() + MAX_TRAILING_SLOTS * size_of::<Slot>() <= 1024`.
+const MAX_TRAILING_SLOTS: usize = 56;
 
-/// Heap allocation backing an [`Object`] with `u32` strong/weak counts and cache-line-0 header,
-/// properties, and prototype.
+/// Allocator layout for an [`ObjectBox`] followed by `trailing` inline [`Slot`]s.
+#[inline]
+fn object_box_layout(trailing: usize) -> std::alloc::Layout {
+    debug_assert!(trailing <= MAX_TRAILING_SLOTS);
+    let size = size_of::<ObjectBox>() + trailing * size_of::<Slot>();
+    std::alloc::Layout::from_size_align(size, align_of::<ObjectBox>()).expect("valid object layout")
+}
+
+/// Heap allocation backing an [`Object`] with `u32` strong count, packed weak count + trailing
+/// slot count, and cache-line-0 header, properties, and prototype.
 #[repr(C)]
 struct ObjectBox {
     strong: Cell<u32>,
@@ -51,14 +65,147 @@ struct ObjectRc(NonNull<ObjectBox>);
 
 impl ObjectRc {
     #[inline]
-    fn new(data: Data) -> Self {
+    fn alloc_raw(data: Data, trailing: usize) -> NonNull<ObjectBox> {
+        let layout = object_box_layout(trailing);
+        // SAFETY: `layout` has non-zero size (`size_of::<ObjectBox>() > 0`).
+        let raw = unsafe { std::alloc::alloc(layout) };
+        let Some(ptr) = NonNull::new(raw).map(NonNull::cast::<ObjectBox>) else {
+            std::alloc::handle_alloc_error(layout);
+        };
         let strong = if heap::is_immortal() { IMMORTAL } else { 1 };
-        let boxed = Box::new(ObjectBox {
-            strong: Cell::new(strong),
-            weak: Cell::new(1),
-            data: ManuallyDrop::new(data),
-        });
-        Self(Box::into_non_null(boxed))
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "trailing <= MAX_TRAILING_SLOTS <= u8::MAX"
+        )]
+        let weak = 1 | ((trailing as u32) << TRAILING_SHIFT);
+        // SAFETY: `ptr` is properly aligned and allocated for `ObjectBox`.
+        unsafe {
+            ptr.as_ptr().write(ObjectBox {
+                strong: Cell::new(strong),
+                weak: Cell::new(weak),
+                data: ManuallyDrop::new(data),
+            });
+        }
+        ptr
+    }
+
+    #[inline]
+    fn new(data: Data) -> Self {
+        let ptr = Self::alloc_raw(data, 0);
+        // SAFETY: `ptr` points to a freshly allocated, uniquely owned `ObjectBox`. Raw-pointer
+        // field projections avoid forming `&Data`/`&mut Data` while linking `properties` to
+        // `slots`'s `InlineSlots`.
+        unsafe {
+            let data_ptr = (&raw mut (*ptr.as_ptr()).data).cast::<Data>();
+            let kept =
+                UnsafeCell::raw_get((&raw mut (*data_ptr).slots).cast::<UnsafeCell<Slots>>());
+            if let Slots::Ordinary(inline) = &*kept {
+                let properties = &mut *(*data_ptr).properties.as_ptr();
+                if properties.is_empty() && properties.capacity() == 0 {
+                    properties.attach_inline(inline.as_mut_ptr(), 0, INLINE_SLOTS);
+                }
+            }
+        }
+        Self(ptr)
+    }
+
+    /// Allocates an ordinary object with `values` stored in `InlineSlots` or trailing slots.
+    #[inline]
+    fn new_ordinary_array<const N: usize>(
+        prototype: Prototype,
+        shape: &'static Shape,
+        values: [Value; N],
+        total: usize,
+    ) -> Self {
+        if total > MAX_TRAILING_SLOTS {
+            let properties = if total > N {
+                Properties::starting(shape, values)
+            } else {
+                Properties::with_shape(shape, values)
+            };
+            return Self::new(Data {
+                header: Header::new(),
+                prototype,
+                properties: RefCell::new(properties),
+                rare: OnceCell::new(),
+                slots: Kept::new(Slots::ordinary()),
+            });
+        }
+        let slots = values.map(Slot::Data);
+        let use_inline = total <= INLINE_SLOTS;
+        let (trailing, capacity) = if use_inline {
+            (0, INLINE_SLOTS)
+        } else {
+            (total, total)
+        };
+        let ptr = Self::alloc_raw(
+            Data {
+                header: Header::new(),
+                prototype,
+                properties: RefCell::new(Properties::with_shape_empty(shape)),
+                rare: OnceCell::new(),
+                slots: Kept::new(Slots::ordinary()),
+            },
+            trailing,
+        );
+        // SAFETY: `ptr` is uniquely owned and properly sized/aligned for `capacity` slots in
+        // `InlineSlots` (when `use_inline`) or immediately after `ObjectBox` (when trailing).
+        unsafe {
+            let data_ptr = (&raw mut (*ptr.as_ptr()).data).cast::<Data>();
+            let start = if use_inline {
+                let kept =
+                    UnsafeCell::raw_get((&raw mut (*data_ptr).slots).cast::<UnsafeCell<Slots>>());
+                let Slots::Ordinary(inline) = &*kept else {
+                    unreachable!("just initialized as Ordinary");
+                };
+                inline.as_mut_ptr()
+            } else {
+                ptr.byte_add(size_of::<ObjectBox>()).cast::<Slot>()
+            };
+            if N > 0 {
+                start.cast::<[Slot; N]>().write(slots);
+            }
+            let properties = &mut *(*data_ptr).properties.as_ptr();
+            properties.attach_inline(start, N, capacity);
+        }
+        Self(ptr)
+    }
+
+    /// Allocates an ordinary object with empty inline or trailing storage for `capacity` slots.
+    #[inline]
+    fn new_ordinary_reserved(
+        prototype: Prototype,
+        rare: OnceCell<Box<RefCell<Rare>>>,
+        trailing: usize,
+        capacity: usize,
+    ) -> Self {
+        let ptr = Self::alloc_raw(
+            Data {
+                header: Header::new(),
+                prototype,
+                properties: RefCell::new(Properties::default()),
+                rare,
+                slots: Kept::new(Slots::ordinary()),
+            },
+            trailing,
+        );
+        // SAFETY: `ptr` is uniquely owned and sized for `capacity` uninitialized slots.
+        unsafe {
+            let data_ptr = (&raw mut (*ptr.as_ptr()).data).cast::<Data>();
+            let start = if trailing == 0 {
+                let kept =
+                    UnsafeCell::raw_get((&raw mut (*data_ptr).slots).cast::<UnsafeCell<Slots>>());
+                let Slots::Ordinary(inline) = &*kept else {
+                    unreachable!("just initialized as Ordinary");
+                };
+                inline.as_mut_ptr()
+            } else {
+                ptr.byte_add(size_of::<ObjectBox>()).cast::<Slot>()
+            };
+            let properties = &mut *(*data_ptr).properties.as_ptr();
+            properties.attach_inline(start, 0, capacity);
+        }
+        Self(ptr)
     }
 
     #[inline]
@@ -88,12 +235,16 @@ impl ObjectRc {
 
     #[inline]
     fn downgrade(&self) -> WeakObject {
-        // SAFETY: `self.0` points to a live `ObjectBox`.
-        let boxed = unsafe { &*self.0.as_ptr() };
-        if boxed.strong.get() != IMMORTAL {
-            let weak = boxed.weak.get();
-            assert!(weak < u32::MAX, "weak reference count overflow");
-            boxed.weak.set(weak + 1);
+        // SAFETY: `self.0` points to a live `ObjectBox`. Project fields directly without forming
+        // `&ObjectBox` over `data`.
+        let strong = unsafe { (*self.0.as_ptr()).strong.get() };
+        if strong != IMMORTAL {
+            // SAFETY: `self.0` points to a live `ObjectBox`.
+            let weak_cell = unsafe { &(*self.0.as_ptr()).weak };
+            let raw = weak_cell.get();
+            let weak = raw & WEAK_MASK;
+            assert!(weak < WEAK_MASK, "weak reference count overflow");
+            weak_cell.set((raw & !WEAK_MASK) | (weak + 1));
         }
         WeakObject(self.0)
     }
@@ -101,11 +252,51 @@ impl ObjectRc {
     #[cold]
     #[inline(never)]
     fn drop_slow(&mut self) {
-        // SAFETY: strong count just dropped to 0, so no other strong reference exists. Drop `Data`
-        // in place via a raw pointer without creating `&mut ObjectBox` because `Data::drop` may
-        // inspect weak references (and the implicit weak ref keeps `ObjectBox` allocated).
+        // Compile-time check that every field of `Data` is handled by `drop_slow`.
+        let _ = |Data {
+                     header: _,
+                     properties: _,
+                     prototype: _,
+                     slots: _,
+                     rare: _,
+                 }: Data| {};
+
+        // SAFETY: strong count just dropped to 0, so no other strong reference exists. Project each
+        // field via raw pointers so `&mut Data` is never formed while `properties` points into
+        // `slots`'s inline storage, and `properties` drops its inline slots before `slots` drops.
         unsafe {
-            std::ptr::drop_in_place((&raw mut (*self.0.as_ptr()).data).cast::<Data>());
+            let data = (&raw mut (*self.0.as_ptr()).data).cast::<Data>();
+            if (*data).header.is_watched.get() {
+                forget_chains();
+            }
+            if heap::is_stack_deep() {
+                (*data).header.leave();
+                let properties = &mut *(*data).properties.as_ptr();
+                properties.spill_inline();
+                let taken_properties = std::mem::take(properties);
+                let prototype = (*data).prototype.replace(None);
+                let rare = (*data).rare.take();
+                let kept =
+                    UnsafeCell::raw_get((&raw mut (*data).slots).cast::<UnsafeCell<Slots>>());
+                let slots = std::mem::replace(&mut *kept, Slots::ordinary());
+                ptr::drop_in_place(&raw mut (*data).header);
+                ptr::drop_in_place(&raw mut (*data).properties);
+                ptr::drop_in_place(&raw mut (*data).prototype);
+                ptr::drop_in_place(&raw mut (*data).slots);
+                ptr::drop_in_place(&raw mut (*data).rare);
+                heap::free_later(heap::Freed::Contents(Contents {
+                    _prototype: prototype,
+                    _properties: taken_properties,
+                    _rare: rare,
+                    _slots: slots,
+                }));
+            } else {
+                ptr::drop_in_place(&raw mut (*data).header);
+                ptr::drop_in_place(&raw mut (*data).properties);
+                ptr::drop_in_place(&raw mut (*data).prototype);
+                ptr::drop_in_place(&raw mut (*data).slots);
+                ptr::drop_in_place(&raw mut (*data).rare);
+            }
             drop_weak(self.0);
         }
     }
@@ -159,14 +350,18 @@ impl Drop for ObjectRc {
 ///
 /// Caller must own one weak reference to a live, non-immortal `ObjectBox`.
 unsafe fn drop_weak(ptr: NonNull<ObjectBox>) {
-    // SAFETY: caller guarantees `ptr` is valid and `weak >= 1`.
+    // SAFETY: caller guarantees `ptr` is valid and its weak count >= 1.
     let weak = unsafe { &(*ptr.as_ptr()).weak };
-    let next = weak.get() - 1;
-    weak.set(next);
-    if next == 0 {
-        // SAFETY: last weak reference dropped after `Data` was already dropped in place;
+    let raw = weak.get();
+    let count = (raw & WEAK_MASK) - 1;
+    let trailing = (raw >> TRAILING_SHIFT) as usize;
+    weak.set((raw & !WEAK_MASK) | count);
+    if count == 0 {
+        // SAFETY: last weak reference dropped after `Data`'s fields were dropped in place;
         // `ManuallyDrop<Data>` prevents double drop.
-        drop(unsafe { Box::from_raw(ptr.as_ptr()) });
+        unsafe {
+            std::alloc::dealloc(ptr.as_ptr().cast::<u8>(), object_box_layout(trailing));
+        }
     }
 }
 
@@ -286,13 +481,24 @@ impl Data {
         // SAFETY: nothing is changing them, and the caller sees to it that nothing will.
         unsafe { &*self.properties.as_ptr() }
     }
+    /// Replaces ordinary slots with exotic `slots`, spilling any inline property slots first so
+    /// overwriting `Slots::Ordinary` cannot dangle `Properties`.
+    fn fill_slots(&self, slots: Slots) {
+        self.properties.borrow_mut().spill_inline();
+        self.slots.fill(slots);
+    }
 }
 
-/// Objects are the most common allocation, so what every one has should stay small (<= 128 bytes)
-/// and keep its refcounts, header, properties, and prototype in the first 64-byte cache line.
+/// Objects are the most common allocation, so what every one has should stay small (<= 128 bytes),
+/// keep its refcounts, header, properties, and prototype in the first 64-byte cache line, and keep
+/// trailing inline slots aligned up to the allocator's 1024-byte ceiling.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<ObjectBox>() <= 128);
+    assert!(size_of::<ObjectBox>().is_multiple_of(align_of::<Slot>()));
+    assert!(align_of::<ObjectBox>() >= align_of::<Slot>());
+    assert!(MAX_TRAILING_SLOTS <= u8::MAX as usize);
+    assert!(size_of::<ObjectBox>() + MAX_TRAILING_SLOTS * size_of::<Slot>() <= 1024);
     assert!(std::mem::offset_of!(ObjectBox, data) + std::mem::offset_of!(Data, slots) <= 64);
 };
 
@@ -367,6 +573,7 @@ impl Prototype {
 /// face of an instance.
 ///
 /// Of the many kinds, most objects have one of two: freeing those needs no search for what to do.
+#[repr(transparent)]
 struct Kept(ManuallyDrop<UnsafeCell<Slots>>);
 
 impl Kept {
@@ -377,23 +584,19 @@ impl Kept {
 
     #[inline]
     fn get(&self) -> &Slots {
-        // SAFETY: only `fill` changes them, when they are `Slots::Ordinary`. That has nothing in
-        // it that a reference could lead to.
+        // SAFETY: only `fill` changes them, when they are `Slots::Ordinary`, and callers spill
+        // inline property slots first.
         unsafe { &*self.0.get() }
     }
 
-    /// Gives an ordinary object internal slots.
+    /// Gives an ordinary object internal slots. Caller must have spilled any inline property slots.
     fn fill(&self, slots: Slots) {
         assert!(
-            matches!(self.get(), Slots::Ordinary),
+            matches!(self.get(), Slots::Ordinary(_)),
             "an object's slots stay"
         );
         // SAFETY: no reference to what is inside `Slots::Ordinary` exists, and it needs no drop.
         unsafe { self.0.get().write(slots) };
-    }
-
-    fn take(&mut self) -> Slots {
-        std::mem::replace(self.0.get_mut(), Slots::Ordinary)
     }
 }
 
@@ -407,29 +610,10 @@ impl Drop for Kept {
         }
 
         match self.0.get_mut() {
-            Slots::Ordinary => {}
+            Slots::Ordinary(_) => {}
             // SAFETY: nothing uses the slots after this.
-            Slots::Function(function) => unsafe { std::ptr::drop_in_place(function) },
+            Slots::Function(function) => unsafe { ptr::drop_in_place(function) },
             _ => free(self),
-        }
-    }
-}
-
-/// Frees long chains of objects without recursing as deep as they are long.
-impl Drop for Data {
-    #[inline]
-    fn drop(&mut self) {
-        if self.header.is_watched.get() {
-            forget_chains();
-        }
-        if heap::is_stack_deep() {
-            self.header.leave();
-            heap::free_later(heap::Freed::Contents(Contents {
-                _prototype: self.prototype.replace(None),
-                _properties: self.properties.take(),
-                _rare: self.rare.take(),
-                _slots: self.slots.take(),
-            }));
         }
     }
 }
@@ -489,12 +673,16 @@ impl WeakObject {
 impl Clone for WeakObject {
     #[inline]
     fn clone(&self) -> Self {
-        // SAFETY: `self` owns a weak reference, so `ObjectBox` remains allocated.
-        let boxed = unsafe { &*self.0.as_ptr() };
-        if boxed.strong.get() != IMMORTAL {
-            let weak = boxed.weak.get();
-            assert!(weak < u32::MAX, "weak reference count overflow");
-            boxed.weak.set(weak + 1);
+        // SAFETY: `self` owns a weak reference, so `ObjectBox` remains allocated. Project fields
+        // directly without forming `&ObjectBox` over `data`.
+        let strong = unsafe { (*self.0.as_ptr()).strong.get() };
+        if strong != IMMORTAL {
+            // SAFETY: `self` owns a weak reference, so `ObjectBox` remains allocated.
+            let weak_cell = unsafe { &(*self.0.as_ptr()).weak };
+            let raw = weak_cell.get();
+            let weak = raw & WEAK_MASK;
+            assert!(weak < WEAK_MASK, "weak reference count overflow");
+            weak_cell.set((raw & !WEAK_MASK) | (weak + 1));
         }
         Self(self.0)
     }
@@ -757,7 +945,7 @@ impl Object {
             prototype: Prototype::new(prototype),
             properties: RefCell::new(Properties::new()),
             rare: OnceCell::new(),
-            slots: Kept::new(Slots::Ordinary),
+            slots: Kept::new(Slots::ordinary()),
         }))
     }
 
@@ -769,13 +957,12 @@ impl Object {
     /// An object literal's object with the properties of `shape`, which are plain values.
     #[inline]
     pub(crate) fn with_shape<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
-        Self(ObjectRc::new(Data {
-            header: Header::new(),
-            prototype: Prototype::new(Some(intrinsics().object_prototype.clone())),
-            properties: RefCell::new(Properties::with_shape(shape, values)),
-            rare: OnceCell::new(),
-            slots: Kept::new(Slots::Ordinary),
-        }))
+        Self(ObjectRc::new_ordinary_array(
+            Prototype::new(Some(intrinsics().object_prototype.clone())),
+            shape,
+            values,
+            N,
+        ))
     }
 
     /// A new object with this prototype once the assignments of `run` gave it its properties.
@@ -794,13 +981,10 @@ impl Object {
         if let Some(start) = Shape::start()
             && let Some(shape) = run.find(Layout::of(start), chain)
         {
-            return Ok(Self(ObjectRc::new(Data {
-                header: Header::new(),
-                prototype,
-                properties: RefCell::new(Properties::starting(shape, values)),
-                rare: OnceCell::new(),
-                slots: Kept::new(Slots::Ordinary),
-            })));
+            let total = N + shape.likely_more();
+            return Ok(Self(ObjectRc::new_ordinary_array(
+                prototype, shape, values, total,
+            )));
         }
         Self::assigned(prototype.0.into_inner(), run, values)
     }
@@ -842,6 +1026,28 @@ impl Object {
                 }))
             });
         }
+        let total = shape.len() + shape.likely_more();
+        if total <= MAX_TRAILING_SLOTS {
+            let (trailing, capacity) = if total <= INLINE_SLOTS {
+                (0, INLINE_SLOTS)
+            } else {
+                (total, total)
+            };
+            let object = Self(ObjectRc::new_ordinary_reserved(
+                Prototype::new(Some(prototype)),
+                rare,
+                trailing,
+                capacity,
+            ));
+            object
+                .0
+                .properties
+                .borrow_mut()
+                .push_values_for_shape(shape, values);
+            // The object has to be newer than what it holds.
+            object.0.header.renew();
+            return object;
+        }
         // The object has to be newer than what it holds.
         let values = shape.list_of(values);
         Self(ObjectRc::new(Data {
@@ -849,7 +1055,7 @@ impl Object {
             prototype: Prototype::new(Some(prototype)),
             properties: RefCell::new(Properties::with_values(shape, values)),
             rare,
-            slots: Kept::new(Slots::Ordinary),
+            slots: Kept::new(Slots::ordinary()),
         }))
     }
 
@@ -897,7 +1103,7 @@ impl Object {
         let special = Special::of(&slots);
         self.0.header.special.set(special);
         self.0.properties.borrow_mut().set_apart(special.is_apart());
-        self.0.slots.fill(slots);
+        self.0.fill_slots(slots);
         for key in fields {
             // Nothing reads it there.
             self.show_property(key, Value::Undefined);
@@ -990,7 +1196,7 @@ impl Object {
             return false;
         }
         let elements = match self.slots() {
-            Slots::Ordinary => None,
+            Slots::Ordinary(_) => None,
             // Not if it is being changed, as in `list.push(list)`.
             Slots::Array(array) => match array.elements.try_borrow() {
                 Ok(elements) => Some(elements),
@@ -1088,7 +1294,7 @@ impl Object {
     /// Whether defining `key` comes down to storing it.
     #[inline]
     pub(crate) fn is_ordinary_without(&self, key: &PropertyKey) -> bool {
-        matches!(self.slots(), Slots::Ordinary)
+        matches!(self.slots(), Slots::Ordinary(_))
             && self.0.is_extensible()
             && self.0.properties.borrow().slot(key).is_none()
     }
@@ -1113,7 +1319,7 @@ impl Object {
     pub(crate) fn plain_names<T>(&self, of: impl Fn(JsString) -> T) -> Option<Vec<T>> {
         let properties = self.0.properties.borrow();
         match self.slots() {
-            Slots::Ordinary => properties.enumerable_names(of),
+            Slots::Ordinary(_) => properties.enumerable_names(of),
             Slots::Array(array) if properties.is_empty() => Some(array.index_names(of)),
             _ => None,
         }
@@ -1124,7 +1330,7 @@ impl Object {
     #[inline]
     pub(crate) fn shared_names(&self) -> Option<Names> {
         match self.slots() {
-            Slots::Ordinary => self.0.properties.borrow().shared_names(),
+            Slots::Ordinary(_) => self.0.properties.borrow().shared_names(),
             _ => None,
         }
     }
@@ -1133,7 +1339,7 @@ impl Object {
     pub(crate) fn count_plain_names(&self) -> Option<u32> {
         let properties = self.0.properties.borrow();
         match self.slots() {
-            Slots::Ordinary => properties.count_enumerable_names(),
+            Slots::Ordinary(_) => properties.count_enumerable_names(),
             Slots::Array(array) if properties.is_empty() => Some(array.count_indices()),
             _ => None,
         }
@@ -1142,7 +1348,7 @@ impl Object {
     /// Whether it is an ordinary object or an array, and none of its keys is a Symbol. Only looks
     /// at objects with few properties.
     pub(crate) fn is_without_symbols(&self) -> bool {
-        matches!(self.slots(), Slots::Ordinary | Slots::Array(_))
+        matches!(self.slots(), Slots::Ordinary(_) | Slots::Array(_))
             && self.0.properties.borrow().has_no_symbols()
     }
 
@@ -1217,7 +1423,7 @@ impl Object {
     /// Whether it is an object without internal slots, as programs see it.
     pub(crate) fn is_ordinary(&self) -> bool {
         match self.slots() {
-            Slots::Ordinary | Slots::Instance(_) => true,
+            Slots::Ordinary(_) | Slots::Instance(_) => true,
             Slots::Boxed(boxed) => !boxed.is_error(),
             _ => false,
         }
@@ -1275,7 +1481,7 @@ impl Object {
             Slots::Array(array) => {
                 array.length() == 0 && (self.is_as_set_up() || self.has_no_index())
             }
-            Slots::Ordinary => self.has_no_index(),
+            Slots::Ordinary(_) => self.has_no_index(),
             _ => false,
         }
     }
@@ -1299,7 +1505,7 @@ impl Object {
 
     /// Whether the own property `key` is enumerable, if there is one.
     pub(crate) fn is_own_enumerable(&self, key: &PropertyKey) -> Completion<Option<bool>> {
-        if matches!(self.slots(), Slots::Ordinary) {
+        if matches!(self.slots(), Slots::Ordinary(_)) {
             return Ok(self.0.properties.borrow().is_enumerable(key));
         }
         let property = self.get_own_property(key)?;
@@ -1315,7 +1521,7 @@ impl Object {
         }
         let mut next = self.0.prototype.get();
         while let Some(object) = next {
-            let is_known = matches!(object.slots(), Slots::Ordinary)
+            let is_known = matches!(object.slots(), Slots::Ordinary(_))
                 && !object.0.properties.borrow().has_enumerable();
             if !is_known {
                 return false;
@@ -1355,7 +1561,7 @@ impl Object {
 
     /// The shape of an ordinary object, if it shares its keys and none is an array index.
     pub(crate) fn plain_shape(&self) -> Option<&'static Shape> {
-        if !matches!(self.slots(), Slots::Ordinary) {
+        if !matches!(self.slots(), Slots::Ordinary(_)) {
             return None;
         }
         self.0.properties.borrow().shape()
@@ -1363,12 +1569,12 @@ impl Object {
 
     /// The layout of an ordinary object.
     pub(crate) fn plain_layout(&self) -> Option<Layout> {
-        matches!(self.slots(), Slots::Ordinary).then(|| self.0.properties.borrow().layout())
+        matches!(self.slots(), Slots::Ordinary(_)).then(|| self.0.properties.borrow().layout())
     }
 
     /// The keys of an ordinary object that `for…in` visits, and its layout.
     pub(crate) fn plain_enumerable(&self) -> Option<(Vec<PropertyKey>, Layout)> {
-        if !matches!(self.slots(), Slots::Ordinary) {
+        if !matches!(self.slots(), Slots::Ordinary(_)) {
             return None;
         }
         let properties = self.0.properties.borrow();
@@ -1379,7 +1585,7 @@ impl Object {
     /// longer `shape`.
     pub(crate) fn value_in_shape(&self, shape: &'static Shape, position: usize) -> Option<Value> {
         let properties = self.0.properties.borrow();
-        if !std::ptr::eq(properties.shape()?, shape) {
+        if !ptr::eq(properties.shape()?, shape) {
             return None;
         }
         match properties.slot_at(position)? {
@@ -1402,7 +1608,7 @@ impl Object {
     pub(crate) fn start_with<const N: usize>(&self, literal: &'static Literal, values: [Value; N]) {
         self.0.header.renew();
         if let Some(shape) = literal.shape() {
-            *self.0.properties.borrow_mut() = Properties::with_shape(shape, values);
+            self.0.properties.borrow_mut().fill_shape(shape, values);
             return;
         }
         for (key, value) in literal.keys().iter().zip(values) {
@@ -1413,21 +1619,29 @@ impl Object {
     /// Copies the enumerable properties of `source`, if that can't run any code: if it is an
     /// ordinary object without accessors or Symbols that shares its keys. Returns whether it is.
     pub(crate) fn copy_plain(&self, source: &Self, excluded: &[PropertyKey]) -> bool {
-        if !matches!(source.slots(), Slots::Ordinary) || !matches!(self.slots(), Slots::Ordinary) {
+        if !matches!(source.slots(), Slots::Ordinary(_))
+            || !matches!(self.slots(), Slots::Ordinary(_))
+        {
             return false;
         }
+        if self == source {
+            return true;
+        }
         if excluded.is_empty() && self.shape_with(0).is_some() {
-            let copy = source.0.properties.borrow().duplicate();
-            if let Some(copy) = copy {
+            let source_props = source.0.properties.borrow();
+            if let Some(shape) = source_props.plain_copy_shape() {
                 if self.strong_count() == 1 {
                     // Nothing else can refer to the literal yet.
                     self.0.header.renew();
                 } else {
-                    for value in copy.values() {
+                    for value in source_props.values() {
                         self.will_hold(value);
                     }
                 }
-                *self.0.properties.borrow_mut() = copy;
+                self.0
+                    .properties
+                    .borrow_mut()
+                    .copy_from_plain(shape, &source_props);
                 return true;
             }
         }
@@ -1450,9 +1664,9 @@ impl Object {
         let Some((shape, values)) = source.0.properties.borrow().copied() else {
             return false;
         };
-        for ((key, attributes), value) in shape.entries().iter().zip(values) {
-            if attributes.enumerable && !excluded.contains(key) {
-                self.literal_property(key.clone(), value);
+        for (entry, value) in shape.entries().iter().zip(values) {
+            if entry.attributes.enumerable && !excluded.contains(&entry.key) {
+                self.literal_property(entry.key.clone(), value);
             }
         }
         if let Some(before) = before {
@@ -1465,7 +1679,7 @@ impl Object {
     /// that comes to the same: if no setter runs and every property can be written. Returns
     /// whether it did.
     pub(crate) fn assign_plain(&self, source: &Self) -> bool {
-        if self == source || !matches!(self.slots(), Slots::Ordinary) {
+        if self == source || !matches!(self.slots(), Slots::Ordinary(_)) {
             return false;
         }
         let Some(shape) = source.plain_shape() else {
@@ -1475,13 +1689,13 @@ impl Object {
             let own = self.0.properties.borrow();
             let entries = shape.entries().iter();
             entries
-                .filter(|(_, it)| it.enumerable)
-                .all(|(key, _)| match own.position(key) {
+                .filter(|entry| entry.attributes.enumerable)
+                .all(|entry| match own.position(&entry.key) {
                     Some(position) => {
-                        own.entries()[position].1 == Attributes::ALL
-                            && matches!(own.slot_at(position), Some(Slot::Data(_)))
+                        own.entries()[position].attributes == Attributes::ALL
+                            && !own.is_accessor(position)
                     }
-                    None => self.0.is_extensible() && self.inherits_none_of(key),
+                    None => self.0.is_extensible() && self.inherits_none_of(&entry.key),
                 })
         };
         if !is_simple || !self.copy_plain(source, &[]) {
@@ -1495,7 +1709,7 @@ impl Object {
     fn inherits_none_of(&self, key: &PropertyKey) -> bool {
         let mut next = self.0.prototype.get();
         while let Some(object) = next {
-            let is_without = matches!(object.slots(), Slots::Ordinary)
+            let is_without = matches!(object.slots(), Slots::Ordinary(_))
                 && object.0.properties.borrow().position(key).is_none();
             if !is_without {
                 return false;
@@ -1509,15 +1723,15 @@ impl Object {
     /// The enumerable properties, if listing them can't run any code: if it is an ordinary object
     /// without accessors or Symbols that shares its keys.
     pub(crate) fn plain_entries(&self) -> Option<Vec<(PropertyKey, Value)>> {
-        if !matches!(self.slots(), Slots::Ordinary) {
+        if !matches!(self.slots(), Slots::Ordinary(_)) {
             return None;
         }
         let (shape, values) = self.0.properties.borrow().copied()?;
         let entries = shape.entries().iter().zip(values);
-        let enumerable = entries.filter(|((_, it), _)| it.enumerable);
+        let enumerable = entries.filter(|(entry, _)| entry.attributes.enumerable);
         Some(
             enumerable
-                .map(|((key, _), value)| (key.clone(), value))
+                .map(|(entry, value)| (entry.key.clone(), value))
                 .collect(),
         )
     }
@@ -1973,7 +2187,7 @@ impl Object {
     /// Returns whether it is done.
     pub(crate) fn restrict(&self, frozen: bool) -> bool {
         match self.slots() {
-            Slots::Ordinary => {}
+            Slots::Ordinary(_) => {}
             Slots::Array(array) if frozen => array.freeze(),
             _ => return false,
         }
@@ -1989,7 +2203,7 @@ impl Object {
     /// `TestIntegrityLevel` for the same objects, if this one isn't extensible.
     pub(crate) fn is_restricted(&self, frozen: bool) -> Option<bool> {
         let are_elements = match self.slots() {
-            Slots::Ordinary => true,
+            Slots::Ordinary(_) => true,
             Slots::Array(array) => {
                 matches!(
                     &*array.elements.borrow(),
@@ -2326,7 +2540,7 @@ impl Object {
     #[inline]
     fn has_plain(&self, key: &PropertyKey) -> bool {
         match self.slots() {
-            Slots::Ordinary => true,
+            Slots::Ordinary(_) => true,
             // Arrays inherit their methods from an array.
             Slots::Array(_) => !matches!(key, PropertyKey::Index(_)) && !key.is_length(),
             _ => false,
@@ -2456,6 +2670,7 @@ impl Object {
             Some(Place::Own {
                 position,
                 is_writable,
+                ..
             }) => (position, is_writable),
             Some(_) => return None,
             None => Self::find_field(site, properties)?,
@@ -2475,6 +2690,7 @@ impl Object {
             Place::Own {
                 position,
                 is_writable,
+                is_data: !properties.is_accessor(position),
             }
         };
         let slot = match place {
@@ -2506,6 +2722,7 @@ impl Object {
         let place = Place::Own {
             position,
             is_writable,
+            is_data: !properties.is_accessor(position),
         };
         site.note(properties.layout(), place);
         Some((position, is_writable))
@@ -2951,6 +3168,7 @@ impl Object {
             Some(position) => Place::Own {
                 position,
                 is_writable: properties.is_writable(position),
+                is_data: !properties.is_accessor(position),
             },
             None => self.find_inherited(site)?,
         };
@@ -3093,7 +3311,7 @@ impl Object {
     /// Lets `change` change the object's own property in place, if it is a plain one that can be
     /// assigned. Returns whether that happened. The new value must not refer to objects.
     pub(crate) fn change_at(&self, site: &Site, change: impl FnOnce(&mut Value) -> bool) -> bool {
-        if !matches!(self.slots(), Slots::Ordinary)
+        if !matches!(self.slots(), Slots::Ordinary(_))
             || !self.is_plain(site)
             || self.has_to_note(site)
         {
@@ -3107,6 +3325,7 @@ impl Object {
         let Some(Place::Own {
             position,
             is_writable: true,
+            ..
         }) = place
         else {
             return false;
@@ -3118,7 +3337,7 @@ impl Object {
     /// The object's own property where `site` first found one, if that is a Number.
     #[inline]
     pub(crate) fn number_at(&self, site: &Site) -> Option<f64> {
-        if !matches!(self.slots(), Slots::Ordinary) {
+        if !matches!(self.slots(), Slots::Ordinary(_)) {
             return None;
         }
         let properties = self.0.properties.borrow();
@@ -3143,7 +3362,7 @@ impl Object {
         let key = crate::key!("length");
         let mut object = self.clone();
         loop {
-            if !matches!(object.slots(), Slots::TypedArray(_) | Slots::Ordinary) {
+            if !matches!(object.slots(), Slots::TypedArray(_) | Slots::Ordinary(_)) {
                 return false;
             }
             let found = object.0.properties.borrow().get(&key).map(|it| it.value);
@@ -3191,7 +3410,7 @@ impl Object {
     /// returns false. Neither is something the collector has to know of.
     #[inline]
     pub(crate) fn set_number_at(&self, site: &Site, new: f64) -> bool {
-        if !matches!(self.slots(), Slots::Ordinary | Slots::RegExp(..)) {
+        if !matches!(self.slots(), Slots::Ordinary(_) | Slots::RegExp(..)) {
             return site.is_length && self.set_whole_length(new);
         }
         let mut properties = self.0.properties.borrow_mut();
@@ -3270,7 +3489,7 @@ impl Object {
         value: Value,
         receiver: &Value,
     ) -> Result<Completion<()>, Value> {
-        if matches!(self.slots(), Slots::Ordinary)
+        if matches!(self.slots(), Slots::Ordinary(_))
             // SAFETY: as in `known_value`.
             && let Some(position) = site.first_writable(unsafe { self.properties() })
         {
@@ -3312,7 +3531,7 @@ impl Object {
         value: Value,
         receiver: &Value,
     ) -> Result<Completion<()>, Value> {
-        if matches!(self.slots(), Slots::Ordinary)
+        if matches!(self.slots(), Slots::Ordinary(_))
             && self.0.is_extensible()
             && !self.0.header.is_watched.get()
             // SAFETY: as in `known_value`.
@@ -3359,6 +3578,7 @@ impl Object {
             Place::Own {
                 position,
                 is_writable: true,
+                ..
             } => self.replace_with_newer(position, value),
             Place::Added { shape, .. } if self.0.is_extensible() => {
                 self.will_hold(&value);
@@ -3438,6 +3658,7 @@ impl Object {
             Some(position) => Place::Own {
                 position,
                 is_writable: properties.is_writable(position),
+                is_data: !properties.is_accessor(position),
             },
             None => match self.find_inherited(site)? {
                 place @ Place::Inherited {
@@ -3544,7 +3765,7 @@ impl Object {
         if own_receiver {
             self.will_hold(&value);
             match (self.slots(), key) {
-                (Slots::Ordinary, _) => {
+                (Slots::Ordinary(_), _) => {
                     let mut properties = self.0.properties.borrow_mut();
                     if let Some(position) = properties.position(key) {
                         if let Some(own) = properties.writable_at(position) {
@@ -3990,7 +4211,7 @@ mod tests {
         let guarded = Object::create(None);
         let weak = guarded.downgrade();
         let weak_clone = weak.clone();
-        guarded.0.slots.fill(Slots::Host(Box::new(DropGuard {
+        guarded.0.fill_slots(Slots::Host(Box::new(DropGuard {
             weak: weak_clone,
             dropped: dropped.clone(),
         })));
@@ -3999,5 +4220,154 @@ mod tests {
         assert!(dropped.get());
         assert!(weak.upgrade().is_none());
         drop(weak);
+    }
+
+    #[test]
+    fn ordinary_objects_keep_small_and_trailing_slots_inline() {
+        let assert_num = |obj: &Object, name: &str, expected: f64| {
+            let value = obj.own_plain(&PropertyKey::from(name));
+            assert!(
+                matches!(value, Some(Value::Number(n)) if n.get().to_bits() == expected.to_bits()),
+                "expected {name} == {expected}, got {value:?}"
+            );
+        };
+        let assert_str = |obj: &Object, name: &str, expected: &str| {
+            let value = obj.own_plain(&PropertyKey::from(name));
+            assert!(
+                matches!(value, Some(Value::String(ref s)) if *s == *expected),
+                "expected {name} == {expected:?}, got {value:?}"
+            );
+        };
+
+        let _ = intrinsics();
+        heap::start();
+
+        // Object::new() starts inline, stays inline through 3 properties and deletes, and spills
+        // cleanly on the 4th property.
+        let obj = Object::new();
+        assert!(obj.plain_properties().is_inline());
+        obj.define("a", Value::from(1.0), Attributes::ALL);
+        obj.define("b", Value::from(2.0), Attributes::ALL);
+        obj.define("c", Value::from(3.0), Attributes::ALL);
+        assert!(obj.plain_properties().is_inline());
+        assert_eq!(obj.plain_properties().len(), 3);
+        assert!(obj.delete(&key!("b")).unwrap());
+        assert!(obj.plain_properties().is_inline());
+        assert_eq!(obj.plain_properties().len(), 2);
+        obj.define("d", Value::from(4.0), Attributes::ALL);
+        assert!(obj.plain_properties().is_inline());
+        obj.define("e", Value::from(5.0), Attributes::ALL);
+        assert!(!obj.plain_properties().is_inline());
+        assert_num(&obj, "a", 1.0);
+        assert_num(&obj, "c", 3.0);
+        assert_num(&obj, "d", 4.0);
+        assert_num(&obj, "e", 5.0);
+
+        // Object::with_shape stays inline for 2 (InlineSlots), 4 and 10 (trailing slots), and
+        // spills cleanly when adding another property beyond trailing capacity.
+        let shape2 = Shape::of(&[key!("x"), key!("y")]).unwrap();
+        let o2 = Object::with_shape(shape2, [Value::from(10.0), Value::from(20.0)]);
+        assert!(o2.plain_properties().is_inline());
+        assert_num(&o2, "x", 10.0);
+        assert_num(&o2, "y", 20.0);
+
+        let shape4 = Shape::of(&[key!("k0"), key!("k1"), key!("k2"), key!("k3")]).unwrap();
+        let o4 = Object::with_shape(
+            shape4,
+            [
+                Value::from(0.0),
+                Value::from(1.0),
+                Value::from(2.0),
+                Value::from(3.0),
+            ],
+        );
+        assert!(o4.plain_properties().is_inline());
+        o4.define("extra", Value::from(99.0), Attributes::ALL);
+        assert!(!o4.plain_properties().is_inline());
+        assert_num(&o4, "k3", 3.0);
+        assert_num(&o4, "extra", 99.0);
+
+        let keys10: Vec<PropertyKey> = (0..10)
+            .map(|i| PropertyKey::from(format!("f{i}").as_str()))
+            .collect();
+        let shape10 = Shape::of(&keys10).unwrap();
+        let o10 = Object::with_shape::<10>(shape10, std::array::from_fn(Value::from));
+        assert!(o10.plain_properties().is_inline());
+        // WeakObject clone/upgrade/drop preserves the packed trailing slot count in weak.
+        let w10 = o10.downgrade();
+        let w10_clone = w10.clone();
+        let upgraded = w10_clone.upgrade().expect("o10 still alive");
+        assert_num(&upgraded, "f9", 9.0);
+        drop(upgraded);
+        o10.define("overflow", Value::from(42.0), Attributes::ALL);
+        assert!(!o10.plain_properties().is_inline());
+        assert_num(&o10, "f0", 0.0);
+        assert_num(&o10, "overflow", 42.0);
+        drop(o10);
+        assert!(w10.upgrade().is_none());
+        drop(w10_clone);
+        drop(w10);
+
+        // Object::with_values / Object::instance stay inline for 2 and 6 properties.
+        let v2 = Object::with_values(shape2, [Value::from(7.0), Value::from(8.0)].into_iter());
+        assert!(v2.plain_properties().is_inline());
+        assert_num(&v2, "y", 8.0);
+
+        let keys6: Vec<PropertyKey> = (0..6)
+            .map(|i| PropertyKey::from(format!("v{i}").as_str()))
+            .collect();
+        let shape6 = Shape::of(&keys6).unwrap();
+        let v6 = Object::instance(
+            intrinsics().object_prototype.clone(),
+            shape6,
+            (0..6).map(Value::from),
+            None,
+        );
+        assert!(v6.plain_properties().is_inline());
+        assert_num(&v6, "v5", 5.0);
+
+        // Object::start_with and Object::copy_plain keep small targets inline.
+        let literal = Literal::new(vec![key!("p"), key!("q")]);
+        let lit_obj = Object::new();
+        lit_obj.start_with(literal, [Value::from(11.0), Value::from(22.0)]);
+        assert!(lit_obj.plain_properties().is_inline());
+        assert_num(&lit_obj, "q", 22.0);
+
+        let copied = Object::new();
+        assert!(copied.copy_plain(&lit_obj, &[]));
+        assert!(copied.plain_properties().is_inline());
+        assert_num(&copied, "p", 11.0);
+        assert_num(&copied, "q", 22.0);
+
+        // Data::fill_slots spills inline properties before overwriting Slots::Ordinary.
+        let host_obj = Object::new();
+        host_obj.define("keep", Value::String("ok".into()), Attributes::ALL);
+        assert!(host_obj.plain_properties().is_inline());
+        host_obj.0.fill_slots(Slots::Host(Box::new(123_u32)));
+        assert!(!host_obj.plain_properties().is_inline());
+        assert_str(&host_obj, "keep", "ok");
+
+        // Deep linked chain of inline ordinary objects drops cleanly via deferred Contents path.
+        // `heap::DEEP` is 16 MiB on native, so match `instance::tests` with a 32 MiB stack.
+        std::thread::Builder::new()
+            .stack_size(1 << 25)
+            .spawn(|| {
+                let _ = intrinsics();
+                heap::start();
+                heap::set_stack_start();
+                let mut head = Object::new();
+                head.define("tag", Value::from(0), Attributes::ALL);
+                for i in 1..=100_000 {
+                    let node = Object::new();
+                    node.define("next", Value::Object(head), Attributes::ALL);
+                    node.define("tag", Value::from(i), Attributes::ALL);
+                    assert!(node.plain_properties().is_inline());
+                    head = node;
+                }
+                drop(head);
+            })
+            .expect("spawn deep drop thread")
+            .join()
+            .expect("deep inline chain drop succeeded");
     }
 }

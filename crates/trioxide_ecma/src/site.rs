@@ -100,6 +100,7 @@ const _: () = {
 enum Kind {
     Own,
     ReadOnly,
+    Accessor,
     Inherited,
     Missing,
     Added,
@@ -130,7 +131,7 @@ impl Entry {
     #[inline]
     fn own(&self, layout: Layout) -> Option<usize> {
         let is_it = self.layout.get() == Some(layout)
-            && matches!(self.kind.get(), Kind::Own | Kind::ReadOnly);
+            && matches!(self.kind.get(), Kind::Own | Kind::ReadOnly | Kind::Accessor);
         is_it.then(|| self.position.get())
     }
 
@@ -148,7 +149,7 @@ impl Entry {
     #[inline]
     fn is_of(&self, layout: Layout, chain: &impl Fn() -> Chain) -> bool {
         self.layout.get() == Some(layout)
-            && (matches!(self.kind.get(), Kind::Own | Kind::ReadOnly)
+            && (matches!(self.kind.get(), Kind::Own | Kind::ReadOnly | Kind::Accessor)
                 || self.chain.get() == chain())
     }
 
@@ -156,7 +157,7 @@ impl Entry {
     #[inline]
     fn known(&self) -> Option<Known> {
         match self.kind.get() {
-            Kind::Own | Kind::ReadOnly => Some(Known::Own(self.position.get())),
+            Kind::Own | Kind::ReadOnly | Kind::Accessor => Some(Known::Own(self.position.get())),
             Kind::Inherited => Some(Known::Inherited(self.holder.get(), self.position.get())),
             Kind::Missing => Some(Known::Missing),
             Kind::Added => None,
@@ -167,9 +168,10 @@ impl Entry {
     fn place(&self) -> Option<Place> {
         let (position, chain) = (self.position.get(), self.chain.get());
         Some(match self.kind.get() {
-            kind @ (Kind::Own | Kind::ReadOnly) => Place::Own {
+            kind @ (Kind::Own | Kind::ReadOnly | Kind::Accessor) => Place::Own {
                 position,
                 is_writable: kind == Kind::Own,
+                is_data: kind != Kind::Accessor,
             },
             Kind::Inherited => Place::Inherited {
                 chain,
@@ -189,7 +191,16 @@ impl Entry {
         self.layout.set(Some(layout));
         let shape = layout.shape_address().unwrap_or(0);
         let (own, writable, inherited, added) = match place {
-            Place::Own { is_writable, .. } => (shape, if is_writable { shape } else { 0 }, 0, 0),
+            Place::Own {
+                is_writable,
+                is_data,
+                ..
+            } => (
+                if is_data { shape } else { 0 },
+                if is_writable { shape } else { 0 },
+                0,
+                0,
+            ),
             Place::Inherited { .. } if !special.is_of_some_objects() => (0, 0, shape, 0),
             Place::Added { .. } => (0, 0, 0, shape),
             _ => (0, 0, 0, 0),
@@ -202,7 +213,8 @@ impl Entry {
             Place::Own {
                 is_writable: true, ..
             } => Kind::Own,
-            Place::Own { .. } => Kind::ReadOnly,
+            Place::Own { is_data: true, .. } => Kind::ReadOnly,
+            Place::Own { .. } => Kind::Accessor,
             Place::Inherited { .. } => Kind::Inherited,
             Place::Missing(_) => Kind::Missing,
             Place::Added { .. } => Kind::Added,
@@ -242,7 +254,7 @@ impl Entry {
             return true;
         };
         let is_same = own == layout;
-        let is_chained = !matches!(self.kind.get(), Kind::Own | Kind::ReadOnly);
+        let is_chained = !matches!(self.kind.get(), Kind::Own | Kind::ReadOnly | Kind::Accessor);
         match place.chain() {
             Some(new) if is_chained => {
                 let old = self.chain.get();
@@ -257,7 +269,11 @@ impl Entry {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Place {
     /// It is the object's own.
-    Own { position: usize, is_writable: bool },
+    Own {
+        position: usize,
+        is_writable: bool,
+        is_data: bool,
+    },
     /// It is that of an object in the prototype chain, which holds it while the chain is as it
     /// was.
     Inherited {
@@ -831,7 +847,7 @@ impl<const N: usize> ReadRun<N> {
         let mut positions = [0; N];
         for (slot, site) in positions.iter_mut().zip(&self.sites) {
             let position = shape.position(&site.key)?;
-            if !matches!(properties.slot_at(position), Some(Slot::Data(_))) {
+            if shape.entries()[position].is_accessor {
                 return None;
             }
             *slot = position;
