@@ -168,6 +168,20 @@ pub(crate) fn start_readable(stream: &Value, options: &Value) -> Completion<()> 
     start_readable_side(stream, options, false)
 }
 
+/// Does what `Readable` does when only `highWaterMark` is given, avoiding an options object so
+/// `events::start` stays on its nullish fast path.
+#[cfg(feature = "http1")]
+pub(crate) fn start_readable_with_mark(stream: &Value, mark: &Value) -> Completion<()> {
+    let state = ReadableState::create_with_mark(mark)?;
+    js::put_value_at(stream, js::site!("_readableState"), js::face(&state).into())?;
+    events::start(stream, &Value::Undefined)?;
+    construct_later(stream, "", |call| {
+        let [stream] = call.values();
+        readable::continue_reading(stream)?;
+        Ok(Value::Undefined)
+    })
+}
+
 /// `Stream`.
 #[cfg(any(feature = "http1", feature = "test_runner"))]
 pub(crate) fn stream_class() -> Completion<Object> {

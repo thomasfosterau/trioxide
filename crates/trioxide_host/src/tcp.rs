@@ -518,23 +518,24 @@ async fn read(stream: Rc<Stream>, callback: Value) {
         }
         let own = stream.clone();
         let read = callback.clone();
-        let received = Cell::new(received);
-        let event = js::native_closure("read", move |_| {
+        reactor.queue(move || {
             // Closing the socket drops what it didn't get to.
             if own.is_closed.get() {
                 return Ok(Value::Undefined);
             }
-            let data = match &result {
+            let data = match result {
                 Ok(bytes) if bytes.is_empty() => Value::Undefined,
-                Ok(bytes) => buffer::create(bytes.clone()),
-                Err(error) => failure(error),
+                Ok(bytes) => buffer::create(bytes),
+                Err(error) => failure(&error),
             };
-            let arguments: Vec<Value> = std::iter::once(data)
-                .chain(received.take().into_iter().map(held::hold))
-                .collect();
+            if received.is_empty() {
+                return js::call(&read, &Value::Undefined, std::slice::from_ref(&data));
+            }
+            let mut arguments = Vec::with_capacity(1 + received.len());
+            arguments.push(data);
+            arguments.extend(received.into_iter().map(held::hold));
             js::call(&read, &Value::Undefined, &arguments)
         });
-        reactor.emit(&event, Vec::new);
         if is_last {
             return;
         }

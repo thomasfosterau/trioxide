@@ -5,7 +5,7 @@
 
 pub(crate) mod waiting;
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 
 use trioxide_ecma::{
     self as js, Attributes, Binding, Call, Completion, ErrorKind, FunctionKind, Object,
@@ -27,6 +27,9 @@ thread_local! {
     /// How many listeners emitters can have that don't say, without a warning.
     static MOST: Cell<f64> = const { Cell::new(10.0) };
     static ALL_CAPTURE: Cell<bool> = const { Cell::new(false) };
+    static ORIGINAL_INIT: OnceCell<Object> = const { OnceCell::new() };
+    #[cfg(feature = "http1")]
+    static ORIGINAL_LISTENER_COUNT: OnceCell<Object> = const { OnceCell::new() };
     /// What [`init`] assigns.
     static STARTING: &'static js::Run<5> = js::Run::of([
         js::key!("_events"),
@@ -138,14 +141,51 @@ fn construct(call: &Call<'_>) -> Completion {
 /// Does what the constructor does for a new emitter.
 pub(crate) fn start(emitter: &Value, options: &Value) -> Completion<()> {
     // `node:domain` replaces it, as in Node.
-    let init = js::get_v_at(&class()?.into(), js::site!("init"))?;
-    js::call(&init, emitter, std::slice::from_ref(options))?;
+    let init_fn = js::get_v_at(&class()?.into(), js::site!("init"))?;
+    let is_original = ORIGINAL_INIT.with(|cell| init_fn.as_object() == cell.get());
+    if is_original {
+        return init_emitter(emitter, options);
+    }
+    js::call(&init_fn, emitter, std::slice::from_ref(options))?;
     Ok(())
+}
+
+/// Checks whether `emitter` has at least one listener for `name`, reading `_events` directly when
+/// `listenerCount` has not been replaced.
+#[cfg(feature = "http1")]
+pub(crate) fn has_listener(
+    emitter: &Value,
+    site: &'static js::Site,
+    name: &str,
+) -> Completion<bool> {
+    let listener_count_fn = js::get_v_at(emitter, js::site!("listenerCount"))?;
+    let is_original =
+        ORIGINAL_LISTENER_COUNT.with(|cell| listener_count_fn.as_object() == cell.get());
+    if !is_original {
+        let count = js::call(&listener_count_fn, emitter, &[name.into()])?;
+        return js::is_greater_than(&count, 0.0);
+    }
+    let events = events_of!(emitter);
+    if events.is_undefined() {
+        return Ok(false);
+    }
+    let list = js::get_v_at(&events, site)?;
+    if list.is_undefined() {
+        return Ok(false);
+    }
+    if is_function(&list) {
+        return Ok(true);
+    }
+    js::is_greater_than(&js::get_v_at(&list, js::site!("length"))?, 0.0)
 }
 
 /// `EventEmitter.init`, which makes `this` an emitter.
 fn init(call: &Call<'_>) -> Completion {
-    let (emitter, options) = (call.this, call.borrowed(0));
+    init_emitter(call.this, call.borrowed(0))?;
+    Ok(Value::Undefined)
+}
+
+fn init_emitter(emitter: &Value, options: &Value) -> Completion<()> {
     let starting = STARTING.with(|it| *it);
     let has_most =
         || js::get_v_at(emitter, js::site!("_maxListeners")).map(|own| js::to_boolean(&own));
@@ -164,7 +204,7 @@ fn init(call: &Call<'_>) -> Completion {
             }))
         })?
     {
-        return Ok(Value::Undefined);
+        return Ok(());
     }
     let [own_events, own_count, shape_mode, own_most, own_captures] = *starting.sites();
     let events = events_of!(emitter);
@@ -196,7 +236,7 @@ fn init(call: &Call<'_>) -> Completion {
         }
     }
     js::put_value_at(emitter, own_captures, is_capturing.into())?;
-    Ok(Value::Undefined)
+    Ok(())
 }
 
 fn most_listeners(emitter: &Value) -> Completion {
@@ -739,6 +779,14 @@ fn make_class() -> Completion<Object> {
         // `on` and `off` are the same functions as what comes before them.
         if name == own_name {
             last = js::native_method(*own_name, *length, *code);
+            #[cfg(feature = "http1")]
+            if *name == "listenerCount"
+                && let Some(object) = last.as_object()
+            {
+                ORIGINAL_LISTENER_COUNT.with(|cell| {
+                    let _ = cell.set(object.clone());
+                });
+            }
         }
         prototype.define_value(*name, last.clone(), Attributes::ALL);
     }
@@ -756,7 +804,15 @@ fn make_class() -> Completion<Object> {
         ("setMaxListeners", 0, set_max_listeners_of),
     ];
     for (key, length, code) in unnamed {
-        class.define_value(key, js::native_method("", length, code), Attributes::ALL);
+        let method = js::native_method("", length, code);
+        if key == "init"
+            && let Some(object) = method.as_object()
+        {
+            ORIGINAL_INIT.with(|cell| {
+                let _ = cell.set(object.clone());
+            });
+        }
+        class.define_value(key, method, Attributes::ALL);
     }
     class.define_value("EventEmitter", &class, Attributes::ALL);
     class.define_value("usingDomains", false, Attributes::ALL);
@@ -796,4 +852,60 @@ fn make_class() -> Completion<Object> {
     );
     class.define_accessor("EventEmitterAsyncResource", async_resource, None, is_shown);
     Ok(class)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_uses_fast_path_unless_init_is_patched() {
+        let class_obj = class().unwrap();
+        let emitter: Value =
+            js::evaluate_new(&class_obj.clone().into(), &[], "EventEmitter").unwrap();
+        let events = js::get_v_at(&emitter, js::site!("_events")).unwrap();
+        assert!(events.as_object().is_some());
+
+        let saved_init = js::get_v_at(&class_obj.clone().into(), js::site!("init")).unwrap();
+        let patched = js::native_closure("init", |call| {
+            js::put_value_at(call.this, js::site!("_patched"), true.into())?;
+            Ok(Value::Undefined)
+        });
+        class_obj.define_value("init", patched, Attributes::ALL);
+        let other: Value = Object::new().into();
+        start(&other, &Value::Undefined).unwrap();
+        assert!(js::to_boolean(
+            &js::get_v_at(&other, js::site!("_patched")).unwrap()
+        ));
+        class_obj.define_value("init", saved_init, Attributes::ALL);
+    }
+
+    #[cfg(feature = "http1")]
+    #[test]
+    fn has_listener_handles_unpatched_and_patched_listener_count() {
+        let class_obj = class().unwrap();
+        let emitter: Value = js::evaluate_new(&class_obj.into(), &[], "EventEmitter").unwrap();
+        let site = js::site!("upgrade");
+        assert!(!has_listener(&emitter, site, "upgrade").unwrap());
+
+        let first = js::native_closure("first", |_| Ok(Value::Undefined));
+        js::Method::member(&emitter, js::site!("on"))
+            .unwrap()
+            .call(&[js::string!("upgrade"), first.clone()], "emitter.on")
+            .unwrap();
+        assert!(has_listener(&emitter, site, "upgrade").unwrap());
+
+        let second = js::native_closure("second", |_| Ok(Value::Undefined));
+        js::Method::member(&emitter, js::site!("on"))
+            .unwrap()
+            .call(&[js::string!("upgrade"), second], "emitter.on")
+            .unwrap();
+        assert!(has_listener(&emitter, site, "upgrade").unwrap());
+
+        // Patch listenerCount on this instance to return 0 even though listeners exist.
+        let patched = js::native_closure("listenerCount", |_| Ok(0.into()));
+        js::put_value_at(&emitter, js::site!("listenerCount"), patched).unwrap();
+        assert!(!has_listener(&emitter, site, "upgrade").unwrap());
+        let _ = first;
+    }
 }

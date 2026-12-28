@@ -168,21 +168,22 @@ pub(crate) fn receive(own: &Rc<Handle>, received: Value) {
             let result = result.map(|(length, from)| (buffer[..length].to_vec(), from));
             let source = own.clone();
             let received = received.clone();
-            let event = js::native_closure("receive", move |_| {
+            reactor().queue(move || {
                 if source.is_closed.get() {
                     return Ok(Value::Undefined);
                 }
-                let mut arguments = Vec::new();
-                match &result {
+                match result {
                     Ok((bytes, from)) => {
-                        arguments.push(buffer::create(bytes.clone()));
-                        arguments.extend(describe(*from));
+                        let [address, family, port] = describe(from);
+                        let arguments = [buffer::create(bytes), address, family, port];
+                        js::call(&received, &Value::Undefined, &arguments)
                     }
-                    Err(error) => arguments.extend([Value::Undefined, failure(error)]),
+                    Err(error) => {
+                        let arguments = [Value::Undefined, failure(&error)];
+                        js::call(&received, &Value::Undefined, &arguments)
+                    }
                 }
-                js::call(&received, &Value::Undefined, &arguments)
             });
-            reactor().emit(&event, Vec::new);
             yield_now().await;
         }
     });
