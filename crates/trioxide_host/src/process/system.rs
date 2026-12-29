@@ -47,7 +47,7 @@ pub(super) fn watch(name: &str, received: &Value) -> bool {
     };
     let is_heard = std::rc::Rc::new(Cell::new(true));
     let own = is_heard.clone();
-    let task = reactor.tasks.spawn_local(async move {
+    let task = reactor.spawn(async move {
         while signals.recv().await.is_some() {
             if !own.get() {
                 // The system's own reaction, which can't be restored.
@@ -86,7 +86,7 @@ pub(super) fn watch(name: &str, received: &Value) -> bool {
     let received = received.clone();
     let is_heard = std::rc::Rc::new(Cell::new(true));
     let own = is_heard.clone();
-    let task = reactor().tasks.spawn_local(async move {
+    let task = reactor().spawn(async move {
         while tokio::signal::ctrl_c().await.is_ok() {
             if !own.get() {
                 js::flush_output();

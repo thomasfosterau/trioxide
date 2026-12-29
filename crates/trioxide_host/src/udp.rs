@@ -161,7 +161,7 @@ fn describe(at: SocketAddr) -> Name {
 pub(crate) fn receive(own: &Rc<Handle>, received: Value) {
     let received = js::bind_async_operation(received, "UDPWRAP", false);
     let (socket, own) = (own.clone(), own.clone());
-    let task = reactor().tasks.spawn_local(async move {
+    let task = reactor().spawn(async move {
         let mut buffer = vec![0; PACKET_SIZE];
         loop {
             let result = own.socket.recv_from(&mut buffer).await;
@@ -214,7 +214,7 @@ pub(crate) fn send(
         .push_back(Packet { bytes, to, sent });
     if !own.is_writing.replace(true) {
         let socket = own.clone();
-        let task = reactor().tasks.spawn_local(async move {
+        let task = reactor().spawn(async move {
             socket.write_queued().await;
             socket.is_writing.set(false);
         });

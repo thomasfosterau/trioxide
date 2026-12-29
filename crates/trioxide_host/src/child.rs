@@ -251,7 +251,7 @@ mod unix {
         let exited = js::bind_async_operation(exited(), "PROCESSWRAP", true);
         let reactor = reactor();
         reactor.pending.update(|count| count + 1);
-        reactor.tasks.spawn_local(async move {
+        reactor.spawn(async move {
             let status = child.wait().await;
             let reactor = self::reactor();
             let own = CHILDREN.with_borrow_mut(|children| children.remove(&id));

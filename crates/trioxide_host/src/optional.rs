@@ -2,12 +2,28 @@
 //! compiled with those it names somewhere (`OPTIONAL` in `trioxide_translate`), and they add
 //! themselves here.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use trioxide_ecma::{self as js, Attributes, Call, Completion, ErrorKind, Object, Throw, Value};
 
 thread_local! {
     static PARTS: RefCell<Vec<(js::JsString, Value)>> = const { RefCell::new(Vec::new()) };
+    #[cfg(any(feature = "http1", feature = "net", feature = "performance", test))]
+    static TIMELINE_OBSERVERS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether any `PerformanceObserver` is currently registered on this thread.
+#[cfg(any(feature = "http1", feature = "net", feature = "performance", test))]
+#[inline]
+pub(crate) fn has_timeline_observers() -> bool {
+    TIMELINE_OBSERVERS.with(Cell::get) > 0
+}
+
+/// Updates the count of registered `PerformanceObserver`s on this thread.
+#[cfg(any(feature = "performance", test))]
+#[inline]
+pub(crate) fn set_timeline_observers(count: usize) {
+    TIMELINE_OBSERVERS.with(|own| own.set(count));
 }
 
 /// A part, or `undefined` if the program doesn't have it.
@@ -79,4 +95,19 @@ fn exports_object() -> Completion<Object> {
 /// The functions that add and find parts, and that map.
 pub fn exports(_: &Call<'_>) -> Completion {
     Ok(exports_object()?.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{has_timeline_observers, set_timeline_observers};
+
+    #[test]
+    fn timeline_observer_flag_gates_http_timeline_lookup() {
+        set_timeline_observers(0);
+        assert!(!has_timeline_observers());
+        set_timeline_observers(1);
+        assert!(has_timeline_observers());
+        set_timeline_observers(0);
+        assert!(!has_timeline_observers());
+    }
 }

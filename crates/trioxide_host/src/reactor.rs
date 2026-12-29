@@ -24,13 +24,28 @@ const THREADS: usize = 4;
 
 pub(crate) struct Reactor {
     pub runtime: Runtime,
-    pub tasks: LocalSet,
+    tasks: LocalSet,
+    /// Number of unfinished tasks spawned onto `tasks`.
+    local_tasks: Cell<usize>,
     /// Wakes the event loop's wait.
     waiter: Cell<Option<Waker>>,
     /// Operations that will call back.
     pub pending: Cell<usize>,
     /// Whether anything else keeps the program running.
     pub has_handles: Cell<fn() -> bool>,
+}
+
+/// Decrements `Reactor::local_tasks` when a spawned local task completes or is aborted.
+struct TaskGuard;
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        let _ = REACTOR.try_with(|own| {
+            if let Some(reactor) = own.get() {
+                reactor.local_tasks.update(|count| count.saturating_sub(1));
+            }
+        });
+    }
 }
 
 thread_local! {
@@ -50,6 +65,7 @@ pub(crate) fn reactor() -> Rc<Reactor> {
             let reactor = Rc::new(Reactor {
                 runtime,
                 tasks: LocalSet::new(),
+                local_tasks: Cell::new(0),
                 waiter: Cell::default(),
                 pending: Cell::new(0),
                 has_handles: Cell::new(|| false),
@@ -61,21 +77,39 @@ pub(crate) fn reactor() -> Rc<Reactor> {
     })
 }
 
+impl Reactor {
+    /// Spawns a local future on the reactor's [`LocalSet`] while tracking its lifetime so idle
+    /// zero-timeout polls can skip entering Tokio.
+    pub(crate) fn spawn<F: Future<Output = ()> + 'static>(
+        &self,
+        future: F,
+    ) -> tokio::task::JoinHandle<()> {
+        self.local_tasks.update(|count| count + 1);
+        // Construct the guard outside `async move` so aborting before the first poll still runs
+        // `TaskGuard::drop`.
+        let guard = TaskGuard;
+        self.tasks.spawn_local(async move {
+            let _guard = guard;
+            future.await;
+        })
+    }
+
+    /// Runs one yield cycle on the local task set to drop aborted tasks and their resources.
+    pub(crate) fn yield_once(&self) {
+        self.runtime.block_on(self.tasks.run_until(yield_now()));
+    }
+}
+
 impl js::EventSource for Reactor {
     fn is_active(&self) -> bool {
         self.pending.get() > 0 || self.has_handles.get()()
     }
 
     fn wait(&self, timeout: Option<Duration>) {
-        let event = poll_fn(|context| {
-            // Before looking for events, so that none can come from another thread in between.
-            js::set_waker(context.waker());
-            if js::has_events() {
-                return Poll::Ready(());
-            }
-            self.waiter.set(Some(context.waker().clone()));
-            Poll::Pending
-        });
+        if timeout == Some(Duration::ZERO) && self.pending.get() == 0 && self.local_tasks.get() == 0
+        {
+            return;
+        }
         self.runtime.block_on(self.tasks.run_until(async {
             match timeout {
                 Some(Duration::ZERO) => {
@@ -84,9 +118,31 @@ impl js::EventSource for Reactor {
                     yield_now().await;
                 }
                 Some(timeout) => {
+                    let event = poll_fn(|context| {
+                        // Before looking for events, so that none can come from another thread in
+                        // between.
+                        js::set_waker(context.waker());
+                        if js::has_events() {
+                            return Poll::Ready(());
+                        }
+                        self.waiter.set(Some(context.waker().clone()));
+                        Poll::Pending
+                    });
                     let _ = tokio::time::timeout(timeout, event).await;
                 }
-                None => event.await,
+                None => {
+                    let event = poll_fn(|context| {
+                        // Before looking for events, so that none can come from another thread in
+                        // between.
+                        js::set_waker(context.waker());
+                        if js::has_events() {
+                            return Poll::Ready(());
+                        }
+                        self.waiter.set(Some(context.waker().clone()));
+                        Poll::Pending
+                    });
+                    event.await;
+                }
             }
         }));
     }
@@ -117,7 +173,7 @@ pub(crate) fn perform<T: Send + 'static>(
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
     let working = reactor.runtime.spawn_blocking(work);
-    reactor.tasks.spawn_local(async move {
+    reactor.spawn(async move {
         let outcome = working.await;
         let reactor = self::reactor();
         reactor.pending.update(|count| count - 1);
@@ -142,5 +198,42 @@ impl Reactor {
         if let Some(waiter) = self.waiter.take() {
             waiter.wake();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use trioxide_ecma::EventSource as _;
+
+    use super::reactor;
+
+    #[test]
+    fn reactor_wait_zero_timeout_skips_when_no_tasks_and_tracks_spawned_tasks() {
+        let reactor = reactor();
+        let before = reactor.local_tasks.get();
+        // Returns cleanly without spawning or blocking when idle.
+        reactor.wait(Some(Duration::ZERO));
+        assert_eq!(reactor.local_tasks.get(), before);
+
+        let ran = Rc::new(Cell::new(false));
+        let ran_flag = Rc::clone(&ran);
+        let _handle = reactor.spawn(async move {
+            ran_flag.set(true);
+        });
+        assert_eq!(reactor.local_tasks.get(), before + 1);
+        reactor.wait(Some(Duration::ZERO));
+        assert!(ran.get());
+        assert_eq!(reactor.local_tasks.get(), before);
+
+        // Aborting a pending spawned task decrements local_tasks via TaskGuard drop.
+        let aborted = reactor.spawn(std::future::pending::<()>());
+        assert_eq!(reactor.local_tasks.get(), before + 1);
+        aborted.abort();
+        reactor.wait(Some(Duration::ZERO));
+        assert_eq!(reactor.local_tasks.get(), before);
     }
 }

@@ -347,6 +347,7 @@ fn observe(call: &Call<'_>) -> Completion {
     with(|timeline| {
         if !has(&timeline.observers, object) {
             timeline.observers.push(object.clone());
+            crate::optional::set_timeline_observers(timeline.observers.len());
         }
     });
     Ok(Value::Undefined)
@@ -363,6 +364,7 @@ fn disconnect(object: &Value, own: &Observer) {
         timeline
             .pending
             .retain(|own| own.as_object() != object.as_object());
+        crate::optional::set_timeline_observers(timeline.observers.len());
     });
     drop(entries);
 }

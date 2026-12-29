@@ -733,6 +733,9 @@ pub(super) fn connect_to_path(
 
 /// Tells `node:perf_hooks` of a connection, if something observes that.
 fn observe(start: &Value, host: &Value, port: Value) -> Completion<()> {
+    if !optional::has_timeline_observers() {
+        return Ok(());
+    }
     let timeline = optional::part(&js::text!("timeline"));
     if timeline.is_undefined() {
         return Ok(());

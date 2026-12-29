@@ -39,6 +39,7 @@ pub(crate) struct OutgoingState {
     pub(crate) trailer: RefCell<String>,
     pub(crate) is_head_sent: Cell<bool>,
     pub(crate) corked: Cell<f64>,
+    pub(crate) uncork_pending: Cell<bool>,
     pub(crate) is_closed: Cell<bool>,
     pub(crate) needs_drain: Cell<bool>,
     pub(crate) expects_continue: Cell<bool>,

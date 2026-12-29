@@ -173,13 +173,14 @@ fn call_later(callback: Option<Value>, argument: Option<Value>) {
     }
 }
 
-/// Sends a part of the body. Returns whether there is room for more.
+/// Sends a part of the body. Returns `(has_room, sent_finisher)`.
 fn write_body(
     message: &Value,
     state: &State,
     [chunk, encoding, callback]: [Value; 3],
     is_end: bool,
-) -> Completion<bool> {
+    end_done: Option<&Value>,
+) -> Completion<(bool, bool)> {
     if matches!(chunk, Value::Null) {
         return Err(js::coded_error(
             ErrorKind::Type,
@@ -195,12 +196,12 @@ fn write_body(
     if is!(message, "finished") {
         let error = error("ERR_STREAM_WRITE_AFTER_END", "write after end").into_value();
         fail_write(message, error, done);
-        return Ok(false);
+        return Ok((false, false));
     }
     if is!(message, "destroyed") {
         let text = "Cannot call write after a stream was destroyed";
         call_later(done, Some(error("ERR_STREAM_DESTROYED", text).into_value()));
-        return Ok(false);
+        return Ok((false, false));
     }
     let length = match &chunk {
         Value::String(text) => {
@@ -231,16 +232,50 @@ fn write_body(
         call!(message, "_implicitHeader");
     }
     if state.is_bodyless.get() {
-        call_later(done, None);
-        return Ok(true);
+        if !is_end {
+            call_later(done, None);
+        }
+        return Ok((true, false));
     }
+    let is_chunked = is!(message, "chunkedEncoding");
     let socket = get!(message, "socket");
-    if !is_end && js::to_boolean(&socket) && !is!(&socket, "writableCorked") {
+    if is_end && !is_chunked {
+        let (written, expected) = (state.bytes_written.get(), state.content_length.get());
+        if expected.is_some_and(|expected| expected.to_bits() != written.to_bits())
+            && is!(message, "strictContentLength")
+        {
+            return Err(length_mismatch(written, expected));
+        }
+        if let Some(done) = end_done {
+            call!(message, "once", js::string!("finish"), done.clone());
+        }
+        let is_single = state.is_head_sent.get()
+            || (matches!(chunk, Value::String(_)) && is_plain_encoding(&encoding));
+        if !is_single && js::to_boolean(&socket) && !is!(&socket, "writableCorked") {
+            call!(&socket, "cork");
+        }
+        let has_room = send(message, state, [chunk, encoding, finisher(message)])?;
+        return Ok((has_room, true));
+    }
+    if is_end {
+        if js::to_boolean(&socket) && !is!(&socket, "writableCorked") {
+            call!(&socket, "cork");
+        }
+    } else if js::to_boolean(&socket) && !is!(&socket, "writableCorked") {
         call!(&socket, "cork");
-        js::next_tick(move || Ok(call!(&socket, "uncork")));
+        if !state.uncork_pending.replace(true) {
+            let state = state.clone();
+            js::next_tick(move || {
+                state.uncork_pending.set(false);
+                if is!(&socket, "writableCorked") {
+                    call!(&socket, "uncork");
+                }
+                Ok(Value::Undefined)
+            });
+        }
     }
     let done = done.unwrap_or_default();
-    if length != 0 && is!(message, "chunkedEncoding") {
+    if length != 0 && is_chunked {
         let size = format!("{length:x}\r\n");
         send(
             message,
@@ -248,13 +283,23 @@ fn write_body(
             [size.into(), js::string!("latin1"), Value::Undefined],
         )?;
         send(message, state, [chunk, encoding, Value::Undefined])?;
-        return send(
+        let has_room = send(
             message,
             state,
             [js::string!("\r\n"), Value::Undefined, done],
-        );
+        )?;
+        return Ok((has_room, false));
     }
-    send(message, state, [chunk, encoding, done])
+    let has_room = send(message, state, [chunk, encoding, done])?;
+    Ok((has_room, false))
+}
+
+#[inline]
+fn is_plain_encoding(encoding: &Value) -> bool {
+    match encoding {
+        Value::String(name) => matches!(name.as_ascii(), Some("" | "utf8" | "latin1")),
+        encoding => !js::to_boolean(encoding),
+    }
 }
 
 /// `_send(data, encoding, callback)`: sends data, after the head if that wasn't sent yet.
@@ -267,12 +312,7 @@ pub(crate) fn send(
         return write_raw(message, state, [data, encoding, callback]);
     }
     let head = get!(message, "_header");
-    let is_plain = match &encoding {
-        Value::String(name) => {
-            matches!(name.as_ascii(), Some("" | "utf8" | "latin1"))
-        }
-        encoding => !js::to_boolean(encoding),
-    };
+    let is_plain = is_plain_encoding(&encoding);
     if let Value::String(text) = &data
         && is_plain
     {
@@ -364,7 +404,7 @@ fn write(call: &Call<'_>) -> Completion {
     } else {
         [call.argument(0), call.argument(1), call.argument(2)]
     };
-    let has_room = write_body(call.this, &state, given, false)?;
+    let (has_room, _) = write_body(call.this, &state, given, false, None)?;
     if !has_room {
         state.needs_drain.set(true);
     }
@@ -422,47 +462,56 @@ fn end(call: &Call<'_>) -> Completion {
         }
         return Ok(message.clone());
     }
-    if has_socket {
-        call!(&socket, "cork");
-    }
-    if has_data {
-        write_body(message, &state, [data, encoding, Value::Undefined], true)?;
-    } else if !is!(message, "_header") {
-        state.content_length.set(Some(0.0));
-        call!(message, "_implicitHeader");
-    }
-    if let Some(done) = done {
-        call!(message, "once", js::string!("finish"), done);
-    }
-    let (written, expected) = (state.bytes_written.get(), state.content_length.get());
-    if expected.is_some_and(|expected| expected.to_bits() != written.to_bits())
-        && !state.is_bodyless.get()
-        && is!(message, "strictContentLength")
-    {
-        return Err(length_mismatch(written, expected));
-    }
-    if !state.is_bodyless.get() && is!(message, "chunkedEncoding") {
-        let text = format!("0\r\n{}\r\n", state.trailer.borrow());
-        send(
+    let sent_finisher = if has_data {
+        write_body(
             message,
             &state,
-            [text.into(), js::string!("latin1"), finisher(message)],
-        )?;
-    } else if !state.is_head_sent.get() || has_data || is!(message, "writableLength") {
-        let nothing = js::string!("");
-        send(
-            message,
-            &state,
-            [nothing, js::string!("latin1"), finisher(message)],
-        )?;
+            [data, encoding, Value::Undefined],
+            true,
+            done.as_ref(),
+        )?
+        .1
     } else {
-        let message = message.clone();
-        js::next_tick(move || {
-            emit_finish(&message)?;
-            Ok(Value::Undefined)
-        });
+        if !is!(message, "_header") {
+            state.content_length.set(Some(0.0));
+            call!(message, "_implicitHeader");
+        }
+        false
+    };
+    if !sent_finisher {
+        if let Some(done) = done {
+            call!(message, "once", js::string!("finish"), done);
+        }
+        let (written, expected) = (state.bytes_written.get(), state.content_length.get());
+        if expected.is_some_and(|expected| expected.to_bits() != written.to_bits())
+            && !state.is_bodyless.get()
+            && is!(message, "strictContentLength")
+        {
+            return Err(length_mismatch(written, expected));
+        }
+        if !state.is_bodyless.get() && is!(message, "chunkedEncoding") {
+            let text = format!("0\r\n{}\r\n", state.trailer.borrow());
+            send(
+                message,
+                &state,
+                [text.into(), js::string!("latin1"), finisher(message)],
+            )?;
+        } else if !state.is_head_sent.get() || has_data || is!(message, "writableLength") {
+            let nothing = js::string!("");
+            send(
+                message,
+                &state,
+                [nothing, js::string!("latin1"), finisher(message)],
+            )?;
+        } else {
+            let message = message.clone();
+            js::next_tick(move || {
+                emit_finish(&message)?;
+                Ok(Value::Undefined)
+            });
+        }
     }
-    if has_socket {
+    if has_socket && is!(&socket, "writableCorked") {
         // Everything goes out at once.
         let writable = get!(&socket, "_writableState");
         if !writable.is_nullish() {
@@ -936,4 +985,154 @@ pub(super) fn make_class() -> Completion<Class> {
         constructor,
         prototype,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use trioxide_ecma::{self as js, Attributes, Object, Value};
+
+    use super::{classes, start_with};
+    use crate::access::{call, put};
+
+    struct MockSocket {
+        socket: Value,
+        writes: Rc<Cell<usize>>,
+        corks: Rc<Cell<usize>>,
+        uncorks: Rc<Cell<usize>>,
+    }
+
+    fn mock_socket(message: &Value) -> MockSocket {
+        let writes = Rc::new(Cell::new(0usize));
+        let corks = Rc::new(Cell::new(0usize));
+        let uncorks = Rc::new(Cell::new(0usize));
+        let socket = Object::new();
+        socket.define_value("writable", true, Attributes::ALL);
+        socket.define_value("destroyed", false, Attributes::ALL);
+        socket.define_value("writableCorked", false, Attributes::ALL);
+        socket.define_value("_httpMessage", message.clone(), Attributes::ALL);
+        let corks_fn = Rc::clone(&corks);
+        socket.define_value(
+            "cork",
+            js::native_closure("cork", move |call| {
+                corks_fn.update(|n| n + 1);
+                put!(call.this, "writableCorked", true);
+                Ok(Value::Undefined)
+            }),
+            Attributes::ALL,
+        );
+        let uncorks_fn = Rc::clone(&uncorks);
+        socket.define_value(
+            "uncork",
+            js::native_closure("uncork", move |call| {
+                uncorks_fn.update(|n| n + 1);
+                put!(call.this, "writableCorked", false);
+                Ok(Value::Undefined)
+            }),
+            Attributes::ALL,
+        );
+        let writes_fn = Rc::clone(&writes);
+        socket.define_value(
+            "write",
+            js::native_closure("write", move |call| {
+                writes_fn.update(|n| n + 1);
+                let cb = call.borrowed(2);
+                if cb.as_callable().is_some() {
+                    js::call(cb, &Value::Undefined, &[])?;
+                }
+                Ok(true.into())
+            }),
+            Attributes::ALL,
+        );
+        MockSocket {
+            socket: socket.into(),
+            writes,
+            corks,
+            uncorks,
+        }
+    }
+
+    fn new_message() -> js::Completion<(Value, MockSocket, Rc<Cell<usize>>)> {
+        let class = &classes()?.outgoing;
+        let obj = Object::create(Some(class.prototype.clone()));
+        let message: Value = obj.into();
+        start_with(&message, 65536.0)?;
+        put!(
+            &message,
+            "_implicitHeader",
+            js::native_closure("_implicitHeader", |call| {
+                put!(call.this, "_header", "HTTP/1.1 200 OK\r\n\r\n");
+                Ok(Value::Undefined)
+            })
+        );
+        let finishes = Rc::new(Cell::new(0usize));
+        let finishes_fn = Rc::clone(&finishes);
+        let on_finish = js::native_closure("onFinish", move |_| {
+            finishes_fn.update(|n| n + 1);
+            Ok(Value::Undefined)
+        });
+        call!(&message, "on", js::string!("finish"), on_finish);
+        let sock = mock_socket(&message);
+        put!(&message, "socket", sock.socket.clone());
+        Ok((message, sock, finishes))
+    }
+
+    #[test]
+    fn outgoing_end_single_write_and_uncork_batching() {
+        // 1. Single-string end("hello") writes headers+body in one call with zero cork/uncork.
+        js::run_now(|| {
+            let (message, sock, finishes) = new_message()?;
+            let done_calls = Rc::new(Cell::new(0usize));
+            let done_fn = Rc::clone(&done_calls);
+            let done = js::native_closure("done", move |_| {
+                done_fn.update(|n| n + 1);
+                Ok(Value::Undefined)
+            });
+            call!(&message, "end", js::string!("hello"), done);
+            assert_eq!(sock.writes.get(), 1);
+            assert_eq!(sock.corks.get(), 0);
+            assert_eq!(sock.uncorks.get(), 0);
+            assert_eq!(finishes.get(), 1);
+            assert_eq!(done_calls.get(), 1);
+            Ok(Value::Undefined)
+        });
+
+        // 2. write("a"); write("b"); end("c") corks once and uncorks once synchronously.
+        let sock_after = Rc::new(std::cell::RefCell::new(None));
+        let sock_slot = Rc::clone(&sock_after);
+        js::run_now(move || {
+            let (message, sock, finishes) = new_message()?;
+            let done_calls = Rc::new(Cell::new(0usize));
+            let done_fn = Rc::clone(&done_calls);
+            let done = js::native_closure("done", move |_| {
+                done_fn.update(|n| n + 1);
+                Ok(Value::Undefined)
+            });
+            call!(&message, "write", js::string!("a"));
+            call!(&message, "write", js::string!("b"));
+            call!(&message, "end", js::string!("c"), done);
+            assert_eq!(sock.corks.get(), 1);
+            assert_eq!(sock.uncorks.get(), 1);
+            assert_eq!(finishes.get(), 1);
+            assert_eq!(done_calls.get(), 1);
+            *sock_slot.borrow_mut() = Some((sock.corks, sock.uncorks));
+            Ok(Value::Undefined)
+        });
+        // Even after next_tick drained inside run_now, uncork count remains 1.
+        let (corks, uncorks) = sock_after.borrow().clone().expect("recorded counts");
+        assert_eq!((corks.get(), uncorks.get()), (1, 1));
+
+        // 3. end(Buffer) with unsent head corks once, writes head+body (2 writes), uncorks once.
+        js::run_now(|| {
+            let (message, sock, finishes) = new_message()?;
+            let body = crate::buffer::create(b"hi".to_vec());
+            call!(&message, "end", body);
+            assert_eq!(sock.writes.get(), 2);
+            assert_eq!(sock.corks.get(), 1);
+            assert_eq!(sock.uncorks.get(), 1);
+            assert_eq!(finishes.get(), 1);
+            Ok(Value::Undefined)
+        });
+    }
 }

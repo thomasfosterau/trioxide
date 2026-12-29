@@ -501,27 +501,85 @@ pub(super) fn read_later(call: &Call<'_>) -> Completion {
     js::Method::member(call.this, js::site!("_read"))?.call(&[], "socket._read")
 }
 
-fn count_written(state: &State, bytes: &[u8]) {
+fn count_written_len(state: &State, len: usize) {
     #[expect(clippy::cast_precision_loss, reason = "nobody writes that much")]
-    let length = bytes.len() as f64;
+    let length = len as f64;
     state.bytes_written.update(|count| count + length);
+}
+
+fn count_written(state: &State, bytes: &[u8]) {
+    count_written_len(state, bytes.len());
+}
+
+fn on_sent_callback(socket: &Value, callback: &Value) -> Value {
+    let captured = js::captured([], [socket, callback], []);
+    js::function_create(FunctionKind::Method, &js::key!(""), 1, captured, on_sent).into()
 }
 
 fn write(call: &Call<'_>) -> Completion {
     let state = own_state!(call);
+    let (chunk, encoding, callback) = (call.borrowed(0), call.borrowed(1), call.borrowed(2));
+    if !is_connecting(call.this)? {
+        let handle = state.handle.get();
+        if handle == 0 {
+            let error = closed("ERR_SOCKET_CLOSED", "Socket is closed");
+            return js::call(callback, &Value::Undefined, &[error]);
+        }
+        let sent = js::with_bytes(chunk, |slice| {
+            refresh(&state);
+            let is_done = tcp::send_slice(handle, slice, || on_sent_callback(call.this, callback));
+            (slice.len(), is_done)
+        })
+        .or_else(|| {
+            let Value::String(text) = chunk else {
+                return None;
+            };
+            let ascii = text.as_ascii()?;
+            if !matches!(
+                buffer::Encoding::of_name(encoding),
+                None | Some(
+                    buffer::Encoding::Utf8 | buffer::Encoding::Latin1 | buffer::Encoding::Ascii
+                )
+            ) {
+                return None;
+            }
+            refresh(&state);
+            let is_done = tcp::send_slice(handle, ascii.as_bytes(), || {
+                on_sent_callback(call.this, callback)
+            });
+            Some((ascii.len(), is_done))
+        });
+        if let Some((len, is_done)) = sent {
+            count_written_len(&state, len);
+            if is_done {
+                return js::call(callback, &Value::Undefined, &[]);
+            }
+            return Ok(Value::Undefined);
+        }
+    }
     let mut bytes = Vec::new();
-    buffer::append(&mut bytes, call.borrowed(0), call.borrowed(1));
+    buffer::append(&mut bytes, chunk, encoding);
     count_written(&state, &bytes);
-    send(call.this, &state, bytes, call.borrowed(2))
+    send(call.this, &state, bytes, callback)
 }
 
 fn write_all(call: &Call<'_>) -> Completion {
     let state = own_state!(call);
-    let mut bytes = Vec::new();
-    for entry in js::create_list_from_array_like(call.borrowed(0))? {
+    let list = js::create_list_from_array_like(call.borrowed(0))?;
+    let mut pairs = Vec::with_capacity(list.len());
+    let mut total = 0usize;
+    for entry in list {
         let chunk = js::get_v_at(&entry, js::site!("chunk"))?;
         let encoding = js::get_v_at(&entry, js::site!("encoding"))?;
-        buffer::append(&mut bytes, &chunk, &encoding);
+        total += match &chunk {
+            Value::String(text) => text.len(),
+            _ => js::with_bytes(&chunk, <[u8]>::len).unwrap_or(0),
+        };
+        pairs.push((chunk, encoding));
+    }
+    let mut bytes = Vec::with_capacity(total);
+    for (chunk, encoding) in &pairs {
+        buffer::append(&mut bytes, chunk, encoding);
     }
     count_written(&state, &bytes);
     send(call.this, &state, bytes, call.borrowed(1))
