@@ -109,18 +109,30 @@ impl Pass for ClosureHoist {
                 decisions.skipped(candidate.span, reason);
                 continue;
             }
-            let place = match (candidate.binding, candidate.anchor) {
-                (Some(_), _) => Place::Top(candidate.top),
-                (None, _) if !imports => Place::ModuleStart,
-                (None, Some(anchor)) => Place::BeforeLoop(anchor),
-                (None, None) => {
-                    decisions.skipped(
-                        candidate.span,
-                        "it isn't in a loop, and a module-level constant could be read before \
-                         it exists through an import cycle",
-                    );
-                    continue;
+            let place = if program.source_type.is_module() {
+                match (candidate.binding, candidate.anchor) {
+                    (Some(_), _) => Place::Top(candidate.top),
+                    (None, _) if !imports => Place::ModuleStart,
+                    (None, Some(anchor)) => Place::BeforeLoop(anchor),
+                    (None, None) => {
+                        decisions.skipped(
+                            candidate.span,
+                            "it isn't in a loop, and a module-level constant could be read before \
+                             it exists through an import cycle",
+                        );
+                        continue;
+                    }
                 }
+            } else if candidate.binding.is_none()
+                && let Some(anchor) = candidate.anchor
+            {
+                Place::BeforeLoop(anchor)
+            } else {
+                decisions.skipped(
+                    candidate.span,
+                    "the module is sloppy CommonJS, so closures stay in their scope",
+                );
+                continue;
             };
             // The new declaration must not take any name a reference resolves through.
             let name =

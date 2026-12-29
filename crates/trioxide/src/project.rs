@@ -2,7 +2,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 
 use trioxide_analysis::{Analysis, AnalysisOptions, Facts};
-use trioxide_common::{Diagnostic, ModuleId, log::ModuleLog, sloppy::is_sloppy};
+use trioxide_common::{
+    Diagnostic, ModuleId,
+    log::ModuleLog,
+    sloppy::{is_script, is_sloppy},
+};
 use trioxide_js::{EmitOptions, PassOptions, transform_options};
 use trioxide_native::{NativeProgram, Runtime};
 use trioxide_partition::{
@@ -565,9 +569,10 @@ impl Project {
                 project.analyse();
             }
             let outputs: Vec<ModuleOutput> = (0..project.graph.modules().len())
-                // The passes only know strict code.
+                // Scripts run at the global object level; sloppy CommonJS modules run strict-safe
+                // subsets of the passes.
                 .filter_map(|index| {
-                    if is_sloppy(&project.graph.modules()[index].source) {
+                    if is_script(&project.graph.modules()[index].source) {
                         return None;
                     }
                     let id = ModuleId::new(u32::try_from(index).expect("module count fits u32"));
@@ -580,7 +585,13 @@ impl Project {
                     return None;
                 }
                 let id = project.graph.get(&output.path);
-                if id.is_some_and(|id| *project.graph.module(id).source != *output.code) {
+                if id.is_some_and(|id| {
+                    let old = &project.graph.module(id).source;
+                    if is_sloppy(old) && !is_sloppy(&output.code) {
+                        return false;
+                    }
+                    **old != *output.code
+                }) {
                     changed = true;
                     project.graph.set_source(&output.path, Some(output.code));
                 }
@@ -1367,4 +1378,198 @@ fn targets(imports: &[Vec<(String, Option<ModuleId>)>]) -> Vec<Vec<ModuleId>> {
         .iter()
         .map(|imports| imports.iter().filter_map(|(_, id)| *id).collect())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use trioxide_common::sloppy::is_sloppy;
+
+    use crate::{Mode, Options, Project};
+
+    fn function_slice<'a>(code: &'a str, name: &str) -> &'a str {
+        let decl = format!("function {name}(");
+        let prop = format!("{name}: function(");
+        let (start, marker_len) = code
+            .find(&decl)
+            .map(|start| (start, decl.len()))
+            .or_else(|| code.find(&prop).map(|start| (start, prop.len())))
+            .unwrap_or_else(|| panic!("missing `{decl}` or `{prop}` in:\n{code}"));
+        let rest = &code[start..];
+        let open = marker_len
+            + rest[marker_len..]
+                .find('{')
+                .unwrap_or_else(|| panic!("missing body `{{` for `{name}` in:\n{code}"));
+        let mut depth = 0usize;
+        for (offset, ch) in rest[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &rest[..=open + offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unterminated body for `{name}` in:\n{code}");
+    }
+
+    #[test]
+    fn sloppy_commonjs_runs_strict_safe_passes_and_preserves_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("package.json"), "{}\n").unwrap();
+        std::fs::write(
+            root.join("main.js"),
+            r#"const caller = require('./caller_reader.js');
+const dynamic = require('./dynamic.js');
+
+function strictHelper(x) {
+  "use strict";
+  return x + 41;
+}
+
+function strictCaller(x) {
+  "use strict";
+  return strictHelper(x) * 2;
+}
+
+function sloppyCallsStrict(x) {
+  return strictHelper(x) * 3;
+}
+
+function sloppyHelper(x) {
+  return x + 17;
+}
+
+function sloppyCaller(x) {
+  return sloppyHelper(x) * 2;
+}
+
+function strictCallsSloppy(x) {
+  "use strict";
+  return sloppyHelper(x) * 3;
+}
+
+function annexBHolder() {
+  if (false) {
+    function annexB() {
+      return 1;
+    }
+  }
+  return typeof annexB;
+}
+
+function dupParam(a, a) {
+  return a + 100;
+}
+
+function callDup(x, y) {
+  return dupParam(x, y);
+}
+
+module.exports = {
+  caller,
+  dynamic,
+  strictCaller,
+  sloppyCallsStrict,
+  sloppyCaller,
+  strictCallsSloppy,
+  annexBHolder,
+  callDup,
+};
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("caller_reader.js"),
+            r"function callerHelper(x) {
+  return x + 9;
+}
+
+function callerReader(x) {
+  return callerHelper(x) + (callerReader.caller ? 1 : 0);
+}
+
+module.exports = { callerReader };
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("dynamic.js"),
+            r#"function withAndEval(o) {
+  with (o) {
+    return eval("1");
+  }
+}
+
+module.exports = { withAndEval };
+"#,
+        )
+        .unwrap();
+
+        let mut project = Project::new(
+            root.clone(),
+            Options {
+                mode: Mode::JsOnly,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        project.graph.include_packages();
+        let entry = project.graph.add_entries(&[root.join("main.js")]).unwrap()[0];
+        let (opt, _, _) = project
+            .optimised_for_native(entry, &[], false)
+            .expect("optimised_for_native succeeded");
+
+        let sloppy_source = |file: &str| -> String {
+            opt.graph
+                .modules()
+                .iter()
+                .find(|m| m.path.to_string_lossy().contains(file) && is_sloppy(&m.source))
+                .unwrap_or_else(|| panic!("expected wrapped sloppy module for {file}"))
+                .source
+                .to_string()
+        };
+
+        let main = sloppy_source("main?commonjs.js");
+        assert!(is_sloppy(&main));
+        assert!(
+            !function_slice(&main, "strictCaller").contains("strictHelper("),
+            "expected strict -> strict inline in:\n{main}"
+        );
+        assert!(
+            !function_slice(&main, "sloppyCaller").contains("sloppyHelper("),
+            "expected strict-safe sloppy -> sloppy inline in:\n{main}"
+        );
+        assert!(
+            function_slice(&main, "sloppyCallsStrict").contains("strictHelper("),
+            "expected strict -> sloppy boundary preserved in:\n{main}"
+        );
+        assert!(
+            function_slice(&main, "strictCallsSloppy").contains("sloppyHelper("),
+            "expected sloppy -> strict boundary preserved in:\n{main}"
+        );
+        assert!(
+            function_slice(&main, "annexBHolder").contains("function annexB("),
+            "expected Annex B block function preserved in:\n{main}"
+        );
+        assert!(
+            function_slice(&main, "callDup").contains("dupParam("),
+            "expected duplicate sloppy parameters not inlined in:\n{main}"
+        );
+
+        let caller_reader = sloppy_source("caller_reader?commonjs.js");
+        assert!(is_sloppy(&caller_reader));
+        assert!(
+            function_slice(&caller_reader, "callerReader").contains("callerHelper("),
+            "expected .caller guard to block sloppy inlining in:\n{caller_reader}"
+        );
+
+        let dynamic = sloppy_source("dynamic?commonjs.js");
+        assert!(is_sloppy(&dynamic));
+        assert!(dynamic.contains("with (") || dynamic.contains("with("));
+        assert!(dynamic.contains("eval("));
+    }
 }

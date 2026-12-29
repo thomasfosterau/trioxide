@@ -61,6 +61,9 @@ impl Pass for FunctionValues {
         let mut decisions = Decisions::new(self.name());
         let mut moves: FxHashMap<NodeId, NodeId> = FxHashMap::default();
         let mut wraps: FxHashMap<NodeId, Vec<Parameter>> = FxHashMap::default();
+        let reads_stack = !program.source_type.is_module()
+            && (program.source_text.contains(".caller")
+                || program.source_text.contains(".arguments"));
         for (symbol, property, span) in &find.given {
             let Some(function) = find.functions.get(symbol) else {
                 continue;
@@ -71,6 +74,9 @@ impl Pass for FunctionValues {
                 moves.insert(*property, function.node);
             } else if uses != calls + 1 {
                 decisions.skipped(*span, "the function is used elsewhere, other than in calls");
+                continue;
+            } else if reads_stack {
+                decisions.skipped(*span, "the module reads .caller or .arguments");
                 continue;
             } else if let Some(parameters) = &function.parameters {
                 wraps.insert(*property, parameters.clone());

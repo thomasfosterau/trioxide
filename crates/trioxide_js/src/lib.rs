@@ -23,3 +23,4 @@ pub use namespaces::lower_namespace_variables;
 pub use pass::{
     FactSource, Keep, Pass, PassContext, PassGroup, PassManager, PassOptions, rebuild_scoping,
 };
+pub use passes::has_dynamic_scope;

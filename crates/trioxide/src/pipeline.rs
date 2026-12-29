@@ -7,7 +7,11 @@ use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
-use trioxide_common::{Diagnostic, ModuleId, log::ModuleLog};
+use trioxide_common::{
+    Diagnostic, ModuleId,
+    log::ModuleLog,
+    sloppy::{is_own_error, is_script, is_sloppy},
+};
 use trioxide_js::{EmitOptions, FactSource, Keep, PassManager, PassOptions, emit_with};
 
 use crate::{ModuleOutput, SourceMap, islands::Rewrite};
@@ -48,9 +52,19 @@ impl ModuleCompiler {
             keep,
         } = *input;
         let file = Some(path.to_path_buf());
+        let sloppy = is_sloppy(source);
+        let sloppy_cjs = sloppy && !is_script(source);
+        let untouched = || ModuleOutput {
+            path: path.to_path_buf(),
+            code: source.to_owned(),
+            map: None,
+            islands: Vec::new(),
+            diagnostics: Vec::new(),
+        };
         let to_diagnostics = |errors: &[OxcDiagnostic]| -> Vec<Diagnostic> {
             errors
                 .iter()
+                .filter(|error| !sloppy || is_own_error(source, error))
                 .map(|error| Diagnostic::from_oxc(error, file.clone()))
                 .collect()
         };
@@ -66,7 +80,11 @@ impl ModuleCompiler {
         let parsed = Parser::new(&allocator, source, source_type).parse();
         let mut diagnostics = to_diagnostics(&parsed.diagnostics);
         if parsed.fatal_error || diagnostics.iter().any(Diagnostic::is_error) {
-            return failed(diagnostics);
+            return if sloppy_cjs {
+                untouched()
+            } else {
+                failed(diagnostics)
+            };
         }
         let mut program = parsed.program;
 
@@ -78,9 +96,16 @@ impl ModuleCompiler {
             .build(&program);
         diagnostics.extend(to_diagnostics(&semantic.diagnostics));
         if diagnostics.iter().any(Diagnostic::is_error) {
-            return failed(diagnostics);
+            return if sloppy_cjs {
+                untouched()
+            } else {
+                failed(diagnostics)
+            };
         }
         let mut scoping = semantic.semantic.into_scoping();
+        if sloppy_cjs && trioxide_js::has_dynamic_scope(&program, &scoping) {
+            return untouched();
+        }
 
         if optimise {
             let mut passes = PassManager::from_options(self.passes.clone());
@@ -103,6 +128,10 @@ impl ModuleCompiler {
                 }
             },
         );
+        if sloppy_cjs && (out.diagnostics.iter().any(Diagnostic::is_error) || !is_sloppy(&out.code))
+        {
+            return untouched();
+        }
         diagnostics.extend(out.diagnostics);
         ModuleOutput {
             path: path.to_path_buf(),

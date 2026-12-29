@@ -20,7 +20,7 @@ use oxc_syntax::{
     symbol::{SymbolFlags, SymbolId},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::{ModuleId, NodeId, NodeRef, SymbolRef};
+use trioxide_common::{ModuleId, NodeId, NodeRef, SymbolRef, sloppy::is_own_error};
 
 use crate::{ModuleInput, block_variables};
 
@@ -345,7 +345,11 @@ fn parse<'a>(allocator: &'a Allocator, input: &'a ModuleInput<'a>) -> Module<'a>
             ..ParseOptions::default()
         })
         .parse();
-    let broken = parsed.fatal_error || !parsed.diagnostics.is_empty();
+    let broken = parsed.fatal_error
+        || parsed
+            .diagnostics
+            .iter()
+            .any(|error| is_own_error(input.source, error));
     let program: &'a Program<'a> = allocator.alloc(parsed.program);
     let semantic = SemanticBuilder::new()
         .with_enum_eval(true)
@@ -602,6 +606,10 @@ impl<'a> World<'a> {
                     let name = method_name
                         .or_else(|| function.id.as_ref().map(|id| id.name.to_string()))
                         .or_else(|| binding_name(module, id));
+                    let own_strict = scoping
+                        .scope_flags(function.scope_id.get().unwrap_or(node.scope_id()))
+                        .contains(ScopeFlags::StrictMode)
+                        || module.program.source_type.is_module();
                     units.push(Unit {
                         id: module.node(id),
                         body: Body::Function(function),
@@ -611,11 +619,15 @@ impl<'a> World<'a> {
                         is_static,
                         name,
                         span: function.span,
-                        strict,
+                        strict: own_strict,
                         uses_arguments: false,
                     });
                 }
                 AstKind::ArrowFunctionExpression(arrow) => {
+                    let own_strict = scoping
+                        .scope_flags(arrow.scope_id.get().unwrap_or(node.scope_id()))
+                        .contains(ScopeFlags::StrictMode)
+                        || module.program.source_type.is_module();
                     units.push(Unit {
                         id: module.node(id),
                         body: Body::Arrow(arrow),
@@ -625,7 +637,7 @@ impl<'a> World<'a> {
                         is_static: false,
                         name: binding_name(module, id),
                         span: arrow.span,
-                        strict,
+                        strict: own_strict,
                         uses_arguments: false,
                     });
                 }
@@ -902,10 +914,13 @@ impl<'a> World<'a> {
                     }
                 }
                 let import = flags.contains(SymbolFlags::Import);
-                // A sloppy-mode function that uses `arguments` aliases its parameters.
+                // A sloppy-mode function that uses `arguments` aliases its parameters, and
+                // duplicate sloppy parameters share a binding.
                 let declared_in = unit_strict(unit);
-                let aliased_param = declared_in.is_some_and(|u| u.uses_arguments && !u.strict)
-                    && flags.contains(SymbolFlags::FunctionScopedVariable);
+                let aliased_param = declared_in.is_some_and(|u| !u.strict)
+                    && flags.contains(SymbolFlags::FunctionScopedVariable)
+                    && (declared_in.is_some_and(|u| u.uses_arguments)
+                        || !scoping.symbol_redeclarations(symbol).is_empty());
                 let value = flags.intersects(
                     SymbolFlags::Variable
                         | SymbolFlags::Function
