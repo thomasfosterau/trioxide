@@ -128,7 +128,9 @@ fn constant_bindings(module: &Module<'_>, in_cycle: bool, facts: &mut Facts) {
                 continue;
             }
             if let (Some(symbol), Some(value)) = (ident.symbol_id.get(), literal(module, init)) {
-                if in_cycle && scoping.symbol_scope_id(symbol) == scoping.root_scope_id() {
+                if module.symbols[symbol.index()].tainted
+                    || (in_cycle && scoping.symbol_scope_id(symbol) == scoping.root_scope_id())
+                {
                     continue;
                 }
                 facts.set_symbol_constant(module.symbol(symbol), value);

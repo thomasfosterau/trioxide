@@ -113,6 +113,7 @@ pub use partial_eval::PartialEval;
 pub use pipelines::Pipelines;
 pub use scalar::Scalar;
 pub use simplify::Simplify;
+pub use util::has_dynamic_scope;
 
 /// Whether a function is a forced WASM island: a `"use wasm"` directive in its body, or a
 /// `@trioxide wasm` tag in a comment attached at `starts` (the function's, or its `export`'s).

@@ -63,6 +63,7 @@ pub(super) fn run<'a>(
     query: Option<Query<'_>>,
 ) -> bool {
     let dynamic_scope = has_dynamic_scope(program, ctx.scoping());
+    let is_module = program.source_type.is_module();
     let tagged = super::wasm_tags(program);
     let keep = ctx.keep;
     let mut changed = false;
@@ -78,6 +79,7 @@ pub(super) fn run<'a>(
             decisions: Decisions::new(name),
             references,
             dynamic_scope,
+            is_module,
             comments: Comments::default(),
             keep,
             specialize: ctx.specialize,
@@ -101,6 +103,7 @@ struct Visitor<'f> {
     decisions: Decisions,
     references: FxHashMap<SymbolId, Vec<Span>>,
     dynamic_scope: bool,
+    is_module: bool,
     comments: Comments,
     keep: &'f Keep,
     specialize: bool,
@@ -225,7 +228,16 @@ impl Visitor<'_> {
                 let (Some(id), Some(_)) = (&function.id, &function.body) else {
                     return true;
                 };
-                if function.declare || self.dynamic_scope {
+                let is_sloppy_block_function = !self.is_module
+                    && !ctx
+                        .scoping()
+                        .scope_flags(ctx.current_scope_id())
+                        .is_strict_mode()
+                    && matches!(
+                        ctx.parent(),
+                        Ancestor::BlockStatementBody(_) | Ancestor::SwitchCaseConsequent(_)
+                    );
+                if function.declare || self.dynamic_scope || is_sloppy_block_function {
                     return true;
                 }
                 let symbol = id.symbol_id();

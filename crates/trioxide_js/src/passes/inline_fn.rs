@@ -137,6 +137,7 @@ impl Pass for InlineFn {
             namer,
             frames: Vec::new(),
             inlined: FxHashSet::default(),
+            is_module: program.source_type.is_module(),
             allocator: ctx.allocator,
         };
         ctx.traverse(&mut visitor, program, ());
@@ -167,7 +168,10 @@ impl Pass for Params {
     }
 
     fn run<'a>(&mut self, program: &mut Program<'a>, ctx: &mut PassContext<'a, '_>) -> bool {
-        if !ctx.specialize || has_dynamic_scope(program, ctx.scoping()) {
+        if !ctx.specialize
+            || !program.source_type.is_module()
+            || has_dynamic_scope(program, ctx.scoping())
+        {
             return false;
         }
         let query = Query {
@@ -201,6 +205,8 @@ struct Callee<'a> {
     island: bool,
     /// A class method (called on a receiver, which is its `this`).
     method: bool,
+    /// Whether the callee runs in strict mode.
+    strict: bool,
     /// The span of its declaration statement.
     statement: Span,
 }
@@ -274,6 +280,8 @@ impl<'a> Index<'a> {
             keep: &'c Keep,
             tagged: &'c FxHashSet<u32>,
             is_native: bool,
+            is_module: bool,
+            reads_stack: bool,
             exported: FxHashSet<NodeId>,
             export_starts: FxHashMap<NodeId, u32>,
             allocator: &'a Allocator,
@@ -400,6 +408,7 @@ impl<'a> Index<'a> {
                 if let Some(body) = &function.body {
                     scan.visit_function_body(body);
                 }
+                let strict = self.is_module || self.scoping.scope_flags(scope).is_strict_mode();
                 let mut problem = scan.problem.take();
                 let body = function.body.as_ref();
                 if problem.is_none() {
@@ -409,8 +418,14 @@ impl<'a> Index<'a> {
                         Some("is async".into())
                     } else if function.declare || body.is_none() {
                         Some("has no body".into())
-                    } else if body.is_some_and(|body| super::has_directives(body)) {
+                    } else if body.is_some_and(|body| {
+                        body.directives.iter().any(|it| {
+                            !it.directive.starts_with("trioxide:") && it.directive != "use strict"
+                        })
+                    }) {
                         Some("has directives".into())
+                    } else if !strict && self.reads_stack {
+                        Some("is sloppy in a module that reads .caller or .arguments".into())
                     } else if self
                         .query
                         .node(node)
@@ -418,7 +433,7 @@ impl<'a> Index<'a> {
                     {
                         Some("is recursive".into())
                     } else if !simple_parameters(function) {
-                        Some("destructures its parameters".into())
+                        Some("destructures or duplicates its parameters".into())
                     } else {
                         None
                     }
@@ -444,10 +459,15 @@ impl<'a> Index<'a> {
                     exported: self.exported.contains(&node),
                     island,
                     method: method.is_some(),
+                    strict,
                     statement: self.statements.last().copied().unwrap_or(function.span),
                 }
             }
         }
+        let is_module = program.source_type.is_module();
+        let reads_stack = !is_module
+            && (program.source_text.contains(".caller")
+                || program.source_text.contains(".arguments"));
         let mut collect = Collect {
             index: Index {
                 callees: FxHashMap::default(),
@@ -461,6 +481,8 @@ impl<'a> Index<'a> {
             keep,
             tagged,
             is_native,
+            is_module,
+            reads_stack,
             exported,
             export_starts,
             allocator,
@@ -475,18 +497,26 @@ impl<'a> Index<'a> {
     }
 }
 
-/// Whether every parameter is a plain name (rest included).
+/// Whether every parameter is a distinct plain name (rest included).
 fn simple_parameters(function: &Function<'_>) -> bool {
-    function
-        .params
-        .items
-        .iter()
-        .all(|parameter| matches!(parameter.pattern, BindingPattern::BindingIdentifier(_)))
-        && function
-            .params
-            .rest
-            .as_ref()
-            .is_none_or(|rest| matches!(rest.rest.argument, BindingPattern::BindingIdentifier(_)))
+    let mut seen = FxHashSet::default();
+    for parameter in &function.params.items {
+        let BindingPattern::BindingIdentifier(ident) = &parameter.pattern else {
+            return false;
+        };
+        if !seen.insert(ident.name.as_str()) {
+            return false;
+        }
+    }
+    if let Some(rest) = &function.params.rest {
+        let BindingPattern::BindingIdentifier(ident) = &rest.rest.argument else {
+            return false;
+        };
+        if !seen.insert(ident.name.as_str()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn rest_of(function: &Function<'_>) -> Option<SymbolId> {
@@ -674,6 +704,8 @@ struct Visitor<'a, 'f> {
     frames: Vec<Frame<'a>>,
     /// Callees inlined somewhere.
     inlined: FxHashSet<NodeId>,
+    /// Whether the program is an ES module (strict everywhere).
+    is_module: bool,
     allocator: &'a Allocator,
 }
 
@@ -1175,6 +1207,13 @@ impl<'a> Visitor<'a, '_> {
         }
         if self.index.in_island.contains(&call.node_id()) {
             return Err(Some("the call is inside a WASM island function".into()));
+        }
+        let caller_strict = self.is_module || scoping.scope_flags(scope).is_strict_mode();
+        if caller_strict != callee.strict {
+            return Err(Some(format!(
+                "`{}` has different strict mode from the call site",
+                callee.name
+            )));
         }
         if call
             .arguments

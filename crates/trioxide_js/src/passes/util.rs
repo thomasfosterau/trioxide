@@ -724,6 +724,14 @@ pub fn declares_hoisted(statement: &Statement<'_>) -> bool {
         found: bool,
     }
     impl<'a> Visit<'a> for Find {
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            if matches!(statement, Statement::FunctionDeclaration(_)) {
+                self.found = true;
+                return;
+            }
+            walk::walk_statement(self, statement);
+        }
+
         fn visit_variable_declaration(
             &mut self,
             declaration: &oxc_ast::ast::VariableDeclaration<'a>,

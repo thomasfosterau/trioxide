@@ -7,6 +7,7 @@ use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan as _, SourceType, Span};
 use rustc_hash::FxHashMap;
+use trioxide_common::sloppy::is_own_error;
 use trioxide_project::Module;
 
 /// How the functions, classes and methods of the program's JavaScript are written, by their text
@@ -25,7 +26,11 @@ pub(crate) fn of(modules: &[Module]) -> FxHashMap<String, String> {
 fn add(source: &str, source_type: SourceType, found: &mut FxHashMap<String, Option<String>>) {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
-    if !parsed.diagnostics.is_empty() {
+    if parsed
+        .diagnostics
+        .iter()
+        .any(|error| is_own_error(source, error))
+    {
         return;
     }
     let codegen = Codegen::new().with_source_text(source);
