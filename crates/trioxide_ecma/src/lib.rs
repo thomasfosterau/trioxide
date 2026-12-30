@@ -261,7 +261,7 @@ pub use self::{
         has_property_at, put_number_at, put_value_at, put_values_at,
     },
     small::{NullableSmall, Small, SmallVariable},
-    string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
+    string::{JsString, ShortText, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
     task::{Derive, Element, Group, Pass, Promised, Reports, Results, Task, Tasks},

@@ -262,7 +262,10 @@ macro_rules! string {
 macro_rules! text {
     ($text:literal) => {{
         const IS_ASCII: bool = $text.is_ascii();
-        if IS_ASCII {
+        const SHORT: ::std::option::Option<$crate::ShortText> = $crate::ShortText::new($text);
+        if let (true, ::std::option::Option::Some(short)) = (IS_ASCII, SHORT) {
+            short.string()
+        } else if IS_ASCII {
             static TEXT: $crate::StaticText = $crate::StaticText::new($text);
             $crate::JsString::literal(&TEXT)
         } else {

@@ -18,7 +18,10 @@ use std::{
 
 use smallvec::SmallVec;
 
-use super::{JsString, Units};
+use super::{
+    JsString, Units,
+    inline::{self, Short},
+};
 use crate::{Completion, operations::MAX_LENGTH};
 
 /// The start of a string's block, or of a text that is part of the program.
@@ -132,6 +135,7 @@ impl Piece<'_> {
         match self {
             Self::Units(Units::Latin1(units)) => Some(units),
             Self::Units(Units::Utf16(_)) => None,
+            Self::Text(text) if text.is_inline() => Some(text.inline_units()),
             Self::Text(text) => {
                 let header = text.header();
                 // SAFETY: the header is there. Only ropes have no units yet, and those are longer.
@@ -257,23 +261,27 @@ const fn word_at(bytes: &[u8], at: usize) -> u64 {
 /// The hash of code units in memory. Strings that are the same have units of the same width.
 const fn hash_of(bytes: &[u8]) -> u32 {
     let length = bytes.len();
-    let mut hash = mix(Header::FIRST_HASH, length as u64);
-    if length >= 4 {
-        // Words of eight bytes, the last of which can overlap the one before.
-        let mut at = 0;
-        while at + 8 < length {
-            hash = mix(hash, word_at(bytes, at) | word_at(bytes, at + 4) << 32);
-            at += 8;
-        }
-        let last = length.saturating_sub(8);
-        hash = mix(
-            hash,
-            word_at(bytes, last) | word_at(bytes, length - 4) << 32,
-        );
-    } else if length > 0 {
-        let word = bytes[0] as u64 | (bytes[length / 2] as u64) << 8;
-        hash = mix(hash, word | (bytes[length - 1] as u64) << 16);
+    if length < 8 {
+        return hash_of_word(inline::word_of(bytes), length);
     }
+    let mut hash = mix(Header::FIRST_HASH, length as u64);
+    // Words of eight bytes, the last of which can overlap the one before.
+    let mut at = 0;
+    while at + 8 < length {
+        hash = mix(hash, word_at(bytes, at) | word_at(bytes, at + 4) << 32);
+        at += 8;
+    }
+    let last = word_at(bytes, length - 8) | word_at(bytes, length - 4) << 32;
+    hash = mix(hash, last);
+    finished_hash(hash)
+}
+
+/// The hash of fewer than eight bytes, which are one number.
+const fn hash_of_word(word: u64, length: usize) -> u32 {
+    finished_hash(mix(Header::FIRST_HASH, word << 8 | length as u64))
+}
+
+const fn finished_hash(hash: u64) -> u32 {
     // Multiplying only carries bits upwards, and the last word's highest ones are those of the last
     // characters. So they are brought down before the low bits of the result choose a place.
     let hash = (mix(0, hash ^ hash >> 32) >> 32) as u32;
@@ -297,13 +305,16 @@ impl JsString {
     #[inline]
     pub(crate) fn is_stacked(&self) -> bool {
         // SAFETY: a string's header is there for as long as the string.
-        unsafe { (*self.header()).count == STACKED }
+        !self.is_inline() && unsafe { (*self.header()).count == STACKED }
     }
 
     /// The string whose memory has the code units, if it is there for as long as something keeps
     /// it.
     #[inline]
     fn whole(&self) -> Option<&Self> {
+        if self.is_inline() {
+            return None;
+        }
         let header = self.header();
         // SAFETY: the header is there. A part is followed by the string that has the units.
         let whole = unsafe {
@@ -316,15 +327,20 @@ impl JsString {
         (!whole.is_stacked()).then_some(whole)
     }
 
-    /// The header, which is read through this pointer because it can change meanwhile.
+    /// The header, which is read through this pointer because it can change meanwhile. Only
+    /// strings that aren't inline have one.
     #[inline]
     fn header(&self) -> *mut Header {
+        debug_assert!(!self.is_inline(), "it has a block");
         self.0.as_ptr()
     }
 
     /// The number of code units.
     #[inline]
     pub fn len(&self) -> usize {
+        if self.is_inline() {
+            return self.inline_length();
+        }
         // SAFETY: a string's header is there for as long as the string.
         unsafe { (*self.header()).length as usize }
     }
@@ -332,19 +348,22 @@ impl JsString {
     #[inline]
     fn is_wide(&self) -> bool {
         // SAFETY: as above.
-        unsafe { (*self.header()).is_wide }
+        !self.is_inline() && unsafe { (*self.header()).is_wide }
     }
 
     /// Whether nothing else has this string.
     #[inline]
     pub(crate) fn is_only(&self) -> bool {
         // SAFETY: as above.
-        unsafe { (*self.header()).count == 1 }
+        !self.is_inline() && unsafe { (*self.header()).count == 1 }
     }
 
     /// Its code units, joined if it was made of several parts.
     #[inline]
     pub fn units(&self) -> Units<'_> {
+        if self.is_inline() {
+            return Units::Latin1(self.inline_units());
+        }
         let header = self.header();
         // SAFETY: the header is there, and has this many units once `join` is done. They stay as
         // they are while there is a reference to the string: only `extend` changes any, which
@@ -369,6 +388,21 @@ impl JsString {
         parts: impl Iterator<Item = Units<'u>> + Clone,
     ) -> Self {
         let is_wide = parts.clone().any(Units::is_wide);
+        if length <= inline::MOST && !is_wide {
+            let mut short = Short::default();
+            parts.for_each(|part| short.push_any(part));
+            return short.finish();
+        }
+        Self::joining_in_block(length, is_wide, parts)
+    }
+
+    /// [`Self::joining`] for any length, always with a block.
+    #[inline]
+    pub(super) fn joining_in_block<'u>(
+        length: usize,
+        is_wide: bool,
+        parts: impl Iterator<Item = Units<'u>>,
+    ) -> Self {
         let size = length << u32::from(is_wide);
         let block = allocated(layout(START + size));
         // SAFETY: the block has room for a header and `size` bytes, which `write` checks.
@@ -387,6 +421,13 @@ impl JsString {
 
     /// The string of what `change` makes of each of the code units, all at most U+00FF.
     pub(crate) fn from_changed(units: &[u8], change: impl Fn(u8) -> u8) -> Self {
+        if units.len() <= inline::MOST {
+            let mut short = Short::default();
+            for unit in units {
+                short.push(&[change(*unit)]);
+            }
+            return short.finish();
+        }
         let block = allocated(layout(START + units.len()));
         // SAFETY: the block has room for a header and as many bytes. If `change` panics, it leaks.
         unsafe {
@@ -404,6 +445,13 @@ impl JsString {
     #[inline]
     pub(crate) fn of_short_pieces<const N: usize>(pieces: &[Piece<'_>; N]) -> Option<Self> {
         let (length, all) = short_pieces(pieces)?;
+        if length <= inline::MOST {
+            let mut short = Short::default();
+            for units in all {
+                short.push(units);
+            }
+            return Some(short.finish());
+        }
         if length >= MIN_CHILD {
             return None;
         }
@@ -436,6 +484,9 @@ impl JsString {
         let Some((added, all)) = short_pieces(pieces) else {
             return false;
         };
+        if self.is_inline() {
+            return false;
+        }
         let header = self.header();
         // SAFETY: the header is there, and nothing else reads it if there is one reference. No
         // other string is in its memory then, which has room for the bytes of all pieces.
@@ -478,6 +529,16 @@ impl JsString {
                 children += 1;
                 inside += piece.len();
             }
+        }
+        if length <= inline::MOST && !is_wide {
+            let mut short = Short::default();
+            for piece in pieces {
+                short.push_any(match piece {
+                    Piece::Text(text) => text.units(),
+                    Piece::Units(units) => *units,
+                });
+            }
+            return short.finish();
         }
         if children > 0 {
             return Self::rope(length, length - inside, children, is_wide, pieces);
@@ -599,6 +660,9 @@ impl JsString {
 
     /// The string of this and pieces, if they can follow the code units of this in memory.
     fn extended(&self, pieces: &[Piece<'_>]) -> Option<Self> {
+        if self.is_inline() {
+            return None;
+        }
         let size = self.size_after(pieces)?;
         let header = self.header();
         // SAFETY: the header is there, and so is what its kind says. Only a rope is joined.
@@ -622,6 +686,9 @@ impl JsString {
 
     /// [`Self::extended`] with pieces before this string.
     fn extended_before(&self, pieces: &[Piece<'_>]) -> Option<Self> {
+        if self.is_inline() {
+            return None;
+        }
         let size = self.size_after(pieces)?;
         let header = self.header();
         // SAFETY: the header is there. The bytes at the start of a growing string's block that
@@ -667,6 +734,11 @@ impl JsString {
     /// The code units from `start` to before `end`.
     pub(super) fn part(&self, start: usize, end: usize) -> Self {
         let units = self.units().range(start, end);
+        if let Units::Latin1(units) = units
+            && units.len() <= inline::MOST
+        {
+            return Self::inline(units);
+        }
         let header = self.header();
         let shift = u32::from(self.is_wide());
         let is_shared = (end - start) << shift >= MIN_PART && (shift == 0 || units.is_wide());
@@ -680,9 +752,9 @@ impl JsString {
             }
             _ => Self::joining(end - start, iter::once(units)),
         };
-        // SAFETY: both headers are there.
+        // SAFETY: both headers are there. Only a part without units above U+00FF can be inline.
         unsafe {
-            if (*header).ascii == Ascii::Yes {
+            if (*header).ascii == Ascii::Yes && !part.is_inline() {
                 (*part.header()).ascii = Ascii::Yes;
             }
         }
@@ -692,6 +764,9 @@ impl JsString {
     /// Whether every code unit is ASCII.
     #[inline]
     pub(super) fn is_ascii(&self) -> bool {
+        if self.is_inline() {
+            return self.is_inline_ascii();
+        }
         let header = self.header();
         // SAFETY: a string's header is there, and only that of a counted one is ever unknown.
         unsafe {
@@ -705,6 +780,9 @@ impl JsString {
 
     #[inline]
     pub(crate) fn content_hash(&self) -> u32 {
+        if self.is_inline() {
+            return hash_of_word(self.inline_word() as u64, self.inline_length());
+        }
         let header = self.header();
         // SAFETY: a string's header is there, and only that of a counted one ever has no hash.
         unsafe {
@@ -721,14 +799,14 @@ impl JsString {
     #[inline]
     pub(crate) fn is_interned(&self) -> bool {
         // SAFETY: a string's header is there for as long as the string.
-        unsafe { (*self.header()).is_interned }
+        !self.is_inline() && unsafe { (*self.header()).is_interned }
     }
 
     /// Whether nothing else has the string.
     #[inline]
     pub(crate) fn is_unique(&self) -> bool {
         // SAFETY: as above.
-        unsafe { (*self.header()).count == 1 }
+        !self.is_inline() && unsafe { (*self.header()).count == 1 }
     }
 
     /// This string marked as interned, or a copy if it is part of the program, which nothing
@@ -736,8 +814,8 @@ impl JsString {
     pub(crate) fn to_interned(&self) -> Self {
         // SAFETY: as above, and the header that is written to is that of a counted string.
         unsafe {
-            let text = if (*self.header()).count == UNCOUNTED {
-                Self::joining(self.len(), iter::once(self.units()))
+            let text = if self.is_inline() || (*self.header()).count == UNCOUNTED {
+                Self::joining_in_block(self.len(), false, iter::once(self.units()))
             } else {
                 self.clone()
             };
@@ -755,6 +833,9 @@ impl JsString {
 
     /// [`Self::append`], if nothing else has this string and there is room.
     fn append_in_place(&mut self, pieces: &[Piece<'_>]) -> bool {
+        if self.is_inline() {
+            return false;
+        }
         let header = self.header();
         // SAFETY: the header is there, and nothing else reads it if there is one reference. A
         // string with memory of its own is then the only one in there.
@@ -801,6 +882,9 @@ impl JsString {
         let Some((back, last)) = short_pieces(after) else {
             return false;
         };
+        if self.is_inline() {
+            return false;
+        }
         let header = self.header();
         // SAFETY: as in `append_short`. The room before the code units is in the block too.
         unsafe {
@@ -832,11 +916,19 @@ impl JsString {
         true
     }
 
+    /// Whether nothing else has this string's block, and its kind.
+    fn owned_kind(&self) -> (bool, Kind) {
+        if self.is_inline() {
+            return (false, Kind::Whole);
+        }
+        // SAFETY: the header is there.
+        unsafe { ((*self.header()).count == 1, (*self.header()).kind) }
+    }
+
     /// Adds pieces before and after this string.
     pub(crate) fn surround(&mut self, before: &[Piece<'_>], after: &[Piece<'_>]) {
-        let header = self.header();
-        // SAFETY: the header is there.
-        let (is_own, kind) = unsafe { ((*header).count == 1, (*header).kind) };
+        let header = self.0.as_ptr();
+        let (is_own, kind) = self.owned_kind();
         // What is made by adding to a string will likely be added to again.
         if self.len() >= MIN_CHILD && (!is_own || matches!(kind, Kind::Whole | Kind::Part)) {
             let text = {
@@ -905,9 +997,8 @@ impl JsString {
 
     /// [`Self::append`] where there isn't room, or something else has this string.
     fn append_anew(&mut self, pieces: &[Piece<'_>]) {
-        let header = self.header();
-        // SAFETY: the header is there.
-        let (is_own, kind) = unsafe { ((*header).count == 1, (*header).kind) };
+        let header = self.0.as_ptr();
+        let (is_own, kind) = self.owned_kind();
         // SAFETY: as above, and its units are in its block.
         if is_own && kind == Kind::Growing && unsafe { room_before(header) } > 0 {
             return self.surround(&[], pieces);
@@ -1019,6 +1110,9 @@ impl StackText {
             Units::Utf16(all) if units.is_wide() => (all.as_ptr().cast(), true),
             Units::Utf16(_) => return self.allocated(text.substring(start, end)),
         };
+        if text.is_inline() {
+            return self.allocated(text.substring(start, end));
+        }
         let header = text.header();
         // SAFETY: a part is followed by the string that has the units.
         let whole = unsafe {
@@ -1150,6 +1244,10 @@ fn payload<T>(header: *mut Header) -> *mut T {
 impl Clone for JsString {
     #[inline]
     fn clone(&self) -> Self {
+        if self.is_inline() {
+            // SAFETY: there is no block to count references to.
+            return unsafe { Self::from_header(self.0) };
+        }
         let header = self.header();
         // SAFETY: the header is there, and is written to only if it is counted.
         unsafe {
@@ -1167,6 +1265,9 @@ impl Clone for JsString {
 impl Drop for JsString {
     #[inline]
     fn drop(&mut self) {
+        if self.is_inline() {
+            return;
+        }
         let header = self.header();
         // SAFETY: as above. The block is freed with its last reference.
         unsafe {
@@ -1227,6 +1328,7 @@ unsafe fn free_rope(header: *mut Header) {
             let node = payload::<Node>(header).read();
             for index in 0..node.children as usize {
                 let text = children(header).add(index).read().text;
+                // Only long texts are children.
                 let child = text.header();
                 // The text is a reference, which counts until it is dropped.
                 if (*child).count == 1 && (*child).kind == Kind::Rope {
@@ -1314,6 +1416,7 @@ impl Room {
     fn write_piece(&mut self, piece: Piece<'_>) {
         match piece {
             Piece::Units(units) => self.write(units),
+            Piece::Text(text) if text.is_inline() => self.write(text.units()),
             Piece::Text(text) => {
                 let header = text.header();
                 // SAFETY: the header is there.
@@ -1733,10 +1836,9 @@ impl StringBuilder {
 
     /// One that goes on with a text, which is empty until [`Self::into_text`] gives it back.
     pub(crate) fn taking(text: &mut JsString) -> Self {
-        let header = text.header();
-        // SAFETY: the header is there.
-        let is_growing = unsafe {
-            (*header).kind == Kind::Growing && (*header).count == 1 && room_before(header) == 0
+        let is_growing = text.owned_kind() == (true, Kind::Growing) && {
+            // SAFETY: a growing string has a header.
+            unsafe { room_before(text.header()) == 0 }
         };
         if is_growing {
             return Self::from_growing(mem::replace(text, JsString::empty()));
@@ -1791,6 +1893,9 @@ impl StringBuilder {
         let (size, unused) = (self.size(), self.capacity - self.size());
         if size == 0 {
             return JsString::empty();
+        }
+        if size <= inline::MOST && !self.is_wide {
+            return JsString::joining(self.length, iter::once(self.units()));
         }
         // What is short is copied, so that it takes no more than it needs. What is long is cut.
         if unused > FIRST_CAPACITY && unused > size / 4 {

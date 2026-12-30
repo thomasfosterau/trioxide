@@ -14,8 +14,10 @@ use memchr::{memchr, memmem, memrchr};
 use self::block::Header;
 pub(crate) use self::block::Piece;
 pub use self::block::{StackText, StringBuilder};
+pub use self::inline::ShortText;
 
 mod block;
+mod inline;
 mod utf8;
 
 /// A JavaScript string.
@@ -24,7 +26,8 @@ mod utf8;
 /// keeps both halves and joins them when the contents are first needed, so building a string
 /// with `+=` takes linear time. A long substring keeps the string that it is part of.
 ///
-/// It points to a block with a count, as [`Rc`] does, or to a [`StaticText`].
+/// It points to a block with a count, as [`Rc`] does, or to a [`StaticText`]. Most strings that
+/// are as short as a pointer have no block, and are [`inline`] instead.
 #[repr(transparent)]
 pub struct JsString(NonNull<Header>, PhantomData<Rc<()>>);
 
@@ -177,9 +180,9 @@ impl JsString {
     }
 
     /// The empty string.
+    #[inline]
     pub fn empty() -> Self {
-        static EMPTY: StaticText = StaticText::new("");
-        Self::literal(&EMPTY)
+        Self::inline(&[])
     }
 
     /// The parts of a string whose code units are all at most U+00FF.
@@ -199,9 +202,9 @@ impl JsString {
     #[inline]
     #[must_use]
     pub fn from_unit(unit: u16) -> Self {
-        match UNITS.get(usize::from(unit)) {
-            Some(literal) => Self::literal(literal),
-            None => Self::of(Units::Utf16(&[unit])),
+        match u8::try_from(unit) {
+            Ok(unit) => Self::inline(&[unit]),
+            Err(_) => Self::joining_in_block(1, true, std::iter::once(Units::Utf16(&[unit]))),
         }
     }
 
@@ -332,13 +335,23 @@ impl JsString {
     /// Whether `other` occurs at `index`.
     #[inline]
     pub fn has_at(&self, other: &Self, index: usize) -> bool {
+        if other.is_inline()
+            && let Some(has) = self.has_inline_at(other, index)
+        {
+            return has;
+        }
+        self.has_any_at(other, index)
+    }
+
+    #[inline(never)]
+    fn has_any_at(&self, other: &Self, index: usize) -> bool {
         has_at(self.units(), other.units(), index)
     }
 
     /// Whether its characters are these, all ASCII ones.
     #[inline]
     pub(crate) fn is_ascii_text(&self, text: &[u8]) -> bool {
-        self.len() == text.len() && matches!(self.units(), Units::Latin1(units) if units == text)
+        self.is_text(text)
     }
 
     /// Whether all code units are at most U+00FF.
@@ -451,14 +464,22 @@ fn has_at(text: Units<'_>, search: Units<'_>, index: usize) -> bool {
 impl PartialEq for JsString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-            || self.len() == other.len()
-                && match (self.units(), other.units()) {
-                    (Units::Latin1(a), Units::Latin1(b)) => a == b,
-                    (Units::Utf16(a), Units::Utf16(b)) => a == b,
-                    // One of either is above U+00FF.
-                    _ => false,
-                }
+        if self.0 == other.0 {
+            return true;
+        }
+        match (self.is_inline(), other.is_inline()) {
+            (true, true) => return false,
+            (true, false) => return other.is_inline_text(self),
+            (false, true) => return self.is_inline_text(other),
+            (false, false) => {}
+        }
+        self.len() == other.len()
+            && match (self.units(), other.units()) {
+                (Units::Latin1(a), Units::Latin1(b)) => a == b,
+                (Units::Utf16(a), Units::Utf16(b)) => a == b,
+                // One of either is above U+00FF.
+                _ => false,
+            }
     }
 }
 
@@ -487,6 +508,9 @@ impl PartialOrd for JsString {
 /// By code units, as `IsLessThan` does.
 impl Ord for JsString {
     fn cmp(&self, other: &Self) -> Ordering {
+        if self.is_inline() && other.is_inline() {
+            return self.compare_inline(other);
+        }
         match (self.units(), other.units()) {
             (Units::Latin1(a), Units::Latin1(b)) => a.cmp(b),
             (Units::Utf16(a), Units::Utf16(b)) => a.cmp(b),
