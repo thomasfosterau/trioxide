@@ -1094,6 +1094,8 @@ struct Lowerer<'g, 'a> {
         ),
         String,
     >,
+    /// The functions among them that give what constants hold: regular expressions without objects.
+    held_patterns: FxHashMap<SymbolId, String>,
     /// The variables that are constants among them.
     constants: FxHashSet<SymbolId>,
     /// What the promises are for that constants [hold](crate::analysis::Analysis::held).
@@ -1407,6 +1409,7 @@ pub fn program(
             items: String::new(),
             regexps: FxHashMap::default(),
             by_name: FxHashMap::default(),
+            held_patterns: FxHashMap::default(),
             constants: FxHashSet::default(),
             tasks: FxHashMap::default(),
             item_names,
@@ -1637,6 +1640,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let Some(variable) = self.variable(symbol) else {
             return self.read_import(symbol);
         };
+        if let Some(pattern) = self.held_pattern(symbol) {
+            return Ex::value(pattern);
+        }
         let name = self.name(Capture::Symbol(symbol));
         if self.module.analysis.slices.contains(&symbol) {
             return Ex::value(format!("js::Value::Object({})", slice_array(&name)));

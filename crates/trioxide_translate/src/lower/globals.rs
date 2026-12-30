@@ -1,12 +1,17 @@
 //! Calls of global functions and of `test` of regular expressions.
 
-use oxc_ast::ast::{Argument, CallExpression, Expression, NumericLiteral};
-use oxc_syntax::operator::UnaryOperator;
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{
+    Argument, AssignmentExpression, AssignmentTarget, CallExpression, Expression, NumericLiteral,
+};
+use oxc_syntax::{operator::UnaryOperator, symbol::SymbolId};
 
 use super::{Ex, Lowerer, quote};
 use crate::{
-    analysis::Type,
-    globals::{GlobalFunction, Pattern},
+    analysis::{Capture, Type},
+    globals::{GlobalFunction, Pattern, Tested},
+    held_patterns::HeldPattern,
     structs::replacing::Groups,
 };
 
@@ -190,9 +195,66 @@ impl<'a> Lowerer<'_, 'a> {
             Type::String => text.looked_ref(),
             _ => format!("&{}", text.converted("to_string")),
         };
-        let pattern = self.regexp(&pattern.source, &pattern.flags);
-        let code = format!("js::regexp_test!({pattern}, {text}, {is_remembered})?");
+        let code = match pattern {
+            Tested::Stateless(pattern) => {
+                let pattern = self.regexp(&pattern.source, &pattern.flags);
+                format!("js::regexp_test!({pattern}, {text}, {is_remembered})?")
+            }
+            Tested::Held(symbol) => {
+                let pattern = self.held_pattern(symbol)?;
+                format!("{pattern}.test({text}, {is_remembered})")
+            }
+        };
         Some(Ex::boolean(code).simple())
+    }
+
+    /// Code for the `&'static js::Pattern` that a constant holds, if it is such a one.
+    pub(super) fn held_pattern(&mut self, symbol: SymbolId) -> Option<String> {
+        let pattern = match self.module.analysis.held_patterns.get(&symbol)? {
+            HeldPattern::Other => return Some(self.name(Capture::Symbol(symbol))),
+            HeldPattern::Literal(pattern) => pattern,
+        };
+        let name = if let Some(name) = self.held_patterns.get(&symbol) {
+            name.clone()
+        } else {
+            let name = self.item_names.unique("pattern".to_owned());
+            let made = self.regexp(&pattern.source, &pattern.flags);
+            let _ = write!(
+                self.items,
+                "\nfn {name}() -> &'static js::Pattern {{ js::pattern!({made}) }}\n"
+            );
+            self.held_patterns.insert(symbol, name.clone());
+            name
+        };
+        Some(format!("{name}()"))
+    }
+
+    /// `pattern.exec(text)` of such a constant, if that makes an array.
+    pub(super) fn held_exec(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let (symbol, text) = analysis.held_exec(&self.module.scoping, it)?;
+        let is_remembered = analysis.changes.last_match;
+        let text = self.expression(text);
+        let text = match text.ty {
+            Type::String => text.string_ref(),
+            _ => format!("&{}", text.converted("to_string")),
+        };
+        let pattern = self.held_pattern(symbol)?;
+        Some(Ex::value(format!(
+            "{pattern}.exec_to_array({text}, {is_remembered})"
+        )))
+    }
+
+    /// `pattern.lastIndex = value` of such a constant, as an expression that is a Number.
+    pub(super) fn held_assignment(&mut self, it: &AssignmentExpression<'a>) -> Option<String> {
+        let AssignmentTarget::StaticMemberExpression(member) = &it.left else {
+            return None;
+        };
+        let analysis = &self.module.analysis;
+        let symbol = analysis.held_pattern(&self.module.scoping, &member.object)?;
+        let value = self.expression(&it.right).to_number();
+        let pattern = self.held_pattern(symbol)?;
+        Some(format!("{pattern}.set_last_index({value})"))
     }
 
     /// `object.test(argument)`, which mostly is a regular expression's.

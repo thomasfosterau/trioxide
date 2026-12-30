@@ -276,6 +276,12 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return Ex::value("js::object_prototype()");
                 }
+                let analysis = &self.module.analysis;
+                if let Some(symbol) = analysis.held_pattern(&self.module.scoping, &it.object)
+                    && let Some(pattern) = self.held_pattern(symbol)
+                {
+                    return Ex::number(format!("{pattern}.last_index()")).simple();
+                }
                 let node = it.node_id.get();
                 if let Some(value) =
                     self.getter_call(node, &it.object, it.optional, &it.property.name)
@@ -1179,6 +1185,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(list) = self.matched(it) {
             return list;
+        }
+        if let Some(found) = self.held_exec(it) {
+            return found;
         }
         if let Some(test) = self.own_test(it) {
             return test;

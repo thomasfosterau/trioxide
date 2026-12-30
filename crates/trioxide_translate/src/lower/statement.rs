@@ -26,6 +26,7 @@ use super::{
 use crate::{
     analysis::{Capture, Storage, Type},
     bound_methods::own_method,
+    held_patterns::HeldPattern,
     patterns,
     statics::function_name,
     structs::{LoopVariables, bound_field, loop_elements},
@@ -407,6 +408,16 @@ impl<'a> Lowerer<'_, 'a> {
                 self.kept.symbols.push(symbol);
                 let name = self.name(Capture::Symbol(symbol));
                 let _ = writeln!(out, "let {name} = {};", task.code);
+                continue;
+            }
+            if let Some(symbol) = id
+                && let Some(pattern) = self.module.analysis.held_patterns.get(&symbol)
+            {
+                if matches!(pattern, HeldPattern::Other) {
+                    let pattern = self.expression(init).code;
+                    let name = self.name(Capture::Symbol(symbol));
+                    let _ = writeln!(out, "let {name} = {pattern};");
+                }
                 continue;
             }
             if !it.kind.is_using() && self.take_apart(&declarator.id, init, out) {

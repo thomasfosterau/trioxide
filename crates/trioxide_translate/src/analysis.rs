@@ -62,6 +62,7 @@ use crate::{
     direct_evals,
     facts::Known,
     globals::{self, Pattern},
+    held_patterns::{self, HeldPattern},
     integers::{Range, Source},
     intrinsics::Changes,
     module::{Graph, Links, Module},
@@ -679,6 +680,8 @@ pub struct Analysis {
     has_ranges: bool,
     /// The constants that hold a regular expression that is only used for `test`.
     pub patterns: FxHashMap<SymbolId, Pattern>,
+    /// The constants that hold a regular expression whose object nothing sees.
+    pub held_patterns: FxHashMap<SymbolId, HeldPattern>,
     /// The constants whose array can be on the stack.
     pub arrays: FxHashSet<SymbolId>,
     /// The constants whose array changes, but which only the function that made it uses.
@@ -3456,6 +3459,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             changes: Changes::default(),
             has_ranges: false,
             patterns: FxHashMap::default(),
+            held_patterns: FxHashMap::default(),
             arrays: stack::arrays(&collector),
             local_lists: stack::lists(&collector),
             slices: std::mem::take(&mut collector.slices),
@@ -3480,13 +3484,30 @@ impl<'s, 'a> Draft<'s, 'a> {
             late_functions: self.late_functions,
             known: self.known,
         };
-        analysis.patterns = globals::patterns(&collector, |symbol| {
+        let is_constant = |symbol| {
             !self.links.exported.contains(&symbol)
                 && analysis
                     .variables
                     .get(&symbol)
                     .is_some_and(|it| !it.is_checked)
-        });
+        };
+        let patterns = globals::patterns(&collector, is_constant);
+        if !analysis.changes.patterns {
+            analysis.held_patterns = held_patterns::find(
+                &collector,
+                |symbol| {
+                    // Functions that share it could need it before its declaration, or a binding.
+                    is_constant(symbol)
+                        && !patterns.contains_key(&symbol)
+                        && !matches!(
+                            analysis.variables[&symbol].storage,
+                            Storage::Shared | Storage::Cell | Storage::Fixed
+                        )
+                },
+                |it| analysis.type_of(collector.scoping, it) == Type::Number,
+            );
+        }
+        analysis.patterns = patterns;
         analysis.find_constants(&collector, &self.links.exported);
         let candidates = analysis.untyped(&collector, &self.passed);
         let parts = Parts {
@@ -5702,6 +5723,12 @@ impl Analysis {
             }
             Expression::StaticMemberExpression(it)
                 if it.property.name == "length" && self.slice(scoping, &it.object).is_some() =>
+            {
+                Type::Number
+            }
+            // Nothing else is assigned to its `lastIndex`.
+            Expression::StaticMemberExpression(it)
+                if self.held_pattern(scoping, &it.object).is_some() =>
             {
                 Type::Number
             }

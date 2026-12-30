@@ -34,6 +34,7 @@ mod forwards;
 mod globals;
 mod guards;
 mod guesses;
+mod held_patterns;
 mod infallible;
 mod integers;
 mod intrinsics;

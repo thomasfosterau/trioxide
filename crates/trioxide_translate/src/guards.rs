@@ -17,8 +17,8 @@ use oxc_ast::{
     AstKind,
     ast::{
         AssignmentExpression, BinaryExpression, BindingIdentifier, CallExpression, Expression,
-        Function, IdentifierReference, NewExpression, ReturnStatement, Statement, ThrowStatement,
-        VariableDeclaration, VariableDeclarationKind, YieldExpression,
+        Function, IdentifierReference, NewExpression, RegExpLiteral, ReturnStatement, Statement,
+        ThrowStatement, VariableDeclaration, VariableDeclarationKind, YieldExpression,
     },
     builder::AstBuilder,
 };
@@ -35,6 +35,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     analysis::{Analysis, Type},
     copies::{Analyse, Changed, Parse, install},
+    held_patterns,
     module::{Graph, Module},
     structs::Form,
 };
@@ -60,16 +61,19 @@ pub fn settle<'a>(
         };
         finder.visit_program(module.program);
         let found = finder.found;
-        if found.is_empty() {
+        let patterns = held_patterns::passed(module, analysis);
+        if found.is_empty() && patterns.is_empty() {
             continue;
         }
         let program = allocator.alloc(module.program.clone_in_with_semantic_ids(allocator));
         let ast = AstBuilder::from_program(allocator, program);
         let mut rebuilder = Rebuilder {
             ast,
+            allocator,
             module,
             found,
-            matters: false,
+            matters: !patterns.is_empty(),
+            patterns,
         };
         rebuilder.visit_program(program);
         // Analysing again takes long, and rustc also finds what a constant decides.
@@ -234,8 +238,11 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
 
 struct Rebuilder<'s, 'a> {
     ast: AstBuilder<'a>,
+    allocator: &'a Allocator,
     module: &'s Module<'a>,
     found: FxHashMap<ReferenceId, bool>,
+    /// The constants that are passed where a literal does better.
+    patterns: FxHashMap<ReferenceId, &'s RegExpLiteral<'a>>,
     /// Whether something that is gone may have been why another type isn't known.
     matters: bool,
 }
@@ -370,6 +377,17 @@ impl<'a> VisitMut<'a> for Rebuilder<'_, 'a> {
     fn visit_expression(&mut self, it: &mut Expression<'a>) {
         if let Some(result) = self.result(it) {
             *it = Expression::new_boolean_literal(it.span(), result, &self.ast);
+            return;
+        }
+        if let Some(reference) = reference(it)
+            && let Some(literal) = self.patterns.get(&reference)
+        {
+            let mut literal = literal.clone_in(self.allocator);
+            literal.span = it.span();
+            *it = Expression::RegExpLiteral(oxc_allocator::ArenaBox::new_in(
+                literal,
+                &self.allocator,
+            ));
             return;
         }
         match it {

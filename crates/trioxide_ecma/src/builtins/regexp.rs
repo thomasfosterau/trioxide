@@ -2,6 +2,7 @@
 //! in the `regress` crate, which also checks their syntax.
 
 mod backtracking;
+pub(crate) mod held;
 mod pattern;
 mod rewrite;
 mod simple;
@@ -1480,9 +1481,14 @@ fn named_groups(found: &Found, value: &dyn Fn(Option<Range>) -> Value) -> Value 
 
 /// `RegExpBuiltinExec`.
 fn builtin_exec(object: &Object, regexp: &RegExp, text: &JsString) -> Completion {
-    let Some(found) = find(object, regexp, text, true)? else {
-        return Ok(Value::Null);
-    };
+    Ok(match find(object, regexp, text, true)? {
+        Some(found) => match_array(regexp, &found, text),
+        None => Value::Null,
+    })
+}
+
+/// The array for a match.
+fn match_array(regexp: &RegExp, found: &Found, text: &JsString) -> Value {
     let part = |range: Option<Range>| match range {
         Some(range) => text.substring(range.start, range.end).into(),
         None => Value::Undefined,
@@ -1493,7 +1499,7 @@ fn builtin_exec(object: &Object, regexp: &RegExp, text: &JsString) -> Completion
         [
             found.start().into(),
             text.clone().into(),
-            named_groups(&found, &part),
+            named_groups(found, &part),
         ],
     );
     if regexp.has('d') {
@@ -1502,10 +1508,10 @@ fn builtin_exec(object: &Object, regexp: &RegExp, text: &JsString) -> Completion
             None => Value::Undefined,
         };
         let indices = create_array_from_list(found.groups().map(pair));
-        indices.define(key!("groups"), named_groups(&found, &pair), Attributes::ALL);
+        indices.define(key!("groups"), named_groups(found, &pair), Attributes::ALL);
         result.define(key!("indices"), indices.into(), Attributes::ALL);
     }
-    Ok(result.into())
+    result.into()
 }
 
 /// `RegExpExec`.

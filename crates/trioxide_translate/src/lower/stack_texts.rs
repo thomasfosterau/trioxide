@@ -154,6 +154,7 @@ impl Lowerer<'_, '_> {
                     index.is_some()
                         && (analysis.string_call(scoping, it).is_some()
                             || analysis.pattern_test(scoping, it).is_some()
+                            || analysis.held_exec(scoping, it).is_some()
                             || matches!(
                                 analysis.global_call(scoping, it),
                                 Some(

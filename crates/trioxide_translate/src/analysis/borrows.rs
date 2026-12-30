@@ -468,7 +468,14 @@ impl Program {
             AstKind::VariableDeclaration(it) => !it.kind.is_using(),
             AstKind::CallExpression(it) if !is_known => return self.effect_of_call(source, it),
             AstKind::NewExpression(it) => is_known || is_quiet_new(source, it),
-            AstKind::StaticMemberExpression(it) => is_known || is_inert(&it.object),
+            AstKind::StaticMemberExpression(it) => {
+                is_known
+                    || is_inert(&it.object)
+                    || source
+                        .analysis
+                        .held_pattern(source.scoping, &it.object)
+                        .is_some()
+            }
             AstKind::TaggedTemplateExpression(_) | AstKind::PrivateFieldExpression(_) => is_known,
             AstKind::ComputedMemberExpression(it) => {
                 is_known || is_inert(&it.object) && is_inert(&it.expression)
@@ -607,6 +614,7 @@ impl Program {
             || analysis.string_call(scoping, it).is_some()
             || analysis.to_fixed(scoping, it).is_some()
             || analysis.pattern_test(scoping, it).is_some()
+            || analysis.held_exec(scoping, it).is_some()
             || analysis.own_test(it).is_some()
             || structs::object_items(it).is_some()
             || !analysis.changes.console

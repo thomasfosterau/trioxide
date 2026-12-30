@@ -14,6 +14,7 @@ use trioxide_types::BuiltInClass;
 
 use crate::{
     analysis::{Analysis, Assigned, Collector, Type},
+    held_patterns,
     intrinsics::Changes,
     structs::replacing::replacement,
 };
@@ -69,6 +70,15 @@ impl Pattern {
             flags: it.regex.flags.to_string(),
         }
     }
+}
+
+/// What [`Analysis::pattern_test`] finds.
+#[derive(Debug, Clone)]
+pub enum Tested {
+    /// One that has no state.
+    Stateless(Pattern),
+    /// The constant that holds one without an object.
+    Held(SymbolId),
 }
 
 /// The constants that hold a regular expression, of which the module only calls `test`.
@@ -390,7 +400,7 @@ impl Analysis {
         &self,
         scoping: &Scoping,
         it: &'e CallExpression<'a>,
-    ) -> Option<(Pattern, &'e Expression<'a>)> {
+    ) -> Option<(Tested, &'e Expression<'a>)> {
         let Expression::StaticMemberExpression(member) = &it.callee else {
             return None;
         };
@@ -403,14 +413,40 @@ impl Analysis {
             return None;
         }
         let pattern = match &member.object {
-            Expression::RegExpLiteral(it) => Pattern::of(it)?,
+            Expression::RegExpLiteral(it) => Tested::Stateless(Pattern::of(it)?),
             Expression::Identifier(id) => {
                 let symbol = scoping.get_reference(id.reference_id.get()?).symbol_id()?;
-                self.patterns.get(&symbol)?.clone()
+                match self.patterns.get(&symbol) {
+                    Some(pattern) => Tested::Stateless(pattern.clone()),
+                    None => Tested::Held(self.held_pattern(scoping, &member.object)?),
+                }
             }
             _ => return None,
         };
         Some((pattern, it.arguments.first()?.as_expression()?))
+    }
+
+    /// The constant that an expression reads, if that holds a regular expression without an object.
+    pub fn held_pattern(&self, scoping: &Scoping, it: &Expression<'_>) -> Option<SymbolId> {
+        if self.held_patterns.is_empty() {
+            return None;
+        }
+        let Expression::Identifier(id) = it.without_parentheses() else {
+            return None;
+        };
+        let symbol = scoping.get_reference(id.reference_id.get()?).symbol_id()?;
+        self.held_patterns.contains_key(&symbol).then_some(symbol)
+    }
+
+    /// The constant with a regular expression whose `exec` a call calls, and what that is given.
+    pub fn held_exec<'e, 'a>(
+        &self,
+        scoping: &Scoping,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(SymbolId, &'e Expression<'a>)> {
+        let (object, name, text) = held_patterns::method(it)?;
+        let symbol = self.held_pattern(scoping, object)?;
+        (name == "exec").then_some((symbol, text))
     }
 
     /// `text.replace(/pattern/, replacement)` whose function is a closure.

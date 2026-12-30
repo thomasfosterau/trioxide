@@ -839,6 +839,13 @@ impl<'a> Lowerer<'_, 'a> {
             let pattern = Pattern::new(pattern);
             let pattern = self.regexp(&pattern.source, &pattern.flags);
             format!("js::regexp_{function}!({pattern}, {text}{last})?")
+        } else if let Some((symbol, text)) =
+            self.module.analysis.held_exec(&self.module.scoping, it)
+        {
+            let text = self.expression(text);
+            let text = as_text(&text);
+            let pattern = self.held_pattern(symbol)?;
+            format!("{pattern}.exec({text}{last})")
         } else {
             let (pattern, text) = if is_exec {
                 let operands = self.operands(&[call.pattern, call.text]);

@@ -713,6 +713,10 @@ impl<'a> Lowerer<'_, 'a> {
             self.typed_function(&it.right, "");
             return;
         }
+        if let Some(code) = self.held_assignment(it) {
+            let _ = writeln!(out, "{code};");
+            return;
+        }
         if it.operator.is_logical() {
             let _ = writeln!(out, "{}", self.logical_assignment(it, target, false).code);
             return;
@@ -922,6 +926,9 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if it.operator.is_logical() {
             return self.logical_assignment(it, target, true);
+        }
+        if let Some(code) = self.held_assignment(it) {
+            return Ex::number(code).simple();
         }
         let mut code = "{ ".to_owned();
         let place = self.place(
