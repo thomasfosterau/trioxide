@@ -17,7 +17,7 @@ workspace = true
 bytes = "=1.12.2"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.1", features = ["http1", "server"] }
-hyper-util = { version = "=0.1.22", features = ["tokio"] }
+hyper-util = { version = "=0.1.23", features = ["tokio"] }
 ryu-js = "=1.0.4"
 tokio = { version = "=1.55.1", features = ["net", "rt", "sync", "time"] }
 url = "=2.5.9"
