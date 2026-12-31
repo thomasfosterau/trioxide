@@ -559,8 +559,7 @@ fn line_column(source: &str, offset: u32) -> (usize, usize) {
 fn island_id(path: &Path, taken: &mut FxHashSet<String>) -> String {
     let stem = path
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     let mut base: String = stem
         .chars()
         .map(|c| {

@@ -301,7 +301,7 @@ impl Key {
             ],
             [
                 js::JsString::from_utf16(&self.sequence).into(),
-                name.map(Value::from).unwrap_or_default(),
+                name.map_or_default(Value::from),
                 self.has_ctrl.into(),
                 self.has_meta.into(),
                 self.has_shift.into(),

@@ -336,8 +336,7 @@ impl Formatter {
                         .find_map(|field| field.strip_prefix(&*region)?.strip_prefix(':'))?;
                     data::find(&tag, &format!("!{usual}"))
                 })
-                .map(|format| format.split(data::FIELD).collect())
-                .unwrap_or_default(),
+                .map_or_default(|format| format.split(data::FIELD).collect()),
             _ => Vec::new(),
         };
         if let [_, decimal, group] = own_format[..] {

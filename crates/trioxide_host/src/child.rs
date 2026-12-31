@@ -260,10 +260,8 @@ mod unix {
             }
             reactor.emit(&exited, move || {
                 let ending = |status: ExitStatus| [status.code(), status.signal()];
-                let ending = status.map(ending).unwrap_or_default();
-                ending
-                    .map(|part| part.map(Value::from).unwrap_or_default())
-                    .into()
+                let ending = status.map_or_default(ending);
+                ending.map(|part| part.map_or_default(Value::from)).into()
             });
         });
         Ok(Started {

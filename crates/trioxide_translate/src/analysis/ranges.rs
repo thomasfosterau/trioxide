@@ -637,12 +637,8 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
             Place::Field(..) => return true,
             Place::Result(..) => true,
             Place::Variable(module, symbol) => {
-                if self.analyses[module].variables[&symbol].storage == Storage::Constant
+                self.analyses[module].variables[&symbol].storage == Storage::Constant
                     || self.parts[module].collector.parameters.contains(&symbol)
-                {
-                    return true;
-                }
-                false
             }
         };
         self.given[&place]

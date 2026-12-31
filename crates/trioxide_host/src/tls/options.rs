@@ -588,7 +588,7 @@ impl Context {
             authorities: ca.as_deref().map(certificates),
             ca,
             more: certificates(&others.join("\n")),
-            revoked: crl.as_deref().map(revoked).unwrap_or_default(),
+            revoked: crl.as_deref().map_or_default(revoked),
             schemes,
             groups,
             identities: pairs,

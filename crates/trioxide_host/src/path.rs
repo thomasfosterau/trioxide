@@ -234,7 +234,7 @@ pub(crate) fn split(path: &JsString) -> (String, String) {
     let text = |part: &std::ffi::OsStr| part.to_string_lossy().into_owned();
     (
         own.parent().map_or(path.clone(), |it| text(it.as_os_str())),
-        own.file_name().map(text).unwrap_or_default(),
+        own.file_name().map_or_default(text),
     )
 }
 

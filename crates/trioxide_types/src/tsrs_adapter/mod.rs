@@ -28,8 +28,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -119,6 +119,8 @@ struct Live {
     shared: tsrs_compiler::SharedProgramData,
     /// The file loader's regions of `full_build`.
     regions: Option<Arc<ProgramRegions>>,
+    /// How many checkers `program` has, once something asked.
+    checkers: OnceLock<usize>,
 }
 
 struct ModuleEntry {
@@ -218,9 +220,16 @@ impl TsrsOracle {
     /// How many checkers the current program has (each answers queries for its own files
     /// through the shared view).
     pub fn checker_count(&self) -> usize {
-        self.live
-            .as_ref()
-            .map_or(0, |live| live.program.checker_count())
+        self.live.as_ref().map_or(0, |live| {
+            *live.checkers.get_or_init(|| {
+                // tsrs decides how many when it makes them, and only tells by running them.
+                let count = AtomicUsize::new(0);
+                live.program.for_each_checker_parallel(|_, _| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                });
+                count.into_inner()
+            })
+        })
     }
 
     /// How often the program was built and updated.
@@ -336,13 +345,16 @@ impl TsrsOracle {
         options.checker_diagnostic_regions = true;
         let regions = Arc::new(ProgramRegions::default());
         options.regions = Some(Arc::clone(&regions));
-        let program = new_program(options);
+        // Never cancelled, the only way a build fails.
+        let program = new_program(&Context::background(), options)
+            .expect("a build that nothing cancels succeeds");
         program.bind_source_files();
         self.program_stats.full_builds += 1;
         self.live = Some(Live {
             program,
             shared: tsrs_compiler::shared_program_data(program),
             regions: Some(regions),
+            checkers: OnceLock::new(),
         });
     }
 
@@ -379,7 +391,10 @@ impl TsrsOracle {
                 return;
             };
             let host = self.host();
-            let (program, _, reused) = live.program.update_program(file.path(), host, None, None);
+            let (program, _, reused) =
+                live.program
+                    .update_program(&Context::background(), file.path(), host, None, None);
+            let program = program.expect("an update that nothing cancels succeeds");
             program.bind_source_files();
             let old = live.program;
             self.program_stats.updates += 1;
@@ -388,7 +403,9 @@ impl TsrsOracle {
                 // SAFETY: `program` was made from `old`, which nothing else refers to: handles
                 // never outlive a query and the span maps were dropped above.
                 unsafe { tsrs_compiler::free_program(old) };
-                self.live.as_mut().expect("a live program").program = program;
+                let live = self.live.as_mut().expect("a live program");
+                live.program = program;
+                live.checkers = OnceLock::new();
             } else {
                 // tsrs rebuilt from scratch itself; the new program shares nothing with ours.
                 self.program_stats.update_fallbacks += 1;
@@ -404,6 +421,7 @@ impl TsrsOracle {
                     program,
                     shared: tsrs_compiler::shared_program_data(program),
                     regions: None,
+                    checkers: OnceLock::new(),
                 };
                 self.live = Some(live);
             }
@@ -534,8 +552,7 @@ impl TsrsOracle {
     fn module_path(&self, module: ModuleId) -> String {
         self.modules
             .get(&module)
-            .map(|entry| entry.path.clone())
-            .unwrap_or_default()
+            .map_or_default(|entry| entry.path.clone())
     }
 }
 

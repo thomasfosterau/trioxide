@@ -703,9 +703,7 @@ pub(super) fn release(stream: &Stream) -> Option<Lock> {
 #[cfg(feature = "web_adapters")]
 pub(crate) fn ready(stream: &Stream) -> Value {
     let lock = stream.lock.borrow();
-    lock.as_ref()
-        .map(|it| it.ready.promise())
-        .unwrap_or_default()
+    lock.as_ref().map_or_default(|it| it.ready.promise())
 }
 
 /// Runs `code` once a stream that is locked has room, or fails.
@@ -881,7 +879,7 @@ impl Writer {
         let stream = self.stream.get();
         let lock = stream.object().map_or(&self.released, |it| &it.lock);
         let lock = lock.borrow();
-        lock.as_ref().map(|it| of(it).promise()).unwrap_or_default()
+        lock.as_ref().map_or_default(|it| of(it).promise())
     }
 }
 

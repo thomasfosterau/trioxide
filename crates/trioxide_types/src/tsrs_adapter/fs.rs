@@ -117,8 +117,7 @@ impl FS for OverlayFs {
     fn get_accessible_entries(&self, path: &str) -> Entries {
         let mut entries = self
             .base
-            .map(|base| base.get_accessible_entries(path))
-            .unwrap_or_default();
+            .map_or_default(|base| base.get_accessible_entries(path));
         let mut prefix = self.key(path);
         if !prefix.ends_with('/') {
             prefix.push('/');

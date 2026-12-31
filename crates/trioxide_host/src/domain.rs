@@ -77,7 +77,7 @@ fn activate(domain: Value) -> Completion<()> {
     };
     let key = STATE.with(|own| own.key.clone());
     let context = js::map_with(&js::async_context(), key.clone(), live.clone());
-    let mut context = context.map(Value::from).unwrap_or_default();
+    let mut context = context.map_or_default(Value::from);
     if !is_there {
         js::map_delete(&context, &key);
         if js::is_strictly_equal(&get!(&context, "size"), 0.0) {

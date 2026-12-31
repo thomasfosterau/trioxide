@@ -2051,7 +2051,7 @@ impl<'a> Lowerer<'_, 'a> {
                 (class, each(&mut own.copied()))
             });
             if !structure.is_family() {
-                return arms.next().map(|(_, code)| code).unwrap_or_default();
+                return arms.next().map_or_default(|(_, code)| code);
             }
             let arms = arms.map(|(class, code)| format!("{class} => {{ {code} }}"));
             let arms: String = arms.collect();

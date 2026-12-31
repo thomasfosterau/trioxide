@@ -36,7 +36,7 @@ fn is_listed(section: &str) -> Completion<bool> {
     }
     let section = section.to_lowercase();
     Ok(LIST.with(|list| {
-        let list = list.get().map(Vec::as_slice).unwrap_or_default();
+        let list = list.get().map_or_default(Vec::as_slice);
         list.iter().any(|pattern| fits(pattern, &section))
     }))
 }

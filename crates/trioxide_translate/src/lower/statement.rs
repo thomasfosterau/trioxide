@@ -1581,8 +1581,7 @@ impl<'a> Lowerer<'_, 'a> {
                 } => {
                     let close = iterator
                         .as_ref()
-                        .map(|iterator| format!("{iterator}.close()?;"))
-                        .unwrap_or_default();
+                        .map_or_default(|iterator| format!("{iterator}.close()?;"));
                     match how {
                         Leave::Break(target) if target == *id => {
                             closes.push_str(&close);

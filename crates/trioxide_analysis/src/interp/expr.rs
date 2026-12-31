@@ -703,13 +703,12 @@ impl<'a> Cx<'_, '_, 'a> {
                                             && !obj.dynamic
                                             && obj.escape != Escape::Unknown
                                     })
-                                    .map(|obj| {
+                                    .map_or_default(|obj| {
                                         obj.props
                                             .iter()
                                             .map(|(k, v)| (k.clone(), v.clone()))
                                             .collect()
-                                    })
-                                    .unwrap_or_default();
+                                    });
                                 let complete = self.an.heap(source).is_some_and(|obj| {
                                     obj.kind == ObjKind::Object
                                         && !obj.dynamic

@@ -115,15 +115,14 @@ fn check(
                 let position = modules
                     .iter()
                     .find(|m| m.id == reason.function.module)
-                    .map(|module| {
+                    .map_or_default(|module| {
                         let before = &module.source[..reason.span.start as usize];
                         format!(
                             " ({}:{})",
                             module.path.display(),
                             before.matches('\n').count() + 1
                         )
-                    })
-                    .unwrap_or_default();
+                    });
                 format!("{}{position}", reason.message)
             },
         )),

@@ -262,7 +262,9 @@ impl Converter<'_> {
         }
 
         let calls = self.checker.get_call_signatures(ty);
-        let constructs = self.checker.get_construct_signatures(ty);
+        let constructs = self
+            .checker
+            .get_signatures_of_type_exported(ty, tsrs_checker::SignatureKind::Construct);
         if !constructs.is_empty() {
             return Type::Unknown;
         }
@@ -356,7 +358,7 @@ impl Converter<'_> {
             && tuple
                 .element_infos()
                 .iter()
-                .all(|info| info.flags == tsrs_checker::ElementFlags::Required);
+                .all(|info| info.tuple_element_flags() == tsrs_checker::ElementFlags::Required);
         let elements: Vec<Type> = arguments
             .iter()
             .take(tuple.element_infos().len())

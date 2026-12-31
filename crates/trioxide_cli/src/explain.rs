@@ -48,8 +48,7 @@ pub fn render(report: &Report, root: &Path, source: &dyn Fn(&Path) -> Option<Str
                     let within = failure
                         .function
                         .as_ref()
-                        .map(|f| format!("in `{f}`: "))
-                        .unwrap_or_default();
+                        .map_or_default(|f| format!("in `{f}`: "));
                     let _ = writeln!(out, "      {at}  {within}{}", failure.message);
                 }
             }

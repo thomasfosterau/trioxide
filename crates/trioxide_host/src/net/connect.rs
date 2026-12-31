@@ -209,8 +209,8 @@ impl Attempts {
         let id = match tcp::connect((address, this.port), from, on_done.into()) {
             Ok(id) => id,
             Err(failure) => {
-                let from = from.map(|(own, _)| own.into()).unwrap_or_default();
-                let port = this.local_port.map(Value::from).unwrap_or_default();
+                let from = from.map_or_default(|(own, _)| own.into());
+                let port = this.local_port.map_or_default(Value::from);
                 let error = failed_call(&failure, "bind", from, port)?;
                 if this.timeout.get().is_some() {
                     return Self::fail(this, address, family, error);

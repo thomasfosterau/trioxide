@@ -50,12 +50,12 @@ output.
 - **Standalone binary:** download `trioxide-<version>-<target>.tar.gz` (`.zip` on Windows)
   from the [GitHub releases](https://github.com/thomasfosterau/trioxide/releases) and check
   it against `SHA256SUMS`.
-- **From source:** with Rust 1.99.1 or newer (via [rustup](https://rustup.rs)),
+- **From source:** with Rust 1.100.1 or newer (via [rustup](https://rustup.rs)),
 
   ```sh
   cargo install --locked --git https://github.com/thomasfosterau/trioxide trioxide_cli
   # or, if your default toolchain is older:
-  rustup toolchain install 1.99.1 && cargo +1.99.1 install --locked --git https://github.com/thomasfosterau/trioxide trioxide_cli
+  rustup toolchain install 1.100.1 && cargo +1.100.1 install --locked --git https://github.com/thomasfosterau/trioxide trioxide_cli
   ```
 
   installs `trioxide` into `~/.cargo/bin`. Add `--tag v<version>` for a release, or
@@ -141,7 +141,7 @@ const { code, map } = transform('const x: number = 1;', 'src/x.ts');
 ## Building
 
 Requirements: [rustup](https://rustup.rs), Node 22+ and pnpm 12 (`packageManager`). The Rust
-toolchain (1.99.1 with the `wasm32-unknown-unknown` target) comes from `rust-toolchain.toml`; run
+toolchain (1.100.1 with the `wasm32-unknown-unknown` target) comes from `rust-toolchain.toml`; run
 `rustup toolchain install` in the checkout if rustup doesn't install it on first use.
 
 ```sh

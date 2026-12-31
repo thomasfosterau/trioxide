@@ -805,8 +805,7 @@ impl<'a> Lowerer<'a> {
                 root.filter(|layout| layout.ends_with("src/routes/+layout.svelte"))
                     .find_map(|layout| unit_of(self, layout))
             })
-            .map(|unit| unit.to_string())
-            .unwrap_or_default();
+            .map_or_default(|unit| unit.to_string());
         let _ = write!(
             self.items,
             "#[derive(Clone)] enum PageData {{ {variants} }}

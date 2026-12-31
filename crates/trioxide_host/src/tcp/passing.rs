@@ -127,7 +127,7 @@ pub(crate) fn hold(handle: u32) -> Value {
             Connection::Descriptor(_) => None,
         },
     });
-    copy.map(held::hold).unwrap_or_default()
+    copy.map_or_default(held::hold)
 }
 
 /// A socket with an address that nothing listens on yet, or an error.

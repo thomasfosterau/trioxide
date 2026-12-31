@@ -1148,8 +1148,7 @@ impl<'a> VisitMut<'a> for Rewrite<'_, 'a> {
                     let plan = replacement
                         .class
                         .and_then(|class| self.classes[&class].as_ref().ok());
-                    plan.map(|plan| self.instance_values(plan, new, declarator.span))
-                        .unwrap_or_default()
+                    plan.map_or_default(|plan| self.instance_values(plan, new, declarator.span))
                 }
                 _ => Vec::new(),
             };

@@ -1479,7 +1479,7 @@ fn finish(main: String, modules: Vec<(String, String)>) -> (String, Vec<(String,
     if files.len() < sources.len() {
         // The Rust compiler says what is wrong with it.
         let mut sources = sources.into_iter();
-        let main = sources.next().map(|(_, source)| source).unwrap_or_default();
+        let main = sources.next().map_or_default(|(_, source)| source);
         return (
             main,
             sources.map(|(name, it)| (file_name(name), it)).collect(),
@@ -1490,7 +1490,7 @@ fn finish(main: String, modules: Vec<(String, String)>) -> (String, Vec<(String,
     let mut files = files
         .iter()
         .map(|(name, it)| (name, prettyplease::unparse(it)));
-    let main = files.next().map(|(_, source)| source).unwrap_or_default();
+    let main = files.next().map_or_default(|(_, source)| source);
     (
         main,
         files
@@ -2427,8 +2427,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 .map(|symbol| self.module.scoping.symbol_declaration(symbol))
                 .and_then(|node| self.module.nodes.kind(node).as_variable_declarator())
                 .and_then(|it| it.init.as_ref())
-                .map(|init| self.describe(init))
-                .unwrap_or_default(),
+                .map_or_default(|init| self.describe(init)),
             // See `members`.
             Expression::Identifier(id) if id.name.contains(' ') => self.text(id.span).to_owned(),
             Expression::Identifier(id) => patterns::name_in_errors(&id.name).to_owned(),

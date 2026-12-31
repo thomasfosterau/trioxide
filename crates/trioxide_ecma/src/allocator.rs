@@ -873,7 +873,7 @@ pub struct MemoryUsage {
 pub fn memory_usage() -> MemoryUsage {
     // SAFETY: heaps are never freed, and this one is the thread's.
     let heap = unsafe { HEAP.get().as_ref() };
-    heap.map(Heap::usage).unwrap_or_default()
+    heap.map_or_default(Heap::usage)
 }
 
 /// Counts a block of the system's that this thread has got (or freed, if it's negative).

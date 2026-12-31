@@ -177,7 +177,7 @@ impl<D: Clone + 'static> App<D> {
     fn show_error(self: &Rc<Self>, at: Target) {
         let field = |read: fn(HttpError) -> String| {
             let app = self.clone();
-            move || app.error.get().0.map(read).unwrap_or_default()
+            move || app.error.get().0.map_or_default(read)
         };
         let status = element(at, "h1");
         dom::dynamic_text(

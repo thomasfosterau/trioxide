@@ -317,9 +317,7 @@ fn mixin(
     }
     let generics = class.type_parameters.as_ref();
     Some(Mixin {
-        parameters: generics
-            .map(|it| it.span.source_text(source).to_owned())
-            .unwrap_or_default(),
+        parameters: generics.map_or_default(|it| it.span.source_text(source).to_owned()),
         body: class.body.span.source_text(source).to_owned(),
         is_bound,
         is_exported,

@@ -723,7 +723,7 @@ pub(super) fn desired_size_value(stream: &Readable) -> Value {
 pub(super) fn when_settled(closing: &RefCell<Option<Promised>>) -> Value {
     closing.borrow_mut().get_or_insert_default();
     let closing = closing.borrow();
-    closing.as_ref().map(Promised::promise).unwrap_or_default()
+    closing.as_ref().map_or_default(Promised::promise)
 }
 
 /// The promise that settles once a stream is closed or fails, whoever reads it.
@@ -922,7 +922,7 @@ pub(crate) fn fail(stream: &Stream, error: Value) {
 #[expect(clippy::unnecessary_wraps, reason = "as all functions")]
 fn ask(call: &Call<'_>, answer: fn(&Stream) -> Value) -> Completion {
     let stream = js::instance_behind(call.borrowed(0));
-    Ok(stream.map(|it| answer(&it)).unwrap_or_default())
+    Ok(stream.map_or_default(|it| answer(&it)))
 }
 
 /// `internal/streams/readable`: what modules in JavaScript need besides the class.

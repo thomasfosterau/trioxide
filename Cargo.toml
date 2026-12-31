@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99.1"
+rust-version = "1.100.1"
 license = "MIT"
 repository = "https://github.com/thomasfosterau/trioxide"
 publish = false
@@ -29,31 +29,31 @@ trioxide_types = { path = "crates/trioxide_types", default-features = false }
 trioxide_wasm = { path = "crates/trioxide_wasm" }
 
 # oxc: every crate pinned to the same exact version and bumped together (PLAN D10).
-oxc_allocator = "=0.164.0"
-oxc_ast = "=0.164.0"
-oxc_ast_visit = "=0.164.0"
-oxc_codegen = "=0.164.0"
-oxc_diagnostics = "=0.164.0"
-oxc_ecmascript = "=0.164.0"
-oxc_parser = "=0.164.0"
-oxc_semantic = "=0.164.0"
-oxc_span = "=0.164.0"
-oxc_str = "=0.164.0"
-oxc_syntax = "=0.164.0"
-oxc_transformer = "=0.164.0"
-oxc_traverse = "=0.164.0"
+oxc_allocator = "=0.165.1"
+oxc_ast = "=0.165.1"
+oxc_ast_visit = "=0.165.1"
+oxc_codegen = "=0.165.1"
+oxc_diagnostics = "=0.165.1"
+oxc_ecmascript = "=0.165.1"
+oxc_parser = "=0.165.1"
+oxc_semantic = "=0.165.1"
+oxc_span = "=0.165.1"
+oxc_str = "=0.165.1"
+oxc_syntax = "=0.165.1"
+oxc_transformer = "=0.165.1"
+oxc_traverse = "=0.165.1"
 # Released from separate oxc-project repositories with their own version lines; pinned exactly too.
 oxc_resolver = "=11.25.1"
 oxc_sourcemap = "=11.0.0"
 
 # tsrs is not on crates.io: a git dependency pinned to one commit (PLAN D10). Only trioxide_types may use it.
-tsrs_ast = { git = "https://github.com/oxc-project/tsrs", rev = "9aabfdc58d3c937d72c624fd3c4cec153324282a" }
-tsrs_astnav = { git = "https://github.com/oxc-project/tsrs", rev = "9aabfdc58d3c937d72c624fd3c4cec153324282a" }
-tsrs_checker = { git = "https://github.com/oxc-project/tsrs", rev = "9aabfdc58d3c937d72c624fd3c4cec153324282a" }
-tsrs_compiler = { git = "https://github.com/oxc-project/tsrs", rev = "9aabfdc58d3c937d72c624fd3c4cec153324282a" }
-tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "9aabfdc58d3c937d72c624fd3c4cec153324282a" }
-tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs", rev = "9aabfdc58d3c937d72c624fd3c4cec153324282a" }
-tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "9aabfdc58d3c937d72c624fd3c4cec153324282a" }
+tsrs_ast = { git = "https://github.com/oxc-project/tsrs", rev = "119cea5ca1c4861d788f1d87d23a76ce9d3470b4" }
+tsrs_astnav = { git = "https://github.com/oxc-project/tsrs", rev = "119cea5ca1c4861d788f1d87d23a76ce9d3470b4" }
+tsrs_checker = { git = "https://github.com/oxc-project/tsrs", rev = "119cea5ca1c4861d788f1d87d23a76ce9d3470b4" }
+tsrs_compiler = { git = "https://github.com/oxc-project/tsrs", rev = "119cea5ca1c4861d788f1d87d23a76ce9d3470b4" }
+tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "119cea5ca1c4861d788f1d87d23a76ce9d3470b4" }
+tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs", rev = "119cea5ca1c4861d788f1d87d23a76ce9d3470b4" }
+tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "119cea5ca1c4861d788f1d87d23a76ce9d3470b4" }
 
 # Everything else.
 clap = { version = "4.6", features = ["derive"] }

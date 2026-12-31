@@ -57,7 +57,7 @@ fn class(index: usize) -> Completion<(Object, Object)> {
         ("update", 2, update),
         ("digest", 1, |call| {
             let state = this_hmac(call.this)?.0.take();
-            let bytes = state.map(|state| state.finish(0)).unwrap_or_default();
+            let bytes = state.map_or_default(|state| state.finish(0));
             shown(bytes, call.borrowed(0))
         }),
         ("_flush", 1, |call| {
