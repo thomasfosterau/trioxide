@@ -76,7 +76,7 @@ rustc-hash = "=2.1.5"
 ryu-js = "=1.0.4"
 smallvec = "=1.16.7"
 temporal_rs = { version = "=0.2.6", default-features = false, features = ["float64_representable_durations"], optional = true }
-timezone_provider = { version = "=1.0.0", default-features = false, optional = true }
+timezone_provider = { version = "=0.2.6", default-features = false, optional = true }
 trioxide_rt = { workspace = true, features = ["std"] }
 unicode-normalization = "=0.1.26"
 

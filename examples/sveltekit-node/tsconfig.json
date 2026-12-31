@@ -3,5 +3,6 @@
   "compilerOptions": {
     "strict": true
   },
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper", "include": ["src/**/*"] }],
   "include": ["src", "vite.config.ts"]
 }

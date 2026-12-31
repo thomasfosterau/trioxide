@@ -110,7 +110,7 @@ export const node: Record<string, Route> = {
       transform: (chunk, _, done) => done(null, Buffer.from(String(chunk).toUpperCase())),
     });
     const body = Readable.fromWeb(request.body as never).pipe(upper);
-    return new Response(Readable.toWeb(body) as ReadableStream<Uint8Array>);
+    return new Response(Readable.toWeb(body) as never);
   },
 
   "/node/zlib": async () => {
