@@ -979,7 +979,7 @@ macro_rules! name {
 
 fn get_consume(call: &Call<'_>) -> Completion {
     let state = state_of!(call.this);
-    let consume = state.map(|state| state.consume.get()).unwrap_or_default();
+    let consume = state.map_or_default(|state| state.consume.get());
     Ok(if consume.is_undefined() {
         Value::Null
     } else {

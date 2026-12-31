@@ -278,9 +278,7 @@ impl Symbol {
     pub fn descriptive_string(&self) -> String {
         format!(
             "Symbol({})",
-            self.description()
-                .map(ToString::to_string)
-                .unwrap_or_default()
+            self.description().map_or_default(ToString::to_string)
         )
     }
 

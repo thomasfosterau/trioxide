@@ -103,7 +103,8 @@ impl Runtime {
                     Some("so" | "dylib") if name == "test262_runtime" => {
                         runtime = Some(path.clone());
                     }
-                    Some("rlib" | "rmeta") => {}
+                    // Procedural macros are shared libraries, and rustc needs those of a crate too.
+                    Some("rlib" | "rmeta" | "so" | "dylib") => {}
                     _ => continue,
                 }
                 directories.extend(path.parent().map(Path::to_path_buf));

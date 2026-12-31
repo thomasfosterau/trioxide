@@ -258,10 +258,7 @@ fn show(call: &Call<'_>, is_byob: bool) -> Completion {
         (READER, "readRequests")
     };
     let properties = [
-        (
-            "stream",
-            stream.map(|it| js::face(it).into()).unwrap_or_default(),
-        ),
+        ("stream", stream.map_or_default(|it| js::face(it).into())),
         (requests, waiting.into()),
         ("close", closed_promise(&reader)),
     ];

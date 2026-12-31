@@ -568,8 +568,7 @@ impl<'a> Lowerer<'a> {
             out,
             "{} fn {name}({list}) {} {{ {code} }}",
             if self.context.is_async { "async" } else { "" },
-            ret.map(|ret| format!("-> {}", ret.rust()))
-                .unwrap_or_default(),
+            ret.map_or_default(|ret| format!("-> {}", ret.rust())),
         );
         Ok(())
     }

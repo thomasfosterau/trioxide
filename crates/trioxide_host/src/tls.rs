@@ -236,8 +236,7 @@ fn certified(
 pub(crate) fn extra_authorities() -> Vec<CertificateDer<'static>> {
     std::env::var_os("NODE_EXTRA_CA_CERTS")
         .and_then(|path| CertificateDer::pem_file_iter(path).ok())
-        .map(|certificates| certificates.flatten().collect())
-        .unwrap_or_default()
+        .map_or_default(|certificates| certificates.flatten().collect())
 }
 
 /// The encoded names of a certificate's issuer and of its subject.

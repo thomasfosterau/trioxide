@@ -567,8 +567,7 @@ impl Certificate {
         let extensions = parts
             .find(|part| part.tag == 0xa3)
             .and_then(|part| part.items().next())
-            .map(Extensions::read)
-            .unwrap_or_default();
+            .map_or_default(Extensions::read);
         let whole = certificate.whole;
         #[cfg(not(feature = "certificate"))]
         let _ = (signature, algorithm, signed_algorithm);

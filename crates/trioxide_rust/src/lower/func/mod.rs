@@ -318,8 +318,7 @@ impl<'l, 'w, 'a> FnCx<'l, 'w, 'a> {
             let name = param
                 .pattern
                 .get_identifier_name()
-                .map(|n| n.to_string())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string());
             match &kind {
                 Kind::Error if !self.lw.is_root(self.id) => {
                     self.fail::<()>(
@@ -351,8 +350,7 @@ impl<'l, 'w, 'a> FnCx<'l, 'w, 'a> {
         let name = param
             .pattern
             .get_identifier_name()
-            .map(|n| n.to_string())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string());
         let Some(symbol) = symbol else {
             return Err(format!("parameter `{name}` has no binding"));
         };
@@ -457,8 +455,7 @@ impl<'l, 'w, 'a> FnCx<'l, 'w, 'a> {
             let param_name = param
                 .pattern
                 .get_identifier_name()
-                .map(|n| n.to_string())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string());
             (
                 GroupKey::Param(self.node(param.node_id())),
                 names::type_name(&format!("{function}_{param_name}")),

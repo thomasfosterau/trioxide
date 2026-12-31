@@ -142,8 +142,7 @@ pub fn set_waker(waker: &Waker) {
 pub(crate) fn take_tasks() -> VecDeque<RemoteTask> {
     INBOX.with(|own| {
         own.get()
-            .map(|inbox| std::mem::take(&mut *lock(&inbox.tasks)))
-            .unwrap_or_default()
+            .map_or_default(|inbox| std::mem::take(&mut *lock(&inbox.tasks)))
     })
 }
 

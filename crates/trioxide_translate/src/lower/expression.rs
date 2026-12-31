@@ -1421,7 +1421,7 @@ impl<'a> Lowerer<'_, 'a> {
             let element = &read.method["read_".len()..];
             let number = view_number(element);
             let bytes = self.view_bytes(&member.object);
-            let bytes = bytes.map(|it| format!("{it} of ")).unwrap_or_default();
+            let bytes = bytes.map_or_default(|it| format!("{it} of "));
             format!(
                 "js::view_read!({bytes}{view}, {index}, {little_endian}, {number}, {}, {}, {source})?",
                 read.method,
@@ -1567,7 +1567,7 @@ impl<'a> Lowerer<'_, 'a> {
         let visitor = match visitor {
             Ok(visitor) => visitor,
             Err(function) => {
-                let initial = initial.map(|it| format!(", {it}")).unwrap_or_default();
+                let initial = initial.map_or_default(|it| format!(", {it}"));
                 return Some(Ex::value(format!(
                     "js::Method::member({object}, {site})?.call(&[js::Value::Object({function}){initial}], {source})?"
                 )));

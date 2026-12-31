@@ -135,17 +135,17 @@ fn find(key: PropertyKey) -> Option<&'static Sites> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_LENGTH, OFTEN, REMEMBERED, sites_of};
+    use super::{LASTING, MAX_LENGTH, OFTEN, REMEMBERED, sites_of};
     use crate::{JsString, PropertyKey, Symbol, Value};
 
     #[test]
     fn strings_used_often_get_the_sites_of_their_text() {
         crate::heap::start();
         let texts = [JsString::from("some name"), JsString::from("some name")];
-        // The second can take the place of the first.
         let sites = texts.each_ref().map(|text| {
             assert!((1..OFTEN).all(|_| sites_of(text).is_none()));
-            sites_of(text).unwrap()
+            // The second can need the place of the first, which keeps it for a while.
+            (0..=LASTING).find_map(|_| sites_of(text)).unwrap()
         });
         assert!(std::ptr::eq(sites[0], sites[1]));
         assert_eq!(sites[0].get.key, PropertyKey::from("some name"));

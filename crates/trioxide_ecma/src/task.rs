@@ -1275,10 +1275,7 @@ impl Results {
     #[must_use]
     pub fn value(&self, index: usize) -> Value {
         let mut values = self.0.borrow_mut();
-        values
-            .get_mut(index)
-            .map(std::mem::take)
-            .unwrap_or_default()
+        values.get_mut(index).map_or_default(std::mem::take)
     }
 }
 

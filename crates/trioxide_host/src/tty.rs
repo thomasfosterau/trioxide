@@ -157,8 +157,7 @@ pub(crate) mod unix {
     fn restore() {
         let descriptors: Vec<i32> = ORIGINAL
             .lock()
-            .map(|all| all.keys().copied().collect())
-            .unwrap_or_default();
+            .map_or_default(|all| all.keys().copied().collect());
         for descriptor in descriptors {
             set_raw(descriptor, false);
         }

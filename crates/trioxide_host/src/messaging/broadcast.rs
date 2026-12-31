@@ -111,7 +111,7 @@ fn post_message(call: &Call<'_>) -> Completion {
     }
     let others = GROUPS.with_borrow(|groups| {
         let group = groups.iter().find(|(own, _)| *own == name);
-        group.map(|(_, group)| group.clone()).unwrap_or_default()
+        group.map_or_default(|(_, group)| group.clone())
     });
     let mut is_taken = false;
     for other in others.iter().filter(|other| **other != end) {

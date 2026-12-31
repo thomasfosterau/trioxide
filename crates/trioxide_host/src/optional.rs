@@ -30,7 +30,7 @@ pub(crate) fn set_timeline_observers(count: usize) {
 pub(crate) fn part(name: &js::JsString) -> Value {
     PARTS.with_borrow(|parts| {
         let found = parts.iter().find(|(own, _)| own == name);
-        found.map(|(_, part)| part.clone()).unwrap_or_default()
+        found.map_or_default(|(_, part)| part.clone())
     })
 }
 

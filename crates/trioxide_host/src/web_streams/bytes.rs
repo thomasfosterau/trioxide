@@ -103,7 +103,7 @@ thread_local! {
         |call| {
             let request = this::<ByobRequest>(call, REQUEST)?;
             let stream = request.stream.get();
-            let controller = stream.object().map(controller_of).unwrap_or_default();
+            let controller = stream.object().map_or_default(controller_of);
             let properties = [("view", request.view.get()), ("controller", controller)];
             show_as(call, REQUEST, properties)
         },

@@ -24,11 +24,12 @@ var Flags = /* @__PURE__ */ function(Flags) {
 	Flags[Flags["ReadWrite"] = 3] = "ReadWrite";
 	return Flags;
 }(Flags || {});
-var Computed = /* @__PURE__ */ function(Computed) {
+var Computed = Computed || {};
+(function(Computed) {
 	Computed[Computed["A"] = "abc".length] = "A";
 	Computed[Computed["B"] = Computed.A * 2] = "B";
 	return Computed;
-}(Computed || {});
+})(Computed);
 function describe(direction) {
 	switch (direction) {
 		case 1:

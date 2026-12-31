@@ -39,8 +39,7 @@ impl<'a> FnCx<'_, '_, 'a> {
                 let alternate = statement
                     .alternate
                     .as_ref()
-                    .map(|alternate| self.nested(alternate))
-                    .unwrap_or_default();
+                    .map_or_default(|alternate| self.nested(alternate));
                 if let Some(test) = test {
                     out.push(Stmt::If(test, consequent, alternate));
                 }

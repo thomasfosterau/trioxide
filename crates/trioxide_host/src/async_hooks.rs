@@ -604,13 +604,13 @@ fn storage_class() -> Completion<Object> {
         ("enterWith", 1, |call| {
             let context = js::async_context();
             let context = js::map_with(&context, call.this.clone(), call.argument(0));
-            js::enter_async_context(context.map(Value::from).unwrap_or_default());
+            js::enter_async_context(context.map_or_default(Value::from));
             Ok(Value::Undefined)
         }),
         ("run", 2, |call| {
             let context = js::async_context();
             let context = js::map_with(&context, call.this.clone(), call.argument(0));
-            let context = context.map(Value::from).unwrap_or_default();
+            let context = context.map_or_default(Value::from);
             let before = js::set_async_context(context);
             let arguments = call.arguments.get(2..).unwrap_or_default();
             let result = apply(call.borrowed(1), &Value::Null, arguments);
@@ -625,9 +625,9 @@ fn storage_class() -> Completion<Object> {
         ("getStore", 0, |call| {
             Ok(match js::map_get(&js::async_context(), call.this) {
                 Some(store) => store,
-                None => js::host_data::<Storage>(call.this)
-                    .map(|own| own.default.clone())
-                    .unwrap_or_default(),
+                None => {
+                    js::host_data::<Storage>(call.this).map_or_default(|own| own.default.clone())
+                }
             })
         }),
     ]);
@@ -635,7 +635,7 @@ fn storage_class() -> Completion<Object> {
         "name",
         |call| {
             let storage = js::host_data::<Storage>(call.this);
-            Ok(storage.map(|own| own.name.clone()).unwrap_or_default())
+            Ok(storage.map_or_default(|own| own.name.clone()))
         },
         None,
         Attributes::CONFIGURABLE,

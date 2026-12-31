@@ -687,11 +687,10 @@ fn name_for(expression: &Expression<'_>) -> String {
                     .arguments
                     .first()
                     .and_then(|argument| argument.as_expression())
-                    .map(|argument| match argument.without_parentheses() {
+                    .map_or_default(|argument| match argument.without_parentheses() {
                         Expression::Identifier(ident) => capitalized(&ident.name),
                         _ => String::new(),
-                    })
-                    .unwrap_or_default();
+                    });
                 format!("{}{argument}", member.property.name)
             }
             Expression::Identifier(callee) => format!("{}Result", callee.name),

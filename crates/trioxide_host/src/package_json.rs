@@ -102,7 +102,7 @@ fn find(call: &Call<'_>) -> Completion {
     let parents = path.ancestors().skip(usize::from(!starts_there));
     let mut all = parents.map(|own| own.join("package.json"));
     let found = all.find(|path| is_file(path));
-    Ok(found.map(|path| shown(&path)).unwrap_or_default())
+    Ok(found.map_or_default(|path| shown(&path)))
 }
 
 /// Adds the function to `node:module`.

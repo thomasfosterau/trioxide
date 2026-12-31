@@ -108,14 +108,14 @@ Also useful:
 
 ## Pins
 
-- All `oxc_*` crates from the oxc monorepo: exactly `=0.164.0`, bumped together in a
+- All `oxc_*` crates from the oxc monorepo: exactly `=0.165.1`, bumped together in a
   dedicated PR. `oxc_resolver` and `oxc_sourcemap` are versioned separately and also pinned
   exactly (`oxc_sourcemap` must match what `oxc_codegen` uses).
 - tsrs: a git dependency pinned by `rev` in the root `Cargo.toml`. Only
   `crates/trioxide_types` may depend on it, behind its default-on `tsrs` feature. tsrs pins
   `unicode-id-start =1.1.2`, which oxc then shares. Its tables are too old for JavaScript, so
   `crates/unicode_id_start` replaces it (`[patch.crates-io]`) with those of `unicode-ident`.
-- Rust 1.99.1 (tsrs's MSRV) in `rust-toolchain.toml`, with `wasm32-unknown-unknown`.
+- Rust 1.100.1 (tsrs's MSRV) in `rust-toolchain.toml`, with `wasm32-unknown-unknown`.
 - The only dependencies are Rust crates and the Rust toolchain, and npm packages for the npm side.
   No crate may compile C or need a system library, except `ring` for HTTPS until a mature
   replacement exists; `no_dependency_needs_a_c_compiler` in `trioxide_native` checks it.

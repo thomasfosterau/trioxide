@@ -1034,8 +1034,7 @@ impl<'a> Visitor<'_> {
             .map(|callback| {
                 callback
                     .as_ref()
-                    .map(|callback| free_names(callback, ctx.scoping()))
-                    .unwrap_or_default()
+                    .map_or_default(|callback| free_names(callback, ctx.scoping()))
             })
             .collect();
         // Callback bindings move into the loop body. One that would collide with another

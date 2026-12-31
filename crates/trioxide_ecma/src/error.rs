@@ -74,9 +74,7 @@ pub(crate) fn current_stack(error: &Object) -> String {
 pub(crate) fn header(error: &Object) -> String {
     let part = |key, default: &str| match error.get(&key, &error.into()) {
         Ok(Value::Undefined) | Err(_) => default.to_owned(),
-        Ok(value) => crate::to_string(&value)
-            .map(|text| text.to_string())
-            .unwrap_or_default(),
+        Ok(value) => crate::to_string(&value).map_or_default(|text| text.to_string()),
     };
     let (name, message) = (part(key!("name"), "Error"), part(key!("message"), ""));
     match (name.is_empty(), message.is_empty()) {
@@ -134,9 +132,7 @@ pub(crate) fn describe(value: &Value) -> String {
         Value::Object(object) => describe_object(object),
         Value::Symbol(symbol) => symbol.descriptive_string(),
         Value::BigInt(value) => value.to_string(),
-        _ => crate::to_string(value)
-            .map(|text| text.to_string())
-            .unwrap_or_default(),
+        _ => crate::to_string(value).map_or_default(|text| text.to_string()),
     }
 }
 

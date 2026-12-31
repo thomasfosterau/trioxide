@@ -532,10 +532,7 @@ impl Object {
             let text = match &key {
                 PropertyKey::Symbol(symbol) => format!(
                     "[{}]",
-                    symbol
-                        .description()
-                        .map(ToString::to_string)
-                        .unwrap_or_default()
+                    symbol.description().map_or_default(ToString::to_string)
                 ),
                 key => key.to_js_string().to_string(),
             };

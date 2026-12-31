@@ -265,7 +265,7 @@ fn collect(content: &[u8], passphrase: &[u8], found: &mut Items) -> Completion<(
         let id = local_id(bag.get(2))?;
         match kind.strip_prefix(BAGS) {
             Some([1]) => {
-                let bytes = inner.map(|it| it.whole.to_vec()).unwrap_or_default();
+                let bytes = inner.map_or_default(|it| it.whole.to_vec());
                 found.keys.push(Item { id, bytes });
             }
             Some([2]) => {

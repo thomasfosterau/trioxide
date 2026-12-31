@@ -436,9 +436,7 @@ pub(super) fn pipeline(call: &Call<'_>) -> Completion {
     let (callback, parts) = match call.arguments.split_last() {
         Some((callback, parts)) if is_function(callback) => (callback.clone(), parts),
         given => {
-            let callback = given
-                .map(|(callback, _)| callback.clone())
-                .unwrap_or_default();
+            let callback = given.map_or_default(|(callback, _)| callback.clone());
             let name = "streams[stream.length - 1]";
             return Err(invalid_type(name, "of type function", &callback));
         }
